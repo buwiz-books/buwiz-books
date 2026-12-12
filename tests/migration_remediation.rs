@@ -625,6 +625,24 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     assert!(replay_create.idempotent_replay);
     assert_eq!(replay_create.corrective_batch_id, created.corrective_batch_id);
 
+    let parent_detail = app
+        .get(format!("/w/remediate-journal/migration/batches/{parent_batch_id}"))
+        .acting_as(&user)
+        .await;
+    parent_detail.assert_status(200);
+    let parent_detail_json = parent_detail.json();
+    assert!(
+        parent_detail_json["corrective_children"]
+            .as_array()
+            .expect("corrective children")
+            .iter()
+            .any(|child| {
+                child["id"].as_str() == Some(&created.corrective_batch_id.to_string())
+                    && child["status"].as_str() == Some("mapping_review")
+                    && child["remediates_verification_report_id"].as_str() == Some(&failed_report_id.to_string())
+            })
+    );
+
     let corrective_precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
     assert_eq!(corrective_precommit.overall_result, "passed");
     let committed = commit_corrective(workspace_id, created.corrective_batch_id, &user).await?;
@@ -1788,6 +1806,26 @@ async fn terminal_remediation_rejection_http_endpoint_executes_owner_rejection(
     .await?
     .expect("parent status");
     assert_eq!(status, "failed");
+
+    let detail = app
+        .get(format!("/w/{slug}/migration/batches/{parent_batch_id}"))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    assert!(
+        detail_json["batch_events"]
+            .as_array()
+            .expect("batch lifecycle events")
+            .iter()
+            .any(|event| {
+                event["event_type"].as_str() == Some("terminal_chain_effect_classified")
+                    && event["verification_report_id"].as_str() == Some(&failed.verification_report_id.to_string())
+                    && event["reason"].as_str()
+                        == Some("owner determines correction is impossible from the available source evidence")
+                    && event["metadata"]["terminal_remediation_rejection"]["terminal_status"].as_str() == Some("failed")
+            })
+    );
     Ok(())
 }
 

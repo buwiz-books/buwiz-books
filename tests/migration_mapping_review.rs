@@ -1998,6 +1998,38 @@ async fn migration_batch_inventory_http_exposes_readonly_batch_source_inventory(
     assert_eq!(body["batch"]["status"].as_str(), Some("mapping_review"));
     assert_eq!(body["artifact"]["filename"].as_str(), Some("mapping-review.zip"));
     assert_eq!(
+        body["batch"]["batch_config"]["filename"].as_str(),
+        Some("mapping-review.zip"),
+        "batch detail must expose exact immutable import configuration evidence"
+    );
+    assert!(
+        !body["operations"]
+            .as_array()
+            .expect("operation evidence list")
+            .is_empty()
+    );
+    assert!(
+        body["target_links"]
+            .as_array()
+            .expect("target-link lineage list")
+            .is_empty()
+    );
+    assert_eq!(body["target_link_count"].as_i64(), Some(0));
+    assert_eq!(body["remediation_target_link_count"].as_i64(), Some(0));
+    assert_eq!(body["target_link_preview_limit"].as_i64(), Some(500));
+    assert!(
+        body["corrective_children"]
+            .as_array()
+            .expect("corrective child list")
+            .is_empty()
+    );
+    assert!(
+        !body["batch_events"]
+            .as_array()
+            .expect("batch lifecycle event list")
+            .is_empty()
+    );
+    assert_eq!(
         body["workspace_authority"]["current_authoritative_system"].as_str(),
         Some("quickbooks_online")
     );
@@ -2019,6 +2051,15 @@ async fn migration_batch_inventory_http_exposes_readonly_batch_source_inventory(
             .expect("inventory objects")
             .iter()
             .any(|row| row["source_object_type"].as_str() == Some("account"))
+    );
+    assert!(
+        body["inventory"]["objects"]
+            .as_array()
+            .expect("inventory objects")
+            .iter()
+            .filter(|row| row["source_object_type"].as_str() == Some("journal_entry"))
+            .all(|row| row["summary"]["journal_group_key"].as_str() == Some("T-1")),
+        "journal inventory rows must expose exact deterministic group keys for remediation drill-down"
     );
 
     let list = app

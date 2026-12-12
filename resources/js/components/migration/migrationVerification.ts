@@ -1,0 +1,273 @@
+export interface MigrationCorrectiveChild {
+    id: string;
+    status: string;
+    remediates_verification_report_id: string | null;
+    created_at: string;
+}
+
+export interface MigrationBatchEvent {
+    id: string;
+    event_type: string;
+    previous_status: string | null;
+    next_status: string | null;
+    previous_terminal_chain_effect: string | null;
+    next_terminal_chain_effect: string | null;
+    verification_report_id: string | null;
+    reason: string | null;
+    metadata: Record<string, unknown>;
+    actor_type: string;
+    actor_user_id: number | null;
+    batch_version: number;
+    created_at: string;
+}
+
+export interface VerificationReportSummary {
+    id: string;
+    batch_id: string;
+    operation_id: string | null;
+    verification_type: string;
+    overall_result: string;
+    critical_count: number;
+    blocking_count: number;
+    report_sha256: string;
+}
+
+export interface VerificationControlTotal {
+    id: string;
+    report_kind: string;
+    subject_type: string;
+    subject_key: string;
+    measure: string;
+    period_start: string | null;
+    period_end: string | null;
+    currency_code: string | null;
+    accounting_basis: string | null;
+    expected_value: string | number | null;
+    actual_value: string | number | null;
+    delta_value: string | number | null;
+    expected_count: number | null;
+    actual_count: number | null;
+    count_delta: number | null;
+    canonical_comparison_sha256: string;
+    tolerance_policy: Record<string, unknown>;
+    result: string;
+}
+
+export interface VerificationException {
+    id: string;
+    control_total_id: string | null;
+    object_identity_id: string | null;
+    migration_object_id: string | null;
+    severity: string;
+    reason_code: string;
+    status: string;
+    owner_explanation: string;
+}
+
+export interface VerificationAcceptance {
+    id: string;
+    acceptance_scope: Record<string, unknown>;
+    reason: string;
+    corrective_fallback_expectation: string | null;
+    signer_user_id: number;
+    signer_capability: string;
+}
+
+export interface VerificationReportDetail {
+    report: VerificationReportSummary & {
+        input_snapshot_id: string | null;
+        verifier_version: string;
+        rules_version: string;
+        summary: Record<string, unknown>;
+    };
+    control_totals: VerificationControlTotal[];
+    exceptions: VerificationException[];
+    acceptances: VerificationAcceptance[];
+}
+
+export interface MigrationOperationEvidence {
+    id: string;
+    operation_key: string;
+    operation_type: string;
+    status: string;
+    attempt_count: number;
+    failure_reason: string | null;
+    request_sha256: string;
+    result_sha256: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface MigrationTargetLinkEvidence {
+    id: string;
+    object_identity_id: string;
+    migration_object_id: string;
+    link_kind: string;
+    target_type: string;
+    link_role: string;
+    link_version: number;
+    supersedes_link_id: string | null;
+    journal_header_id: string | null;
+    ingestion_item_id: string | null;
+    migration_exception_id: string | null;
+    target_hash_sha256: string | null;
+    target_version: number | null;
+    action: string;
+    assertion_state: string;
+    reason: string | null;
+    approved_mapping_decision_id: string | null;
+    approved_mapping_version: number | null;
+    approved_mapping_sha256: string | null;
+    approved_mapping_dependency_sha256: string | null;
+    operation_id: string | null;
+    created_at: string;
+    [key: string]: unknown;
+}
+
+export interface VerificationInventoryObject {
+    id: string;
+    object_identity_id: string;
+    source_object_type: string;
+    source_object_id: string | null;
+    presence_state: string;
+    disposition: string;
+    exception_reason_code: string | null;
+    payload_sha256: string;
+    summary?: {
+        source?: Record<string, unknown> | null;
+        fields?: Record<string, unknown>;
+        journal_group_key?: string | null;
+    };
+}
+
+export const verificationResultLabels: Record<string, string> = {
+    passed: 'Passed',
+    passed_with_remediation: 'Passed with remediation',
+    documented_difference: 'Documented difference',
+    failed: 'Failed',
+    unresolved: 'Unresolved',
+};
+
+export function verificationResultLabel(result: string): string {
+    return verificationResultLabels[result] ?? result.replaceAll('_', ' ');
+}
+
+export function acceptanceScopePayload(
+    mode: 'entire' | 'exceptions' | 'controls',
+    exceptionIds: string[],
+    controlTotalIds: string[],
+): Record<string, unknown> | null {
+    if (mode === 'entire') return { scope: 'entire_exact_report' };
+    if (mode === 'exceptions' && exceptionIds.length > 0) {
+        return { exception_ids: [...exceptionIds].sort() };
+    }
+    if (mode === 'controls' && controlTotalIds.length > 0) {
+        return { control_total_ids: [...controlTotalIds].sort() };
+    }
+    return null;
+}
+
+export function controlsByFamily(controls: VerificationControlTotal[]): Array<[string, VerificationControlTotal[]]> {
+    const grouped = new Map<string, VerificationControlTotal[]>();
+    for (const control of controls) {
+        const rows = grouped.get(control.report_kind) ?? [];
+        rows.push(control);
+        grouped.set(control.report_kind, rows);
+    }
+    return [...grouped.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
+export function openExceptions(exceptions: VerificationException[]): VerificationException[] {
+    return exceptions.filter((exception) => exception.status === 'open' || exception.status === 'acknowledged');
+}
+
+export function journalRemediationCandidates(
+    controls: VerificationControlTotal[],
+    exceptions: VerificationException[] = [],
+    objects: VerificationInventoryObject[] = [],
+): string[] {
+    const candidates = new Set(
+        controls
+            .filter(
+                (control) =>
+                    control.subject_type === 'journal_group' &&
+                    control.subject_key.trim().length > 0 &&
+                    control.result !== 'matched' &&
+                    control.result !== 'not_applicable',
+            )
+            .map((control) => control.subject_key),
+    );
+    const journalGroupByIdentity = new Map(
+        objects
+            .filter((object) => object.source_object_type === 'journal_entry')
+            .map((object) => [object.object_identity_id, object.summary?.journal_group_key]),
+    );
+    const openRows = openExceptions(exceptions);
+    for (const exception of openRows) {
+        if (!exception.object_identity_id) continue;
+        const groupKey = journalGroupByIdentity.get(exception.object_identity_id);
+        if (typeof groupKey === 'string' && groupKey.trim().length > 0) candidates.add(groupKey);
+    }
+    const hasJournalOracleException = openRows.some((exception) => exception.reason_code.startsWith('journal_'));
+    if (hasJournalOracleException) {
+        for (const control of controls) {
+            if (control.subject_type === 'journal_group' && control.subject_key.trim().length > 0) {
+                candidates.add(control.subject_key);
+            }
+        }
+    }
+    return [...candidates].sort();
+}
+
+export function bankRemediationCandidates(
+    exceptions: VerificationException[],
+    objects: VerificationInventoryObject[],
+): string[] {
+    const bankIdentities = new Set(
+        objects
+            .filter((object) => object.source_object_type === 'bank_transaction')
+            .map((object) => object.object_identity_id),
+    );
+    return [
+        ...new Set(
+            openExceptions(exceptions)
+                .map((exception) => exception.object_identity_id)
+                .filter((id): id is string => typeof id === 'string' && bankIdentities.has(id)),
+        ),
+    ].sort();
+}
+
+export function exceptionMatches(
+    exception: VerificationException,
+    severity: string,
+    status: string,
+    query: string,
+): boolean {
+    if (severity !== 'all' && exception.severity !== severity) return false;
+    if (status !== 'all' && exception.status !== status) return false;
+    const needle = query.trim().toLowerCase();
+    if (!needle) return true;
+    return [
+        exception.reason_code,
+        exception.owner_explanation,
+        exception.id,
+        exception.control_total_id,
+        exception.object_identity_id,
+        exception.migration_object_id,
+    ]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(needle));
+}
+
+export function correctiveDecisionMatches(
+    targetDiff: Record<string, unknown> | null | undefined,
+    parentBatchId: string,
+    reportId: string,
+): boolean {
+    const evidence = targetDiff?.decision_evidence;
+    if (!evidence || typeof evidence !== 'object') return false;
+    const corrective = (evidence as Record<string, unknown>).corrective_remediation;
+    if (!corrective || typeof corrective !== 'object') return false;
+    const row = corrective as Record<string, unknown>;
+    return row.parent_batch_id === parentBatchId && row.remediates_verification_report_id === reportId;
+}

@@ -651,6 +651,44 @@ async fn journal_history_commit_posts_exact_scale8_import_and_replays_exactly(ap
     .unwrap_or(0);
     assert_eq!(journal_count, 1);
     assert_eq!(operation_count, 1);
+
+    let detail = app
+        .get(format!("/w/journal-basic/migration/batches/{batch_id}"))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let target_links = detail_json["target_links"]
+        .as_array()
+        .expect("target-link evidence list");
+    assert!(target_links.len() >= result.target_link_count as usize);
+    assert_eq!(
+        detail_json["target_link_count"].as_u64(),
+        Some(target_links.len() as u64)
+    );
+    assert_eq!(detail_json["remediation_target_link_count"].as_u64(), Some(0));
+    assert!(
+        !detail_json["batch_events"]
+            .as_array()
+            .expect("batch lifecycle events")
+            .is_empty()
+    );
+    assert!(target_links.iter().any(|link| {
+        link["target_type"].as_str() == Some("journal_header")
+            && link["journal_header_id"].as_str() == Some(&journal_id.to_string())
+            && link["operation_id"].as_str() == Some(&operation_id.to_string())
+            && link["target_hash_sha256"].as_str().is_some_and(|hash| !hash.is_empty())
+    }));
+    assert!(
+        detail_json["operations"]
+            .as_array()
+            .expect("operation evidence list")
+            .iter()
+            .any(|operation| {
+                operation["operation_type"].as_str() == Some("commit_journal_history")
+                    && operation["id"].as_str() == Some(&operation_id.to_string())
+            })
+    );
     Ok(())
 }
 

@@ -159,11 +159,11 @@ pub async fn show(
 
 async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<Value> {
     let batch: Option<BatchDetailRow> = laravel::db::query!(
-        "SELECT id, root_batch_id, batch_kind, status, migration_mode,
+        "SELECT id, parent_batch_id, root_batch_id, batch_kind, status, migration_mode,
                 cutoff_date::text AS cutoff_date, functional_currency, timezone,
                 source_system, import_lane, source_product_region,
-                source_snapshot_sha256, batch_config_sha256, idempotency_key,
-                created_at::text AS created_at, updated_at::text AS updated_at
+                source_snapshot_sha256, batch_config_json, batch_config_sha256, idempotency_key,
+                terminal_chain_effect, created_at::text AS created_at, updated_at::text AS updated_at
          FROM migration_batches
          WHERE workspace_id = {workspace_id} AND id = {batch_id}"
     )
@@ -184,16 +184,15 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
     .select_one_as()
     .await?;
 
-    let operation: Option<OperationRow> = laravel::db::query!(
+    let operations: Vec<OperationRow> = laravel::db::query!(
         "SELECT id, operation_key, operation_type, status, attempt_count,
                 failure_reason, request_sha256, result_sha256,
                 created_at::text AS created_at, updated_at::text AS updated_at
          FROM migration_operations
          WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
-         ORDER BY ordering_index ASC, id ASC
-         LIMIT 1"
+         ORDER BY ordering_index ASC, id ASC"
     )
-    .select_one_as()
+    .select_as()
     .await?;
 
     let authority: Option<AuthorityRow> = laravel::db::query!(
@@ -268,15 +267,96 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
         })
         .collect::<Vec<_>>();
 
+    let corrective_children: Vec<CorrectiveChildRow> = laravel::db::query!(
+        "SELECT id, status, batch_config_json->>'remediates_verification_report_id' AS remediates_verification_report_id,
+                created_at::text AS created_at
+         FROM migration_batches
+         WHERE workspace_id = {workspace_id} AND parent_batch_id = {batch_id}
+           AND batch_kind = 'corrective_remediation'
+         ORDER BY created_at ASC, id ASC"
+    )
+    .select_as()
+    .await?;
+
+    let batch_event_count: i64 = laravel::db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_batch_events
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let batch_events: Vec<BatchEventRow> = laravel::db::query!(
+        "SELECT id, event_type, previous_status, next_status,
+                previous_terminal_chain_effect, next_terminal_chain_effect,
+                verification_report_id, reason, metadata, actor_type, actor_user_id,
+                batch_version, created_at::text AS created_at
+         FROM migration_batch_events
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+         ORDER BY created_at DESC, id DESC
+         LIMIT 200"
+    )
+    .select_as()
+    .await?;
+
+    let target_link_count: i64 = laravel::db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_target_links links
+         JOIN migration_objects objects
+           ON objects.workspace_id = links.workspace_id
+          AND objects.id = links.migration_object_id
+         WHERE links.workspace_id = {workspace_id} AND objects.batch_id = {batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+
+    let remediation_target_link_count: i64 = laravel::db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_target_links links
+         JOIN migration_objects objects
+           ON objects.workspace_id = links.workspace_id
+          AND objects.id = links.migration_object_id
+         WHERE links.workspace_id = {workspace_id} AND objects.batch_id = {batch_id}
+           AND (links.link_role LIKE '%remediat%' OR links.link_role LIKE '%reversal%')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+
+    let target_links: Vec<TargetLinkRow> = laravel::db::query!(
+        "SELECT links.id, links.object_identity_id, links.migration_object_id, links.link_kind,
+                links.target_type, links.link_role, links.link_version, links.supersedes_link_id,
+                links.account_id, links.party_id, links.tax_code_id, links.dimension_id,
+                links.financial_account_id, links.journal_header_id, links.journal_line_id,
+                links.ingestion_envelope_id, links.ingestion_item_id, links.reconciliation_id,
+                links.statement_line_id, links.migration_exception_id, links.target_hash_sha256,
+                links.target_version, links.action, links.assertion_state, links.reason,
+                links.approved_mapping_decision_id, links.approved_mapping_version,
+                links.approved_mapping_sha256, links.approved_mapping_dependency_sha256,
+                links.operation_id, links.created_at::text AS created_at
+         FROM migration_target_links links
+         JOIN migration_objects objects
+           ON objects.workspace_id = links.workspace_id
+          AND objects.id = links.migration_object_id
+         WHERE links.workspace_id = {workspace_id} AND objects.batch_id = {batch_id}
+         ORDER BY links.created_at DESC, links.id DESC
+         LIMIT 500"
+    )
+    .select_as()
+    .await?;
+
     let totals = totals.unwrap_or(InventoryTotalsRow {
         object_count: 0,
         quarantined_count: 0,
         skipped_non_goal_count: 0,
     });
+    let operation_values = operations.into_iter().map(operation_json).collect::<Vec<_>>();
+    let operation = operation_values.first().cloned();
 
     Ok(json!({
         "batch": {
             "id": batch.id,
+            "parent_batch_id": batch.parent_batch_id,
             "root_batch_id": batch.root_batch_id,
             "batch_kind": batch.batch_kind,
             "status": batch.status,
@@ -288,8 +368,10 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
             "import_lane": batch.import_lane,
             "source_product_region": batch.source_product_region,
             "source_snapshot_sha256": batch.source_snapshot_sha256,
+            "batch_config": batch.batch_config_json,
             "batch_config_sha256": batch.batch_config_sha256,
             "idempotency_key": batch.idempotency_key,
+            "terminal_chain_effect": batch.terminal_chain_effect,
             "created_at": batch.created_at,
             "updated_at": batch.updated_at,
         },
@@ -304,18 +386,35 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
             "metadata": artifact.metadata,
             "created_at": artifact.created_at,
         })),
-        "operation": operation.map(|operation| json!({
-            "id": operation.id,
-            "operation_key": operation.operation_key,
-            "operation_type": operation.operation_type,
-            "status": operation.status,
-            "attempt_count": operation.attempt_count,
-            "failure_reason": operation.failure_reason,
-            "request_sha256": operation.request_sha256,
-            "result_sha256": operation.result_sha256,
-            "created_at": operation.created_at,
-            "updated_at": operation.updated_at,
-        })),
+        "operation": operation,
+        "operations": operation_values,
+        "corrective_children": corrective_children.into_iter().map(|row| json!({
+            "id": row.id,
+            "status": row.status,
+            "remediates_verification_report_id": row.remediates_verification_report_id,
+            "created_at": row.created_at,
+        })).collect::<Vec<_>>(),
+        "batch_event_count": batch_event_count,
+        "batch_event_preview_limit": 200,
+        "batch_events": batch_events.into_iter().map(|row| json!({
+            "id": row.id,
+            "event_type": row.event_type,
+            "previous_status": row.previous_status,
+            "next_status": row.next_status,
+            "previous_terminal_chain_effect": row.previous_terminal_chain_effect,
+            "next_terminal_chain_effect": row.next_terminal_chain_effect,
+            "verification_report_id": row.verification_report_id,
+            "reason": row.reason,
+            "metadata": row.metadata,
+            "actor_type": row.actor_type,
+            "actor_user_id": row.actor_user_id,
+            "batch_version": row.batch_version,
+            "created_at": row.created_at,
+        })).collect::<Vec<_>>(),
+        "target_link_count": target_link_count,
+        "remediation_target_link_count": remediation_target_link_count,
+        "target_link_preview_limit": 500,
+        "target_links": target_links.into_iter().map(target_link_json).collect::<Vec<_>>(),
         "workspace_authority": authority.map(|authority| json!({
             "current_authoritative_system": authority.current_authoritative_system,
             "migration_interaction_mode": authority.migration_interaction_mode,
@@ -350,6 +449,7 @@ fn inventory_object_summary(payload: &Value) -> Value {
     json!({
         "source": payload.get("source").cloned().unwrap_or(Value::Null),
         "fields": Value::Object(fields),
+        "journal_group_key": crate::migration::journal_history::grouping_key(payload).ok().flatten(),
     })
 }
 
@@ -369,8 +469,34 @@ struct BatchListRow {
 }
 
 #[derive(laravel::db::FromRow)]
+struct CorrectiveChildRow {
+    id: Uuid,
+    status: String,
+    remediates_verification_report_id: Option<String>,
+    created_at: String,
+}
+
+#[derive(laravel::db::FromRow)]
+struct BatchEventRow {
+    id: Uuid,
+    event_type: String,
+    previous_status: Option<String>,
+    next_status: Option<String>,
+    previous_terminal_chain_effect: Option<String>,
+    next_terminal_chain_effect: Option<String>,
+    verification_report_id: Option<Uuid>,
+    reason: Option<String>,
+    metadata: Value,
+    actor_type: String,
+    actor_user_id: Option<i64>,
+    batch_version: i64,
+    created_at: String,
+}
+
+#[derive(laravel::db::FromRow)]
 struct BatchDetailRow {
     id: Uuid,
+    parent_batch_id: Option<Uuid>,
     root_batch_id: Uuid,
     batch_kind: String,
     status: String,
@@ -382,8 +508,10 @@ struct BatchDetailRow {
     import_lane: String,
     source_product_region: Option<String>,
     source_snapshot_sha256: Option<String>,
+    batch_config_json: Value,
     batch_config_sha256: String,
     idempotency_key: String,
+    terminal_chain_effect: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -413,6 +541,92 @@ struct OperationRow {
     result_sha256: Option<String>,
     created_at: String,
     updated_at: String,
+}
+
+fn operation_json(operation: OperationRow) -> Value {
+    json!({
+        "id": operation.id,
+        "operation_key": operation.operation_key,
+        "operation_type": operation.operation_type,
+        "status": operation.status,
+        "attempt_count": operation.attempt_count,
+        "failure_reason": operation.failure_reason,
+        "request_sha256": operation.request_sha256,
+        "result_sha256": operation.result_sha256,
+        "created_at": operation.created_at,
+        "updated_at": operation.updated_at,
+    })
+}
+
+fn target_link_json(row: TargetLinkRow) -> Value {
+    json!({
+        "id": row.id,
+        "object_identity_id": row.object_identity_id,
+        "migration_object_id": row.migration_object_id,
+        "link_kind": row.link_kind,
+        "target_type": row.target_type,
+        "link_role": row.link_role,
+        "link_version": row.link_version,
+        "supersedes_link_id": row.supersedes_link_id,
+        "account_id": row.account_id,
+        "party_id": row.party_id,
+        "tax_code_id": row.tax_code_id,
+        "dimension_id": row.dimension_id,
+        "financial_account_id": row.financial_account_id,
+        "journal_header_id": row.journal_header_id,
+        "journal_line_id": row.journal_line_id,
+        "ingestion_envelope_id": row.ingestion_envelope_id,
+        "ingestion_item_id": row.ingestion_item_id,
+        "reconciliation_id": row.reconciliation_id,
+        "statement_line_id": row.statement_line_id,
+        "migration_exception_id": row.migration_exception_id,
+        "target_hash_sha256": row.target_hash_sha256,
+        "target_version": row.target_version,
+        "action": row.action,
+        "assertion_state": row.assertion_state,
+        "reason": row.reason,
+        "approved_mapping_decision_id": row.approved_mapping_decision_id,
+        "approved_mapping_version": row.approved_mapping_version,
+        "approved_mapping_sha256": row.approved_mapping_sha256,
+        "approved_mapping_dependency_sha256": row.approved_mapping_dependency_sha256,
+        "operation_id": row.operation_id,
+        "created_at": row.created_at,
+    })
+}
+
+#[derive(laravel::db::FromRow)]
+struct TargetLinkRow {
+    id: Uuid,
+    object_identity_id: Uuid,
+    migration_object_id: Uuid,
+    link_kind: String,
+    target_type: String,
+    link_role: String,
+    link_version: i32,
+    supersedes_link_id: Option<Uuid>,
+    account_id: Option<Uuid>,
+    party_id: Option<Uuid>,
+    tax_code_id: Option<Uuid>,
+    dimension_id: Option<Uuid>,
+    financial_account_id: Option<Uuid>,
+    journal_header_id: Option<Uuid>,
+    journal_line_id: Option<Uuid>,
+    ingestion_envelope_id: Option<Uuid>,
+    ingestion_item_id: Option<Uuid>,
+    reconciliation_id: Option<Uuid>,
+    statement_line_id: Option<Uuid>,
+    migration_exception_id: Option<Uuid>,
+    target_hash_sha256: Option<String>,
+    target_version: Option<i64>,
+    action: String,
+    assertion_state: String,
+    reason: Option<String>,
+    approved_mapping_decision_id: Option<Uuid>,
+    approved_mapping_version: Option<i32>,
+    approved_mapping_sha256: Option<String>,
+    approved_mapping_dependency_sha256: Option<String>,
+    operation_id: Option<Uuid>,
+    created_at: String,
 }
 
 #[derive(laravel::db::FromRow)]
