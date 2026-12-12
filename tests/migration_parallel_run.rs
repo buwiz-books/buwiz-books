@@ -101,6 +101,15 @@ fn full_fixture_zip_with_bank(bank_contents: String) -> Vec<u8> {
     ])
 }
 
+fn two_inflow_bank_csv() -> String {
+    concat!(
+        "transaction_id,date,description,amount,reference,payee,account,currency\n",
+        "BTXN-000001,2026-11-01,Customer deposit A,100.00000000,QBREF-20261101-A,Customer Co,Cash on Hand,php\n",
+        "BTXN-000002,2026-11-01,Customer deposit B,25.00000000,QBREF-20261101-B,Customer Co,Cash on Hand,php\n"
+    )
+    .to_string()
+}
+
 fn two_row_bank_csv(reverse: bool) -> String {
     let first = "BTXN-000001,2026-11-01,Customer deposit,100.12345678,QBREF-20261101-A,Customer Co,Cash on Hand,php\n";
     let second = "BTXN-000002,2026-11-01,Vendor payment,-25.00000000,QBREF-20261101-B,Vendor Co,Cash on Hand,php\n";
@@ -1161,6 +1170,54 @@ async fn partially_malformed_delta_input_is_unresolved_not_silently_excluded(app
                 .as_str()
                 .unwrap()
                 .contains("unusable, malformed, unresolved, or quarantined"))
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn aggregate_preserving_bank_target_tampering_is_exact_lineage_incident(app: Application) -> laravel::Result<()> {
+    let fixture = full_fixture_zip_with_bank(two_inflow_bank_csv());
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root_with_fixture(&app, "parallel-aggregate-tamper", fixture).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-aggregate-tamper-week-1",
+        parallel_fixture_zip_with_bank(two_inflow_bank_csv()),
+        nov(1),
+        nov(7),
+        Some("weekly-close"),
+    )
+    .await?;
+    db::query!(
+        "UPDATE ingestion_items
+         SET amount = CASE reference
+             WHEN 'QBREF-20261101-A' THEN '25.00000000'::numeric(20,8)
+             WHEN 'QBREF-20261101-B' THEN '100.00000000'::numeric(20,8)
+             ELSE amount END,
+             updated_at = now()
+         WHERE workspace_id = {workspace_id}
+           AND reference IN ('QBREF-20261101-A', 'QBREF-20261101-B')"
+    )
+    .statement()
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(
+        comparison.canonical_deltas_json["controls"]["bank"]["difference_detected"],
+        json!(false)
+    );
+    assert_eq!(comparison.drift_classification, "operational_write_drift");
+    assert_eq!(
+        comparison.canonical_deltas_json["drift"]["migration_target_effect_mismatch_without_corrective_evidence"],
+        json!(true)
+    );
+    assert!(
+        comparison.canonical_deltas_json["drift"]["target_effect_problem_count"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
     );
     Ok(())
 }

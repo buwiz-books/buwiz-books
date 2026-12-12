@@ -5232,7 +5232,7 @@ fn compare_committed_journal_header(expected: &ExpectedJournal, actual: &Journal
     mismatches
 }
 
-async fn validate_committed_journal_effects(
+pub(crate) async fn validate_committed_journal_effects(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     expected: &[ExpectedJournal],
@@ -6309,7 +6309,7 @@ fn compare_bank_generated_envelope(
     mismatches
 }
 
-async fn validate_bank_object_item_lineage(
+pub(crate) async fn validate_bank_object_item_lineage(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     rows: &[SourceObjectRow],
@@ -6646,7 +6646,10 @@ struct BankRemediationEnvelopeRow {
     target_kind: String,
 }
 
-async fn inspect_remediation_bank_artifacts(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<Vec<String>> {
+pub(crate) async fn inspect_remediation_bank_artifacts(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+) -> laravel::Result<Vec<String>> {
     let rows: Vec<BankRemediationArtifactLinkRow> = db::query!(
         "SELECT links.object_identity_id,
                 links.link_version,

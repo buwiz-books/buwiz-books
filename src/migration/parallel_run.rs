@@ -19,8 +19,9 @@ use crate::migration::journal_history::payload_text;
 use crate::migration::verification::{
     ActualBankRow, ActualJournalLineRow, Amounts, BankAmounts, BatchRow, RULE_VERSION, SourceObjectRow,
     VERIFIER_VERSION, actual_bank_amounts, build_expected_journals, expected_bank_amounts,
-    inspect_remediation_journal_artifacts, load_actual_ledger, load_batch, load_root_chain_source_objects,
-    load_source_objects, load_verification_oracle,
+    inspect_remediation_bank_artifacts, inspect_remediation_journal_artifacts, load_actual_ledger, load_batch,
+    load_root_chain_source_objects, load_source_objects, load_verification_oracle, validate_bank_object_item_lineage,
+    validate_committed_journal_effects,
 };
 
 const PARALLEL_COMPARISON_VERSION: &str = "books.parallel-comparison.v1";
@@ -1222,6 +1223,11 @@ async fn compute_parallel_comparison(
         .filter(|row| matches!(row.source_object_type.as_str(), "journal_entry" | "opening_balance"))
         .cloned()
         .collect::<Vec<_>>();
+    let baseline_journal_rows = baseline_rows
+        .iter()
+        .filter(|row| matches!(row.source_object_type.as_str(), "journal_entry" | "opening_balance"))
+        .cloned()
+        .collect::<Vec<_>>();
 
     let mut evidence_problems = oracle.problems.clone();
     if delta_rows.is_empty() && delta_object_types.is_empty() {
@@ -1248,6 +1254,20 @@ async fn compute_parallel_comparison(
             Vec::new()
         }
     };
+    let mut target_effect_problems = Vec::new();
+    match build_expected_journals(workspace_id, &oracle_batch, &baseline_journal_rows, &oracle).await {
+        Ok(shadow_expected_journals) => {
+            match validate_committed_journal_effects(workspace_id, root.id, &shadow_expected_journals).await {
+                Ok(problems) => target_effect_problems.extend(problems),
+                Err(error) => target_effect_problems.push(format!(
+                    "committed journal effects could not be compared against the immutable shadow oracle: {error}"
+                )),
+            }
+        }
+        Err(error) => evidence_problems.push(format!(
+            "root-chain shadow journal evidence cannot be recomputed through the immutable migration oracle: {error}"
+        )),
+    }
     let (remediation_artifacts, remediation_problems) =
         inspect_remediation_journal_artifacts(workspace_id, root.id).await?;
     evidence_problems.extend(remediation_problems);
@@ -1270,6 +1290,13 @@ async fn compute_parallel_comparison(
     }
     let (mut expected_bank, _usage, bank_expected_problems) = expected_bank_amounts(&period_delta_rows, &oracle)?;
     evidence_problems.extend(bank_expected_problems);
+    evidence_problems.extend(inspect_remediation_bank_artifacts(workspace_id, root.id).await?);
+    match validate_bank_object_item_lineage(workspace_id, root.id, &baseline_rows, &oracle).await {
+        Ok(problems) => target_effect_problems.extend(problems),
+        Err(error) => target_effect_problems.push(format!(
+            "committed bank staging effects could not be compared against the immutable shadow oracle: {error}"
+        )),
+    }
     let (_actual_bank_all, actual_bank_rows, bank_actual_problems) = actual_bank_amounts(workspace_id, root.id).await?;
     evidence_problems.extend(bank_actual_problems);
     let actual_period_bank_rows = actual_bank_rows
@@ -1369,7 +1396,8 @@ async fn compute_parallel_comparison(
         + row_hash_evidence["new_count"].as_i64().unwrap_or(0)
         > 0;
     let unresolved = !evidence_problems.is_empty();
-    let migration_target_effect_mismatch = control_difference && !row_difference && !correction_activity;
+    let migration_target_effect_mismatch =
+        !target_effect_problems.is_empty() || (control_difference && !row_difference && !correction_activity);
     let drift_classification = if operational_write_detected || migration_target_effect_mismatch {
         "operational_write_drift"
     } else if unresolved {
@@ -1567,6 +1595,10 @@ async fn compute_parallel_comparison(
             "row_hash_difference_detected": row_difference,
             "operational_write_detected": operational_write_detected || migration_target_effect_mismatch,
             "migration_target_effect_mismatch_without_corrective_evidence": migration_target_effect_mismatch,
+            "target_effect_problem_count": target_effect_problems.len(),
+            "target_effect_problem_examples": target_effect_problems.iter().take(20).collect::<Vec<_>>(),
+            "target_effect_problem_truncated": target_effect_problems.len() > 20,
+            "target_effect_validation_scope": "full root-chain generated journal and bank effects; exact oracle/lineage tampering is an integrity incident even when aggregate period controls still match",
             "corrective_remediation_activity_detected": correction_activity,
             "oracle_or_evidence_problems": evidence_problems,
         },
