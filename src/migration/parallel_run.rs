@@ -584,6 +584,23 @@ impl MigrationParallelRunService {
             )
             .insert()
             .await?;
+            let refresh_operation_id: Uuid = db::query!(
+                "SELECT id FROM migration_operations
+                 WHERE workspace_id = {input.workspace_id} AND batch_id = {delta.id} AND operation_key = 'refresh-delta'"
+            )
+            .scalar()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("delta refresh dependency operation missing"))?;
+            let dependency_id = str::uuid();
+            db::query!(
+                "INSERT INTO migration_operation_dependencies (
+                     id, workspace_id, batch_id, operation_id, depends_on_operation_id
+                 ) VALUES (
+                     {dependency_id}, {input.workspace_id}, {delta.id}, {operation_id}, {refresh_operation_id}
+                 )"
+            )
+            .insert()
+            .await?;
             transition_operation(
                 input.workspace_id,
                 delta.id,

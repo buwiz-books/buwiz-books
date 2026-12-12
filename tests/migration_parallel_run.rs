@@ -609,6 +609,27 @@ async fn parallel_activation_delta_import_and_matching_comparison_are_epoch_stam
     assert_eq!(comparison_row.0, activation.authority_transition_event_id);
     assert_eq!(comparison_row.1, "hard_read_only");
     assert_eq!(comparison_row.2, "none");
+    let dependency_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_operation_dependencies dependencies
+         JOIN migration_operations comparison_operations
+           ON comparison_operations.workspace_id = dependencies.workspace_id
+          AND comparison_operations.batch_id = dependencies.batch_id
+          AND comparison_operations.id = dependencies.operation_id
+         JOIN migration_operations refresh_operations
+           ON refresh_operations.workspace_id = dependencies.workspace_id
+          AND refresh_operations.batch_id = dependencies.batch_id
+          AND refresh_operations.id = dependencies.depends_on_operation_id
+         WHERE dependencies.workspace_id = {workspace_id}
+           AND dependencies.batch_id = {import.batch_id}
+           AND comparison_operations.id = {comparison.operation_id}
+           AND comparison_operations.operation_type = 'compare_parallel_period'
+           AND refresh_operations.operation_type = 'refresh_delta'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(dependency_count, 1);
 
     let replay = compare(workspace_id, import.batch_id, &user).await?;
     assert!(replay.idempotent_replay);
