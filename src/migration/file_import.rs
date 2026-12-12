@@ -2351,7 +2351,7 @@ fn is_known_header(header: &str) -> bool {
     )
 }
 
-fn infer_object_type(context: &str, headers: &[String]) -> &'static str {
+pub(crate) fn infer_object_type(context: &str, headers: &[String]) -> &'static str {
     let context = context.to_ascii_lowercase();
     let header_text = headers.join(" ");
     let haystack = format!("{context} {header_text}");
