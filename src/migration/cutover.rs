@@ -793,6 +793,21 @@ impl MigrationCutoverService {
                 "exact-evidence acceptance is limited to genuine exact drift discrepancies; oracle, coverage, mapping, load, or other proof-failure exception classes require corrected immutable evidence or the verification lifecycle",
             ));
         }
+        if input.action == "accepted" {
+            let linked_evidence_valid: bool = db::query!(
+                "SELECT migration_exception_linked_acceptance_evidence_is_valid(
+                     {input.workspace_id}, {input.migration_exception_id}, {linked_evidence}::jsonb
+                 )"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(false);
+            if !linked_evidence_valid {
+                return Err(unprocessable(
+                    "accepted exception evidence must bind complete, evaluable exact immutable drift evidence",
+                ));
+            }
+        }
         let has_parallel_evidence = linked_evidence
             .get("parallel_comparisons")
             .and_then(Value::as_array)
@@ -3422,7 +3437,13 @@ async fn write_final_verification_report(
             "detail": criterion.detail,
         });
         let canonical_hash = dependency_input_sha256(&canonical);
-        let result = if criterion.passed { "matched" } else { "unresolved" };
+        let result = if criterion.passed {
+            "matched"
+        } else if criterion.key == "terminal_archive_hash_comparison" {
+            "documented_difference"
+        } else {
+            "unresolved"
+        };
         db::query!(
             "INSERT INTO migration_control_totals (
                  id, workspace_id, batch_id, verification_report_id, report_kind,

@@ -4789,6 +4789,130 @@ async fn insert_verification_report_fixture(
     Ok(report_id)
 }
 
+async fn insert_verification_control_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    report_id: Uuid,
+    result: &str,
+) -> laravel::Result<Uuid> {
+    let control_total_id = str::uuid();
+    let control_hash = "c".repeat(64);
+    db::query!(
+        "INSERT INTO migration_control_totals (
+             id, workspace_id, batch_id, verification_report_id, report_kind, subject_type, subject_key, measure,
+             canonical_comparison_sha256, tolerance_policy_json, result
+         ) VALUES (
+             {control_total_id}, {workspace_id}, {root_batch_id}, {report_id}, 'journal_count', 'batch', 'batch', 'count',
+             {control_hash}, '{{}}'::jsonb, {result}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(control_total_id)
+}
+
+async fn insert_corrective_batch_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    operation_scope_key: &str,
+    remediates_report_id: Uuid,
+) -> laravel::Result<Uuid> {
+    let corrective_batch_id = str::uuid();
+    let corrective_correlation_id = str::uuid();
+    let corrective_config = json!({
+        "remediates_verification_report_id": remediates_report_id,
+    });
+    let corrective_config_hash = "5".repeat(64);
+    let idempotency_key = format!("corrective-batch-{operation_scope_key}");
+    db::query!(
+        "INSERT INTO migration_batches (
+             id, workspace_id, batch_kind, parent_batch_id, root_batch_id, import_lane, migration_mode,
+             cutoff_date, operation_scope_type, operation_scope_key, functional_currency, timezone, status,
+             batch_config_json, batch_config_sha256, idempotency_key, correlation_id, actor_type
+         ) VALUES (
+             {corrective_batch_id}, {workspace_id}, 'corrective_remediation', {root_batch_id}, {root_batch_id},
+             'file_export', 'full_history', CURRENT_DATE, 'corrective_remediation', {operation_scope_key},
+             'USD', 'UTC', 'verified', {corrective_config}::jsonb, {corrective_config_hash},
+             {idempotency_key}, {corrective_correlation_id}, 'system'
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(corrective_batch_id)
+}
+
+async fn insert_verification_operation_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    operation_key: &str,
+    ordering_index: i32,
+    attempt_count: i32,
+) -> laravel::Result<Uuid> {
+    let operation_id = str::uuid();
+    let correlation_id = str::uuid();
+    let request_hash = "d".repeat(64);
+    db::query!(
+        "INSERT INTO migration_operations (
+             id, workspace_id, batch_id, operation_key, operation_type, status, ordering_index,
+             attempt_count, request_sha256, actor_type, correlation_id
+         ) VALUES (
+             {operation_id}, {workspace_id}, {root_batch_id}, {operation_key}, 'verify_post_commit', 'failed',
+             {ordering_index}, {attempt_count}, {request_hash}, 'system', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(operation_id)
+}
+
+async fn insert_verification_report_fixture_with_topology(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    input_snapshot_id: Uuid,
+    overall_result: &str,
+    critical_count: i32,
+    report_hash: String,
+    topology: (Uuid, i64),
+) -> laravel::Result<Uuid> {
+    let (operation_id, attempt_count) = topology;
+    let report_id = str::uuid();
+    let report_input_id = str::uuid();
+    let report_correlation_id = str::uuid();
+    let summary_json = json!({
+        "operation_id": operation_id,
+        "attempt_count": attempt_count,
+    });
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, operation_id
+             ) VALUES (
+                 {report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), {overall_result}, {critical_count}, {critical_count},
+                 {summary_json}::jsonb, {report_hash}, 'system', {report_correlation_id}, {operation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES (
+                 {report_input_id}, {workspace_id}, {report_id}, {input_snapshot_id}, 1
+             )"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    Ok(report_id)
+}
+
 async fn insert_verification_exception_fixture(
     workspace_id: Uuid,
     root_batch_id: Uuid,
@@ -4841,6 +4965,13 @@ async fn insert_verification_acceptance_fixture(
 
 async fn exception_closure_valid(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<bool> {
     db::query!("SELECT migration_exception_closure_is_valid({workspace_id}, {exception_id})")
+        .scalar()
+        .await
+        .map(|valid| valid.unwrap_or(false))
+}
+
+async fn verification_acceptance_capable(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<bool> {
+    db::query!("SELECT migration_exception_verification_acceptance_evidence_is_capable({workspace_id}, {exception_id})")
         .scalar()
         .await
         .map(|valid| valid.unwrap_or(false))
@@ -4984,13 +5115,22 @@ async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_rep
     import_q4_proof(workspace_id, root_batch_id, &user).await?;
 
     let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
-    let original_report_id = insert_verification_report_fixture(
+    let operation_id = insert_verification_operation_fixture(
+        workspace_id,
+        root_batch_id,
+        "verification-supersession-topology",
+        900,
+        4,
+    )
+    .await?;
+    let original_report_id = insert_verification_report_fixture_with_topology(
         workspace_id,
         root_batch_id,
         input_snapshot_id,
         "failed",
         1,
         "a".repeat(64),
+        (operation_id, 1),
     )
     .await?;
     let exception_id = insert_verification_exception_fixture(
@@ -5019,25 +5159,27 @@ async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_rep
         }
     };
 
-    let unresolved_report_id = insert_verification_report_fixture(
+    let unresolved_report_id = insert_verification_report_fixture_with_topology(
         workspace_id,
         root_batch_id,
         input_snapshot_id,
         "unresolved",
         1,
         "b".repeat(64),
+        (operation_id, 2),
     )
     .await?;
     mark_superseded(unresolved_report_id).await?;
     assert!(!exception_closure_valid(workspace_id, exception_id).await?);
 
-    let still_raises_report_id = insert_verification_report_fixture(
+    let still_raises_report_id = insert_verification_report_fixture_with_topology(
         workspace_id,
         root_batch_id,
         input_snapshot_id,
         "failed",
         1,
         "c".repeat(64),
+        (operation_id, 3),
     )
     .await?;
     insert_verification_exception_fixture(
@@ -5053,13 +5195,14 @@ async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_rep
     mark_superseded(still_raises_report_id).await?;
     assert!(!exception_closure_valid(workspace_id, exception_id).await?);
 
-    let omitting_report_id = insert_verification_report_fixture(
+    let omitting_report_id = insert_verification_report_fixture_with_topology(
         workspace_id,
         root_batch_id,
         input_snapshot_id,
         "documented_difference",
         1,
         "d".repeat(64),
+        (operation_id, 4),
     )
     .await?;
     insert_verification_exception_fixture(
@@ -5152,7 +5295,7 @@ async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app
         workspace_id,
         root_batch_id,
         report_id,
-        None,
+        Some(control_total_id),
         "critical",
         "journal_sum_mismatch",
         "covered documented exception",
@@ -5162,7 +5305,7 @@ async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app
         workspace_id,
         root_batch_id,
         report_id,
-        None,
+        Some(control_total_id),
         "critical",
         "journal_sum_mismatch",
         "uncovered documented exception",
@@ -5288,16 +5431,18 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
         workspace_id,
         root_batch_id,
         input_snapshot_id,
-        "failed",
+        "documented_difference",
         1,
         "9".repeat(64),
     )
     .await?;
+    let control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, report_id, "documented_difference").await?;
     let exception_id = insert_verification_exception_fixture(
         workspace_id,
         root_batch_id,
         report_id,
-        None,
+        Some(control_total_id),
         "critical",
         "journal_sum_mismatch",
         "acceptance-eligible exact documented journal mismatch",
@@ -5317,5 +5462,364 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
     .await?;
     assert_eq!(accepted.next_status, "accepted");
     assert!(exception_closure_valid(workspace_id, exception_id).await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_transaction_start_inverted(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, _user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-sequence-backfill-order").await?;
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let original_report_id = str::uuid();
+    let retry_report_id = str::uuid();
+    let original_input_id = str::uuid();
+    let retry_input_id = str::uuid();
+    let correlation_id = str::uuid();
+    let original_hash = "a".repeat(64);
+    let retry_hash = "b".repeat(64);
+
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, created_at
+             ) VALUES (
+                 {original_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'failed', 1, 1,
+                 '{{\"attempt_count\":1}}'::jsonb, {original_hash}, 'system', {correlation_id}, now() + interval '2 seconds'
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({original_input_id}, {workspace_id}, {original_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, created_at
+             ) VALUES (
+                 {retry_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'documented_difference', 0, 0,
+                 '{{\"attempt_count\":2}}'::jsonb, {retry_hash}, 'system', {correlation_id}, now() + interval '1 second'
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({retry_input_id}, {workspace_id}, {retry_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let ordered_ids: Vec<Uuid> = db::query!(
+        "WITH normalized AS (
+             SELECT reports.id, reports.batch_id, reports.verification_type, reports.created_at,
+                    migration_jsonb_positive_integer_or_null(reports.summary_json -> 'attempt_count') AS attempt_count,
+                    CASE
+                        WHEN reports.operation_id IS NOT NULL
+                          AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
+                          AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
+                        THEN reports.id
+                        ELSE COALESCE(
+                            reports.operation_id,
+                            migration_text_uuid_or_null(reports.summary_json ->> 'operation_id'),
+                            '00000000-0000-0000-0000-000000000000'::uuid
+                        )
+                    END AS topology_operation_id
+             FROM migration_verification_reports reports
+             WHERE reports.workspace_id = {workspace_id}
+               AND reports.id IN ({original_report_id}, {retry_report_id})
+         )
+         SELECT id FROM normalized
+         ORDER BY batch_id, verification_type, topology_operation_id,
+                  COALESCE(attempt_count, 9223372036854775807), created_at, id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(ordered_ids, vec![original_report_id, retry_report_id]);
+
+    let causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {retry_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(causal_order);
+
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "original inverted-transaction-start exception",
+    )
+    .await?;
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": retry_report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+    assert!(exception_closure_valid(workspace_id, exception_id).await?);
+
+    let corrective_batch_id =
+        insert_corrective_batch_fixture(workspace_id, root_batch_id, "ordering-remediation", original_report_id)
+            .await?;
+    let remediation_operation_key = format!("verify-post-commit-remediation-{corrective_batch_id}");
+    let remediation_operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, &remediation_operation_key, 901, 1).await?;
+    let remediation_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        0,
+        "3".repeat(64),
+        (remediation_operation_id, 1),
+    )
+    .await?;
+    let remediation_causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {remediation_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(remediation_causal_order);
+
+    let ambiguous_original_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "2".repeat(64),
+    )
+    .await?;
+    let ambiguous_retry_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "1".repeat(64),
+    )
+    .await?;
+    let ambiguous_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        ambiguous_original_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "ambiguous legacy exception without retry topology",
+    )
+    .await?;
+    let ambiguous_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": ambiguous_retry_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {ambiguous_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {ambiguous_exception_id}"
+    )
+    .statement()
+    .await?;
+    assert!(!exception_closure_valid(workspace_id, ambiguous_exception_id).await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr118_reviewer_passed_verification_report_must_not_be_acceptance_evidence_for_critical_exception(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-passed-report-acceptance").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "passed",
+        0,
+        "7".repeat(64),
+    )
+    .await?;
+    let control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, report_id, "documented_difference").await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical attached to a passed verification report",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, exception_id).await?);
+    let passed_acceptance = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        1,
+        "passed-report-acceptance-resolution",
+    )
+    .await;
+    assert!(passed_acceptance.is_err());
+    assert_eq!(
+        passed_acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let missing_control_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical missing exact control linkage",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, missing_control_exception_id).await?);
+
+    let other_report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "8".repeat(64),
+    )
+    .await?;
+    let wrong_control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, other_report_id, "documented_difference")
+            .await?;
+    let wrong_control_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(wrong_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical linked to a control in another report",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, wrong_control_exception_id).await?);
+
+    let failed_report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "6".repeat(64),
+    )
+    .await?;
+    let corrective_batch_id = insert_corrective_batch_fixture(
+        workspace_id,
+        root_batch_id,
+        "passed-report-remediation",
+        failed_report_id,
+    )
+    .await?;
+    let remediation_report_id = str::uuid();
+    let remediation_input_id = str::uuid();
+    let remediation_correlation_id = str::uuid();
+    let remediation_hash = "4".repeat(64);
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id,
+                 corrective_remediation_batch_id, remediates_verification_report_id
+             ) VALUES (
+                 {remediation_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'passed_with_remediation', 0, 0,
+                 '{{}}'::jsonb, {remediation_hash}, 'system', {remediation_correlation_id},
+                 {corrective_batch_id}, {failed_report_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({remediation_input_id}, {workspace_id}, {remediation_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    let remediation_control_total_id = insert_verification_control_fixture(
+        workspace_id,
+        root_batch_id,
+        remediation_report_id,
+        "documented_difference",
+    )
+    .await?;
+    let remediation_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        remediation_report_id,
+        Some(remediation_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical attached to a passed-with-remediation report",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, remediation_exception_id).await?);
+    let remediation_acceptance = resolve_exception(
+        workspace_id,
+        remediation_exception_id,
+        &user,
+        "accepted",
+        1,
+        "passed-with-remediation-acceptance-resolution",
+    )
+    .await;
+    assert!(remediation_acceptance.is_err());
+    assert_eq!(
+        remediation_acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "passed-report-acceptance-start").await;
+    assert!(freeze.is_err());
+    assert_eq!(freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
     Ok(())
 }
