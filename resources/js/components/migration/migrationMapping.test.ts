@@ -211,6 +211,7 @@ describe('migration mapping truthfulness helpers', () => {
             decisions: [
                 {
                     id: 'decision-1',
+                    mapping_version: 1,
                     decision_sha256: 'b'.repeat(64),
                     decision_type: 'quarantine',
                     decision_target_type: null,

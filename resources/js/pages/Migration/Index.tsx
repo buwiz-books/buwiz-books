@@ -32,6 +32,16 @@ import {
     type MigrationDecisionType,
     type MigrationMapping,
 } from '@/components/migration/migrationMapping';
+import {
+    MigrationVerificationPanel,
+    type CorrectiveSignoffContext,
+} from '@/components/migration/MigrationVerificationPanel';
+import type {
+    MigrationBatchEvent,
+    MigrationCorrectiveChild,
+    MigrationOperationEvidence,
+    MigrationTargetLinkEvidence,
+} from '@/components/migration/migrationVerification';
 import { inputClass, labelClass } from '@/components/transactions/constants';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
@@ -60,11 +70,14 @@ interface MigrationBatchSummary {
 
 interface MigrationBatchDetail {
     batch: Omit<MigrationBatchSummary, 'object_count'> & {
+        parent_batch_id: string | null;
+        batch_config: Record<string, unknown> | null;
         source_system: string;
         import_lane: string;
         source_product_region: string | null;
         batch_config_sha256: string;
         idempotency_key: string;
+        terminal_chain_effect: string | null;
     };
     artifact: {
         id: string;
@@ -77,16 +90,16 @@ interface MigrationBatchDetail {
         metadata: Record<string, any>;
         created_at: string;
     } | null;
-    operation: {
-        id: string;
-        operation_key: string;
-        operation_type: string;
-        status: string;
-        attempt_count: number;
-        failure_reason: string | null;
-        request_sha256: string;
-        result_sha256: string | null;
-    } | null;
+    operation: MigrationOperationEvidence | null;
+    operations: MigrationOperationEvidence[];
+    target_link_count: number;
+    remediation_target_link_count: number;
+    target_link_preview_limit: number;
+    target_links: MigrationTargetLinkEvidence[];
+    corrective_children: MigrationCorrectiveChild[];
+    batch_event_count: number;
+    batch_event_preview_limit: number;
+    batch_events: MigrationBatchEvent[];
     workspace_authority: {
         current_authoritative_system: string;
         migration_interaction_mode: string;
@@ -117,6 +130,7 @@ interface MigrationBatchDetail {
             summary: {
                 source: Record<string, any> | null;
                 fields: Record<string, any>;
+                journal_group_key?: string | null;
             };
         }>;
         preview_limit: number;
@@ -132,6 +146,30 @@ interface MappingListResponse {
 }
 
 const statusClasses: Record<string, string> = {
+    received: 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300',
+    normalizing:
+        'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200',
+    mapping_review: 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200',
+    validating:
+        'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200',
+    ready_for_commit:
+        'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-900 dark:bg-teal-950/40 dark:text-teal-200',
+    committing:
+        'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200',
+    committed: 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200',
+    verifying:
+        'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200',
+    verified:
+        'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200',
+    remediation_required:
+        'border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200',
+    remediating:
+        'border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-200',
+    failed: 'border-red-300 bg-red-100 text-red-950 dark:border-red-800 dark:bg-red-950/60 dark:text-red-100',
+    quarantined:
+        'border-orange-200 bg-orange-50 text-orange-900 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-200',
+    cancelled:
+        'border-slate-300 bg-slate-100 text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200',
     proposed: 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200',
     needs_review:
         'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200',
@@ -255,6 +293,7 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
     const [generationMessage, setGenerationMessage] = useState<string | null>(null);
     const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
     const [signoffMapping, setSignoffMapping] = useState<MigrationMapping | null>(null);
+    const [signoffCorrectiveContext, setSignoffCorrectiveContext] = useState<CorrectiveSignoffContext | null>(null);
 
     const loadBatches = useCallback(async () => {
         if (!slug) return;
@@ -646,6 +685,36 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                     canManage={can_manage_migration}
                                     generationMessage={generationMessage}
                                 />
+                                {detail && (
+                                    <MigrationVerificationPanel
+                                        slug={slug}
+                                        batchId={detail.batch.id}
+                                        batchKind={detail.batch.batch_kind}
+                                        batchStatus={detail.batch.status}
+                                        parentBatchId={detail.batch.parent_batch_id}
+                                        batchConfig={detail.batch.batch_config}
+                                        canManage={can_manage_migration}
+                                        role={role}
+                                        mappings={mappings}
+                                        inventoryObjects={detail.inventory.objects}
+                                        operations={detail.operations ?? []}
+                                        targetLinks={detail.target_links}
+                                        targetLinkCount={detail.remediation_target_link_count}
+                                        targetLinkPreviewLimit={detail.target_link_preview_limit}
+                                        correctiveChildren={detail.corrective_children}
+                                        batchEvents={detail.batch_events}
+                                        batchEventCount={detail.batch_event_count}
+                                        batchEventPreviewLimit={detail.batch_event_preview_limit}
+                                        onBatchChanged={async () => {
+                                            await Promise.all([loadBatchDetail(detail.batch.id), loadBatches()]);
+                                        }}
+                                        onSelectBatch={selectBatch}
+                                        onCorrectiveSignoff={(mapping, context) => {
+                                            setSignoffCorrectiveContext(context);
+                                            setSignoffMapping(mapping);
+                                        }}
+                                    />
+                                )}
                                 <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
                                     <div className="border-b border-slate-200 p-4 dark:border-slate-800">
                                         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -727,9 +796,14 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                 <SignoffModal
                     mapping={signoffMapping}
                     role={role}
-                    onClose={() => setSignoffMapping(null)}
+                    correctiveContext={signoffCorrectiveContext}
+                    onClose={() => {
+                        setSignoffMapping(null);
+                        setSignoffCorrectiveContext(null);
+                    }}
                     onComplete={async () => {
                         setSignoffMapping(null);
+                        setSignoffCorrectiveContext(null);
                         await loadMappings(selectedBatchId, mappingOffset);
                         await loadBatchDetail(selectedBatchId);
                     }}
@@ -1598,11 +1672,13 @@ function MappingDetailEvidence({ mapping }: { mapping: MigrationMapping }) {
 function SignoffModal({
     mapping,
     role,
+    correctiveContext = null,
     onClose,
     onComplete,
 }: {
     mapping: MigrationMapping;
     role: string | null;
+    correctiveContext?: CorrectiveSignoffContext | null;
     onClose: () => void;
     onComplete: () => Promise<void>;
 }) {
@@ -1704,7 +1780,7 @@ function SignoffModal({
         [rateSource, sourceAmountBasis, homeAmountBasis, roundingPolicy].some((value) => value.trim().length === 0);
     const missingReuseTarget = decisionType === 'reuse_existing' && !reuseTargetId;
     const decisionEvidence = useMemo(() => {
-        const evidence: Record<string, string> = {};
+        const evidence: Record<string, unknown> = {};
         if (needBir && birTaxTreatment.trim()) evidence.bir_tax_treatment = birTaxTreatment.trim();
         if (
             needCurrency &&
@@ -1715,8 +1791,23 @@ function SignoffModal({
             evidence.home_amount_basis = homeAmountBasis.trim();
             evidence.rounding_policy = roundingPolicy.trim();
         }
+        if (correctiveContext) {
+            evidence.corrective_remediation = {
+                parent_batch_id: correctiveContext.parentBatchId,
+                remediates_verification_report_id: correctiveContext.reportId,
+            };
+        }
         return Object.keys(evidence).length > 0 ? evidence : null;
-    }, [needBir, needCurrency, birTaxTreatment, rateSource, sourceAmountBasis, homeAmountBasis, roundingPolicy]);
+    }, [
+        needBir,
+        needCurrency,
+        birTaxTreatment,
+        rateSource,
+        sourceAmountBasis,
+        homeAmountBasis,
+        roundingPolicy,
+        correctiveContext,
+    ]);
     const reuseSnapshotUnavailable =
         decisionType === 'reuse_existing' &&
         (reuseTargetSnapshotLoading ||
@@ -1805,6 +1896,16 @@ function SignoffModal({
                     <code className="break-all font-mono text-xs">{mapping.dependency_input_sha256}</code>. If backend
                     evidence changed, signoff fails closed instead of applying stale intent.
                 </div>
+                {correctiveContext && (
+                    <div className="rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950 dark:border-violet-900 dark:bg-violet-950/30 dark:text-violet-100">
+                        <strong>Corrective remediation redecision:</strong> this creates a new immutable mapping version
+                        bound to parent batch{' '}
+                        <code className="break-all font-mono text-xs">{correctiveContext.parentBatchId}</code> and
+                        failed/unresolved report{' '}
+                        <code className="break-all font-mono text-xs">{correctiveContext.reportId}</code>. The prior
+                        approval evidence is not edited or hidden.
+                    </div>
+                )}
 
                 <fieldset>
                     <legend className="text-sm font-semibold text-slate-950 dark:text-slate-50">
