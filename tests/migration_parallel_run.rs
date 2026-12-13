@@ -5893,3 +5893,140 @@ async fn pr118_reviewer_passed_verification_report_must_not_be_acceptance_eviden
     assert_eq!(freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
     Ok(())
 }
+
+#[laravel::test]
+async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_closed(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-remediation-operation-conflict").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let original_report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+    )
+    .await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "mapping_validation_failed",
+        "original proof failure requiring causal supersession evidence",
+    )
+    .await?;
+
+    let corrective_batch_id = insert_corrective_batch_fixture(
+        workspace_id,
+        root_batch_id,
+        "conflicting-remediation-operation",
+        original_report_id,
+    )
+    .await?;
+    let remediation_operation_key = format!("verify-post-commit-remediation-{corrective_batch_id}");
+    let remediation_operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, &remediation_operation_key, 920, 1).await?;
+
+    let resolution_report_id = str::uuid();
+    let resolution_input_id = str::uuid();
+    let resolution_correlation_id = str::uuid();
+    let resolution_hash = "b".repeat(64);
+    let conflicting_operation_id = str::uuid();
+    let conflicting_summary = json!({
+        "operation_id": conflicting_operation_id,
+        "attempt_count": 1,
+    });
+    let resolution_hash_for_insert = resolution_hash.clone();
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, operation_id
+             ) VALUES (
+                 {resolution_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'documented_difference', 0, 0,
+                 {conflicting_summary}::jsonb, {resolution_hash_for_insert}, 'system', {resolution_correlation_id}, {remediation_operation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({resolution_input_id}, {workspace_id}, {resolution_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let entire_scope = json!({"scope": "entire_exact_report"});
+    insert_verification_acceptance_fixture(
+        workspace_id,
+        resolution_report_id,
+        &resolution_hash,
+        &entire_scope,
+        user.id as i64,
+        "acceptance making the conflicting remediation report operationally acceptable",
+    )
+    .await?;
+
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": resolution_report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+    let closure_valid = exception_closure_valid(workspace_id, exception_id).await?;
+    eprintln!(
+        "conflict probe closure state: exception={}, original_report={}, resolution_report={}, linked_operation={}, conflicting_summary_operation={}, closure_valid={}",
+        exception_id,
+        original_report_id,
+        resolution_report_id,
+        remediation_operation_id,
+        conflicting_operation_id,
+        closure_valid
+    );
+    let freeze = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "conflicting-remediation-operation-start",
+    )
+    .await;
+    if !closure_valid {
+        let Err(error) = freeze else {
+            panic!("conflicting remediation operation identity passed prefreeze without valid closure");
+        };
+        assert_eq!(error.status(), laravel::http::StatusCode::CONFLICT);
+        return Ok(());
+    }
+    let frozen = freeze.expect("freeze outcome checked");
+    panic!(
+        "conflicting remediation operation identity closed exception and passed prefreeze: exception={}, original_report={}, resolution_report={}, linked_operation={}, conflicting_summary_operation={}, closure_valid={}, freeze_batch={}",
+        exception_id,
+        original_report_id,
+        resolution_report_id,
+        remediation_operation_id,
+        conflicting_operation_id,
+        closure_valid,
+        frozen.cutover_batch_id
+    );
+}

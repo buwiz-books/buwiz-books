@@ -273,6 +273,11 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                          AND operations.operation_key = 'verify-post-commit-remediation-' || corrective.id::text
                    )
                  WHERE reports.workspace_id = p_workspace_id
+                   AND NOT (
+                       reports.operation_id IS NOT NULL
+                       AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
+                       AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
+                   )
              ), original_report AS (
                  SELECT * FROM normalized WHERE id = p_original_report_id
              ), resolution_report AS (
@@ -284,14 +289,14 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                  JOIN resolution_report resolution ON TRUE
                  WHERE original.batch_id = resolution.batch_id
                    AND original.verification_type = resolution.verification_type
+                   AND NOT original.operation_identity_conflict
+                   AND NOT resolution.operation_identity_conflict
                    AND (
                        resolution.id IN (SELECT id FROM remediation_chain)
                        OR (
                            original.attempt_count IS NOT NULL
                            AND resolution.attempt_count IS NOT NULL
                            AND resolution.attempt_count > original.attempt_count
-                           AND NOT original.operation_identity_conflict
-                           AND NOT resolution.operation_identity_conflict
                            AND original.canonical_operation_id IS NOT NULL
                            AND original.canonical_operation_id = resolution.canonical_operation_id
                            AND EXISTS (
