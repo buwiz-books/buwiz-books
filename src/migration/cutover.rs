@@ -2500,6 +2500,7 @@ struct ComparisonGateRow {
     canonical_comparison_sha256: String,
     comparison_period_start: Date,
     comparison_period_end: Date,
+    financial_account_id: Option<Uuid>,
     drift_classification: String,
     canonical_deltas_json: Value,
     full_calendar_month: bool,
@@ -2860,7 +2861,7 @@ async fn evaluate_q4_proof_inner(
     require_drift_closed: bool,
 ) -> laravel::Result<Q4Evaluation> {
     let rows: Vec<ComparisonGateRow> = db::query!(
-        "SELECT id, canonical_comparison_sha256, comparison_period_start, comparison_period_end, drift_classification, canonical_deltas_json,
+        "SELECT id, canonical_comparison_sha256, comparison_period_start, comparison_period_end, financial_account_id, drift_classification, canonical_deltas_json,
                 (comparison_period_start = date_trunc('month', comparison_period_start)::date
                  AND comparison_period_end = (date_trunc('month', comparison_period_start)::date + interval '1 month -1 day')::date) AS full_calendar_month,
                 ((comparison_period_end - comparison_period_start) = 6) AS seven_day_window
@@ -2868,7 +2869,6 @@ async fn evaluate_q4_proof_inner(
          WHERE comparisons.workspace_id = {workspace_id}
            AND comparisons.root_batch_id = {root_batch_id}
            AND comparisons.comparison_epoch = {epoch}
-           AND comparisons.financial_account_id IS NULL
            AND comparisons.parallel_run_write_policy = 'hard_read_only'
            AND NOT EXISTS (
                SELECT 1
@@ -2907,6 +2907,9 @@ async fn evaluate_q4_proof_inner(
             comparison_unclosable_before_freeze(workspace_id, row.id, &row.drift_classification).await?;
         if unclosable_before_freeze {
             unclosable_latest_count += 1;
+        }
+        if row.financial_account_id.is_some() {
+            continue;
         }
         let eligible = coverage_complete
             && if require_drift_closed {

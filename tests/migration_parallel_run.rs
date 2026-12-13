@@ -4016,13 +4016,19 @@ async fn pr31_unresolved_latest_evidence_cannot_freeze_or_be_accepted_but_later_
 }
 
 #[laravel::test]
-async fn pr31_unresolved_extra_latest_evidence_outside_q4_windows_still_blocks_freeze(
+async fn pr31_unresolved_scoped_latest_evidence_outside_q4_windows_still_blocks_freeze(
     app: Application,
 ) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr31-unresolved-extra-prefreeze").await?;
     activate(workspace_id, root_batch_id, &user).await?;
     import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let financial_account_id: Uuid = db::query!(
+        "SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id} ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("migration financial account");
     let accounts = concat!(
         "QuickBooks Accounts Export
 ",
@@ -4058,7 +4064,14 @@ async fn pr31_unresolved_extra_latest_evidence_outside_q4_windows_still_blocks_f
         Some("unresolved-extra-two-day"),
     )
     .await?;
-    let unresolved_comparison = compare(workspace_id, unresolved_import.batch_id, &user).await?;
+    let unresolved_comparison = compare_scoped(
+        workspace_id,
+        unresolved_import.batch_id,
+        &user,
+        Some("PHP".to_string()),
+        Some(financial_account_id),
+    )
+    .await?;
     assert_eq!(unresolved_comparison.drift_classification, "unresolved");
     assert_eq!(
         unresolved_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
@@ -4082,7 +4095,14 @@ async fn pr31_unresolved_extra_latest_evidence_outside_q4_windows_still_blocks_f
         Some("unresolved-extra-clean-supersession"),
     )
     .await?;
-    let clean_comparison = compare(workspace_id, later_clean_import.batch_id, &user).await?;
+    let clean_comparison = compare_scoped(
+        workspace_id,
+        later_clean_import.batch_id,
+        &user,
+        Some("PHP".to_string()),
+        Some(financial_account_id),
+    )
+    .await?;
     assert_eq!(clean_comparison.drift_classification, "none");
     let recovered = start_cutover(
         workspace_id,
