@@ -1015,6 +1015,7 @@ export function ParallelRunPanel({
 
     return (
         <section
+            id="parallel-run-dashboard"
             className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
             aria-labelledby="parallel-run-heading"
         >
