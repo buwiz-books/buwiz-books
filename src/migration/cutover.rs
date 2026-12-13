@@ -1753,12 +1753,6 @@ fn acceptance_eligible_reason_code(reason_code: &str) -> bool {
             | "parallel_hash_rows_new"
             | "parallel_target_correction_drift"
             | "parallel_control_total_drift"
-            | "reference_target_integrity_mismatch"
-            | "reference_target_link_oracle_mismatch"
-            | "journal_reference_link_oracle_mismatch"
-            | "journal_effect_oracle_mismatch"
-            | "bank_usage_link_oracle_mismatch"
-            | "journal_currency_mismatch"
             | "final_archive_hash_set_mismatch"
     )
 }
@@ -3039,12 +3033,6 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
                              'parallel_hash_rows_new',
                              'parallel_target_correction_drift',
                              'parallel_control_total_drift',
-                             'reference_target_integrity_mismatch',
-                             'reference_target_link_oracle_mismatch',
-                             'journal_reference_link_oracle_mismatch',
-                             'journal_effect_oracle_mismatch',
-                             'bank_usage_link_oracle_mismatch',
-                             'journal_currency_mismatch',
                              'final_archive_hash_set_mismatch'
                          ))
                          OR migration_parallel_resolution_postdates_drift(
@@ -3699,13 +3687,7 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                                  'parallel_hash_rows_new',
                                  'parallel_target_correction_drift',
                                  'parallel_control_total_drift',
-                                 'reference_target_integrity_mismatch',
-                                 'reference_target_link_oracle_mismatch',
-                                 'journal_reference_link_oracle_mismatch',
-                                 'journal_effect_oracle_mismatch',
-                                 'bank_usage_link_oracle_mismatch',
-                                 'journal_currency_mismatch',
-                                 'final_archive_hash_set_mismatch'
+                                                         'final_archive_hash_set_mismatch'
                              ))
                              OR migration_parallel_resolution_postdates_drift(
                                  exceptions.workspace_id,
@@ -3721,12 +3703,6 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                            'parallel_hash_rows_new',
                            'parallel_target_correction_drift',
                            'parallel_control_total_drift',
-                           'reference_target_integrity_mismatch',
-                           'reference_target_link_oracle_mismatch',
-                           'journal_reference_link_oracle_mismatch',
-                           'journal_effect_oracle_mismatch',
-                           'bank_usage_link_oracle_mismatch',
-                           'journal_currency_mismatch',
                            'final_archive_hash_set_mismatch'
                        )
                        AND EXISTS (
