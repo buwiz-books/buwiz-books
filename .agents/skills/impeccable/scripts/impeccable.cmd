@@ -50,8 +50,15 @@ set "openai_plugin_manifest="
 set "openai_plugin_local="
 set "openai_plugin_wrap_context="
 if defined IMPECCABLE_LAUNCHER_PROBE goto openai_plugin_done
-if exist "%~dp0..\..\..\.codex-plugin\plugin.json" set "openai_plugin_root=%~dp0..\..\.."& set "openai_plugin_manifest=%~dp0..\..\..\.codex-plugin\plugin.json"
-if not defined openai_plugin_root if exist "%~dp0..\..\..\plugin.json" set "openai_plugin_root=%~dp0..\..\.."& set "openai_plugin_manifest=%~dp0..\..\..\plugin.json"
+if not exist "%~dp0..\..\..\.codex-plugin\plugin.json" goto openai_check_root_manifest
+set "openai_plugin_root=%~dp0..\..\.."
+set "openai_plugin_manifest=%~dp0..\..\..\.codex-plugin\plugin.json"
+goto openai_plugin_root_done
+:openai_check_root_manifest
+if not exist "%~dp0..\..\..\plugin.json" goto openai_plugin_root_done
+set "openai_plugin_root=%~dp0..\..\.."
+set "openai_plugin_manifest=%~dp0..\..\..\plugin.json"
+:openai_plugin_root_done
 if not defined openai_plugin_root goto openai_plugin_done
 if not defined IMPECCABLE_HOME set "IMPECCABLE_HOME=%USERPROFILE%\.impeccable"
 if defined container goto openai_web
