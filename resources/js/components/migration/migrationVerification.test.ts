@@ -45,6 +45,13 @@ describe('migration verification helpers', () => {
                         object_journal_group_key: 'T-9',
                     },
                     {
+                        ...exception('e3-missing-version', 'journal-missing-version-id'),
+                        reason_code: 'journal_effect_oracle_mismatch',
+                        object_source_type: 'journal_entry',
+                        object_journal_group_key: 'T-missing-version',
+                        migration_object_id: null,
+                    },
+                    {
                         ...exception('e4', 'closed-journal-id'),
                         reason_code: 'journal_effect_oracle_mismatch',
                         object_source_type: 'journal_entry',
@@ -71,10 +78,35 @@ describe('migration verification helpers', () => {
                 [],
                 [
                     {
+                        ...exception('opening-1', 'opening-object-id'),
+                        reason_code: 'journal_effect_oracle_mismatch',
+                        object_source_type: 'opening_balance',
+                        object_journal_group_key: 'opening-balances',
+                    },
+                    {
+                        ...exception('opening-wrong-key', 'opening-object-id'),
+                        reason_code: 'journal_effect_oracle_mismatch',
+                        object_source_type: 'opening_balance',
+                        object_journal_group_key: 'T-not-opening',
+                    },
+                ],
+            ),
+        ).toEqual(['opening-balances']);
+        expect(
+            journalRemediationCandidates(
+                [],
+                [
+                    {
                         ...exception('journal-census', 'journal-census-id'),
                         reason_code: 'source_object_unresolved',
                         object_source_type: 'journal_entry',
                         object_journal_group_key: 'T-census',
+                    },
+                    {
+                        ...exception('opening-census', 'opening-census-id'),
+                        reason_code: 'source_object_unresolved',
+                        object_source_type: 'opening_balance',
+                        object_journal_group_key: 'opening-balances',
                     },
                 ],
             ),
@@ -102,6 +134,12 @@ describe('migration verification helpers', () => {
                     ...exception('e1', 'bank-id'),
                     reason_code: 'bank_lineage_unresolved',
                     object_source_type: 'bank_transaction',
+                },
+                {
+                    ...exception('bank-missing-version', 'bank-missing-version-id'),
+                    reason_code: 'bank_lineage_unresolved',
+                    object_source_type: 'bank_transaction',
+                    migration_object_id: null,
                 },
                 {
                     ...exception('e2', 'journal-id'),
@@ -269,7 +307,7 @@ function exception(id: string, objectIdentityId: string | null) {
         id,
         control_total_id: null,
         object_identity_id: objectIdentityId,
-        migration_object_id: null,
+        migration_object_id: objectIdentityId === null ? null : `${objectIdentityId}-version`,
         severity: 'critical',
         reason_code: 'count_mismatch',
         status: 'open',

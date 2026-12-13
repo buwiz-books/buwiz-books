@@ -205,6 +205,8 @@ export function remediationEvidenceTargetLinks(
     );
 }
 
+const openingBalancesJournalGroupKey = 'opening-balances';
+
 const correctiveJournalExceptionReasons = new Set([
     'journal_effect_oracle_mismatch',
     'journal_reference_link_oracle_mismatch',
@@ -231,9 +233,15 @@ export function journalRemediationCandidates(
     for (const exception of openExceptions(exceptions)) {
         if (
             correctiveJournalExceptionReasons.has(exception.reason_code) &&
-            exception.object_source_type === 'journal_entry' &&
+            typeof exception.object_identity_id === 'string' &&
+            exception.object_identity_id.trim().length > 0 &&
+            typeof exception.migration_object_id === 'string' &&
+            exception.migration_object_id.trim().length > 0 &&
             typeof exception.object_journal_group_key === 'string' &&
-            exception.object_journal_group_key.trim().length > 0
+            exception.object_journal_group_key.trim().length > 0 &&
+            (exception.object_source_type === 'journal_entry' ||
+                (exception.object_source_type === 'opening_balance' &&
+                    exception.object_journal_group_key === openingBalancesJournalGroupKey))
         ) {
             candidates.add(exception.object_journal_group_key);
         }
@@ -250,7 +258,9 @@ export function bankRemediationCandidates(exceptions: VerificationException[]): 
                         correctiveBankExceptionReasons.has(exception.reason_code) &&
                         exception.object_source_type === 'bank_transaction' &&
                         typeof exception.object_identity_id === 'string' &&
-                        exception.object_identity_id.trim().length > 0,
+                        exception.object_identity_id.trim().length > 0 &&
+                        typeof exception.migration_object_id === 'string' &&
+                        exception.migration_object_id.trim().length > 0,
                 )
                 .map((exception) => exception.object_identity_id as string),
         ),
