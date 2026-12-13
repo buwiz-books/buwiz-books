@@ -55,6 +55,51 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
     db::query!(
         tx,
+        "CREATE FUNCTION migration_exception_control_shape_matches(
+             p_reason_code TEXT,
+             p_report_kind TEXT,
+             p_subject_type TEXT,
+             p_subject_key TEXT,
+             p_measure TEXT
+         ) RETURNS BOOLEAN
+         LANGUAGE sql
+         IMMUTABLE
+         AS $$
+             SELECT CASE p_reason_code
+                 WHEN 'journal_count_mismatch' THEN
+                     p_report_kind = 'journal_count' AND p_subject_type = 'batch' AND p_subject_key = 'batch' AND p_measure = 'count'
+                 WHEN 'journal_sum_mismatch' THEN
+                     p_report_kind = 'journal_count' AND p_subject_type = 'batch' AND p_subject_key = 'batch' AND p_measure IN ('debit_total', 'credit_total')
+                 WHEN 'journal_exchange_rate_mismatch' THEN
+                     p_report_kind = 'journal_count' AND p_subject_type = 'journal_group' AND p_measure = 'exchange_rate'
+                 WHEN 'trial_balance_account_mismatch' THEN
+                     p_report_kind = 'trial_balance' AND p_subject_type = 'account' AND position(':' in p_subject_key) = 0 AND p_measure = 'net_debit'
+                 WHEN 'trial_balance_account_currency_mismatch' THEN
+                     p_report_kind = 'trial_balance' AND p_subject_type = 'account' AND position(':' in p_subject_key) > 0 AND p_measure = 'net_debit'
+                 WHEN 'statement_total_mismatch' THEN
+                     p_report_kind IN ('balance_sheet', 'profit_and_loss') AND p_subject_type = 'report_total' AND p_measure = 'value'
+                 WHEN 'bank_transaction_count_mismatch' THEN
+                     p_report_kind = 'bank_transaction_count' AND p_subject_type = 'financial_account' AND p_measure = 'count'
+                 WHEN 'bank_transaction_amount_mismatch' THEN
+                     p_report_kind = 'bank_transaction_count' AND p_subject_type = 'financial_account' AND p_measure IN ('inflow_total', 'outflow_total')
+                 WHEN 'cash_bank_closing_balance_mismatch' THEN
+                     p_report_kind = 'cash_bank_balance' AND p_subject_type = 'financial_account' AND p_measure = 'closing_balance'
+                 WHEN 'cash_bank_opening_balance_mismatch' THEN
+                     p_report_kind = 'cash_bank_balance' AND p_subject_type = 'financial_account' AND p_measure = 'opening_balance'
+                 WHEN 'tax_summary_mismatch' THEN
+                     p_report_kind = 'tax_summary' AND p_subject_type = 'tax_code' AND p_measure = 'tax_amount'
+                 WHEN 'final_archive_hash_set_mismatch' THEN
+                     p_report_kind = 'custom_control' AND p_subject_type = 'batch'
+                     AND p_subject_key = 'terminal_archive_hash_comparison' AND p_measure = 'value'
+                 ELSE FALSE
+             END
+         $$"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
         "CREATE FUNCTION migration_exception_verification_acceptance_evidence_is_capable(
              p_workspace_id UUID,
              p_exception_id UUID
@@ -68,9 +113,11 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                  JOIN migration_verification_reports reports
                    ON reports.workspace_id = exceptions.workspace_id
                   AND reports.id = exceptions.verification_report_id
+                  AND reports.batch_id = exceptions.batch_id
                  JOIN migration_control_totals control_totals
                    ON control_totals.workspace_id = exceptions.workspace_id
                   AND control_totals.id = exceptions.control_total_id
+                  AND control_totals.batch_id = reports.batch_id
                   AND control_totals.verification_report_id = reports.id
                  WHERE exceptions.workspace_id = p_workspace_id
                    AND exceptions.id = p_exception_id
@@ -79,6 +126,13 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                    AND exceptions.control_total_id IS NOT NULL
                    AND reports.overall_result IN ('documented_difference', 'failed')
                    AND control_totals.result = 'documented_difference'
+                   AND migration_exception_control_shape_matches(
+                       exceptions.reason_code,
+                       control_totals.report_kind,
+                       control_totals.subject_type,
+                       control_totals.subject_key,
+                       control_totals.measure
+                   )
              )
          $$"
     )
@@ -238,30 +292,21 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                            AND resolution.attempt_count > original.attempt_count
                            AND NOT original.operation_identity_conflict
                            AND NOT resolution.operation_identity_conflict
-                           AND (
-                               (
-                                   original.canonical_operation_id IS NOT NULL
-                                   AND original.canonical_operation_id = resolution.canonical_operation_id
-                                   AND EXISTS (
-                                       SELECT 1
-                                       FROM migration_operations operations
-                                       WHERE operations.workspace_id = p_workspace_id
-                                         AND operations.batch_id = original.batch_id
-                                         AND operations.id = original.canonical_operation_id
-                                         AND operations.attempt_count >= resolution.attempt_count
-                                         AND operations.operation_type = CASE original.verification_type
-                                             WHEN 'pre_commit_validation' THEN 'validate_pre_commit'
-                                             WHEN 'post_commit_verification' THEN 'verify_post_commit'
-                                             WHEN 'final_cutover_verification' THEN 'verify_final_cutover'
-                                             ELSE operations.operation_type
-                                         END
-                                   )
-                               )
-                               OR (
-                                   original.canonical_operation_id IS NULL
-                                   AND resolution.canonical_operation_id IS NULL
-                                   AND original.verification_type IN ('pre_commit_validation', 'post_commit_verification')
-                               )
+                           AND original.canonical_operation_id IS NOT NULL
+                           AND original.canonical_operation_id = resolution.canonical_operation_id
+                           AND EXISTS (
+                               SELECT 1
+                               FROM migration_operations operations
+                               WHERE operations.workspace_id = p_workspace_id
+                                 AND operations.batch_id = original.batch_id
+                                 AND operations.id = original.canonical_operation_id
+                                 AND operations.attempt_count >= resolution.attempt_count
+                                 AND operations.operation_type = CASE original.verification_type
+                                     WHEN 'pre_commit_validation' THEN 'validate_pre_commit'
+                                     WHEN 'post_commit_verification' THEN 'verify_post_commit'
+                                     WHEN 'final_cutover_verification' THEN 'verify_final_cutover'
+                                     ELSE operations.operation_type
+                                 END
                            )
                        )
                    )

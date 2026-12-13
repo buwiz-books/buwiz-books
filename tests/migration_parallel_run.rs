@@ -4797,13 +4797,24 @@ async fn insert_verification_control_fixture(
 ) -> laravel::Result<Uuid> {
     let control_total_id = str::uuid();
     let control_hash = "c".repeat(64);
+    let tolerance_policy = json!({
+        "comparison": {
+            "report_kind": "journal_count",
+            "subject_type": "batch",
+            "subject_key": "batch",
+            "measure": "debit_total",
+            "expected_value": "100.00000000",
+            "actual_value": "125.00000000",
+            "delta_value": "25.00000000",
+        },
+    });
     db::query!(
         "INSERT INTO migration_control_totals (
              id, workspace_id, batch_id, verification_report_id, report_kind, subject_type, subject_key, measure,
-             canonical_comparison_sha256, tolerance_policy_json, result
+             expected_value, actual_value, delta_value, canonical_comparison_sha256, tolerance_policy_json, result
          ) VALUES (
-             {control_total_id}, {workspace_id}, {root_batch_id}, {report_id}, 'journal_count', 'batch', 'batch', 'count',
-             {control_hash}, '{{}}'::jsonb, {result}
+             {control_total_id}, {workspace_id}, {root_batch_id}, {report_id}, 'journal_count', 'batch', 'batch', 'debit_total',
+             100.00000000, 125.00000000, 25.00000000, {control_hash}, {tolerance_policy}::jsonb, {result}
          )"
     )
     .insert()
@@ -5277,19 +5288,8 @@ async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app
     )
     .await?;
 
-    let control_total_id = str::uuid();
-    let control_hash = "0".repeat(64);
-    db::query!(
-        "INSERT INTO migration_control_totals (
-             id, workspace_id, batch_id, verification_report_id, report_kind, subject_type, subject_key, measure,
-             canonical_comparison_sha256, tolerance_policy_json, result
-         ) VALUES (
-             {control_total_id}, {workspace_id}, {root_batch_id}, {report_id}, 'journal_count', 'batch', 'batch', 'count',
-             {control_hash}, '{{}}'::jsonb, 'documented_difference'
-         )"
-    )
-    .insert()
-    .await?;
+    let control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, report_id, "documented_difference").await?;
 
     let covered_exception_id = insert_verification_exception_fixture(
         workspace_id,
@@ -5479,18 +5479,34 @@ async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_tra
     let correlation_id = str::uuid();
     let original_hash = "a".repeat(64);
     let retry_hash = "b".repeat(64);
+    let operation_id = insert_verification_operation_fixture(
+        workspace_id,
+        root_batch_id,
+        "inverted-transaction-start-verification",
+        950,
+        2,
+    )
+    .await?;
+    let original_summary = json!({
+        "operation_id": operation_id,
+        "attempt_count": 1,
+    });
+    let retry_summary = json!({
+        "operation_id": operation_id,
+        "attempt_count": 2,
+    });
 
     db::transaction(async move |tx| {
         db::query!(
             tx,
             "INSERT INTO migration_verification_reports (
-                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 id, workspace_id, batch_id, operation_id, verification_type, verifier_version, rules_version,
                  started_at, finished_at, overall_result, critical_count, blocking_count,
                  summary_json, report_sha256, actor_type, correlation_id, created_at
              ) VALUES (
-                 {original_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 {original_report_id}, {workspace_id}, {root_batch_id}, {operation_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
                  now(), now(), 'failed', 1, 1,
-                 '{{\"attempt_count\":1}}'::jsonb, {original_hash}, 'system', {correlation_id}, now() + interval '2 seconds'
+                 {original_summary}::jsonb, {original_hash}, 'system', {correlation_id}, now() + interval '2 seconds'
              )"
         )
         .insert()
@@ -5506,13 +5522,13 @@ async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_tra
         db::query!(
             tx,
             "INSERT INTO migration_verification_reports (
-                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 id, workspace_id, batch_id, operation_id, verification_type, verifier_version, rules_version,
                  started_at, finished_at, overall_result, critical_count, blocking_count,
                  summary_json, report_sha256, actor_type, correlation_id, created_at
              ) VALUES (
-                 {retry_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 {retry_report_id}, {workspace_id}, {root_batch_id}, {operation_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
                  now(), now(), 'documented_difference', 0, 0,
-                 '{{\"attempt_count\":2}}'::jsonb, {retry_hash}, 'system', {correlation_id}, now() + interval '1 second'
+                 {retry_summary}::jsonb, {retry_hash}, 'system', {correlation_id}, now() + interval '1 second'
              )"
         )
         .insert()
@@ -5736,6 +5752,31 @@ async fn pr118_reviewer_passed_verification_report_must_not_be_acceptance_eviden
     )
     .await?;
     assert!(!verification_acceptance_capable(workspace_id, wrong_control_exception_id).await?);
+
+    let wrong_shape_control_total_id = str::uuid();
+    let wrong_shape_control_hash = "5".repeat(64);
+    db::query!(
+        "INSERT INTO migration_control_totals (
+             id, workspace_id, batch_id, verification_report_id, report_kind, subject_type, subject_key, measure,
+             canonical_comparison_sha256, tolerance_policy_json, result
+         ) VALUES (
+             {wrong_shape_control_total_id}, {workspace_id}, {root_batch_id}, {other_report_id}, 'journal_count', 'batch', 'batch', 'count',
+             {wrong_shape_control_hash}, '{{}}'::jsonb, 'documented_difference'
+         )"
+    )
+    .insert()
+    .await?;
+    let wrong_shape_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        other_report_id,
+        Some(wrong_shape_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical linked to a differently measuring control",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, wrong_shape_exception_id).await?);
 
     let failed_report_id = insert_verification_report_fixture(
         workspace_id,
