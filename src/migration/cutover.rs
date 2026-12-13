@@ -1639,9 +1639,11 @@ async fn validate_attestation_artifact_scope(
     struct ArtifactScopeRow {
         batch_id: Uuid,
         root_batch_id: Uuid,
+        terminal_archive: bool,
     }
     let scope: Option<ArtifactScopeRow> = db::query!(
-        "SELECT artifacts.batch_id, batches.root_batch_id
+        "SELECT artifacts.batch_id, batches.root_batch_id,
+                COALESCE((artifacts.metadata ->> 'terminal_archive') = 'true', false) AS terminal_archive
          FROM migration_source_artifacts artifacts
          JOIN migration_batches batches
            ON batches.workspace_id = artifacts.workspace_id AND batches.id = artifacts.batch_id
@@ -1652,9 +1654,12 @@ async fn validate_attestation_artifact_scope(
     let Some(scope) = scope else {
         return Err(unprocessable("bound cutover attestation artifact does not exist"));
     };
-    if scope.root_batch_id != batch.root_batch_id || (require_same_batch && scope.batch_id != batch.id) {
+    if scope.root_batch_id != batch.root_batch_id
+        || (require_same_batch && scope.batch_id != batch.id)
+        || (require_same_batch && !scope.terminal_archive)
+    {
         return Err(unprocessable(
-            "cutover attestation artifact evidence must belong to the exact batch and migration root chain",
+            "cutover attestation artifact evidence must belong to the exact terminal archive artifact and migration root chain",
         ));
     }
     Ok(())

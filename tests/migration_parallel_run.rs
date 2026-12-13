@@ -2571,6 +2571,35 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
     assert_eq!(premature_readiness.batch_status, "verifying");
     assert!(premature_readiness.critical_count > 0);
 
+    let generated_chain_artifact: Option<(Uuid, String)> = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive.batch_id}
+           AND metadata ->> 'snapshot_role' = 'final_cutover_object_chain_heads'
+         ORDER BY created_at, id LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let Some((generated_chain_artifact_id, generated_chain_hash)) = generated_chain_artifact else {
+        return Err(laravel::Error::msg("generated object-chain evidence artifact missing"));
+    };
+    let generated_archive_attestation = attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &user,
+        "pr31-generated-chain-attest",
+        "terminal_inventory_owner",
+        "Generated chain evidence must not be accepted as the terminal archive.",
+        json!({"archive_payload_sha256": generated_chain_hash}),
+        Some(generated_chain_artifact_id),
+        None,
+    )
+    .await;
+    assert!(generated_archive_attestation.is_err());
+    assert_eq!(
+        generated_archive_attestation.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
     let archive_hash_evidence = json!({
         "archive_payload_sha256": archive.payload_sha256,
         "canonical_snapshot_sha256": archive.canonical_snapshot_sha256,
