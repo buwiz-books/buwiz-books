@@ -22,7 +22,8 @@ const JOURNAL_HISTORY_VERSION: &str = "journal-history-import-v1";
 const COMMIT_OPERATION_KEY: &str = "commit-journal-history";
 const COMMIT_ORDERING_INDEX: i32 = 20;
 const LINK_ROLE_PRIMARY: &str = "primary";
-const OPENING_GROUP_KEY: &str = "opening-balances";
+// Opening-balance rows collectively form one deterministic journal group; they do not carry transaction grouping fields.
+pub(crate) const OPENING_GROUP_KEY: &str = "opening-balances";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -293,7 +294,7 @@ pub(crate) async fn remediate_groups(
     let rows = load_journal_source_rows(workspace_id, batch_id).await?;
     let mut rows_by_group = BTreeMap::<String, Vec<JournalSourceRow>>::new();
     for row in rows {
-        let Some(group_key) = grouping_key(&row.canonical_payload_json)? else {
+        let Some(group_key) = canonical_journal_group_key(&row.source_object_type, &row.canonical_payload_json)? else {
             return Err(unprocessable(format!(
                 "corrective journal source object {} is missing its deterministic grouping key",
                 row.object_identity_id
@@ -319,7 +320,25 @@ pub(crate) async fn remediate_groups(
                 "journal group {group_key} does not resolve to one unreversed posted migration import journal and requires manual remediation review"
             )));
         }
+        let original_totals: Option<(Decimal, Decimal)> = db::query!(
+            "SELECT COALESCE(SUM(debit), 0) AS debit, COALESCE(SUM(credit), 0) AS credit
+             FROM journal_lines
+             WHERE workspace_id = {workspace_id} AND journal_header_id = {original.id}"
+        )
+        .select_one_as()
+        .await?;
+        if original_totals.is_some_and(|(debit, credit)| debit != credit) {
+            return Err(conflict(format!(
+                "journal group {group_key} resolves to an unbalanced posted journal; automatic exact reversal would violate ledger balance invariants and requires terminal/manual remediation review"
+            )));
+        }
 
+        let opening_balance = group_rows.iter().any(|row| row.source_object_type == "opening_balance");
+        if opening_balance && group_rows.iter().any(|row| row.source_object_type != "opening_balance") {
+            return Err(unprocessable(format!(
+                "journal group {group_key} mixes opening-balance and transaction journal source evidence"
+            )));
+        }
         let source_lines = group_rows
             .into_iter()
             .map(|row| {
@@ -336,7 +355,11 @@ pub(crate) async fn remediate_groups(
                 }
             })
             .collect::<Vec<_>>();
-        let planned = materialize_grouped_journals(source_lines, &resolver, false, &batch)?;
+        let planned = if opening_balance {
+            vec![materialize_opening_journal(source_lines, &resolver, &batch)?]
+        } else {
+            materialize_grouped_journals(source_lines, &resolver, false, &batch)?
+        };
         if planned.len() != 1 || planned[0].group_key != *group_key {
             return Err(unprocessable(format!(
                 "copied corrective source evidence does not recompute exactly one journal group {group_key}"
@@ -1009,7 +1032,7 @@ pub(crate) async fn journal_group_object_versions(
         if row.presence_state != "present" || row.parse_status != "parsed" || row.normalization_status != "normalized" {
             continue;
         }
-        let Some(group_key) = grouping_key(&row.canonical_payload_json)? else {
+        let Some(group_key) = canonical_journal_group_key(&row.source_object_type, &row.canonical_payload_json)? else {
             continue;
         };
         if wanted.contains(&group_key) {
@@ -1135,6 +1158,16 @@ pub(crate) fn grouping_key(payload: &Value) -> laravel::Result<Option<String>> {
         return Ok(Some(key));
     }
     Ok(payload_text(payload, &["reference"]))
+}
+
+pub(crate) fn canonical_journal_group_key(
+    source_object_type: &str,
+    payload: &Value,
+) -> laravel::Result<Option<String>> {
+    if source_object_type == "opening_balance" {
+        return Ok(Some(OPENING_GROUP_KEY.to_string()));
+    }
+    grouping_key(payload)
 }
 
 #[derive(Clone)]

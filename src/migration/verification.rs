@@ -17,8 +17,9 @@ use crate::migration::bank_staging::{
 use crate::migration::dependency_input_sha256;
 use crate::migration::journal_history::{
     self, BatchRow as JournalBatchRow, JournalHeaderSnapshot, JournalLineTargetEvidence, PlannedState,
-    ReferenceResolver, ReferenceResolverSeed, SourceLine, decimal_key, exact_scale8_decimal, grouping_key,
-    journal_header_target_hash, journal_line_target_hash_evidence, payload_text, payload_text_values, source_order,
+    ReferenceResolver, ReferenceResolverSeed, SourceLine, canonical_journal_group_key, decimal_key,
+    exact_scale8_decimal, grouping_key, journal_header_target_hash, journal_line_target_hash_evidence, payload_text,
+    payload_text_values, source_order,
 };
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot_for_read};
 
@@ -2419,8 +2420,10 @@ async fn bind_exception_journal_group_keys(
             .select_one_as()
             .await?;
             let group_key = match row {
-                Some(row) if row.source_object_type == "journal_entry" => {
-                    grouping_key(&row.canonical_payload_json).ok().flatten()
+                Some(row) if matches!(row.source_object_type.as_str(), "journal_entry" | "opening_balance") => {
+                    canonical_journal_group_key(&row.source_object_type, &row.canonical_payload_json)
+                        .ok()
+                        .flatten()
                 }
                 _ => None,
             };
@@ -2696,7 +2699,7 @@ fn journal_source_groups(batch: &BatchRow, rows: &[SourceObjectRow]) -> laravel:
                     }
                 }
             }
-            let group_key = "opening-balances".to_string();
+            let group_key = journal_history::OPENING_GROUP_KEY.to_string();
             let currency_code = journal_history::group_currency(&opening_lines, &journal_batch, &group_key)?;
             let exchange_rate = journal_history::group_exchange_rate(
                 &opening_lines,
@@ -4455,7 +4458,7 @@ async fn load_actual_journal_fx(
     for row in rows {
         let group_key = match grouping_key(&row.canonical_payload_json) {
             Ok(Some(group_key)) => group_key,
-            Ok(None) if row.source_object_type == "opening_balance" => "opening-balances".to_string(),
+            Ok(None) if row.source_object_type == "opening_balance" => journal_history::OPENING_GROUP_KEY.to_string(),
             Ok(None) => {
                 problems.push(format!(
                     "migration journal header {} ownership lineage payload is missing its deterministic grouping key",
@@ -8959,7 +8962,17 @@ async fn compare_financial_account_balance_controls(
            AND objects.source_object_type = 'opening_balance'
            AND links.link_kind = 'ownership'
            AND links.target_type = 'journal_line'
+           AND links.link_role = 'primary'
            AND links.assertion_state = 'linked'
+           AND links.link_version = (
+               SELECT max(latest.link_version)
+               FROM migration_target_links latest
+               WHERE latest.workspace_id = links.workspace_id
+                 AND latest.object_identity_id = links.object_identity_id
+                 AND latest.link_kind = links.link_kind
+                 AND latest.target_type = links.target_type
+                 AND latest.link_role = links.link_role
+           )
            AND jh.status = 'posted'
          GROUP BY jl.account_id"
     )
