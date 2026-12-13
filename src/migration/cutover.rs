@@ -20,6 +20,8 @@ const FINAL_CUTOVER_SCHEMA_VERSION: &str = "migration-cutover-schema-v1";
 const VERIFY_OPERATION_KEY: &str = "verify-final-cutover";
 const ARCHIVE_OPERATION_KEY: &str = "archive-final-export";
 const CUTOVER_OPERATION_KEY: &str = "cutover-authority-flip";
+const OBJECT_CHAIN_HEADS_VERSION: &str = "books.migration.object-chain-heads.v1";
+const OBJECT_CHAIN_HEADS_ROWS_PER_PART: usize = 20_000;
 
 #[derive(Debug, Clone)]
 pub struct StartCutoverInput {
@@ -2954,7 +2956,7 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
     Ok(blockers == 0)
 }
 
-async fn load_root_object_chain_heads(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<Value> {
+async fn load_root_object_chain_heads(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<Vec<Value>> {
     #[derive(db::FromRow)]
     struct Row {
         object_identity_id: Uuid,
@@ -2980,20 +2982,152 @@ async fn load_root_object_chain_heads(workspace_id: Uuid, root_batch_id: Uuid) -
     )
     .select_as()
     .await?;
-    Ok(json!(
-        rows.into_iter()
-            .map(|row| {
-                json!({
-                    "object_identity_id": row.object_identity_id,
-                    "migration_object_id": row.migration_object_id,
-                    "object_version_number": row.object_version_number,
-                    "source_object_type": row.source_object_type,
-                    "payload_sha256": row.payload_sha256,
-                    "presence_state": row.presence_state,
-                    "disposition": row.disposition,
-                })
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "object_identity_id": row.object_identity_id,
+                "migration_object_id": row.migration_object_id,
+                "object_version_number": row.object_version_number,
+                "source_object_type": row.source_object_type,
+                "payload_sha256": row.payload_sha256,
+                "presence_state": row.presence_state,
+                "disposition": row.disposition,
             })
-            .collect::<Vec<_>>()
+        })
+        .collect())
+}
+
+async fn insert_generated_json_artifact(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    filename: String,
+    bytes: Vec<u8>,
+    payload_sha256: String,
+    metadata: Value,
+    actor_user_id: i64,
+) -> laravel::Result<Uuid> {
+    let artifact_id = str::uuid();
+    let correlation_id = str::uuid();
+    let byte_size = bytes.len() as i64;
+    let content_type = "application/json".to_string();
+    db::query!(
+        "INSERT INTO migration_source_artifacts (
+             id, workspace_id, batch_id, artifact_kind, filename, content_type, byte_size,
+             content_sha256, payload_sha256, data, parser_version, encryption_state,
+             redaction_state, retention_class, metadata, actor_type, actor_user_id, correlation_id
+         ) VALUES (
+             {artifact_id}, {workspace_id}, {batch_id}, 'json', {filename}, {content_type}, {byte_size},
+             {payload_sha256}, {payload_sha256}, {bytes}, {OBJECT_CHAIN_HEADS_VERSION}, 'plaintext_bounded',
+             'none', 'migration_evidence', {metadata}, 'user', {actor_user_id}, {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(artifact_id)
+}
+
+async fn persist_root_object_chain_heads(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    root_batch_id: Uuid,
+    actor_user_id: i64,
+) -> laravel::Result<(Value, Vec<Value>)> {
+    let rows = load_root_object_chain_heads(workspace_id, root_batch_id).await?;
+    let part_count = rows.len().div_ceil(OBJECT_CHAIN_HEADS_ROWS_PER_PART).max(1);
+    let mut parts = Vec::new();
+    let mut artifact_references = Vec::new();
+    for (index, chunk) in rows.chunks(OBJECT_CHAIN_HEADS_ROWS_PER_PART).enumerate() {
+        let part = index + 1;
+        let payload = json!({
+            "schema": OBJECT_CHAIN_HEADS_VERSION,
+            "part": part,
+            "part_count": part_count,
+            "root_batch_id": root_batch_id,
+            "ordering": "object_identity_id ASC, migration_object_id ASC",
+            "rows": chunk,
+        });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| laravel::Error::msg(format!("object-chain evidence serialization failed: {error}")))?;
+        if bytes.len() > MAX_QBO_UPLOAD_BYTES {
+            return Err(unprocessable(
+                "object-chain evidence artifact part exceeds the bounded artifact payload cap",
+            ));
+        }
+        let payload_sha256 = hex::encode(Sha256::digest(&bytes));
+        let artifact_id = insert_generated_json_artifact(
+            workspace_id,
+            batch_id,
+            format!("final-cutover-object-chain-heads-part-{part}.json"),
+            bytes,
+            payload_sha256.clone(),
+            json!({
+                "generator_version": FINAL_CUTOVER_VERIFIER_VERSION,
+                "snapshot_role": "final_cutover_object_chain_heads",
+                "part": part,
+                "part_count": part_count,
+                "row_count": chunk.len(),
+            }),
+            actor_user_id,
+        )
+        .await?;
+        let reference = json!({
+            "artifact_id": artifact_id,
+            "payload_sha256": payload_sha256,
+            "part": part,
+            "row_count": chunk.len(),
+        });
+        parts.push(reference.clone());
+        artifact_references.push(reference);
+    }
+    if rows.is_empty() {
+        let payload = json!({
+            "schema": OBJECT_CHAIN_HEADS_VERSION,
+            "part": 1,
+            "part_count": 1,
+            "root_batch_id": root_batch_id,
+            "ordering": "object_identity_id ASC, migration_object_id ASC",
+            "rows": [],
+        });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| laravel::Error::msg(format!("object-chain evidence serialization failed: {error}")))?;
+        let payload_sha256 = hex::encode(Sha256::digest(&bytes));
+        let artifact_id = insert_generated_json_artifact(
+            workspace_id,
+            batch_id,
+            "final-cutover-object-chain-heads-part-1.json".to_string(),
+            bytes,
+            payload_sha256.clone(),
+            json!({
+                "generator_version": FINAL_CUTOVER_VERIFIER_VERSION,
+                "snapshot_role": "final_cutover_object_chain_heads",
+                "part": 1,
+                "part_count": 1,
+                "row_count": 0,
+            }),
+            actor_user_id,
+        )
+        .await?;
+        let reference = json!({
+            "artifact_id": artifact_id,
+            "payload_sha256": payload_sha256,
+            "part": 1,
+            "row_count": 0,
+        });
+        parts.push(reference.clone());
+        artifact_references.push(reference);
+    }
+    Ok((
+        json!([{
+            "representation": "chunked_immutable_artifacts",
+            "schema": OBJECT_CHAIN_HEADS_VERSION,
+            "root_batch_id": root_batch_id,
+            "row_count": rows.len(),
+            "part_count": part_count,
+            "ordering": "object_identity_id ASC, migration_object_id ASC",
+            "parts": parts,
+        }]),
+        artifact_references,
     ))
 }
 
@@ -3086,11 +3220,21 @@ async fn write_final_verification_report(
         "evidence": evaluation.evidence,
         "supersession": "PR31 truthful final-readiness path supersedes PR27 evidence-only verify_final_cutover",
     });
-    let object_chain_heads = load_root_object_chain_heads(workspace_id, batch.root_batch_id).await?;
+    let (object_chain_heads, object_chain_artifact_references) =
+        persist_root_object_chain_heads(workspace_id, batch_id, batch.root_batch_id, actor_user_id).await?;
+    let mut artifact_references = evaluation.artifact_references.clone();
+    let Some(reference_entries) = artifact_references.as_array_mut() else {
+        return Err(laravel::Error::msg(
+            "final-cutover artifact references must use the canonical array envelope",
+        ));
+    };
+    reference_entries.push(json!({
+        "object_chain_head_artifacts": object_chain_artifact_references,
+    }));
     let input_hash = dependency_input_sha256(&json!({
         "canonical_inputs": canonical_inputs,
         "object_chain_heads": object_chain_heads,
-        "artifact_references": evaluation.artifact_references,
+        "artifact_references": artifact_references,
         "verifier_version": FINAL_CUTOVER_VERIFIER_VERSION,
         "rule_version": FINAL_CUTOVER_RULE_VERSION,
         "schema_version": FINAL_CUTOVER_SCHEMA_VERSION,
@@ -3107,7 +3251,7 @@ async fn write_final_verification_report(
          ) VALUES (
              {input_snapshot_id}, {workspace_id}, {batch_id}, {canonical_inputs}, {object_chain_heads},
              '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
-             {evaluation.artifact_references}, NULL, NULL, {batch.functional_currency},
+             {artifact_references}, NULL, NULL, {batch.functional_currency},
              {FINAL_CUTOVER_VERIFIER_VERSION}, {FINAL_CUTOVER_RULE_VERSION}, {FINAL_CUTOVER_SCHEMA_VERSION}, {input_hash},
              'user', {actor_user_id}, {correlation_id}
          )"

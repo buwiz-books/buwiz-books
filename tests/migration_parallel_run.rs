@@ -2922,6 +2922,101 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
     Ok(())
 }
 
+async fn insert_scale_probe_objects(workspace_id: Uuid, root_batch_id: Uuid, row_count: i32) -> laravel::Result<()> {
+    db::query!(
+        "INSERT INTO migration_object_identities (
+             id, workspace_id, root_batch_id, introduced_batch_id, source_object_type,
+             source_object_identity_key, identity_basis
+         )
+         SELECT gen_random_uuid(), {workspace_id}, {root_batch_id}, {root_batch_id}, 'bank_transaction',
+                'scale-probe-' || series, 'stable_source_id'
+         FROM generate_series(1, {row_count}) AS series"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO migration_objects (
+             id, workspace_id, batch_id, object_identity_id, object_version_number, presence_state,
+             source_object_type, canonical_payload_json, payload_sha256, parse_status, normalization_status,
+             object_dedupe_sha256, actor_type, correlation_id
+         )
+         SELECT gen_random_uuid(), {workspace_id}, {root_batch_id}, identities.id, 1, 'present',
+                'bank_transaction', jsonb_build_object('scale_probe_row', series),
+                repeat('a', 64), 'parsed', 'normalized', repeat('b', 64), 'system', gen_random_uuid()
+         FROM generate_series(1, {row_count}) AS series
+         JOIN migration_object_identities identities
+           ON identities.workspace_id = {workspace_id}
+          AND identities.root_batch_id = {root_batch_id}
+          AND identities.source_object_type = 'bank_transaction'
+          AND identities.source_object_identity_key = 'scale-probe-' || series"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO migration_object_states (
+             id, workspace_id, object_identity_id, current_migration_object_id, disposition,
+             actor_type, correlation_id
+         )
+         SELECT gen_random_uuid(), {workspace_id}, identities.id, objects.id, 'pending', 'system', gen_random_uuid()
+         FROM generate_series(1, {row_count}) AS series
+         JOIN migration_object_identities identities
+           ON identities.workspace_id = {workspace_id}
+          AND identities.root_batch_id = {root_batch_id}
+          AND identities.source_object_type = 'bank_transaction'
+          AND identities.source_object_identity_key = 'scale-probe-' || series
+         JOIN migration_objects objects
+           ON objects.workspace_id = {workspace_id}
+          AND objects.object_identity_id = identities.id"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_final_verification_object_chain_evidence_survives_large_delta_accumulation(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-scale-chain").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr31-scale-start").await?;
+    let archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-scale-archive",
+        full_fixture_zip(),
+    )
+    .await?;
+    insert_scale_probe_objects(workspace_id, root_batch_id, 4200).await?;
+    let verification = verify_final(workspace_id, archive.batch_id, &user, "pr31-scale-verify").await?;
+    assert!(!verification.verification_report_id.is_nil());
+    let object_chain: Value = db::query!(
+        "SELECT snapshots.object_chain_heads_json
+         FROM migration_verification_input_snapshots snapshots
+         JOIN migration_verification_report_inputs inputs
+           ON inputs.workspace_id = snapshots.workspace_id AND inputs.input_snapshot_id = snapshots.id
+         WHERE snapshots.workspace_id = {workspace_id}
+           AND inputs.verification_report_id = {verification.verification_report_id}
+         ORDER BY inputs.position ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("object chain evidence");
+    assert_eq!(
+        object_chain[0]["representation"].as_str(),
+        Some("chunked_immutable_artifacts")
+    );
+    assert!(object_chain[0]["row_count"].as_i64().unwrap_or_default() >= 4200);
+    assert!(
+        object_chain[0]["parts"]
+            .as_array()
+            .is_some_and(|parts| !parts.is_empty())
+    );
+    Ok(())
+}
+
 async fn assert_exact_post_commit_replays(
     workspace_id: Uuid,
     root_batch_id: Uuid,
