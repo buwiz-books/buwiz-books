@@ -211,7 +211,7 @@ impl MigrationCutoverService {
             ));
         }
         let q4_preflight =
-            evaluate_q4_proof_shape(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
+            evaluate_q4_coverage_shape(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
         if !q4_preflight.passed {
             return Err(conflict(
                 "cutover freeze requires complete Q4 comparison coverage before freezing because missing comparison evidence cannot be created during cutover_frozen",
@@ -2806,7 +2806,11 @@ async fn evaluate_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) 
     evaluate_q4_proof_inner(workspace_id, root_batch_id, epoch, true).await
 }
 
-async fn evaluate_q4_proof_shape(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) -> laravel::Result<Q4Evaluation> {
+async fn evaluate_q4_coverage_shape(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    epoch: i64,
+) -> laravel::Result<Q4Evaluation> {
     evaluate_q4_proof_inner(workspace_id, root_batch_id, epoch, false).await
 }
 

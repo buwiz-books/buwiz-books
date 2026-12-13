@@ -3009,11 +3009,25 @@ async fn pr31_final_verification_object_chain_evidence_survives_large_delta_accu
         Some("chunked_immutable_artifacts")
     );
     assert!(object_chain[0]["row_count"].as_i64().unwrap_or_default() >= 4200);
-    assert!(
-        object_chain[0]["parts"]
-            .as_array()
-            .is_some_and(|parts| !parts.is_empty())
-    );
+    let parts = object_chain[0]["parts"]
+        .as_array()
+        .expect("object chain artifact parts");
+    assert!(!parts.is_empty());
+    let artifact_id: Uuid = parts[0]["artifact_id"]
+        .as_str()
+        .expect("artifact id")
+        .parse()
+        .expect("artifact uuid");
+    let artifact_hash = parts[0]["payload_sha256"].as_str().expect("artifact hash");
+    let matching_artifacts: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND id = {artifact_id}
+           AND payload_sha256 = {artifact_hash} AND data IS NOT NULL"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(matching_artifacts, 1);
     Ok(())
 }
 
@@ -3749,7 +3763,7 @@ async fn pr31_exact_acceptance_cannot_be_relinked_to_later_drift(app: Applicatio
 }
 
 #[laravel::test]
-async fn pr31_cutover_start_requires_complete_q4_proof_before_freeze(app: Application) -> laravel::Result<()> {
+async fn pr31_cutover_start_requires_complete_q4_coverage_before_freeze(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-premature-start").await?;
     activate(workspace_id, root_batch_id, &user).await?;
     let premature = start_cutover(workspace_id, root_batch_id, &user, "pr31-premature-start").await;
