@@ -505,6 +505,7 @@ fn member_schema_evidence(context: &str, rows: &[Vec<String>]) -> MemberSchemaEv
         .map(|(family, _)| (*family).to_string())
         .collect::<Vec<_>>();
     let core_transaction = matches!(inferred_object_type, "bank_transaction" | "journal_entry");
+    let strong_core_types = strong_core_header_types(headers);
     let table_input_bounded = rows.iter().all(|row| row.len() <= MAX_TABLE_COLUMNS)
         && rows.iter().flatten().all(|cell| cell.len() <= MAX_CELL_BYTES);
     let (status, validation_detail) = if detected.is_none() {
@@ -517,10 +518,25 @@ fn member_schema_evidence(context: &str, rows: &[Vec<String>]) -> MemberSchemaEv
         ("not_required", "non-core member")
     } else if !table_input_bounded {
         ("invalid", "core schema exceeds parser table bounds")
-    } else if missing_required_families.is_empty() {
-        ("valid", "core schema valid")
-    } else {
+    } else if !missing_required_families.is_empty() {
         ("invalid", "core schema missing required families")
+    } else if strong_core_types.len() > 1 {
+        (
+            "invalid",
+            "core schema has ambiguous independent canonical-header type evidence",
+        )
+    } else if strong_core_types.is_empty() {
+        (
+            "invalid",
+            "core schema lacks independent strong canonical-header type evidence",
+        )
+    } else if strong_core_types[0] != inferred_object_type {
+        (
+            "invalid",
+            "core schema conflicts with independent canonical-header type evidence",
+        )
+    } else {
+        ("valid", "core schema valid")
     };
     let canonical_headers_preview = headers
         .iter()
@@ -594,6 +610,23 @@ fn core_schema_family_matches(object_type: &str, headers: &[String]) -> Vec<(&'s
             (family, matched)
         })
         .collect()
+}
+
+fn strong_core_header_types(headers: &[String]) -> Vec<&'static str> {
+    let mut object_types = Vec::new();
+    let bank_schema_complete = core_schema_family_matches("bank_transaction", headers)
+        .iter()
+        .all(|(_, matched)| *matched);
+    if bank_schema_complete && headers.iter().any(|header| header == "amount") {
+        object_types.push("bank_transaction");
+    }
+    let journal_schema_complete = core_schema_family_matches("journal_entry", headers)
+        .iter()
+        .all(|(_, matched)| *matched);
+    if journal_schema_complete && headers.iter().any(|header| header == "transaction_type") {
+        object_types.push("journal_entry");
+    }
+    object_types
 }
 
 fn lexical_error_reason_code(reason: &str) -> &'static str {
@@ -2546,11 +2579,12 @@ fn infer_context_object_type(context: &str) -> Option<&'static str> {
         .find_map(|(needle, object_type)| context.contains(needle).then_some(*object_type))
 }
 
-fn infer_noncontext_object_type(context: &str, headers: &[String]) -> Option<&'static str> {
-    let context = context.to_ascii_lowercase();
-    let header_text = headers.join(" ");
-    let haystack = format!("{context} {header_text}");
-    if haystack.contains("transaction_type") && (haystack.contains("debit") || haystack.contains("credit")) {
+fn infer_independent_header_object_type(headers: &[String]) -> Option<&'static str> {
+    if headers.iter().any(|header| header == "transaction_type")
+        && headers
+            .iter()
+            .any(|header| matches!(header.as_str(), "debit" | "credit"))
+    {
         Some("journal_entry")
     } else if headers.iter().any(|header| header == "date")
         && headers.iter().any(|header| header == "amount")
@@ -2570,6 +2604,10 @@ fn infer_noncontext_object_type(context: &str, headers: &[String]) -> Option<&'s
     } else {
         None
     }
+}
+
+fn infer_noncontext_object_type(_context: &str, headers: &[String]) -> Option<&'static str> {
+    infer_independent_header_object_type(headers)
 }
 
 pub(crate) fn infer_object_type(context: &str, headers: &[String]) -> &'static str {

@@ -2150,3 +2150,117 @@ async fn concurrent_identical_delta_imports_create_exactly_one_child_batch(app: 
     assert_eq!(child_count, 1);
     Ok(())
 }
+
+#[laravel::test]
+async fn reviewer_journal_typed_empty_bank_member_cannot_count_as_bank_coverage(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "parallel-journal-typed-bank-coverage").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-journal-typed-bank-coverage-week-1",
+        parallel_fixture_zip_with_bank(
+            "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of\n".to_string(),
+        ),
+        Date::new(2026, 12, 1).expect("December date"),
+        Date::new(2026, 12, 7).expect("December date"),
+        Some("weekly-close"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    let coverage = &comparison.canonical_deltas_json["coverage_completeness"]["object_families"];
+    assert_eq!(
+        comparison.drift_classification, "unresolved",
+        "an empty Bank.csv whose headers are strongly journal-typed must not count as bank coverage; coverage={coverage}"
+    );
+    assert_eq!(coverage["complete"], json!(false));
+    assert_eq!(coverage["member_metadata_complete"], json!(false));
+    assert_eq!(coverage["invalid_core_schema_member_count"], json!(1));
+    let bank_member = coverage["source_members"]
+        .as_array()
+        .expect("source member coverage")
+        .iter()
+        .find(|member| member["member_name"] == json!("Bank.csv"))
+        .expect("bank member coverage");
+    assert_eq!(bank_member["recognized"], json!(false));
+    assert_eq!(bank_member["schema_validation"]["status"], json!("invalid"));
+    assert_eq!(
+        bank_member["schema_validation"]["validation_detail"],
+        json!("core schema conflicts with independent canonical-header type evidence")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn ambiguous_core_typed_empty_bank_member_fails_closed(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "parallel-ambiguous-bank-schema").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-ambiguous-bank-schema-week-1",
+        parallel_fixture_zip_with_bank("date,transaction_type,account,debit,credit,amount,description\n".to_string()),
+        Date::new(2026, 12, 1).expect("December date"),
+        Date::new(2026, 12, 7).expect("December date"),
+        Some("weekly-close"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    let coverage = &comparison.canonical_deltas_json["coverage_completeness"]["object_families"];
+    assert_eq!(comparison.drift_classification, "unresolved");
+    assert_eq!(coverage["complete"], json!(false));
+    assert_eq!(coverage["invalid_core_schema_member_count"], json!(1));
+    let bank_member = coverage["source_members"]
+        .as_array()
+        .expect("source member coverage")
+        .iter()
+        .find(|member| member["member_name"] == json!("Bank.csv"))
+        .expect("bank member coverage");
+    assert_eq!(bank_member["recognized"], json!(false));
+    assert_eq!(
+        bank_member["schema_validation"]["validation_detail"],
+        json!("core schema has ambiguous independent canonical-header type evidence")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn novel_weak_core_typed_empty_bank_member_fails_closed(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "parallel-novel-bank-schema").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-novel-bank-schema-week-1",
+        parallel_fixture_zip_with_bank("date,debit,description\n".to_string()),
+        Date::new(2026, 12, 1).expect("December date"),
+        Date::new(2026, 12, 7).expect("December date"),
+        Some("weekly-close"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    let coverage = &comparison.canonical_deltas_json["coverage_completeness"]["object_families"];
+    assert_eq!(comparison.drift_classification, "unresolved");
+    assert_eq!(coverage["complete"], json!(false));
+    assert_eq!(coverage["invalid_core_schema_member_count"], json!(1));
+    let bank_member = coverage["source_members"]
+        .as_array()
+        .expect("source member coverage")
+        .iter()
+        .find(|member| member["member_name"] == json!("Bank.csv"))
+        .expect("bank member coverage");
+    assert_eq!(bank_member["recognized"], json!(false));
+    assert_eq!(
+        bank_member["schema_validation"]["validation_detail"],
+        json!("core schema lacks independent strong canonical-header type evidence")
+    );
+    Ok(())
+}
