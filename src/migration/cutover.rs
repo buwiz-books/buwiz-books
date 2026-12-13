@@ -211,10 +211,10 @@ impl MigrationCutoverService {
             ));
         }
         let q4_preflight =
-            evaluate_q4_coverage_shape(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
+            evaluate_q4_preflight_shape(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
         if !q4_preflight.passed {
             return Err(conflict(
-                "cutover freeze requires complete Q4 comparison coverage before freezing because missing comparison evidence cannot be created during cutover_frozen",
+                "cutover freeze requires complete Q4 comparison coverage and closable latest evidence before freezing because missing or unresolved proof cannot be created during cutover_frozen",
             ));
         }
 
@@ -785,6 +785,11 @@ impl MigrationCutoverService {
         if input.action == "accepted" && !has_exact_linked_evidence {
             return Err(unprocessable(
                 "accepted exception evidence must bind an exact immutable comparison or verification report",
+            ));
+        }
+        if input.action == "accepted" && !acceptance_eligible_reason_code(&exception.reason_code) {
+            return Err(unprocessable(
+                "exact-evidence acceptance is limited to genuine exact drift discrepancies; oracle, coverage, mapping, load, or other proof-failure exception classes require corrected immutable evidence or the verification lifecycle",
             ));
         }
         let has_parallel_evidence = linked_evidence
@@ -1741,16 +1746,28 @@ async fn load_report_hash(workspace_id: Uuid, report_id: Option<Uuid>) -> larave
     .await
 }
 
+fn acceptance_eligible_reason_code(reason_code: &str) -> bool {
+    matches!(
+        reason_code,
+        "parallel_hash_rows_missing"
+            | "parallel_hash_rows_new"
+            | "parallel_target_correction_drift"
+            | "parallel_control_total_drift"
+            | "final_archive_hash_set_mismatch"
+    )
+}
+
 #[derive(db::FromRow)]
 struct ExceptionRow {
     batch_id: Uuid,
     status: String,
     version: i64,
+    reason_code: String,
 }
 
 async fn load_exception_for_update(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<ExceptionRow> {
     db::query!(
-        "SELECT batch_id, status, version FROM migration_exceptions
+        "SELECT batch_id, status, version, reason_code FROM migration_exceptions
          WHERE workspace_id = {workspace_id} AND id = {exception_id} FOR UPDATE"
     )
     .select_one_as()
@@ -1874,8 +1891,8 @@ async fn validate_resolution_evidence(
                 "the original drift comparison cannot prove its own resolution",
             ));
         }
-        let original_window: Option<(laravel::time::civil::Date, laravel::time::civil::Date, Option<Uuid>)> = db::query!(
-            "SELECT comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.financial_account_id
+        let original_window: Option<(laravel::time::civil::Date, laravel::time::civil::Date, String, Option<Uuid>)> = db::query!(
+            "SELECT comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.currency_code, comparisons.financial_account_id
              FROM migration_parallel_comparison_exceptions links
              JOIN migration_parallel_run_comparisons comparisons
                ON comparisons.workspace_id = links.workspace_id AND comparisons.id = links.comparison_id
@@ -1884,17 +1901,21 @@ async fn validate_resolution_evidence(
         )
         .select_one_as()
         .await?;
-        let resolution_window: Option<(laravel::time::civil::Date, laravel::time::civil::Date, Option<Uuid>)> =
-            db::query!(
-                "SELECT comparison_period_start, comparison_period_end, financial_account_id
+        let resolution_window: Option<(
+            laravel::time::civil::Date,
+            laravel::time::civil::Date,
+            String,
+            Option<Uuid>,
+        )> = db::query!(
+            "SELECT comparison_period_start, comparison_period_end, currency_code, financial_account_id
              FROM migration_parallel_run_comparisons
              WHERE workspace_id = {workspace_id} AND id = {comparison_id}"
-            )
-            .select_one_as()
-            .await?;
+        )
+        .select_one_as()
+        .await?;
         if original_window.is_some() && original_window != resolution_window {
             return Err(unprocessable(
-                "resolution comparison evidence must cover the exact original drift window and financial-account scope",
+                "resolution comparison evidence must cover the exact original drift window, currency, and financial-account scope",
             ));
         }
         let original_sequence: i64 = db::query!(
@@ -2812,7 +2833,7 @@ async fn evaluate_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) 
     evaluate_q4_proof_inner(workspace_id, root_batch_id, epoch, true).await
 }
 
-async fn evaluate_q4_coverage_shape(
+async fn evaluate_q4_preflight_shape(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     epoch: i64,
@@ -2869,7 +2890,14 @@ async fn evaluate_q4_proof_inner(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
         let drift_closed = comparison_drift_closed(workspace_id, row.id, &row.drift_classification).await?;
-        let eligible = coverage_complete && (!require_drift_closed || drift_closed);
+        let unclosable_before_freeze =
+            comparison_unclosable_before_freeze(workspace_id, row.id, &row.drift_classification).await?;
+        let eligible = coverage_complete
+            && if require_drift_closed {
+                drift_closed
+            } else {
+                !unclosable_before_freeze
+            };
         let detail = json!({
             "comparison_id": row.id,
             "period_start": row.comparison_period_start.to_string(),
@@ -2877,6 +2905,7 @@ async fn evaluate_q4_proof_inner(
             "coverage_complete": coverage_complete,
             "drift_classification": row.drift_classification,
             "drift_closed": drift_closed,
+            "unclosable_before_freeze": unclosable_before_freeze,
             "full_calendar_month": row.full_calendar_month,
             "seven_day_window": row.seven_day_window,
         });
@@ -2934,7 +2963,7 @@ async fn evaluate_q4_proof_inner(
             "full_calendar_month_comparison_id": monthly_selected,
             "rejected_or_incomplete_comparison_count": rejected.len(),
             "rejected_or_incomplete_examples": rejected.into_iter().take(20).collect::<Vec<_>>(),
-            "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required; only the deterministically latest comparison per exact scope/window can satisfy candidacy",
+            "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required; only the deterministically latest comparison per exact scope/window can satisfy candidacy; prefreeze rejects latest unresolved or acceptance-ineligible evidence because the irreversible freeze cannot recover it",
         }),
     })
 }
@@ -2947,6 +2976,33 @@ fn next_day(date: Date) -> Date {
     } else {
         Date::new(date.year() + 1, 1, 1).expect("valid next calendar year")
     }
+}
+
+async fn comparison_unclosable_before_freeze(
+    workspace_id: Uuid,
+    comparison_id: Uuid,
+    drift: &str,
+) -> laravel::Result<bool> {
+    if drift == "none" {
+        return Ok(false);
+    }
+    if drift == "unresolved" {
+        return Ok(true);
+    }
+    let linked: Vec<(String, String)> = db::query!(
+        "SELECT exceptions.reason_code, exceptions.status
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id}
+           AND links.comparison_id = {comparison_id}
+           AND exceptions.severity IN ('critical', 'warning')"
+    )
+    .select_as()
+    .await?;
+    Ok(linked
+        .iter()
+        .any(|(reason_code, status)| !acceptance_eligible_reason_code(reason_code) && status != "resolved"))
 }
 
 async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift: &str) -> laravel::Result<bool> {
@@ -2972,7 +3028,13 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
                      AND resolutions.next_status = exceptions.status
                      AND resolutions.exact_exception_version = exceptions.version - 1
                      AND (
-                         exceptions.status = 'accepted'
+                         (exceptions.status = 'accepted' AND exceptions.reason_code IN (
+                             'parallel_hash_rows_missing',
+                             'parallel_hash_rows_new',
+                             'parallel_target_correction_drift',
+                             'parallel_control_total_drift',
+                             'final_archive_hash_set_mismatch'
+                         ))
                          OR migration_parallel_resolution_postdates_drift(
                              exceptions.workspace_id,
                              exceptions.id,
@@ -3620,7 +3682,13 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                          AND resolutions.next_status = exceptions.status
                          AND resolutions.exact_exception_version = exceptions.version - 1
                          AND (
-                             exceptions.status = 'accepted'
+                             (exceptions.status = 'accepted' AND exceptions.reason_code IN (
+                                 'parallel_hash_rows_missing',
+                                 'parallel_hash_rows_new',
+                                 'parallel_target_correction_drift',
+                                 'parallel_control_total_drift',
+                                 'final_archive_hash_set_mismatch'
+                             ))
                              OR migration_parallel_resolution_postdates_drift(
                                  exceptions.workspace_id,
                                  exceptions.id,
