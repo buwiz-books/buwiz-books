@@ -4,6 +4,7 @@ use laravel::time::civil::Date;
 use serde_json::json;
 
 use crate::events::{PeriodClosed, PeriodReopened, now_iso8601};
+use crate::migration::write_authority::assert_operational_write_allowed;
 
 pub struct PeriodCloseService;
 
@@ -52,6 +53,7 @@ impl PeriodCloseService {
 
     /// Advances `books_closed_through` forward to `closed_through` and writes an immutable audit log.
     pub async fn close_period(workspace_id: Uuid, closed_through: Date, actor_user_id: i64) -> laravel::Result<Date> {
+        assert_operational_write_allowed(workspace_id).await?;
         let current: Option<Date> = db::query!(
             "SELECT books_closed_through
              FROM workspaces
@@ -108,6 +110,7 @@ impl PeriodCloseService {
         reason: &str,
         actor_user_id: i64,
     ) -> laravel::Result<Option<Date>> {
+        assert_operational_write_allowed(workspace_id).await?;
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(laravel::Error::msg("A reason is required to reopen a closed period"));

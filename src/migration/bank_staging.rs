@@ -21,6 +21,7 @@ use crate::lock_order::lock_financial_account_scopes;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::parse_migration_date;
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot};
+use crate::migration::write_authority::MigrationProductionWriteAuthority;
 
 pub(crate) const BANK_STAGING_VERSION: &str = "bank-transaction-staging-v1";
 const STAGE_OPERATION_KEY: &str = "stage-bank-transactions";
@@ -344,20 +345,23 @@ pub(crate) async fn remediate_objects(
         plan.remediation_supersession = true;
         lock_financial_account_scopes(workspace_id, [plan.financial_account_id]).await?;
 
-        IngestionService::transition_review_state(
+        let authority = MigrationProductionWriteAuthority::issue();
+        IngestionService::transition_review_state_with_migration_authority(
             workspace_id,
             original_item_id,
             ReviewState::Rejected,
             actor,
             Some("corrective migration remediation rejects the erroneous staged effect".to_string()),
+            &authority,
         )
         .await?;
-        IngestionService::transition_commit_state(
+        IngestionService::transition_commit_state_with_migration_authority(
             workspace_id,
             original_item_id,
             CommitState::CommitNotApplicable,
             actor,
             Some("corrective migration remediation makes the rejected staging effect non-committable".to_string()),
+            &authority,
         )
         .await?;
 
@@ -1490,14 +1494,17 @@ async fn stage_row(
         .as_str()
         .map(str::to_string);
     envelope_input.normalization_version = Some(BANK_STAGING_VERSION.to_string());
-    let envelope = IngestionService::create_envelope(envelope_input, actor).await?;
-    IngestionService::transition_envelope_ingestion_state_with_metadata(
+    let authority = MigrationProductionWriteAuthority::issue();
+    let envelope =
+        IngestionService::create_envelope_with_migration_authority(envelope_input, actor, &authority).await?;
+    IngestionService::transition_envelope_ingestion_state_with_migration_authority(
         workspace_id,
         envelope.id,
         EnvelopeIngestionState::Normalizing,
         actor,
         Some("migration bank-transaction staging started".to_string()),
         json!({"migration_batch_id": batch_id, "migration_object_id": plan.migration_object_id}),
+        &authority,
     )
     .await?;
 
@@ -1533,7 +1540,7 @@ async fn stage_row(
     )
     .await?;
     let needs_review = duplicate_metadata["duplicate_detected"].as_bool().unwrap_or(false);
-    let item = IngestionService::create_item(
+    let item = IngestionService::create_item_with_migration_authority(
         NewItem {
             workspace_id,
             envelope_id: envelope.id,
@@ -1558,25 +1565,28 @@ async fn stage_row(
             raw_payload: Some(raw_payload),
         },
         actor,
+        &authority,
     )
     .await?;
     if needs_review {
-        IngestionService::transition_review_state(
+        IngestionService::transition_review_state_with_migration_authority(
             workspace_id,
             item.id,
             ReviewState::NeedsReview,
             actor,
             Some("duplicate or strong-reference metadata requires review".to_string()),
+            &authority,
         )
         .await?;
     }
-    IngestionService::transition_envelope_ingestion_state_with_metadata(
+    IngestionService::transition_envelope_ingestion_state_with_migration_authority(
         workspace_id,
         envelope.id,
         EnvelopeIngestionState::Normalized,
         actor,
         Some("migration bank transaction materialized as an uncommitted staging row".to_string()),
         json!({"migration_batch_id": batch_id, "migration_object_id": plan.migration_object_id}),
+        &authority,
     )
     .await?;
 

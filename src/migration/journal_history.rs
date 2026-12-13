@@ -16,7 +16,7 @@ use crate::accounting::period_close::PeriodCloseService;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::parse_migration_date;
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot};
-use crate::migration::write_authority::MigrationJournalWriteAuthority;
+use crate::migration::write_authority::MigrationProductionWriteAuthority;
 
 const JOURNAL_HISTORY_VERSION: &str = "journal-history-import-v1";
 const COMMIT_OPERATION_KEY: &str = "commit-journal-history";
@@ -304,7 +304,7 @@ pub(crate) async fn remediate_groups(
     }
     let resolver =
         ReferenceResolver::load_with_corrective_targets(workspace_id, batch.root_batch_id, corrective_targets).await?;
-    let authority = MigrationJournalWriteAuthority::issue();
+    let authority = MigrationProductionWriteAuthority::issue();
     let mut outcomes = Vec::new();
     for group_key in group_keys {
         let group_rows = rows_by_group.remove(group_key).ok_or_else(|| {
@@ -2732,7 +2732,7 @@ async fn post_materialized_journals(
     actor_user_id: i64,
     planned: &[PlannedJournal],
 ) -> laravel::Result<Vec<PostedJournal>> {
-    let authority = MigrationJournalWriteAuthority::issue();
+    let authority = MigrationProductionWriteAuthority::issue();
     let order = posting_order(planned)?;
     let indexes = planned
         .iter()

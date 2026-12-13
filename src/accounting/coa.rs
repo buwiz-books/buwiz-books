@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::accounting::money::normalize_currency;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
+use crate::migration::write_authority::assert_operational_write_allowed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -507,6 +508,7 @@ const PHILIPPINES_TAX_MAPPINGS: &[MappingSpec] = &[
 
 /// Applies a COA preset idempotently without deleting existing workspace accounts.
 pub async fn apply_coa_preset(workspace_id: Uuid, currency_code: &str, preset: CoaPreset) -> laravel::Result<usize> {
+    assert_operational_write_allowed(workspace_id).await?;
     let currency = normalize_currency(currency_code)?;
     let include_ph_tax = preset == CoaPreset::PhilippinesSmb;
 
@@ -880,6 +882,7 @@ pub async fn apply_coa_preset_with_options(
     expected_plan_hash: Option<&str>,
     on_conflict: &str,
 ) -> laravel::Result<CoaPresetApplyResult> {
+    assert_operational_write_allowed(workspace_id).await?;
     let currency = normalize_currency(currency_code)?;
 
     // Lock the workspace row so concurrent preset applications serialize.
@@ -1115,6 +1118,7 @@ const PH_BIR_TAX_CODES: &[TaxCodeSpec] = &[
 ];
 
 pub async fn seed_ph_bir_tax_codes(workspace_id: Uuid) -> laravel::Result<usize> {
+    assert_operational_write_allowed(workspace_id).await?;
     for spec in PH_BIR_TAX_CODES {
         let account_id: Option<Uuid> = if let Some(num) = spec.account_number {
             db::query!(

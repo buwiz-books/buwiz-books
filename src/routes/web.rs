@@ -5,9 +5,9 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
     ai_settings, auth, business_rules, ingestion, invitations, ledger_batch, ledger_transfer, migration_bank_staging,
-    migration_batches, migration_imports, migration_journal_history, migration_mappings, migration_reference_data,
-    migration_remediation, migration_verification, periods, proposals, reconciliations, reference, reports,
-    rule_feedback, statement_extractions, transactions, webhooks, welcome, workspaces,
+    migration_batches, migration_imports, migration_journal_history, migration_mappings, migration_parallel_run,
+    migration_reference_data, migration_remediation, migration_verification, periods, proposals, reconciliations,
+    reference, reports, rule_feedback, statement_extractions, transactions, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{enforce_json_content_contract, normalize_machine_action_json, resolve_workspace};
 
@@ -205,6 +205,36 @@ pub fn routes(route: &mut Router) {
                     migration_verification::store_final_cutover,
                 )
                 .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post(
+                    "/migration/batches/{batch_id}/parallel-run-activation",
+                    migration_parallel_run::store_activation,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post(
+                    "/migration/batches/{batch_id}/delta-refresh-imports",
+                    migration_parallel_run::store_delta_import,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+            route
+                .post(
+                    "/migration/delta-refresh-batches/{batch_id}/parallel-comparisons",
+                    migration_parallel_run::store_comparison,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route.get(
+                "/migration/batches/{batch_id}/parallel-comparisons",
+                migration_parallel_run::index_comparisons,
+            );
+            route.get(
+                "/migration/delta-refresh-batches/{batch_id}/parallel-comparisons",
+                migration_parallel_run::index_comparisons,
+            );
+            route.get(
+                "/migration/parallel-comparisons/{comparison_id}",
+                migration_parallel_run::show_comparison,
+            );
             route.get(
                 "/migration/batches/{batch_id}/verification-reports",
                 migration_verification::index,

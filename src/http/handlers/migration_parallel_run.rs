@@ -1,0 +1,325 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use laravel::auth::{Auth, Authorizable};
+use laravel::db;
+use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
+use laravel::prelude::Params;
+use laravel::str::Uuid;
+use laravel::time::civil::Date;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::accounting::parse_import_date;
+use crate::http::handlers::workspaces::current_workspace;
+use crate::http::json::parse_json;
+use crate::migration::parallel_run::{
+    DeltaRefreshImportInput, MigrationParallelRunService, ParallelComparisonInput, ShadowParallelActivationInput,
+};
+use crate::models::{User, WorkspacePolicy};
+use crate::tenancy::with_workspace_context;
+
+#[derive(Deserialize)]
+pub struct WorkspaceMigrationBatchParam {
+    #[allow(dead_code)]
+    slug: String,
+    batch_id: Uuid,
+}
+
+#[derive(Deserialize)]
+pub struct WorkspaceParallelComparisonParam {
+    #[allow(dead_code)]
+    slug: String,
+    comparison_id: Uuid,
+}
+
+#[derive(Deserialize)]
+pub struct StoreDeltaRefreshImportPayload {
+    pub filename: String,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    pub content_base64: String,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub operation_scope_key: Option<String>,
+    pub operation_window_start: String,
+    pub operation_window_end: String,
+}
+
+#[derive(Deserialize)]
+pub struct StoreParallelComparisonPayload {
+    #[serde(default)]
+    pub currency_code: Option<String>,
+    #[serde(default)]
+    pub financial_account_id: Option<Uuid>,
+}
+
+fn parse_iso_date(raw: &str, field: &str) -> Result<Date, String> {
+    parse_import_date(raw, "YYYY-MM-DD").map_err(|message| format!("{field}: {message}"))
+}
+
+fn service_error_response(err: laravel::Error) -> laravel::Result<Response> {
+    if err.status() == StatusCode::CONFLICT {
+        Ok((StatusCode::CONFLICT, Json(json!({ "message": err.to_string() }))).into_response())
+    } else if err.status() == StatusCode::UNPROCESSABLE_ENTITY {
+        Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "message": err.to_string() })),
+        )
+            .into_response())
+    } else if err.status() == StatusCode::NOT_FOUND {
+        Ok((StatusCode::NOT_FOUND, Json(json!({ "message": err.to_string() }))).into_response())
+    } else {
+        Err(err)
+    }
+}
+
+pub async fn store_activation(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceMigrationBatchParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::manage_migration, &current.workspace)
+        .await?;
+    let input = ShadowParallelActivationInput {
+        workspace_id: current.workspace.id,
+        root_batch_id: params.batch_id,
+        actor_user_id: user.id as i64,
+    };
+    let workspace_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role = current.role;
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationParallelRunService::activate_shadow_parallel(input).await
+    })
+    .await;
+    match result {
+        Ok(activation) => {
+            let status = if activation.idempotent_replay {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            Ok((status, Json(json!({ "parallel_activation": activation }))).into_response())
+        }
+        Err(err) => service_error_response(err),
+    }
+}
+
+pub async fn store_delta_import(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceMigrationBatchParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::manage_migration, &current.workspace)
+        .await?;
+    let payload: StoreDeltaRefreshImportPayload = parse_json(&request)?;
+    let bytes = match BASE64.decode(payload.content_base64.as_bytes()) {
+        Ok(bytes) => bytes,
+        Err(_) => laravel::abort!(422, "content_base64 is not valid base64"),
+    };
+    let window_start = match parse_iso_date(&payload.operation_window_start, "operation_window_start") {
+        Ok(date) => date,
+        Err(message) => laravel::abort!(422, message),
+    };
+    let window_end = match parse_iso_date(&payload.operation_window_end, "operation_window_end") {
+        Ok(date) => date,
+        Err(message) => laravel::abort!(422, message),
+    };
+    let input = DeltaRefreshImportInput {
+        workspace_id: current.workspace.id,
+        root_batch_id: params.batch_id,
+        actor_user_id: user.id as i64,
+        filename: payload.filename,
+        content_type: payload.content_type,
+        bytes,
+        idempotency_key: payload.idempotency_key,
+        operation_scope_key: payload.operation_scope_key,
+        operation_window_start: window_start,
+        operation_window_end: window_end,
+    };
+    let workspace_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role = current.role;
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationParallelRunService::import_delta_refresh(input).await
+    })
+    .await;
+    match result {
+        Ok(import) => {
+            let status = if import.idempotent_replay {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            Ok((status, Json(json!({ "delta_import": import }))).into_response())
+        }
+        Err(err) => service_error_response(err),
+    }
+}
+
+pub async fn store_comparison(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceMigrationBatchParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::manage_migration, &current.workspace)
+        .await?;
+    let payload: StoreParallelComparisonPayload = parse_json(&request)?;
+    let input = ParallelComparisonInput {
+        workspace_id: current.workspace.id,
+        delta_batch_id: params.batch_id,
+        actor_user_id: user.id as i64,
+        currency_code: payload.currency_code,
+        financial_account_id: payload.financial_account_id,
+    };
+    let workspace_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role = current.role;
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationParallelRunService::compare_parallel_period(input).await
+    })
+    .await;
+    match result {
+        Ok(comparison) => {
+            let status = if comparison.idempotent_replay {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            Ok((status, Json(json!({ "parallel_comparison": comparison }))).into_response())
+        }
+        Err(err) => service_error_response(err),
+    }
+}
+
+#[derive(db::FromRow)]
+struct ParallelComparisonListRow {
+    id: Uuid,
+    delta_batch_id: Uuid,
+    operation_scope_key: String,
+    comparison_period_start: Date,
+    comparison_period_end: Date,
+    currency_code: String,
+    financial_account_id: Option<Uuid>,
+    comparison_epoch: i64,
+    parallel_run_write_policy: String,
+    drift_classification: String,
+    journal_count_delta: Option<i64>,
+    bank_transaction_count_delta: Option<i64>,
+    canonical_comparison_sha256: String,
+}
+
+pub async fn index_comparisons(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceMigrationBatchParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::view, &current.workspace).await?;
+    let workspace_id = current.workspace.id;
+    let role = current.role;
+    let batch_id = params.batch_id;
+    let rows = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
+        db::query!(
+            "SELECT comparisons.id, delta_batches.id AS delta_batch_id, delta_batches.operation_scope_key,
+                    comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.currency_code,
+                    comparisons.financial_account_id, comparisons.comparison_epoch, comparisons.parallel_run_write_policy,
+                    comparisons.drift_classification, comparisons.journal_count_delta,
+                    comparisons.bank_transaction_count_delta, comparisons.canonical_comparison_sha256
+             FROM migration_parallel_run_comparisons comparisons
+             JOIN migration_source_artifacts quickbooks_artifacts
+               ON quickbooks_artifacts.workspace_id = comparisons.workspace_id
+              AND quickbooks_artifacts.id = comparisons.quickbooks_snapshot_artifact_id
+             JOIN migration_batches delta_batches
+               ON delta_batches.workspace_id = comparisons.workspace_id
+              AND delta_batches.id = quickbooks_artifacts.batch_id
+             WHERE comparisons.workspace_id = {workspace_id}
+               AND (
+                   comparisons.root_batch_id = {batch_id}
+                   OR EXISTS (
+                       SELECT 1 FROM migration_source_artifacts artifacts
+                       WHERE artifacts.workspace_id = comparisons.workspace_id
+                         AND artifacts.id = comparisons.quickbooks_snapshot_artifact_id
+                         AND artifacts.batch_id = {batch_id}
+                   )
+               )
+             ORDER BY comparisons.comparison_period_start ASC, comparisons.comparison_epoch ASC, comparisons.created_at ASC, comparisons.id ASC"
+        )
+        .select_as::<ParallelComparisonListRow>()
+        .await
+    })
+    .await?;
+    let comparisons = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "delta_batch_id": row.delta_batch_id,
+                "operation_scope_key": row.operation_scope_key,
+                "comparison_period_start": row.comparison_period_start.to_string(),
+                "comparison_period_end": row.comparison_period_end.to_string(),
+                "currency_code": row.currency_code,
+                "financial_account_id": row.financial_account_id,
+                "comparison_epoch": row.comparison_epoch,
+                "parallel_run_write_policy": row.parallel_run_write_policy,
+                "drift_classification": row.drift_classification,
+                "journal_count_delta": row.journal_count_delta,
+                "bank_transaction_count_delta": row.bank_transaction_count_delta,
+                "canonical_comparison_sha256": row.canonical_comparison_sha256,
+                "authoritative_system": "quickbooks_online",
+                "books_system_role": "shadow",
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "parallel_comparisons": comparisons })).into_response())
+}
+
+pub async fn show_comparison(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceParallelComparisonParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::view, &current.workspace).await?;
+    let workspace_id = current.workspace.id;
+    let role = current.role;
+    let comparison_id = params.comparison_id;
+    let row = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
+        db::query!(
+            "SELECT canonical_deltas_json FROM migration_parallel_run_comparisons
+             WHERE workspace_id = {workspace_id} AND id = {comparison_id}"
+        )
+        .scalar::<Value>()
+        .await
+    })
+    .await?;
+    let Some(canonical) = row else {
+        laravel::abort!(404, "parallel comparison not found");
+    };
+    Ok(Json(json!({
+        "parallel_comparison": {
+            "id": comparison_id,
+            "canonical_deltas_json": canonical,
+            "authoritative_system": "quickbooks_online",
+            "books_system_role": "shadow",
+        }
+    }))
+    .into_response())
+}

@@ -17,6 +17,7 @@ pub mod migration_batches;
 pub mod migration_imports;
 pub mod migration_journal_history;
 pub mod migration_mappings;
+pub mod migration_parallel_run;
 pub mod migration_reference_data;
 pub mod migration_remediation;
 pub mod migration_verification;

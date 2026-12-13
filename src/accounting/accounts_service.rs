@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounting::money::normalize_currency;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
+use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{Account, CategoryMapping};
 
 const MAX_ACCOUNT_HIERARCHY_DEPTH: usize = 10;
@@ -117,6 +118,24 @@ impl AccountService {
         functional_currency: &str,
         input: CreateAccountInput,
     ) -> laravel::Result<Account> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::create_unchecked(workspace_id, functional_currency, input).await
+    }
+
+    pub(crate) async fn create_with_migration_authority(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        input: CreateAccountInput,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<Account> {
+        Self::create_unchecked(workspace_id, functional_currency, input).await
+    }
+
+    async fn create_unchecked(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        input: CreateAccountInput,
+    ) -> laravel::Result<Account> {
         let normal_balance = normal_balance_for_type(&input.account_type)?;
         let currency = normalize_currency(input.currency_code.as_deref().unwrap_or(functional_currency))?;
         let name = input.name.trim().to_string();
@@ -189,6 +208,7 @@ impl AccountService {
         functional_currency: &str,
         rows: Vec<ImportAccountRowInput>,
     ) -> laravel::Result<Vec<Account>> {
+        assert_operational_write_allowed(workspace_id).await?;
         if rows.is_empty() {
             return Err(laravel::Error::msg("At least one account row is required"));
         }
@@ -498,6 +518,7 @@ impl AccountService {
     }
 
     pub async fn update(workspace_id: Uuid, account_id: Uuid, input: UpdateAccountInput) -> laravel::Result<Account> {
+        assert_operational_write_allowed(workspace_id).await?;
         let existing: Option<Account> = db::query!(
             "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype,
                     normal_balance, currency_code, description, is_system, is_active,
@@ -564,6 +585,7 @@ impl AccountService {
 
     /// Deactivates an account, refusing if it is a system account or if any live `category_mappings` row targets it.
     pub async fn deactivate(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
+        assert_operational_write_allowed(workspace_id).await?;
         let is_system: Option<bool> = db::query!(
             "SELECT is_system
              FROM accounts
@@ -713,6 +735,7 @@ impl CategoryMappingService {
         account_id: Uuid,
         tax_code_id: Option<Uuid>,
     ) -> laravel::Result<CategoryMapping> {
+        assert_operational_write_allowed(workspace_id).await?;
         let existing: Option<CategoryMapping> = db::query!(
             "SELECT id, workspace_id, mapping_type, source_key, account_id, tax_code_id,
                     created_at, updated_at

@@ -6,12 +6,12 @@ use laravel::str::Uuid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::accounting::journal::assert_operational_ledger_write_allowed;
 use crate::accounting::{
     AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
     LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, PostedLineMetadataUpdate, TransactionKind,
     UpdateDraftInput, UpdatePostedMetadataInput,
 };
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, WorkspaceRole};
 
 fn deserialize_optional_nullable_uuid<'de, D>(deserializer: D) -> Result<Option<Option<Uuid>>, D::Error>
@@ -119,7 +119,7 @@ impl LedgerBatchService {
         }
 
         let ws_id = req.workspace_id;
-        assert_operational_ledger_write_allowed(ws_id).await?;
+        assert_operational_write_allowed(ws_id).await?;
         Self::validate_update_references(ws_id, &req.updates).await?;
 
         let accounts: Vec<Account> = crate::accounting::AccountService::list(ws_id).await?;
@@ -283,7 +283,7 @@ impl LedgerBatchService {
         accounts_by_id: &HashMap<Uuid, &Account>,
     ) -> laravel::Result<()> {
         let ws_id = req.workspace_id;
-        assert_operational_ledger_write_allowed(ws_id).await?;
+        assert_operational_write_allowed(ws_id).await?;
         let jwl = JournalService::get_journal(ws_id, journal_id).await?;
         let header = &jwl.header;
 
@@ -584,7 +584,7 @@ impl LedgerBatchService {
         if !role.can_draft_journals() {
             return Err(laravel::Error::msg("You do not have permission to delete transactions"));
         }
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         let mut seen = HashSet::new();
         let mut deleted_count = 0usize;
         let mut skipped_ids = Vec::new();
@@ -769,7 +769,7 @@ impl LedgerBatchService {
         reason: &str,
         idempotency_key: &str,
     ) -> laravel::Result<DuplicateMatchResult> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         let trimmed_reason = reason.trim();
         if trimmed_reason.is_empty() {
             return Err(laravel::Error::msg("A reason is required to match duplicate journals"));
