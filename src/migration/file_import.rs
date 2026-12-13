@@ -15,6 +15,7 @@ use crate::migration::dependency_input_sha256;
 
 pub const QBO_FILE_PARSER_VERSION: &str = "books.qbo-file-parser.v1";
 pub const QBO_FILE_NORMALIZER_VERSION: &str = "books.qbo-file-normalizer.v1";
+pub(crate) const QBO_MEMBER_SCHEMA_VERSION: &str = "books.qbo-member-schema.v1";
 pub const MAX_QBO_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_ARCHIVE_MEMBERS: usize = 64;
 pub const MAX_MEMBER_BYTES: u64 = 10 * 1024 * 1024;
@@ -58,6 +59,22 @@ pub struct ParsedMember {
     pub byte_size: u64,
     pub content_sha256: String,
     pub row_count: usize,
+    pub schema_validation: MemberSchemaEvidence,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberSchemaEvidence {
+    pub schema_version: String,
+    pub status: String,
+    pub inferred_object_type: String,
+    pub object_type_basis: String,
+    pub canonical_headers_sha256: Option<String>,
+    pub canonical_header_count: usize,
+    pub canonical_headers_preview: Vec<String>,
+    pub required_families: Vec<String>,
+    pub matched_required_families: Vec<String>,
+    pub missing_required_families: Vec<String>,
+    pub validation_detail: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -190,6 +207,7 @@ pub fn parse_qbo_export(filename: &str, content_type: Option<&str>, bytes: &[u8]
                 byte_size: member.bytes.len() as u64,
                 content_sha256: member_hash,
                 row_count: outcome.row_count,
+                schema_validation: csv_member_schema_evidence(&member),
             });
             objects.extend(outcome.objects);
         }
@@ -437,6 +455,147 @@ fn parse_csv_member(member: &MemberInput, object_budget: usize) -> TableOutcome 
     })
 }
 
+fn csv_member_schema_evidence(member: &MemberInput) -> MemberSchemaEvidence {
+    let text = match std::str::from_utf8(&member.bytes) {
+        Ok(text) => text.strip_prefix('\u{feff}').unwrap_or(text),
+        Err(_) => return member_schema_evidence(&member.name, &[]),
+    };
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .has_headers(false)
+        .from_reader(text.as_bytes());
+    let mut rows = Vec::new();
+    for record in reader.records().take(20) {
+        match record {
+            Ok(record) => rows.push(record.iter().map(str::to_string).collect()),
+            Err(_) => return member_schema_evidence(&member.name, &[]),
+        }
+    }
+    member_schema_evidence(&member.name, &rows)
+}
+
+fn member_schema_evidence(context: &str, rows: &[Vec<String>]) -> MemberSchemaEvidence {
+    let detected = detect_headers(rows);
+    let context_object_type = infer_context_object_type(context);
+    let empty_headers = Vec::new();
+    let headers = detected.as_ref().map(|(_, headers)| headers).unwrap_or(&empty_headers);
+    let inferred_object_type = context_object_type
+        .or_else(|| infer_noncontext_object_type(context, headers))
+        .unwrap_or("unsupported");
+    let object_type_basis = if context_object_type.is_some() {
+        "member_context"
+    } else if inferred_object_type != "unsupported" {
+        "canonical_headers"
+    } else {
+        "no_supported_object_type"
+    };
+    let families = core_schema_family_matches(inferred_object_type, headers);
+    let required_families = families
+        .iter()
+        .map(|(family, _)| (*family).to_string())
+        .collect::<Vec<_>>();
+    let matched_required_families = families
+        .iter()
+        .filter(|(_, matched)| *matched)
+        .map(|(family, _)| (*family).to_string())
+        .collect::<Vec<_>>();
+    let missing_required_families = families
+        .iter()
+        .filter(|(_, matched)| !*matched)
+        .map(|(family, _)| (*family).to_string())
+        .collect::<Vec<_>>();
+    let core_transaction = matches!(inferred_object_type, "bank_transaction" | "journal_entry");
+    let table_input_bounded = rows.iter().all(|row| row.len() <= MAX_TABLE_COLUMNS)
+        && rows.iter().flatten().all(|cell| cell.len() <= MAX_CELL_BYTES);
+    let (status, validation_detail) = if detected.is_none() {
+        if core_transaction {
+            ("invalid", "missing core transaction header row")
+        } else {
+            ("unavailable", "no header evidence")
+        }
+    } else if !core_transaction {
+        ("not_required", "non-core member")
+    } else if !table_input_bounded {
+        ("invalid", "core schema exceeds parser table bounds")
+    } else if missing_required_families.is_empty() {
+        ("valid", "core schema valid")
+    } else {
+        ("invalid", "core schema missing required families")
+    };
+    let canonical_headers_preview = headers
+        .iter()
+        .take(4)
+        .map(|header| header.chars().take(48).collect::<String>())
+        .collect::<Vec<_>>();
+    MemberSchemaEvidence {
+        schema_version: QBO_MEMBER_SCHEMA_VERSION.to_string(),
+        status: status.to_string(),
+        inferred_object_type: inferred_object_type.to_string(),
+        object_type_basis: object_type_basis.to_string(),
+        canonical_headers_sha256: detected
+            .as_ref()
+            .map(|(_, headers)| dependency_input_sha256(&json!(headers))),
+        canonical_header_count: headers.len(),
+        canonical_headers_preview,
+        required_families,
+        matched_required_families,
+        missing_required_families,
+        validation_detail: validation_detail.to_string(),
+    }
+}
+
+pub(crate) fn core_transaction_schema_families(object_type: &str) -> Vec<&'static str> {
+    match object_type {
+        "bank_transaction" => vec!["date", "amount", "description"],
+        "journal_entry" => vec!["date", "debit_or_credit", "account"],
+        _ => Vec::new(),
+    }
+}
+
+fn core_schema_family_matches(object_type: &str, headers: &[String]) -> Vec<(&'static str, bool)> {
+    let has_any = |aliases: &[&str]| headers.iter().any(|header| aliases.contains(&header.as_str()));
+    core_transaction_schema_families(object_type)
+        .into_iter()
+        .map(|family| {
+            let matched = match (object_type, family) {
+                ("bank_transaction", "date") => has_any(&[
+                    "date",
+                    "transaction_date",
+                    "txn_date",
+                    "posted_date",
+                    "posting_date",
+                    "value_date",
+                ]),
+                ("bank_transaction", "amount") => headers
+                    .iter()
+                    .any(|header| matches!(header.as_str(), "amount" | "debit" | "credit")),
+                ("bank_transaction", "description") => has_any(&[
+                    "description",
+                    "memo",
+                    "details",
+                    "narration",
+                    "narrative",
+                    "transaction_description",
+                    "transaction_details",
+                    "particulars",
+                ]),
+                ("journal_entry", "date") => has_any(&["date", "transaction_date", "txn_date", "as_of_date"]),
+                ("journal_entry", "debit_or_credit") => has_any(&["debit", "credit"]),
+                ("journal_entry", "account") => has_any(&[
+                    "account",
+                    "account_name",
+                    "split_account",
+                    "account_number",
+                    "account_no",
+                    "acctnum",
+                ]),
+                _ => false,
+            };
+            (family, matched)
+        })
+        .collect()
+}
+
 fn lexical_error_reason_code(reason: &str) -> &'static str {
     if reason.contains("column coordinate space") {
         "column_cap_exceeded"
@@ -462,6 +621,7 @@ fn parse_workbook_member(member: &MemberInput, object_budget: usize) -> (Vec<Par
                 byte_size: member.bytes.len() as u64,
                 content_sha256: sha256_hex(&member.bytes),
                 row_count: 0,
+                schema_validation: member_schema_evidence(&member.name, &[]),
             }],
             false,
         );
@@ -626,8 +786,10 @@ fn parse_workbook_member(member: &MemberInput, object_budget: usize) -> (Vec<Par
                 );
             }
         };
+        let context = format!("{}::{}", member.name, sheet_name);
+        let schema_validation = member_schema_evidence(&context, &rows);
         let outcome = process_table(TableInput {
-            context: format!("{}::{}", member.name, sheet_name),
+            context,
             member_name: member.name.clone(),
             sheet_name: Some(sheet_name.clone()),
             rows,
@@ -642,6 +804,7 @@ fn parse_workbook_member(member: &MemberInput, object_budget: usize) -> (Vec<Par
             byte_size: member.bytes.len() as u64,
             content_sha256: sha256_hex(&member.bytes),
             row_count: outcome.row_count,
+            schema_validation,
         });
         objects.extend(outcome.objects);
     }
@@ -2351,10 +2514,8 @@ fn is_known_header(header: &str) -> bool {
     )
 }
 
-pub(crate) fn infer_object_type(context: &str, headers: &[String]) -> &'static str {
+fn infer_context_object_type(context: &str) -> Option<&'static str> {
     let context = context.to_ascii_lowercase();
-    let header_text = headers.join(" ");
-    let haystack = format!("{context} {header_text}");
     let context_rules = [
         ("journal", "journal_entry"),
         ("bank", "bank_transaction"),
@@ -2380,20 +2541,24 @@ pub(crate) fn infer_object_type(context: &str, headers: &[String]) -> &'static s
         ("estimate", "estimate"),
         ("purchase order", "purchase_order"),
     ];
-    for (needle, object_type) in context_rules {
-        if context.contains(needle) {
-            return object_type;
-        }
-    }
+    context_rules
+        .iter()
+        .find_map(|(needle, object_type)| context.contains(needle).then_some(*object_type))
+}
+
+fn infer_noncontext_object_type(context: &str, headers: &[String]) -> Option<&'static str> {
+    let context = context.to_ascii_lowercase();
+    let header_text = headers.join(" ");
+    let haystack = format!("{context} {header_text}");
     if haystack.contains("transaction_type") && (haystack.contains("debit") || haystack.contains("credit")) {
-        "journal_entry"
+        Some("journal_entry")
     } else if headers.iter().any(|header| header == "date")
         && headers.iter().any(|header| header == "amount")
         && headers
             .iter()
             .any(|header| matches!(header.as_str(), "description" | "memo" | "payee"))
     {
-        "bank_transaction"
+        Some("bank_transaction")
     } else if headers
         .iter()
         .any(|header| matches!(header.as_str(), "account" | "account_name"))
@@ -2401,10 +2566,16 @@ pub(crate) fn infer_object_type(context: &str, headers: &[String]) -> &'static s
             .iter()
             .any(|header| matches!(header.as_str(), "type" | "account_type"))
     {
-        "account"
+        Some("account")
     } else {
-        "unsupported"
+        None
     }
+}
+
+pub(crate) fn infer_object_type(context: &str, headers: &[String]) -> &'static str {
+    infer_context_object_type(context)
+        .or_else(|| infer_noncontext_object_type(context, headers))
+        .unwrap_or("unsupported")
 }
 
 pub(crate) fn parse_migration_date(raw: &str) -> Result<laravel::time::civil::Date, &'static str> {

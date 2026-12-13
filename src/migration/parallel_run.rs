@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use crate::accounting::money::MONEY_SCALE;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::{
-    MAX_QBO_UPLOAD_BYTES, ParsedObject, QBO_FILE_NORMALIZER_VERSION, QBO_FILE_PARSER_VERSION, infer_object_type,
-    parse_migration_date, parse_qbo_export,
+    MAX_QBO_UPLOAD_BYTES, ParsedObject, QBO_FILE_NORMALIZER_VERSION, QBO_FILE_PARSER_VERSION,
+    QBO_MEMBER_SCHEMA_VERSION, core_transaction_schema_families, parse_migration_date, parse_qbo_export,
 };
 use crate::migration::journal_history::payload_text;
 use crate::migration::verification::{
@@ -1286,6 +1286,87 @@ struct ParallelComputation {
     exceptions: Vec<ParallelExceptionSpec>,
 }
 
+fn schema_string_array<'a>(schema: &'a serde_json::Map<String, Value>, key: &str) -> Option<Vec<&'a str>> {
+    let values = schema.get(key)?.as_array()?;
+    if values.iter().all(Value::is_string) {
+        Some(
+            values
+                .iter()
+                .map(|value| value.as_str().expect("validated string array item"))
+                .collect(),
+        )
+    } else {
+        None
+    }
+}
+
+fn member_schema_evidence_semantically_valid(schema: &serde_json::Map<String, Value>) -> bool {
+    let Some(status) = schema["status"].as_str() else {
+        return false;
+    };
+    let Some(object_type) = schema["inferred_object_type"].as_str() else {
+        return false;
+    };
+    let Some(object_type_basis) = schema["object_type_basis"].as_str() else {
+        return false;
+    };
+    let Some(required) = schema_string_array(schema, "required_families") else {
+        return false;
+    };
+    let Some(matched) = schema_string_array(schema, "matched_required_families") else {
+        return false;
+    };
+    let Some(missing) = schema_string_array(schema, "missing_required_families") else {
+        return false;
+    };
+    let Some(preview) = schema_string_array(schema, "canonical_headers_preview") else {
+        return false;
+    };
+    let Some(header_count) = schema["canonical_header_count"].as_u64() else {
+        return false;
+    };
+    if object_type.is_empty()
+        || schema["validation_detail"].as_str().is_none_or(str::is_empty)
+        || schema["schema_version"].as_str() != Some(QBO_MEMBER_SCHEMA_VERSION)
+        || !matches!(
+            object_type_basis,
+            "member_context" | "canonical_headers" | "no_supported_object_type"
+        )
+        || preview.len() > 4
+        || preview.iter().any(|header| header.chars().count() > 48)
+    {
+        return false;
+    }
+    let hash_valid = schema["canonical_headers_sha256"]
+        .as_str()
+        .is_some_and(|hash| hash.len() == 64);
+    let core_transaction = matches!(object_type, "bank_transaction" | "journal_entry");
+    if core_transaction {
+        let expected = core_transaction_schema_families(object_type);
+        let mut accounted = matched.clone();
+        accounted.extend(missing.iter().copied());
+        accounted.sort_unstable();
+        let mut expected_sorted = expected.clone();
+        expected_sorted.sort_unstable();
+        if required != expected || accounted != expected_sorted {
+            return false;
+        }
+        match status {
+            "valid" => missing.is_empty() && matched == required && hash_valid && header_count > 0,
+            "invalid" => true,
+            _ => false,
+        }
+    } else {
+        let arrays_empty = required.is_empty() && matched.is_empty() && missing.is_empty();
+        arrays_empty
+            && match status {
+                "not_required" => hash_valid && header_count > 0,
+                "unavailable" => !hash_valid && header_count == 0,
+                _ => false,
+            }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn compute_parallel_comparison(
     workspace_id: Uuid,
@@ -1313,24 +1394,55 @@ async fn compute_parallel_comparison(
     let declared_member_count = artifact.metadata["member_count"].as_u64();
     let member_metadata_entries_valid = source_members.is_some_and(|members| {
         members.iter().all(|member| {
+            let schema = member["schema_validation"].as_object();
             member["member_name"].as_str().is_some_and(|name| !name.is_empty())
                 && member["content_sha256"].as_str().is_some_and(|hash| hash.len() == 64)
                 && member["row_count"].as_u64().is_some()
                 && (member["sheet_name"].is_null() || member["sheet_name"].as_str().is_some())
+                && schema.is_some_and(|schema| {
+                    schema["status"].as_str().is_some()
+                        && schema["inferred_object_type"].as_str().is_some()
+                        && schema["object_type_basis"].as_str().is_some()
+                        && schema["schema_version"].as_str().is_some()
+                        && schema["canonical_header_count"].as_u64().is_some()
+                        && schema["canonical_headers_preview"].as_array().is_some()
+                        && schema["required_families"].as_array().is_some()
+                        && schema["matched_required_families"].as_array().is_some()
+                        && schema["missing_required_families"].as_array().is_some()
+                        && (schema["canonical_headers_sha256"].is_null()
+                            || schema["canonical_headers_sha256"]
+                                .as_str()
+                                .is_some_and(|hash| hash.len() == 64))
+                        && member_schema_evidence_semantically_valid(schema)
+                })
         })
     });
-    let member_metadata_complete = member_metadata_present
+    let member_metadata_structurally_complete = member_metadata_present
         && member_metadata_entries_valid
         && declared_member_count == source_members.map(|members| members.len() as u64);
+    let mut invalid_core_schema_members = Vec::new();
     if let Some(members) = source_members {
         for member in members {
-            let context = format!(
-                "{} {}",
-                member["member_name"].as_str().unwrap_or_default(),
-                member["sheet_name"].as_str().unwrap_or_default()
-            );
-            let object_type = infer_object_type(&context, &[]);
-            if object_type != "unsupported" {
+            let schema = &member["schema_validation"];
+            let object_type = schema["inferred_object_type"].as_str().unwrap_or("unsupported");
+            let core_transaction = matches!(object_type, "bank_transaction" | "journal_entry");
+            let schema_valid = schema["status"].as_str() == Some("valid");
+            let recognized = if core_transaction {
+                schema_valid
+            } else {
+                object_type != "unsupported"
+            };
+            if core_transaction && !schema_valid {
+                invalid_core_schema_members.push(json!({
+                    "member_name": member["member_name"],
+                    "sheet_name": member["sheet_name"],
+                    "inferred_object_type": object_type,
+                    "schema_status": schema["status"],
+                    "validation_detail": schema["validation_detail"],
+                    "missing_required_families": schema["missing_required_families"],
+                }));
+            }
+            if recognized {
                 evidence_object_types.insert(object_type.to_string());
             }
             source_member_coverage.push(json!({
@@ -1339,7 +1451,8 @@ async fn compute_parallel_comparison(
                 "row_count": member["row_count"],
                 "content_sha256": member["content_sha256"],
                 "inferred_object_type": object_type,
-                "recognized": object_type != "unsupported",
+                "recognized": recognized,
+                "schema_validation": schema,
             }));
         }
     }
@@ -1350,6 +1463,9 @@ async fn compute_parallel_comparison(
         .filter(|object_type| !delta_object_types.contains(**object_type))
         .map(|object_type| object_type.to_string())
         .collect::<Vec<_>>();
+    let invalid_core_schema_count = invalid_core_schema_members.len();
+    let core_schema_coverage_valid = invalid_core_schema_members.is_empty();
+    let member_metadata_complete = member_metadata_structurally_complete && core_schema_coverage_valid;
     let object_family_coverage = json!({
         "policy": "core_transaction_members_must_be_recognizable_even_when_empty; absence_of_a_member_is_not_evidence_of_absence",
         "required_transaction_object_types": required_transaction_object_types,
@@ -1359,8 +1475,11 @@ async fn compute_parallel_comparison(
         "member_metadata_present": member_metadata_present,
         "declared_member_count": declared_member_count,
         "member_metadata_entries_valid": member_metadata_entries_valid,
+        "member_metadata_structurally_complete": member_metadata_structurally_complete,
         "member_metadata_complete": member_metadata_complete,
-        "complete": missing_transaction_object_types.is_empty() && member_metadata_complete,
+        "invalid_core_schema_member_count": invalid_core_schema_count,
+        "invalid_core_schema_members": invalid_core_schema_members,
+        "complete": missing_transaction_object_types.is_empty() && member_metadata_complete && core_schema_coverage_valid,
     });
     let period_delta_rows = delta_rows
         .iter()
@@ -1390,6 +1509,31 @@ async fn compute_parallel_comparison(
         .as_array()
         .map(Vec::len)
         .unwrap_or(0);
+    if invalid_core_schema_count > 0 {
+        let member_details = object_family_coverage["invalid_core_schema_members"]
+            .as_array()
+            .map(|members| {
+                members
+                    .iter()
+                    .map(|member| {
+                        format!(
+                            "{}:{} missing {}",
+                            member["member_name"].as_str().unwrap_or("unknown-member"),
+                            member["inferred_object_type"].as_str().unwrap_or("unknown-type"),
+                            member["missing_required_families"]
+                                .as_array()
+                                .map(|families| families.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+        evidence_problems.push(format!(
+            "delta artifact contains wrong or unproven core transaction schema evidence; malformed or schema-invalid empty members cannot count as coverage ({member_details})"
+        ));
+    }
     if missing_transaction_object_type_count > 0 {
         evidence_problems.push(format!(
             "delta extract omits recognizable core transaction member coverage for {}; omission is not evidence that QuickBooks had no rows",
@@ -1401,7 +1545,7 @@ async fn compute_parallel_comparison(
     }
     if !member_metadata_complete {
         evidence_problems.push(
-            "delta artifact member coverage metadata is absent, malformed, or inconsistent with its declared member count; empty-member coverage cannot be proven complete".to_string(),
+            "delta artifact member coverage metadata is absent, malformed, inconsistent with its declared member count, or core-schema-invalid; empty-member coverage cannot be proven complete".to_string(),
         );
     }
     if delta_rows.is_empty() && delta_object_types.is_empty() {

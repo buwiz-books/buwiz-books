@@ -1868,6 +1868,120 @@ async fn empty_bank_member_is_missing_evidence_not_an_omitted_file(app: Applicat
         comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
         json!(true)
     );
+    let source_members = comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["source_members"]
+        .as_array()
+        .expect("source member coverage");
+    let bank_member = source_members
+        .iter()
+        .find(|member| member["member_name"] == json!("Bank.csv"))
+        .expect("bank member coverage");
+    assert_eq!(bank_member["recognized"], json!(true));
+    assert_eq!(bank_member["schema_validation"]["status"], json!("valid"));
+    assert_eq!(
+        bank_member["schema_validation"]["canonical_headers_sha256"]
+            .as_str()
+            .expect("canonical headers hash")
+            .len(),
+        64
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn correct_schema_empty_core_members_count_as_empty_coverage(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "parallel-correct-schema-empty-core").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-correct-schema-empty-core-week-1",
+        parallel_fixture_with_journal(
+            accounts_csv(),
+            "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of\n",
+            "transaction_id,date,description,amount,reference,payee,account,currency\n".to_string(),
+        ),
+        Date::new(2026, 12, 1).expect("December date"),
+        Date::new(2026, 12, 7).expect("December date"),
+        Some("weekly-close"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(comparison.drift_classification, "none");
+    let coverage = &comparison.canonical_deltas_json["coverage_completeness"]["object_families"];
+    assert_eq!(coverage["complete"], json!(true));
+    assert_eq!(coverage["member_metadata_complete"], json!(true));
+    assert_eq!(coverage["invalid_core_schema_member_count"], json!(0));
+    let bank_member = coverage["source_members"]
+        .as_array()
+        .expect("source member coverage")
+        .iter()
+        .find(|member| member["member_name"] == json!("Bank.csv"))
+        .expect("bank member coverage");
+    assert_eq!(bank_member["recognized"], json!(true));
+    assert_eq!(bank_member["schema_validation"]["status"], json!("valid"));
+    assert_eq!(bank_member["schema_validation"]["missing_required_families"], json!([]));
+    let journal_member = coverage["source_members"]
+        .as_array()
+        .expect("source member coverage")
+        .iter()
+        .find(|member| member["member_name"] == json!("Journal.csv"))
+        .expect("journal member coverage");
+    assert_eq!(journal_member["recognized"], json!(true));
+    assert_eq!(journal_member["schema_validation"]["status"], json!("valid"));
+    assert_eq!(
+        journal_member["schema_validation"]["missing_required_families"],
+        json!([])
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn wrong_schema_empty_bank_member_is_malformed_coverage_not_no_drift(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "parallel-wrong-schema-bank").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-wrong-schema-bank-week-1",
+        parallel_fixture_zip_with_bank("name,account\n".to_string()),
+        Date::new(2026, 12, 1).expect("December date"),
+        Date::new(2026, 12, 7).expect("December date"),
+        Some("weekly-close"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(comparison.drift_classification, "unresolved");
+    let coverage = &comparison.canonical_deltas_json["coverage_completeness"]["object_families"];
+    assert_eq!(coverage["complete"], json!(false));
+    assert_eq!(coverage["member_metadata_complete"], json!(false));
+    assert_eq!(coverage["invalid_core_schema_member_count"], json!(1));
+    let bank_member = coverage["source_members"]
+        .as_array()
+        .expect("source member coverage")
+        .iter()
+        .find(|member| member["member_name"] == json!("Bank.csv"))
+        .expect("bank member coverage");
+    assert_eq!(bank_member["inferred_object_type"], json!("bank_transaction"));
+    assert_eq!(bank_member["recognized"], json!(false));
+    assert_eq!(bank_member["schema_validation"]["status"], json!("invalid"));
+    assert_eq!(
+        bank_member["schema_validation"]["missing_required_families"],
+        json!(["date", "amount", "description"])
+    );
+    assert!(
+        comparison.canonical_deltas_json["drift"]["oracle_or_evidence_problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem
+                .as_str()
+                .unwrap()
+                .contains("wrong or unproven core transaction schema"))
+    );
     Ok(())
 }
 
