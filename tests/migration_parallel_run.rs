@@ -821,6 +821,33 @@ async fn delta_watermark_and_hash_only_missing_changed_semantics_are_fail_closed
     .await?
     .unwrap_or(0);
     assert!(linked_exceptions >= 2);
+    let show = app
+        .get(format!(
+            "/w/parallel-drift/migration/parallel-comparisons/{}",
+            comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    show.assert_status(200);
+    let shown_exceptions = show.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("parallel comparison exceptions")
+        .clone();
+    let shown_reasons = shown_exceptions
+        .iter()
+        .filter_map(|exception| exception["reason_code"].as_str())
+        .collect::<Vec<_>>();
+    assert!(shown_reasons.contains(&"parallel_hash_rows_missing"));
+    assert!(shown_reasons.contains(&"parallel_hash_rows_new"));
+    assert!(
+        shown_exceptions.iter().all(|exception| exception["owner_explanation"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+            && exception["created_at"].as_str().is_some_and(|value| !value.is_empty())
+            && exception["age_seconds"].as_i64().is_some_and(|value| value >= 0)
+            && exception["status"].as_str() == Some("open")),
+        "comparison exception drill-down must expose exact owner explanations, status, and aging timestamps: {shown_exceptions:?}"
+    );
     let superseded_delta_objects: i64 = db::query!(
         "SELECT COUNT(*)::bigint FROM migration_objects
          WHERE workspace_id = {workspace_id} AND batch_id IN ({first.batch_id}, {distinct_scope.batch_id})
@@ -1616,6 +1643,15 @@ async fn parallel_run_http_endpoints_activate_import_compare_list_and_show(app: 
         .await;
     root_index.assert_status(200);
     assert_eq!(root_index.json()["parallel_comparisons"].as_array().unwrap().len(), 1);
+    assert!(
+        root_index.json()["parallel_comparisons"][0]["coverage_completeness"]["object_families"]["complete"]
+            .is_boolean(),
+        "comparison list must expose machine-readable coverage evidence"
+    );
+    assert_eq!(
+        root_index.json()["parallel_comparisons"][0]["exception_count"],
+        json!(0)
+    );
     let delta_index = app
         .get(format!(
             "/w/{slug}/migration/delta-refresh-batches/{delta_batch_id}/parallel-comparisons"

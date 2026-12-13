@@ -13,6 +13,7 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ParallelRunPanel } from '@/components/migration/ParallelRunPanel';
 import {
     collisionCandidates,
     collisionSummaryText,
@@ -646,6 +647,14 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                     canManage={can_manage_migration}
                                     generationMessage={generationMessage}
                                 />
+                                {detail && (
+                                    <ParallelRunPanel
+                                        slug={slug}
+                                        batchId={selectedBatchId}
+                                        batchKind={detail.batch.batch_kind}
+                                        workspaceAuthority={detail.workspace_authority}
+                                    />
+                                )}
                                 <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
                                     <div className="border-b border-slate-200 p-4 dark:border-slate-800">
                                         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
