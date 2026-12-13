@@ -218,8 +218,33 @@ struct ParallelComparisonListRow {
     journal_count_delta: Option<i64>,
     bank_transaction_count_delta: Option<i64>,
     canonical_comparison_sha256: String,
-    canonical_deltas_json: Value,
+    coverage_completeness: Value,
     exception_count: i64,
+}
+
+fn parallel_coverage_summary(coverage: &Value) -> Value {
+    let object_families = coverage.get("object_families").cloned().unwrap_or(Value::Null);
+    let watermark = coverage.get("watermark").cloned().unwrap_or(Value::Null);
+    json!({
+        "object_families": {
+            "complete": object_families.get("complete").cloned().unwrap_or(Value::Null),
+            "required_transaction_object_types": object_families.get("required_transaction_object_types").cloned().unwrap_or(Value::Null),
+            "recognized_object_types": object_families.get("recognized_object_types").cloned().unwrap_or(Value::Null),
+            "missing_transaction_object_types": object_families.get("missing_transaction_object_types").cloned().unwrap_or(Value::Null),
+            "member_metadata_present": object_families.get("member_metadata_present").cloned().unwrap_or(Value::Null),
+            "member_metadata_complete": object_families.get("member_metadata_complete").cloned().unwrap_or(Value::Null),
+            "declared_member_count": object_families.get("declared_member_count").cloned().unwrap_or(Value::Null),
+            "invalid_core_schema_member_count": object_families.get("invalid_core_schema_member_count").cloned().unwrap_or(Value::Null),
+        },
+        "watermark": {
+            "complete": watermark.get("complete").cloned().unwrap_or(Value::Null),
+            "window_count": watermark.get("window_count").cloned().unwrap_or(Value::Null),
+            "gap_count": watermark.get("gap_count").cloned().unwrap_or(Value::Null),
+            "overlap_count": watermark.get("overlap_count").cloned().unwrap_or(Value::Null),
+            "first_window_start": watermark.get("first_window_start").cloned().unwrap_or(Value::Null),
+            "latest_window_end": watermark.get("latest_window_end").cloned().unwrap_or(Value::Null),
+        }
+    })
 }
 
 pub async fn index_comparisons(
@@ -242,7 +267,7 @@ pub async fn index_comparisons(
                     comparisons.financial_account_id, comparisons.comparison_epoch, comparisons.parallel_run_write_policy,
                     comparisons.drift_classification, comparisons.journal_count_delta,
                     comparisons.bank_transaction_count_delta, comparisons.canonical_comparison_sha256,
-                    comparisons.canonical_deltas_json,
+                    comparisons.canonical_deltas_json->'coverage_completeness' AS coverage_completeness,
                     (SELECT COUNT(*)::bigint FROM migration_parallel_comparison_exceptions exception_links
                       WHERE exception_links.workspace_id = comparisons.workspace_id
                         AND exception_links.comparison_id = comparisons.id) AS exception_count
@@ -286,7 +311,7 @@ pub async fn index_comparisons(
                 "journal_count_delta": row.journal_count_delta,
                 "bank_transaction_count_delta": row.bank_transaction_count_delta,
                 "canonical_comparison_sha256": row.canonical_comparison_sha256,
-                "coverage_completeness": row.canonical_deltas_json.get("coverage_completeness").cloned().unwrap_or(Value::Null),
+                "coverage_completeness": parallel_coverage_summary(&row.coverage_completeness),
                 "exception_count": row.exception_count,
                 "authoritative_system": "quickbooks_online",
                 "books_system_role": "shadow",

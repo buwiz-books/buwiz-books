@@ -1004,6 +1004,10 @@ export function ParallelRunPanel({
 
     const active = parallelAuthorityActive(workspaceAuthority);
     const selectedSummary = comparisons.find((comparison) => comparison.id === selectedComparisonId) ?? null;
+    const activationEventId =
+        typeof detail?.canonical_deltas_json?.authority_transition_event_id === 'string'
+            ? detail.canonical_deltas_json.authority_transition_event_id
+            : null;
     const unresolvedCycleCount = comparisons.filter((comparison) => {
         const state = effectiveDriftState(comparison.drift_classification, canonicalFromSummary(comparison));
         return state !== 'none';
@@ -1076,8 +1080,10 @@ export function ParallelRunPanel({
                                     </div>
                                     <div className="mt-1 text-xs leading-5">
                                         Authority epoch {workspaceAuthority?.comparison_epoch ?? 'unknown'} · policy{' '}
-                                        {workspaceAuthority?.parallel_run_write_policy ?? 'unavailable'} · activation
-                                        evidence appears in each immutable comparison report.
+                                        {workspaceAuthority?.parallel_run_write_policy ?? 'unavailable'}
+                                        {activationEventId
+                                            ? ` · activation event ${shortHash(activationEventId)}`
+                                            : ' · activation event evidence is loading or unavailable'}
                                     </div>
                                 </>
                             ) : (
