@@ -2890,6 +2890,7 @@ async fn evaluate_q4_proof_inner(
     let mut weekly_candidates = Vec::new();
     let mut monthly_candidates = Vec::new();
     let mut rejected = Vec::new();
+    let mut unclosable_latest_count = 0_i64;
     for row in rows {
         let coverage_complete = row
             .canonical_deltas_json
@@ -2904,6 +2905,9 @@ async fn evaluate_q4_proof_inner(
         let drift_closed = comparison_drift_closed(workspace_id, row.id, &row.drift_classification).await?;
         let unclosable_before_freeze =
             comparison_unclosable_before_freeze(workspace_id, row.id, &row.drift_classification).await?;
+        if unclosable_before_freeze {
+            unclosable_latest_count += 1;
+        }
         let eligible = coverage_complete
             && if require_drift_closed {
                 drift_closed
@@ -2950,7 +2954,9 @@ async fn evaluate_q4_proof_inner(
         }
     }
     let monthly_selected = monthly_candidates.first().map(|row| row.id);
-    let passed = selected_weekly.len() >= 4 && monthly_selected.is_some();
+    let passed = selected_weekly.len() >= 4
+        && monthly_selected.is_some()
+        && (require_drift_closed || unclosable_latest_count == 0);
     let comparison_references = selected_weekly
         .iter()
         .chain(monthly_selected.iter())
@@ -2974,6 +2980,7 @@ async fn evaluate_q4_proof_inner(
             "selected_weekly_comparison_ids": selected_weekly,
             "full_calendar_month_comparison_id": monthly_selected,
             "rejected_or_incomplete_comparison_count": rejected.len(),
+            "unclosable_latest_comparison_count": unclosable_latest_count,
             "rejected_or_incomplete_examples": rejected.into_iter().take(20).collect::<Vec<_>>(),
             "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required; only the deterministically latest comparison per exact scope/window can satisfy candidacy; prefreeze rejects latest unresolved or acceptance-ineligible evidence because the irreversible freeze cannot recover it",
         }),

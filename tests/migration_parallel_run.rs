@@ -4014,3 +4014,83 @@ async fn pr31_unresolved_latest_evidence_cannot_freeze_or_be_accepted_but_later_
     assert_eq!(recovered.migration_interaction_mode, "cutover_frozen");
     Ok(())
 }
+
+#[laravel::test]
+async fn pr31_unresolved_extra_latest_evidence_outside_q4_windows_still_blocks_freeze(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-unresolved-extra-prefreeze").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let accounts = concat!(
+        "QuickBooks Accounts Export
+",
+        "name,account_number,account_type,subtype,currency,institution_name,account_mask
+",
+        "Cash on Hand,10100,asset,cash,php,Bank of the Philippine Islands,8821
+",
+        "Sales Revenue - Vatable,40100,revenue,sales,php,,
+",
+        "Other Income,40900,revenue,other,php,,
+"
+    );
+    let journal = concat!(
+        "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of
+",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,
+",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,
+",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,
+",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,
+"
+    );
+    let unresolved_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-extra-two-day",
+        parallel_fixture_with_journal(accounts, journal, bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(2),
+        Some("unresolved-extra-two-day"),
+    )
+    .await?;
+    let unresolved_comparison = compare(workspace_id, unresolved_import.batch_id, &user).await?;
+    assert_eq!(unresolved_comparison.drift_classification, "unresolved");
+    assert_eq!(
+        unresolved_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        Value::Bool(true)
+    );
+    let premature_freeze = start_cutover(workspace_id, root_batch_id, &user, "unresolved-extra-start-cutover").await;
+    assert!(premature_freeze.is_err());
+    assert_eq!(
+        premature_freeze.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let later_clean_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-extra-clean-supersession",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(2),
+        Some("unresolved-extra-clean-supersession"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, later_clean_import.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let recovered = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-extra-recovered-start-cutover",
+    )
+    .await?;
+    assert_eq!(recovered.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
