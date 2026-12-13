@@ -5546,31 +5546,60 @@ async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_tra
     .await?;
 
     let ordered_ids: Vec<Uuid> = db::query!(
-        "WITH normalized AS (
-             SELECT reports.id, reports.batch_id, reports.verification_type, reports.created_at,
-                    migration_jsonb_positive_integer_or_null(reports.summary_json -> 'attempt_count') AS attempt_count,
-                    CASE
-                        WHEN reports.operation_id IS NOT NULL
-                          AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
-                          AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
-                        THEN reports.id
-                        ELSE COALESCE(
-                            reports.operation_id,
-                            migration_text_uuid_or_null(reports.summary_json ->> 'operation_id'),
-                            '00000000-0000-0000-0000-000000000000'::uuid
-                        )
-                    END AS topology_operation_id
-             FROM migration_verification_reports reports
-             WHERE reports.workspace_id = {workspace_id}
-               AND reports.id IN ({original_report_id}, {retry_report_id})
-         )
-         SELECT id FROM normalized
-         ORDER BY batch_id, verification_type, topology_operation_id,
-                  COALESCE(attempt_count, 9223372036854775807), created_at, id"
+        "SELECT id
+         FROM migration_verification_report_topology_order()
+         WHERE id IN ({original_report_id}, {retry_report_id})
+         ORDER BY sequence"
     )
     .select_as()
     .await?;
     assert_eq!(ordered_ids, vec![original_report_id, retry_report_id]);
+
+    db::query!(
+        "CREATE TEMPORARY TABLE migration_topology_unique_backfill_probe (
+             id TEXT PRIMARY KEY,
+             verification_type TEXT NOT NULL,
+             verification_sequence BIGINT NOT NULL UNIQUE
+         )"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        "INSERT INTO migration_topology_unique_backfill_probe
+         VALUES ('pre', 'pre_commit_validation', 1), ('post', 'post_commit_verification', 2)"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        "UPDATE migration_topology_unique_backfill_probe probe
+         SET verification_sequence = -ordered.sequence
+         FROM (
+             SELECT id, row_number() OVER (ORDER BY verification_type, id) AS sequence
+             FROM migration_topology_unique_backfill_probe
+         ) ordered
+         WHERE probe.id = ordered.id"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        "UPDATE migration_topology_unique_backfill_probe probe
+         SET verification_sequence = ordered.sequence
+         FROM (
+             SELECT id, row_number() OVER (ORDER BY verification_type, id) AS sequence
+             FROM migration_topology_unique_backfill_probe
+         ) ordered
+         WHERE probe.id = ordered.id"
+    )
+    .statement()
+    .await?;
+    let staged_swap_order: Vec<String> =
+        db::query!("SELECT id FROM migration_topology_unique_backfill_probe ORDER BY verification_sequence")
+            .select_as()
+            .await?;
+    db::query!("DROP TABLE migration_topology_unique_backfill_probe")
+        .statement()
+        .await?;
+    assert_eq!(staged_swap_order, vec!["post".to_string(), "pre".to_string()]);
 
     let causal_order: bool = db::query!(
         "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {retry_report_id})"

@@ -464,6 +464,39 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
     db::query!(
         tx,
+        "CREATE FUNCTION migration_verification_report_topology_order()
+         RETURNS TABLE(id UUID, sequence BIGINT)
+         LANGUAGE sql
+         STABLE
+         AS $$
+             WITH normalized AS (
+                 SELECT reports.id, reports.batch_id, reports.verification_type, reports.created_at,
+                        migration_jsonb_positive_integer_or_null(reports.summary_json -> 'attempt_count') AS attempt_count,
+                        CASE
+                            WHEN reports.operation_id IS NOT NULL
+                              AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
+                              AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
+                            THEN reports.id
+                            ELSE COALESCE(
+                                reports.operation_id,
+                                migration_text_uuid_or_null(reports.summary_json ->> 'operation_id'),
+                                '00000000-0000-0000-0000-000000000000'::uuid
+                            )
+                        END AS topology_operation_id
+                 FROM migration_verification_reports reports
+             )
+             SELECT normalized.id, row_number() OVER (
+                 ORDER BY normalized.batch_id, normalized.verification_type, normalized.topology_operation_id,
+                          COALESCE(normalized.attempt_count, 9223372036854775807), normalized.created_at, normalized.id
+             ) AS sequence
+             FROM normalized
+         $$"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
         "ALTER TABLE migration_verification_reports
          DISABLE TRIGGER migration_verification_reports_append_only"
     )
@@ -472,31 +505,19 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
     db::query!(
         tx,
-        "WITH normalized AS (
-             SELECT reports.id, reports.batch_id, reports.verification_type, reports.created_at,
-                    migration_jsonb_positive_integer_or_null(reports.summary_json -> 'attempt_count') AS attempt_count,
-                    CASE
-                        WHEN reports.operation_id IS NOT NULL
-                          AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
-                          AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
-                        THEN reports.id
-                        ELSE COALESCE(
-                            reports.operation_id,
-                            migration_text_uuid_or_null(reports.summary_json ->> 'operation_id'),
-                            '00000000-0000-0000-0000-000000000000'::uuid
-                        )
-                    END AS topology_operation_id
-             FROM migration_verification_reports reports
-         ), ordered AS (
-             SELECT id, row_number() OVER (
-                 ORDER BY batch_id, verification_type, topology_operation_id,
-                          COALESCE(attempt_count, 9223372036854775807), created_at, id
-             ) AS sequence
-             FROM normalized
-         )
-         UPDATE migration_verification_reports reports
+        "UPDATE migration_verification_reports reports
+         SET verification_sequence = -ordered.sequence
+         FROM migration_verification_report_topology_order() ordered
+         WHERE reports.id = ordered.id"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "UPDATE migration_verification_reports reports
          SET verification_sequence = ordered.sequence
-         FROM ordered
+         FROM migration_verification_report_topology_order() ordered
          WHERE reports.id = ordered.id"
     )
     .statement()
