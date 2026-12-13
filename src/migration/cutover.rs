@@ -3716,6 +3716,19 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                    )
                    OR (
                        exceptions.status = 'accepted'
+                       AND exceptions.reason_code IN (
+                           'parallel_hash_rows_missing',
+                           'parallel_hash_rows_new',
+                           'parallel_target_correction_drift',
+                           'parallel_control_total_drift',
+                           'reference_target_integrity_mismatch',
+                           'reference_target_link_oracle_mismatch',
+                           'journal_reference_link_oracle_mismatch',
+                           'journal_effect_oracle_mismatch',
+                           'bank_usage_link_oracle_mismatch',
+                           'journal_currency_mismatch',
+                           'final_archive_hash_set_mismatch'
+                       )
                        AND EXISTS (
                            SELECT 1
                            FROM migration_verification_acceptances acceptances
