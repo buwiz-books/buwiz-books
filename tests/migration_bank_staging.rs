@@ -1529,6 +1529,30 @@ async fn documented_difference_acceptance_remains_exact_scoped_replayable_and_st
     })
     .await?;
 
+    let missing_control_acceptance = with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| {
+            MigrationVerificationService::accept_documented_difference(VerificationAcceptanceInput {
+                workspace_id,
+                verification_report_id: report_id,
+                actor_user_id: user.id as i64,
+                reason: "A missing control must be rejected before acceptance evidence is written.".to_string(),
+                corrective_fallback_expectation: Some(
+                    "Correct through an explicit corrective remediation batch.".to_string(),
+                ),
+                acceptance_scope: Some(json!({"control_total_ids": [str::uuid()]})),
+            })
+            .await
+        },
+    )
+    .await;
+    assert_eq!(
+        missing_control_acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
     let partial_acceptance = with_workspace_context(
         workspace_id,
         Some(user.id as i64),
