@@ -1753,6 +1753,17 @@ fn acceptance_eligible_reason_code(reason_code: &str) -> bool {
             | "parallel_hash_rows_new"
             | "parallel_target_correction_drift"
             | "parallel_control_total_drift"
+            | "journal_count_mismatch"
+            | "journal_sum_mismatch"
+            | "journal_exchange_rate_mismatch"
+            | "trial_balance_account_mismatch"
+            | "trial_balance_account_currency_mismatch"
+            | "statement_total_mismatch"
+            | "bank_transaction_count_mismatch"
+            | "bank_transaction_amount_mismatch"
+            | "cash_bank_closing_balance_mismatch"
+            | "cash_bank_opening_balance_mismatch"
+            | "tax_summary_mismatch"
             | "final_archive_hash_set_mismatch"
     )
 }
@@ -3033,6 +3044,17 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
                              'parallel_hash_rows_new',
                              'parallel_target_correction_drift',
                              'parallel_control_total_drift',
+                             'journal_count_mismatch',
+                             'journal_sum_mismatch',
+                             'journal_exchange_rate_mismatch',
+                             'trial_balance_account_mismatch',
+                             'trial_balance_account_currency_mismatch',
+                             'statement_total_mismatch',
+                             'bank_transaction_count_mismatch',
+                             'bank_transaction_amount_mismatch',
+                             'cash_bank_closing_balance_mismatch',
+                             'cash_bank_opening_balance_mismatch',
+                             'tax_summary_mismatch',
                              'final_archive_hash_set_mismatch'
                          ))
                          OR migration_parallel_resolution_postdates_drift(
@@ -3687,7 +3709,18 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                                  'parallel_hash_rows_new',
                                  'parallel_target_correction_drift',
                                  'parallel_control_total_drift',
-                                                         'final_archive_hash_set_mismatch'
+                                 'journal_count_mismatch',
+                                 'journal_sum_mismatch',
+                                 'journal_exchange_rate_mismatch',
+                                 'trial_balance_account_mismatch',
+                                 'trial_balance_account_currency_mismatch',
+                                 'statement_total_mismatch',
+                                 'bank_transaction_count_mismatch',
+                                 'bank_transaction_amount_mismatch',
+                                 'cash_bank_closing_balance_mismatch',
+                                 'cash_bank_opening_balance_mismatch',
+                                 'tax_summary_mismatch',
+                                 'final_archive_hash_set_mismatch'
                              ))
                              OR migration_parallel_resolution_postdates_drift(
                                  exceptions.workspace_id,
@@ -3703,6 +3736,17 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                            'parallel_hash_rows_new',
                            'parallel_target_correction_drift',
                            'parallel_control_total_drift',
+                           'journal_count_mismatch',
+                           'journal_sum_mismatch',
+                           'journal_exchange_rate_mismatch',
+                           'trial_balance_account_mismatch',
+                           'trial_balance_account_currency_mismatch',
+                           'statement_total_mismatch',
+                           'bank_transaction_count_mismatch',
+                           'bank_transaction_amount_mismatch',
+                           'cash_bank_closing_balance_mismatch',
+                           'cash_bank_opening_balance_mismatch',
+                           'tax_summary_mismatch',
                            'final_archive_hash_set_mismatch'
                        )
                        AND EXISTS (
