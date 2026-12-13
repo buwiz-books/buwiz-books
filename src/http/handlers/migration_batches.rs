@@ -253,6 +253,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
     let objects = object_rows
         .into_iter()
         .map(|row| {
+            let summary = inventory_object_summary(&row.canonical_payload_json, &row.source_object_type);
             json!({
                 "id": row.id,
                 "object_identity_id": row.object_identity_id,
@@ -262,7 +263,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
                 "disposition": row.disposition,
                 "exception_reason_code": row.exception_reason_code,
                 "payload_sha256": row.payload_sha256,
-                "summary": inventory_object_summary(&row.canonical_payload_json),
+                "summary": summary,
             })
         })
         .collect::<Vec<_>>();
@@ -432,7 +433,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
     }))
 }
 
-fn inventory_object_summary(payload: &Value) -> Value {
+fn inventory_object_summary(payload: &Value, source_object_type: &str) -> Value {
     let mut fields = serde_json::Map::new();
     for container in ["normalized", "fields"] {
         if let Some(object) = payload.get(container).and_then(Value::as_object) {
@@ -446,11 +447,16 @@ fn inventory_object_summary(payload: &Value) -> Value {
             }
         }
     }
-    json!({
+    let mut summary = json!({
         "source": payload.get("source").cloned().unwrap_or(Value::Null),
         "fields": Value::Object(fields),
-        "journal_group_key": crate::migration::journal_history::grouping_key(payload).ok().flatten(),
-    })
+    });
+    if source_object_type == "journal_entry"
+        && let Ok(Some(group_key)) = crate::migration::journal_history::grouping_key(payload)
+    {
+        summary["journal_group_key"] = json!(group_key);
+    }
+    summary
 }
 
 #[derive(laravel::db::FromRow)]

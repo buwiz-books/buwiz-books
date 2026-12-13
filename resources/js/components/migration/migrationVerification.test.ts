@@ -36,15 +36,17 @@ describe('migration verification helpers', () => {
         expect(
             journalRemediationCandidates(
                 [],
-                [exception('e3', 'journal-id'), { ...exception('e4', 'closed-journal-id'), status: 'accepted' }],
                 [
                     {
-                        ...object('journal-object', 'journal-id', 'journal_entry'),
-                        summary: { journal_group_key: 'T-9' },
+                        ...exception('e3', 'journal-id'),
+                        object_source_type: 'journal_entry',
+                        object_journal_group_key: 'T-9',
                     },
                     {
-                        ...object('closed-journal-object', 'closed-journal-id', 'journal_entry'),
-                        summary: { journal_group_key: 'T-accepted' },
+                        ...exception('e4', 'closed-journal-id'),
+                        object_source_type: 'journal_entry',
+                        object_journal_group_key: 'T-accepted',
+                        status: 'accepted',
                     },
                 ],
             ),
@@ -59,32 +61,38 @@ describe('migration verification helpers', () => {
                     }),
                 ],
                 [{ ...exception('e5', null), reason_code: 'journal_effect_oracle_mismatch' }],
-                [],
             ),
-        ).toEqual(['T-1']);
+        ).toEqual([]);
         expect(
-            bankRemediationCandidates(
+            journalRemediationCandidates(
                 [
-                    exception('e1', 'bank-id'),
-                    exception('e2', 'journal-id'),
-                    { ...exception('e3', 'accepted-bank-id'), status: 'accepted' },
+                    control('c-broken', 'journal_count', {
+                        subject_type: 'journal_group',
+                        subject_key: 'T-broken',
+                        result: 'unresolved',
+                    }),
+                    control('c-healthy', 'journal_count', {
+                        subject_type: 'journal_group',
+                        subject_key: 'T-healthy',
+                        result: 'matched',
+                    }),
                 ],
-                [
-                    object('bank-object', 'bank-id', 'bank_transaction'),
-                    object('accepted-bank-object', 'accepted-bank-id', 'bank_transaction'),
-                    object('journal-object', 'journal-id', 'journal_entry'),
-                ],
+                [{ ...exception('e6', null), reason_code: 'journal_sum_mismatch' }],
             ),
+        ).toEqual(['T-broken']);
+        expect(
+            bankRemediationCandidates([
+                { ...exception('e1', 'bank-id'), object_source_type: 'bank_transaction' },
+                { ...exception('e2', 'journal-id'), object_source_type: 'journal_entry' },
+                { ...exception('e3', 'accepted-bank-id'), object_source_type: 'bank_transaction', status: 'accepted' },
+            ]),
         ).toEqual(['bank-id']);
         expect(
-            bankRemediationCandidates(
-                [exception('e1', 'bank-id'), exception('e2', 'journal-id')],
-                [
-                    object('bank-object', 'bank-id', 'bank_transaction'),
-                    object('journal-object', 'journal-id', 'journal_entry'),
-                ],
-            ),
-        ).toEqual(['bank-id']);
+            bankRemediationCandidates([
+                { ...exception('e4', 'bank-identity-201'), object_source_type: 'bank_transaction' },
+            ]),
+        ).toEqual(['bank-identity-201']);
+        expect(bankRemediationCandidates([exception('e5', 'bank-id')])).toEqual([]);
     });
 
     it('filters exceptions without treating negative sentinel evidence as status', () => {
@@ -144,18 +152,9 @@ function exception(id: string, objectIdentityId: string | null) {
         reason_code: 'count_mismatch',
         status: 'open',
         owner_explanation: 'count mismatch evidence',
-    };
-}
-
-function object(id: string, identity: string, type: string) {
-    return {
-        id,
-        object_identity_id: identity,
-        source_object_type: type,
-        source_object_id: null,
-        presence_state: 'present',
-        disposition: 'committed',
-        exception_reason_code: null,
-        payload_sha256: 'hash',
+        object_source_type: null,
+        object_source_identity_key: null,
+        object_identity_basis: null,
+        object_journal_group_key: null,
     };
 }

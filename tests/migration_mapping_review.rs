@@ -2057,9 +2057,9 @@ async fn migration_batch_inventory_http_exposes_readonly_batch_source_inventory(
             .as_array()
             .expect("inventory objects")
             .iter()
-            .filter(|row| row["source_object_type"].as_str() == Some("journal_entry"))
-            .all(|row| row["summary"]["journal_group_key"].as_str() == Some("T-1")),
-        "journal inventory rows must expose exact deterministic group keys for remediation drill-down"
+            .filter(|row| row["source_object_type"].as_str() != Some("journal_entry"))
+            .all(|row| row["summary"].get("journal_group_key").is_none()),
+        "non-journal inventory rows must not expose synthetic journal group keys"
     );
 
     let list = app

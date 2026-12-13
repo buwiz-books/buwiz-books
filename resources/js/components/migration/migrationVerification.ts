@@ -62,6 +62,10 @@ export interface VerificationException {
     reason_code: string;
     status: string;
     owner_explanation: string;
+    object_source_type: string | null;
+    object_source_identity_key: string | null;
+    object_identity_basis: string | null;
+    object_journal_group_key: string | null;
 }
 
 export interface VerificationAcceptance {
@@ -184,7 +188,6 @@ export function openExceptions(exceptions: VerificationException[]): Verificatio
 export function journalRemediationCandidates(
     controls: VerificationControlTotal[],
     exceptions: VerificationException[] = [],
-    objects: VerificationInventoryObject[] = [],
 ): string[] {
     const candidates = new Set(
         controls
@@ -197,42 +200,29 @@ export function journalRemediationCandidates(
             )
             .map((control) => control.subject_key),
     );
-    const journalGroupByIdentity = new Map(
-        objects
-            .filter((object) => object.source_object_type === 'journal_entry')
-            .map((object) => [object.object_identity_id, object.summary?.journal_group_key]),
-    );
-    const openRows = openExceptions(exceptions);
-    for (const exception of openRows) {
-        if (!exception.object_identity_id) continue;
-        const groupKey = journalGroupByIdentity.get(exception.object_identity_id);
-        if (typeof groupKey === 'string' && groupKey.trim().length > 0) candidates.add(groupKey);
-    }
-    const hasJournalOracleException = openRows.some((exception) => exception.reason_code.startsWith('journal_'));
-    if (hasJournalOracleException) {
-        for (const control of controls) {
-            if (control.subject_type === 'journal_group' && control.subject_key.trim().length > 0) {
-                candidates.add(control.subject_key);
-            }
+    for (const exception of openExceptions(exceptions)) {
+        if (
+            exception.object_source_type === 'journal_entry' &&
+            typeof exception.object_journal_group_key === 'string' &&
+            exception.object_journal_group_key.trim().length > 0
+        ) {
+            candidates.add(exception.object_journal_group_key);
         }
     }
     return [...candidates].sort();
 }
 
-export function bankRemediationCandidates(
-    exceptions: VerificationException[],
-    objects: VerificationInventoryObject[],
-): string[] {
-    const bankIdentities = new Set(
-        objects
-            .filter((object) => object.source_object_type === 'bank_transaction')
-            .map((object) => object.object_identity_id),
-    );
+export function bankRemediationCandidates(exceptions: VerificationException[]): string[] {
     return [
         ...new Set(
             openExceptions(exceptions)
-                .map((exception) => exception.object_identity_id)
-                .filter((id): id is string => typeof id === 'string' && bankIdentities.has(id)),
+                .filter(
+                    (exception) =>
+                        exception.object_source_type === 'bank_transaction' &&
+                        typeof exception.object_identity_id === 'string' &&
+                        exception.object_identity_id.trim().length > 0,
+                )
+                .map((exception) => exception.object_identity_id as string),
         ),
     ].sort();
 }

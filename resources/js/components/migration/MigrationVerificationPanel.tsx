@@ -63,12 +63,15 @@ function EvidenceTable({ value, caption }: { value: unknown; caption: string }) 
         return <p className="text-xs text-slate-500 dark:text-slate-400">No scalar evidence fields available.</p>;
     }
     return (
-        <table className="w-full border-collapse text-left text-xs" aria-label={caption}>
+        <table className="w-full table-fixed border-collapse text-left text-xs" aria-label={caption}>
             <caption className="sr-only">{caption}</caption>
             <tbody>
                 {entries.map(([key, item]) => (
                     <tr key={key} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
-                        <th scope="row" className="w-2/5 py-1.5 pr-3 font-medium text-slate-500 dark:text-slate-400">
+                        <th
+                            scope="row"
+                            className="w-2/5 break-words py-1.5 pr-3 font-medium text-slate-500 dark:text-slate-400"
+                        >
                             {key}
                         </th>
                         <td className="break-words py-1.5 text-slate-800 dark:text-slate-200">{item}</td>
@@ -329,8 +332,8 @@ export function MigrationVerificationPanel({
         !detailLoading &&
         !detailError,
     );
-    const journalCandidates = journalRemediationCandidates(controls, exceptions, inventoryObjects);
-    const bankCandidates = bankRemediationCandidates(exceptions, inventoryObjects);
+    const journalCandidates = journalRemediationCandidates(controls, exceptions);
+    const bankCandidates = bankRemediationCandidates(exceptions);
     const correctiveContext: CorrectiveSignoffContext | null = report
         ? { parentBatchId: batchId, reportId: report.id, reportSha256: report.report_sha256 }
         : null;
@@ -737,22 +740,21 @@ export function MigrationVerificationPanel({
                                         Journal correction is reversal-only; original posted journals are never edited.
                                     </p>
                                     <p className="mt-3 text-xs leading-5 text-red-900 dark:text-red-100">
-                                        Journal oracle exceptions are not always machine-linked to one group in the
-                                        backend read model. When that happens, every journal-group subject present in
-                                        this exact report is listed for explicit accountant selection; inclusion in the
-                                        list is not itself proof that the group mismatched.
+                                        Only exact non-matched journal-group controls and exact object-bound evidence
+                                        are selectable. If that evidence is unavailable, remediation scope stays
+                                        unavailable; healthy or unlinked journal groups are never inferred.
                                     </p>
                                     <div className="mt-4 grid gap-4 xl:grid-cols-3">
                                         <RemediationChecklist
                                             title={`Journal groups in exact report (${journalCandidates.length})`}
-                                            empty="No journal-group control exception is available from this exact report."
+                                            empty="No exact failing or unresolved journal-group evidence is available; scope is unavailable rather than widened."
                                             values={journalCandidates}
                                             selected={selectedJournalKeys}
                                             toggle={(value) => toggleSet(setSelectedJournalKeys, value)}
                                         />
                                         <RemediationChecklist
                                             title={`Bank objects (${bankCandidates.length})`}
-                                            empty="No bank object identity linked to open exceptions in the loaded inventory evidence."
+                                            empty="No exact bank object identity evidence is available from open exceptions in this report."
                                             values={bankCandidates}
                                             selected={selectedBankIds}
                                             toggle={(value) => toggleSet(setSelectedBankIds, value)}
@@ -1215,6 +1217,10 @@ function ExceptionBrowser({
                                                     control_total_id: exception.control_total_id,
                                                     object_identity_id: exception.object_identity_id,
                                                     migration_object_id: exception.migration_object_id,
+                                                    object_source_type: exception.object_source_type,
+                                                    object_source_identity_key: exception.object_source_identity_key,
+                                                    object_identity_basis: exception.object_identity_basis,
+                                                    object_journal_group_key: exception.object_journal_group_key,
                                                     severity: exception.severity,
                                                     reason_code: exception.reason_code,
                                                     status: exception.status,

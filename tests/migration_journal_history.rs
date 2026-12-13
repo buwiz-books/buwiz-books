@@ -689,6 +689,29 @@ async fn journal_history_commit_posts_exact_scale8_import_and_replays_exactly(ap
                     && operation["id"].as_str() == Some(&operation_id.to_string())
             })
     );
+    let inventory_objects = detail_json["inventory"]["objects"]
+        .as_array()
+        .expect("inventory object evidence");
+    assert!(
+        inventory_objects.iter().any(|row| {
+            row["source_object_type"].as_str() == Some("journal_entry")
+                && row["summary"]["journal_group_key"].as_str() == Some("T-1")
+        }),
+        "journal-entry inventory rows must expose exact journal group keys"
+    );
+    assert!(
+        inventory_objects
+            .iter()
+            .any(|row| row["source_object_type"].as_str() == Some("account")),
+        "fixture must include non-journal rows for negative journal-key coverage"
+    );
+    assert!(
+        inventory_objects
+            .iter()
+            .filter(|row| row["source_object_type"].as_str() != Some("journal_entry"))
+            .all(|row| row["summary"].get("journal_group_key").is_none()),
+        "non-journal inventory rows must not expose synthetic journal group keys"
+    );
     Ok(())
 }
 
@@ -3278,6 +3301,113 @@ async fn precommit_validation_passes_truthfully_replays_and_preserves_immutable_
     assert!(
         invalid_matched.is_err(),
         "one-sided control evidence must be stored only as unresolved, never as matched"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn verification_report_detail_exposes_exact_object_identity_evidence(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user) = workspace(&app, "verify-bank-object-evidence").await;
+    let mut files = reference_files();
+    files.push((
+        "Bank.csv",
+        concat!(
+            "transaction_id,date,description,amount,reference,payee,account,currency\n",
+            "BTXN-000001,2026-11-01,Customer deposit,,QBREF-20261101-A,Customer Co,Cash on Hand,php\n"
+        )
+        .as_bytes()
+        .to_vec(),
+    ));
+    files.push((
+        "Journal.csv",
+        concat!(
+            "date,transaction_type,transaction_id,memo,account,debit,credit\n",
+            "2026-11-01,Journal,T-BAD,Missing account,,10,\n"
+        )
+        .as_bytes()
+        .to_vec(),
+    ));
+    let batch_id = import_bytes(
+        workspace_id,
+        &user,
+        "verify-bank-object-evidence-import",
+        zip_files(files),
+        "full_history",
+    )
+    .await?;
+    generate(workspace_id, batch_id, user.id as i64).await?;
+    let failed = validate_precommit(workspace_id, batch_id, &user).await?;
+    assert_eq!(failed.overall_result, "failed");
+
+    let bank_object_identity_id: Uuid = db::query!(
+        "SELECT object_identity_id FROM migration_objects
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND source_object_type = 'bank_transaction'
+         LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("bank object identity");
+    let bank_identity_key: String = db::query!(
+        "SELECT source_object_identity_key FROM migration_object_identities
+         WHERE workspace_id = {workspace_id} AND id = {bank_object_identity_id}"
+    )
+    .scalar()
+    .await?
+    .expect("bank identity key");
+    let detail = app
+        .get(format!(
+            "/w/verify-bank-object-evidence/migration/verification-reports/{}",
+            failed.verification_report_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    assert!(
+        detail_json["exceptions"]
+            .as_array()
+            .expect("verification exception evidence")
+            .iter()
+            .any(|row| {
+                row["reason_code"].as_str() == Some("source_object_unresolved")
+                    && row["object_identity_id"].as_str() == Some(bank_object_identity_id.to_string().as_str())
+                    && row["object_source_type"].as_str() == Some("bank_transaction")
+                    && row["object_source_identity_key"].as_str() == Some(bank_identity_key.as_str())
+                    && row["object_identity_basis"]
+                        .as_str()
+                        .is_some_and(|basis| !basis.is_empty())
+            }),
+        "exact bank exception object evidence must be exposed independently of the bounded inventory preview"
+    );
+    let journal_object_identity_id: Uuid = db::query!(
+        "SELECT object_identity_id FROM migration_objects
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND source_object_type = 'journal_entry'
+         LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("journal object identity");
+    assert!(
+        detail_json["exceptions"]
+            .as_array()
+            .expect("verification exception evidence")
+            .iter()
+            .any(|row| {
+                row["reason_code"].as_str() == Some("source_object_unresolved")
+                    && row["object_identity_id"].as_str() == Some(journal_object_identity_id.to_string().as_str())
+                    && row["object_source_type"].as_str() == Some("journal_entry")
+                    && row["object_journal_group_key"].as_str() == Some("T-BAD")
+            }),
+        "exact object-bound journal evidence must expose the journal group key without inventory preview lookup"
+    );
+    assert!(
+        detail_json["exceptions"]
+            .as_array()
+            .expect("verification exception evidence")
+            .iter()
+            .filter(|row| row["object_source_type"].as_str() != Some("journal_entry"))
+            .all(|row| row["object_journal_group_key"].is_null()),
+        "non-journal exception evidence must not expose synthetic journal group keys"
     );
     Ok(())
 }

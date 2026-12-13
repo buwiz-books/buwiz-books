@@ -265,6 +265,10 @@ struct VerificationExceptionRow {
     reason_code: String,
     status: String,
     owner_explanation: String,
+    object_source_type: Option<String>,
+    object_source_identity_key: Option<String>,
+    object_identity_basis: Option<String>,
+    object_canonical_payload_json: Option<serde_json::Value>,
 }
 
 #[derive(db::FromRow)]
@@ -322,11 +326,21 @@ pub async fn show(
         .select_as()
         .await?;
         let exceptions: Vec<VerificationExceptionRow> = db::query!(
-            "SELECT id, control_total_id, object_identity_id, migration_object_id,
-                    severity, reason_code, status, owner_explanation
-             FROM migration_exceptions
-             WHERE workspace_id = {workspace_id} AND verification_report_id = {report_id}
-             ORDER BY severity ASC, reason_code ASC, id ASC"
+            "SELECT exceptions.id, exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
+                    exceptions.severity, exceptions.reason_code, exceptions.status, exceptions.owner_explanation,
+                    identities.source_object_type AS object_source_type,
+                    identities.source_object_identity_key AS object_source_identity_key,
+                    identities.identity_basis AS object_identity_basis,
+                    objects.canonical_payload_json AS object_canonical_payload_json
+             FROM migration_exceptions exceptions
+             LEFT JOIN migration_object_identities identities
+               ON identities.workspace_id = exceptions.workspace_id
+              AND identities.id = exceptions.object_identity_id
+             LEFT JOIN migration_objects objects
+               ON objects.workspace_id = exceptions.workspace_id
+              AND objects.id = exceptions.migration_object_id
+             WHERE exceptions.workspace_id = {workspace_id} AND exceptions.verification_report_id = {report_id}
+             ORDER BY exceptions.severity ASC, exceptions.reason_code ASC, exceptions.id ASC"
         )
         .select_as()
         .await?;
@@ -374,7 +388,15 @@ pub async fn show(
                 "tolerance_policy": row.tolerance_policy_json,
                 "result": row.result,
             })).collect::<Vec<_>>(),
-            "exceptions": exceptions.into_iter().map(|row| json!({
+            "exceptions": exceptions.into_iter().map(|row| {
+                let object_journal_group_key = if row.object_source_type.as_deref() == Some("journal_entry") {
+                    row.object_canonical_payload_json
+                        .as_ref()
+                        .and_then(|payload| crate::migration::journal_history::grouping_key(payload).ok().flatten())
+                } else {
+                    None
+                };
+                json!({
                 "id": row.id,
                 "control_total_id": row.control_total_id,
                 "object_identity_id": row.object_identity_id,
@@ -383,7 +405,12 @@ pub async fn show(
                 "reason_code": row.reason_code,
                 "status": row.status,
                 "owner_explanation": row.owner_explanation,
-            })).collect::<Vec<_>>(),
+                "object_source_type": row.object_source_type,
+                "object_source_identity_key": row.object_source_identity_key,
+                "object_identity_basis": row.object_identity_basis,
+                "object_journal_group_key": object_journal_group_key,
+                })
+            }).collect::<Vec<_>>(),
             "acceptances": acceptances.into_iter().map(|row| json!({
                 "id": row.id,
                 "acceptance_scope": row.acceptance_scope_json,
