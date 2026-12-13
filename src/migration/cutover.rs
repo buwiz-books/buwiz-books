@@ -3703,6 +3703,13 @@ async fn exception_resolution_evidence_exists(workspace_id: Uuid, exception_id: 
     .map(|exists| exists.unwrap_or(false))
 }
 
+async fn exception_acceptance_evidence_exists(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<bool> {
+    db::query!("SELECT migration_exception_acceptance_evidence_is_valid({workspace_id}, {exception_id})")
+        .scalar()
+        .await
+        .map(|exists| exists.unwrap_or(false))
+}
+
 async fn validate_prefreeze_critical_exceptions_recoverable(
     workspace_id: Uuid,
     root_batch_id: Uuid,
@@ -3711,8 +3718,11 @@ async fn validate_prefreeze_critical_exceptions_recoverable(
     let mut unrecoverable = 0_i64;
     for blocker in blockers {
         let recoverable_during_freeze = match blocker.status.as_str() {
-            "open" | "acknowledged" if acceptance_eligible_reason_code(&blocker.reason_code) => true,
-            "open" | "acknowledged" => exception_resolution_evidence_exists(workspace_id, blocker.id).await?,
+            "open" | "acknowledged" => {
+                exception_resolution_evidence_exists(workspace_id, blocker.id).await?
+                    || acceptance_eligible_reason_code(&blocker.reason_code)
+                        && exception_acceptance_evidence_exists(workspace_id, blocker.id).await?
+            }
             _ => false,
         };
         if !recoverable_during_freeze {
