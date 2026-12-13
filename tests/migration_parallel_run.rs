@@ -5150,7 +5150,7 @@ async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app
     )
     .await?;
 
-    let narrow_scope = json!({"exception_ids": [covered_exception_id]});
+    let narrow_scope = json!({"exception_ids": [covered_exception_id.to_string().to_uppercase()]});
     let narrow_acceptance_id = insert_verification_acceptance_fixture(
         workspace_id,
         report_id,

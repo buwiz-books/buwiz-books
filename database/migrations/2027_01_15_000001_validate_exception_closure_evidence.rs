@@ -226,6 +226,45 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
     db::query!(
         tx,
+        "CREATE FUNCTION migration_parallel_linked_acceptance_evidence_is_valid(
+             p_workspace_id UUID,
+             p_exception_id UUID,
+             p_parallel_evidence JSONB
+         ) RETURNS BOOLEAN
+         LANGUAGE plpgsql
+         STABLE
+         AS $$
+         BEGIN
+             IF jsonb_typeof(p_parallel_evidence) IS DISTINCT FROM 'array' THEN
+                 RETURN FALSE;
+             END IF;
+             RETURN EXISTS (
+                 SELECT 1
+                 FROM migration_exceptions exceptions
+                 JOIN jsonb_array_elements(p_parallel_evidence) needle
+                   ON TRUE
+                 JOIN migration_parallel_comparison_exceptions links
+                   ON links.workspace_id = exceptions.workspace_id
+                  AND links.migration_exception_id = exceptions.id
+                  AND links.comparison_id = migration_text_uuid_or_null(needle.value ->> 'comparison_id')
+                 JOIN migration_parallel_run_comparisons comparisons
+                   ON comparisons.workspace_id = links.workspace_id
+                  AND comparisons.id = links.comparison_id
+                  AND comparisons.canonical_comparison_sha256 = needle.value ->> 'canonical_comparison_sha256'
+                 WHERE exceptions.workspace_id = p_workspace_id
+                   AND exceptions.id = p_exception_id
+                   AND comparisons.drift_classification IN ('source_change', 'target_correction')
+                   AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE)
+                   AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE)
+             );
+         END;
+         $$"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
         "CREATE FUNCTION migration_exception_linked_acceptance_evidence_is_valid(
              p_workspace_id UUID,
              p_exception_id UUID,
@@ -241,23 +280,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                    AND exceptions.id = p_exception_id
                    AND migration_reason_code_acceptance_eligible(exceptions.reason_code)
                    AND (
-                       (
-                           jsonb_typeof(p_linked_evidence -> 'parallel_comparisons') = 'array'
-                           AND EXISTS (
-                               SELECT 1
-                               FROM jsonb_array_elements(p_linked_evidence -> 'parallel_comparisons') needle
-                               JOIN migration_parallel_comparison_exceptions links
-                                 ON links.workspace_id = exceptions.workspace_id
-                                AND links.migration_exception_id = exceptions.id
-                                AND links.comparison_id = migration_text_uuid_or_null(needle.value ->> 'comparison_id')
-                               JOIN migration_parallel_run_comparisons comparisons
-                                 ON comparisons.workspace_id = links.workspace_id
-                                AND comparisons.id = links.comparison_id
-                                AND comparisons.canonical_comparison_sha256 = needle.value ->> 'canonical_comparison_sha256'
-                               WHERE comparisons.drift_classification IN ('source_change', 'target_correction')
-                                 AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE)
-                                 AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE)
-                           )
+                       migration_parallel_linked_acceptance_evidence_is_valid(
+                           exceptions.workspace_id,
+                           exceptions.id,
+                           p_linked_evidence -> 'parallel_comparisons'
                        )
                        OR (
                            jsonb_typeof(p_linked_evidence -> 'verification_report') = 'object'
@@ -273,6 +299,28 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                        )
                    )
              )
+         $$"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "CREATE FUNCTION migration_jsonb_uuid_array_contains(p_values JSONB, p_needle UUID)
+         RETURNS BOOLEAN
+         LANGUAGE plpgsql
+         IMMUTABLE
+         AS $$
+         BEGIN
+             IF p_needle IS NULL OR jsonb_typeof(p_values) IS DISTINCT FROM 'array' THEN
+                 RETURN FALSE;
+             END IF;
+             RETURN EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements(p_values) AS elements(value)
+                 WHERE migration_text_uuid_or_null(elements.value #>> '{{}}') = p_needle
+             );
+         END;
          $$"
     )
     .statement()
@@ -300,10 +348,16 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                    AND migration_verification_acceptance_scope_shape_is_valid(acceptances.acceptance_scope_json)
                    AND (
                        acceptances.acceptance_scope_json ->> 'scope' = 'entire_exact_report'
-                       OR acceptances.acceptance_scope_json -> 'exception_ids' @> jsonb_build_array(exceptions.id::text)
+                       OR migration_jsonb_uuid_array_contains(
+                           acceptances.acceptance_scope_json -> 'exception_ids',
+                           exceptions.id
+                       )
                        OR (
                            exceptions.control_total_id IS NOT NULL
-                           AND acceptances.acceptance_scope_json -> 'control_total_ids' @> jsonb_build_array(exceptions.control_total_id::text)
+                           AND migration_jsonb_uuid_array_contains(
+                               acceptances.acceptance_scope_json -> 'control_total_ids',
+                               exceptions.control_total_id
+                           )
                            AND EXISTS (
                                SELECT 1
                                FROM migration_control_totals control_totals
