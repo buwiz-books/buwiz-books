@@ -433,7 +433,10 @@ export function MigrationVerificationPanel({
     const remediationLinks = remediationEvidenceTargetLinks(targetLinks, operations);
 
     return (
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <section
+            id="migration-verification-panel"
+            className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+        >
             <div className="border-b border-slate-200 p-4 dark:border-slate-800">
                 <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
                     <div>

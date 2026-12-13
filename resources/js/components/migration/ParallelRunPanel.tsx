@@ -841,6 +841,23 @@ function ComparisonDetailView({
                             )}
                         </div>
                     </div>
+                    <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-300">
+                        Corrective remediation review, acceptance, and outcome evidence remain in the migration
+                        verification panel; this dashboard discloses the immutable comparison result without
+                        re-adjudicating it. Cutover readiness or checklist completion is not evaluated here, even when a
+                        cycle has no drift.
+                        <button
+                            type="button"
+                            onClick={() =>
+                                document
+                                    .getElementById('migration-verification-panel')
+                                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                            }
+                            className="mt-2 inline-flex min-h-9 items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                            Open verification and remediation evidence
+                        </button>
+                    </div>
                     {evidenceProblems.length > 0 && (
                         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/30">
                             <div className="text-xs font-semibold text-amber-950 dark:text-amber-100">
