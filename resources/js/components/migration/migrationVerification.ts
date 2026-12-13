@@ -185,6 +185,34 @@ export function openExceptions(exceptions: VerificationException[]): Verificatio
     return exceptions.filter((exception) => exception.status === 'open' || exception.status === 'acknowledged');
 }
 
+export function remediationEvidenceTargetLinks(
+    targetLinks: MigrationTargetLinkEvidence[],
+    operations: MigrationOperationEvidence[],
+) {
+    const correctiveMappingOperationIds = new Set(
+        operations
+            .filter((operation) => operation.operation_type === 'apply_corrective_mapping')
+            .map((operation) => operation.id),
+    );
+    return targetLinks.filter(
+        (link) =>
+            link.link_role.includes('remediat') ||
+            link.link_role.includes('reversal') ||
+            (link.approved_mapping_decision_id !== null &&
+                link.operation_id !== null &&
+                correctiveMappingOperationIds.has(link.operation_id) &&
+                (link.link_kind === 'ownership' || link.assertion_state.startsWith('retracted'))),
+    );
+}
+
+const correctiveJournalExceptionReasons = new Set([
+    'journal_effect_oracle_mismatch',
+    'journal_reference_link_oracle_mismatch',
+    'journal_fx_lineage_unresolved',
+]);
+
+const correctiveBankExceptionReasons = new Set(['bank_lineage_unresolved', 'bank_usage_link_oracle_mismatch']);
+
 export function journalRemediationCandidates(
     controls: VerificationControlTotal[],
     exceptions: VerificationException[] = [],
@@ -202,6 +230,7 @@ export function journalRemediationCandidates(
     );
     for (const exception of openExceptions(exceptions)) {
         if (
+            correctiveJournalExceptionReasons.has(exception.reason_code) &&
             exception.object_source_type === 'journal_entry' &&
             typeof exception.object_journal_group_key === 'string' &&
             exception.object_journal_group_key.trim().length > 0
@@ -218,6 +247,7 @@ export function bankRemediationCandidates(exceptions: VerificationException[]): 
             openExceptions(exceptions)
                 .filter(
                     (exception) =>
+                        correctiveBankExceptionReasons.has(exception.reason_code) &&
                         exception.object_source_type === 'bank_transaction' &&
                         typeof exception.object_identity_id === 'string' &&
                         exception.object_identity_id.trim().length > 0,

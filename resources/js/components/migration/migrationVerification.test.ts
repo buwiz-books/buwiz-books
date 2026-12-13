@@ -7,6 +7,7 @@ import {
     exceptionMatches,
     journalRemediationCandidates,
     openExceptions,
+    remediationEvidenceTargetLinks,
 } from '@/components/migration/migrationVerification';
 
 describe('migration verification helpers', () => {
@@ -39,11 +40,13 @@ describe('migration verification helpers', () => {
                 [
                     {
                         ...exception('e3', 'journal-id'),
+                        reason_code: 'journal_effect_oracle_mismatch',
                         object_source_type: 'journal_entry',
                         object_journal_group_key: 'T-9',
                     },
                     {
                         ...exception('e4', 'closed-journal-id'),
+                        reason_code: 'journal_effect_oracle_mismatch',
                         object_source_type: 'journal_entry',
                         object_journal_group_key: 'T-accepted',
                         status: 'accepted',
@@ -65,6 +68,19 @@ describe('migration verification helpers', () => {
         ).toEqual([]);
         expect(
             journalRemediationCandidates(
+                [],
+                [
+                    {
+                        ...exception('journal-census', 'journal-census-id'),
+                        reason_code: 'source_object_unresolved',
+                        object_source_type: 'journal_entry',
+                        object_journal_group_key: 'T-census',
+                    },
+                ],
+            ),
+        ).toEqual([]);
+        expect(
+            journalRemediationCandidates(
                 [
                     control('c-broken', 'journal_count', {
                         subject_type: 'journal_group',
@@ -82,17 +98,48 @@ describe('migration verification helpers', () => {
         ).toEqual(['T-broken']);
         expect(
             bankRemediationCandidates([
-                { ...exception('e1', 'bank-id'), object_source_type: 'bank_transaction' },
-                { ...exception('e2', 'journal-id'), object_source_type: 'journal_entry' },
-                { ...exception('e3', 'accepted-bank-id'), object_source_type: 'bank_transaction', status: 'accepted' },
+                {
+                    ...exception('e1', 'bank-id'),
+                    reason_code: 'bank_lineage_unresolved',
+                    object_source_type: 'bank_transaction',
+                },
+                {
+                    ...exception('e2', 'journal-id'),
+                    reason_code: 'journal_effect_oracle_mismatch',
+                    object_source_type: 'journal_entry',
+                },
+                {
+                    ...exception('e3', 'accepted-bank-id'),
+                    reason_code: 'bank_lineage_unresolved',
+                    object_source_type: 'bank_transaction',
+                    status: 'accepted',
+                },
+                {
+                    ...exception('e4', 'quarantined-bank-id'),
+                    reason_code: 'source_object_unresolved',
+                    object_source_type: 'bank_transaction',
+                },
             ]),
         ).toEqual(['bank-id']);
         expect(
             bankRemediationCandidates([
-                { ...exception('e4', 'bank-identity-201'), object_source_type: 'bank_transaction' },
+                {
+                    ...exception('e4', 'bank-identity-201'),
+                    reason_code: 'bank_usage_link_oracle_mismatch',
+                    object_source_type: 'bank_transaction',
+                },
             ]),
         ).toEqual(['bank-identity-201']);
-        expect(bankRemediationCandidates([exception('e5', 'bank-id')])).toEqual([]);
+        expect(
+            bankRemediationCandidates([
+                { ...exception('e5', 'bank-id'), reason_code: 'bank_lineage_unresolved' },
+                {
+                    ...exception('e6', 'bank-census-id'),
+                    reason_code: 'source_object_unresolved',
+                    object_source_type: 'bank_transaction',
+                },
+            ]),
+        ).toEqual([]);
     });
 
     it('filters exceptions without treating negative sentinel evidence as status', () => {
@@ -101,6 +148,38 @@ describe('migration verification helpers', () => {
         expect(exceptionMatches(row, 'warning', 'open', 'count')).toBe(false);
         expect(exceptionMatches(row, 'critical', 'accepted', 'count')).toBe(false);
         expect(openExceptions([row, { ...row, id: 'e2', status: 'accepted' }])).toEqual([row]);
+    });
+
+    it('shows corrective mapping lineage without widening to original application ownership', () => {
+        const operations = [
+            operation('op-apply', 'apply_corrective_mapping'),
+            operation('op-reference', 'apply_reference_data'),
+        ];
+        const corrective = targetLink('link-corrective', {
+            operation_id: 'op-apply',
+            approved_mapping_decision_id: 'decision-1',
+            approved_mapping_version: 3,
+            approved_mapping_sha256: 'approved-hash',
+            approved_mapping_dependency_sha256: 'dependency-hash',
+        });
+        const originalApplication = targetLink('link-original', {
+            operation_id: 'op-reference',
+            approved_mapping_decision_id: 'decision-original',
+        });
+        const unaffiliatedMapping = targetLink('link-unaffiliated', {
+            operation_id: null,
+            approved_mapping_decision_id: 'decision-unaffiliated',
+        });
+        const reversal = targetLink('link-reversal', {
+            link_role: 'reversal_of_migration',
+            operation_id: 'op-reference',
+        });
+        expect(
+            remediationEvidenceTargetLinks(
+                [corrective, originalApplication, unaffiliatedMapping, reversal],
+                operations,
+            ),
+        ).toEqual([corrective, reversal]);
     });
 
     it('matches corrective decisions only by exact parent and report binding', () => {
@@ -117,6 +196,49 @@ describe('migration verification helpers', () => {
         expect(correctiveDecisionMatches({}, 'parent', 'report')).toBe(false);
     });
 });
+
+function operation(id: string, operation_type: string) {
+    return {
+        id,
+        operation_key: operation_type,
+        operation_type,
+        status: 'succeeded',
+        attempt_count: 1,
+        failure_reason: null,
+        request_sha256: 'request-hash',
+        result_sha256: 'result-hash',
+        created_at: '2026-12-13T00:00:00Z',
+        updated_at: '2026-12-13T00:00:00Z',
+    };
+}
+
+function targetLink(id: string, overrides: Record<string, unknown> = {}) {
+    return {
+        id,
+        object_identity_id: `${id}-identity`,
+        migration_object_id: `${id}-object`,
+        link_kind: 'ownership',
+        target_type: 'account',
+        link_role: 'primary',
+        link_version: 1,
+        supersedes_link_id: null,
+        journal_header_id: null,
+        ingestion_item_id: null,
+        migration_exception_id: null,
+        target_hash_sha256: null,
+        target_version: null,
+        action: 'reused_existing',
+        assertion_state: 'linked',
+        reason: null,
+        approved_mapping_decision_id: null,
+        approved_mapping_version: null,
+        approved_mapping_sha256: null,
+        approved_mapping_dependency_sha256: null,
+        operation_id: null,
+        created_at: '2026-12-13T00:00:00Z',
+        ...overrides,
+    };
+}
 
 function control(id: string, report_kind: string, overrides: Record<string, unknown> = {}) {
     return {

@@ -317,8 +317,15 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
          JOIN migration_objects objects
            ON objects.workspace_id = links.workspace_id
           AND objects.id = links.migration_object_id
+         LEFT JOIN migration_operations operations
+           ON operations.workspace_id = links.workspace_id
+          AND operations.id = links.operation_id
          WHERE links.workspace_id = {workspace_id} AND objects.batch_id = {batch_id}
-           AND (links.link_role LIKE '%remediat%' OR links.link_role LIKE '%reversal%')"
+           AND (links.link_role LIKE '%remediat%'
+                OR links.link_role LIKE '%reversal%'
+                OR (links.approved_mapping_decision_id IS NOT NULL
+                    AND operations.operation_type = 'apply_corrective_mapping'
+                    AND (links.link_kind = 'ownership' OR links.assertion_state LIKE 'retracted%')))"
     )
     .scalar()
     .await?

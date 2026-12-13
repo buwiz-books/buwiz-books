@@ -596,6 +596,72 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     assert_eq!(failed.overall_result, "failed");
     assert_eq!(failed.batch_status, "remediation_required");
     let failed_report_id = failed.verification_report_id;
+    let journal_object_versions: Vec<(Uuid, Uuid)> = db::query!(
+        "SELECT objects.object_identity_id, objects.id AS migration_object_id
+         FROM migration_objects objects
+         WHERE objects.workspace_id = {workspace_id}
+           AND objects.batch_id = {parent_batch_id}
+           AND objects.source_object_type = 'journal_entry'"
+    )
+    .select_as()
+    .await?;
+    let failed_detail = app
+        .get(format!(
+            "/w/remediate-journal/migration/verification-reports/{failed_report_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    failed_detail.assert_status(200);
+    let failed_detail_json = failed_detail.json();
+    let journal_effect_exceptions = failed_detail_json["exceptions"]
+        .as_array()
+        .expect("journal exceptions")
+        .iter()
+        .filter(|exception| exception["reason_code"].as_str() == Some("journal_effect_oracle_mismatch"))
+        .collect::<Vec<_>>();
+    assert!(
+        !journal_effect_exceptions.is_empty()
+            && journal_effect_exceptions.iter().all(|exception| {
+                journal_object_versions
+                    .iter()
+                    .any(|(object_identity_id, migration_object_id)| {
+                        exception["object_identity_id"].as_str() == Some(&object_identity_id.to_string())
+                            && exception["migration_object_id"].as_str() == Some(&migration_object_id.to_string())
+                    })
+                    && exception["object_source_type"].as_str() == Some("journal_entry")
+                    && exception["object_journal_group_key"].as_str() == Some("T-1")
+            }),
+        "every journal tamper exception must machine-bind an exact journal object version and group: {}",
+        failed_detail_json["exceptions"]
+    );
+    let stored_group_key_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed_report_id}
+           AND reason_code = 'journal_effect_oracle_mismatch'
+           AND object_journal_group_key = 'T-1'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        stored_group_key_count as usize,
+        journal_effect_exceptions.len(),
+        "journal tamper exceptions must store the exact journal group key at emission time"
+    );
+    let mutate_group_key = db::query!(
+        "UPDATE migration_exceptions
+         SET object_journal_group_key = 'T-tampered'
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed_report_id}
+           AND reason_code = 'journal_effect_oracle_mismatch'"
+    )
+    .statement()
+    .await;
+    assert!(
+        mutate_group_key.is_err(),
+        "stored journal group evidence must remain immutable when exception status is later updated"
+    );
     let (_corrected_mapping_id, corrective_decision_id) =
         corrective_account_signoff(workspace_id, &user, "10100", parent_batch_id, failed_report_id).await?;
 
@@ -653,6 +719,66 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     let commit_replay = commit_corrective(workspace_id, created.corrective_batch_id, &user).await?;
     assert!(commit_replay.idempotent_replay);
     assert_eq!(commit_replay.journal_operation_id, committed.journal_operation_id);
+
+    let corrective_detail = app
+        .get(format!(
+            "/w/remediate-journal/migration/batches/{}",
+            created.corrective_batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    corrective_detail.assert_status(200);
+    let corrective_detail_json = corrective_detail.json();
+    let corrective_mapping_links = corrective_detail_json["target_links"]
+        .as_array()
+        .expect("corrective target links")
+        .iter()
+        .filter(|link| {
+            link["link_kind"].as_str() == Some("ownership")
+                && link["link_role"].as_str() == Some("primary")
+                && link["approved_mapping_decision_id"].as_str() == Some(&corrective_decision_id.to_string())
+                && link["approved_mapping_version"].is_number()
+                && link["approved_mapping_sha256"].is_string()
+        })
+        .count();
+    assert!(
+        corrective_mapping_links > 0,
+        "corrective ownership lineage must expose exact approved mapping evidence: {}",
+        corrective_detail_json["target_links"]
+    );
+    let mut corrective_mapping_operation_ids = corrective_detail_json["operations"]
+        .as_array()
+        .expect("corrective operations")
+        .iter()
+        .filter(|operation| operation["operation_type"].as_str() == Some("apply_corrective_mapping"))
+        .filter_map(|operation| operation["id"].as_str())
+        .collect::<Vec<_>>();
+    corrective_mapping_operation_ids.sort_unstable();
+    let projected_remediation_links = corrective_detail_json["target_links"]
+        .as_array()
+        .expect("corrective target links")
+        .iter()
+        .filter(|link| {
+            link["link_role"]
+                .as_str()
+                .is_some_and(|role| role.contains("remediat") || role.contains("reversal"))
+                || (link["approved_mapping_decision_id"].is_string()
+                    && link["operation_id"]
+                        .as_str()
+                        .is_some_and(|operation_id| corrective_mapping_operation_ids.contains(&operation_id))
+                    && (link["link_kind"].as_str() == Some("ownership")
+                        || link["assertion_state"]
+                            .as_str()
+                            .is_some_and(|state| state.starts_with("retracted"))))
+        })
+        .count();
+    let remediation_count = corrective_detail_json["remediation_target_link_count"]
+        .as_i64()
+        .unwrap_or(0);
+    assert_eq!(
+        remediation_count, projected_remediation_links as i64,
+        "remediation lineage count must include exactly the projected reversal/remediation/corrective-mapping links"
+    );
 
     let original_after: (String, Option<Uuid>, Option<String>) = db::query!(
         "SELECT status, reversed_by_journal_id, amendment_reason FROM journal_headers
@@ -834,6 +960,17 @@ async fn corrective_bank_remediation_rejects_replaces_and_preserves_exact_lineag
     .scalar()
     .await?
     .expect("bank object identity");
+    let bank_migration_object_id: Uuid = db::query!(
+        "SELECT id FROM migration_objects
+         WHERE workspace_id = {workspace_id}
+           AND batch_id = {parent_batch_id}
+           AND object_identity_id = {bank_object_identity_id}
+         ORDER BY object_version_number DESC, created_at DESC, id DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("bank immutable object version");
     let original_item_id: Uuid = db::query!(
         "SELECT ingestion_item_id FROM migration_target_links
          WHERE workspace_id = {workspace_id}
@@ -868,6 +1005,50 @@ async fn corrective_bank_remediation_rejects_replaces_and_preserves_exact_lineag
     .expect("corrupted original amount");
     let failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
     assert_eq!(failed.overall_result, "failed");
+    let failed_detail = app
+        .get(format!(
+            "/w/remediate-bank/migration/verification-reports/{}",
+            failed.verification_report_id
+        ))
+        .acting_as(&user)
+        .await;
+    failed_detail.assert_status(200);
+    let failed_detail_json = failed_detail.json();
+    let bank_lineage_exceptions = failed_detail_json["exceptions"]
+        .as_array()
+        .expect("bank exceptions")
+        .iter()
+        .filter(|exception| exception["reason_code"].as_str() == Some("bank_lineage_unresolved"))
+        .collect::<Vec<_>>();
+    assert!(
+        !bank_lineage_exceptions.is_empty()
+            && bank_lineage_exceptions.iter().all(|exception| {
+                exception["object_identity_id"].as_str() == Some(&bank_object_identity_id.to_string())
+                    && exception["migration_object_id"].as_str() == Some(&bank_migration_object_id.to_string())
+                    && exception["object_source_type"].as_str() == Some("bank_transaction")
+                    && exception["object_source_identity_key"].is_string()
+                    && exception["object_identity_basis"].is_string()
+            }),
+        "every bank amount tamper exception must machine-bind the exact bank object version: {}",
+        failed_detail_json["exceptions"]
+    );
+
+    let stored_bank_object_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed.verification_report_id}
+           AND reason_code = 'bank_lineage_unresolved'
+           AND object_identity_id = {bank_object_identity_id}
+           AND migration_object_id = {bank_migration_object_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        stored_bank_object_count as usize,
+        bank_lineage_exceptions.len(),
+        "bank tamper exceptions must store exact object identity/version at emission time"
+    );
 
     let created = create_corrective(
         workspace_id,

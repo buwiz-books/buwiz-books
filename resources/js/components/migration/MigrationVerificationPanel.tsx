@@ -8,6 +8,7 @@ import {
     exceptionMatches,
     journalRemediationCandidates,
     openExceptions,
+    remediationEvidenceTargetLinks,
     verificationResultLabel,
     type MigrationBatchEvent,
     type MigrationCorrectiveChild,
@@ -429,9 +430,7 @@ export function MigrationVerificationPanel({
             'apply_corrective_mapping',
         ].includes(operation.operation_type),
     );
-    const remediationLinks = targetLinks.filter(
-        (link) => link.link_role.includes('remediat') || link.link_role.includes('reversal'),
-    );
+    const remediationLinks = remediationEvidenceTargetLinks(targetLinks, operations);
 
     return (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1482,7 +1481,7 @@ function RemediationStatus({
             {links.length > 0 && (
                 <details className="mt-3 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50" open>
                     <summary className="cursor-pointer text-sm font-semibold">
-                        Reversal/remediation target-link evidence ({links.length})
+                        Reversal/remediation/corrective-mapping target-link evidence ({links.length})
                     </summary>
                     <div className="mt-3 grid gap-3 lg:grid-cols-2">
                         {links.map((link) => (
@@ -1508,6 +1507,8 @@ function RemediationStatus({
                                         target_hash_sha256: link.target_hash_sha256,
                                         approved_mapping_decision_id: link.approved_mapping_decision_id,
                                         approved_mapping_version: link.approved_mapping_version,
+                                        approved_mapping_sha256: link.approved_mapping_sha256,
+                                        approved_mapping_dependency_sha256: link.approved_mapping_dependency_sha256,
                                     }}
                                     caption="Immutable remediation target link"
                                 />
