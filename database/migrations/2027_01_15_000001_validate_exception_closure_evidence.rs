@@ -20,9 +20,14 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         tx,
         "CREATE FUNCTION migration_verification_acceptance_scope_shape_is_valid(p_scope JSONB)
          RETURNS BOOLEAN
-         LANGUAGE sql
+         LANGUAGE plpgsql
          IMMUTABLE
          AS $$
+         BEGIN
+             IF jsonb_typeof(p_scope) IS DISTINCT FROM 'object' THEN
+                 RETURN FALSE;
+             END IF;
+             RETURN (
              WITH scope_shape AS (
                  SELECT
                      (SELECT COUNT(*) FROM jsonb_object_keys(p_scope) AS keys(scope_key)
@@ -86,6 +91,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                     )
                 )
              FROM array_shape
+             );
+         END;
          $$"
     )
     .statement()

@@ -5093,6 +5093,16 @@ async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app
     activate(workspace_id, root_batch_id, &user).await?;
     import_q4_proof(workspace_id, root_batch_id, &user).await?;
 
+    let malformed_scope_shape_valid: bool = db::query!(
+        "SELECT migration_verification_acceptance_scope_shape_is_valid('\"malformed\"'::jsonb)
+            OR migration_verification_acceptance_scope_shape_is_valid('[]'::jsonb)
+            OR migration_verification_acceptance_scope_shape_is_valid('null'::jsonb)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(true);
+    assert!(!malformed_scope_shape_valid);
+
     let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
     let report_hash = "e".repeat(64);
     let report_id = insert_verification_report_fixture(
