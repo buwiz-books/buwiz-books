@@ -291,6 +291,87 @@ export default function ReconciliationsIndex({
         setStartOpen(true);
     };
 
+    const renderAccountIdentity = (acct: FinancialAccountOption) => (
+        <>
+            <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">{acct.name}</span>
+                {allowManageAccounts && (
+                    <button
+                        type="button"
+                        aria-label={`Edit ${acct.name}`}
+                        title={`Edit ${acct.name}`}
+                        onClick={() => openEditFinancialAccount(acct)}
+                        className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                    >
+                        <Pencil className="h-3 w-3" />
+                    </button>
+                )}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {acct.institution_name ? `${acct.institution_name} · ` : ''}
+                {acct.account_mask ? `•••• ${acct.account_mask} · ` : ''}
+                {acct.currency_code}
+            </div>
+        </>
+    );
+
+    const renderMatrixAction = (acct: FinancialAccountOption, month: string, monthIndex: number) => {
+        const cell = matrixByAccount.get(acct.id)?.get(monthIndex);
+        const matchedLines = cell?.matched_line_count ?? cell?.matched_count ?? 0;
+        const totalLines = cell?.statement_line_count ?? 0;
+        const unmatchedLines = cell?.unmatched_line_count ?? Math.max(0, totalLines - matchedLines);
+
+        if (cell) {
+            return (
+                <Link
+                    href={workspacePath(slug, `/reconciliations/${cell.id}`)}
+                    title={
+                        totalLines > 0
+                            ? `${month} ${activeYear} — ${RECON_STATUS_LABELS[cell.status]} (${matchedLines}/${totalLines} matched${
+                                  unmatchedLines > 0 ? `, ${unmatchedLines} left` : ''
+                              }${cell.has_statement_document ? ', statement attached' : ''})`
+                            : `${month} ${activeYear} — ${RECON_STATUS_LABELS[cell.status]}`
+                    }
+                    className={`mx-auto inline-flex min-h-11 min-w-11 flex-col items-center justify-center rounded-lg px-1.5 py-1 transition-transform hover:scale-105 ${
+                        cell.status === 'completed'
+                            ? 'bg-emerald-100/90 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                            : 'bg-amber-100/90 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                    }`}
+                >
+                    <span className="inline-flex items-center gap-0.5">
+                        {cell.status === 'completed' ? (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                        ) : (
+                            <Clock className="h-3 w-3" />
+                        )}
+                        {cell.has_statement_document && <FileText className="h-2.5 w-2.5 opacity-75" />}
+                    </span>
+                    {totalLines > 0 && (
+                        <span className="tabular-figures mt-0.5 font-mono text-[9px] leading-none font-bold">
+                            {matchedLines}/{totalLines}
+                        </span>
+                    )}
+                </Link>
+            );
+        }
+
+        if (allowReconcile) {
+            return (
+                <button
+                    type="button"
+                    onClick={() => openStartForAccountMonth(acct.id, monthIndex)}
+                    title={`Start ${month} ${activeYear} reconciliation for ${acct.name}`}
+                    aria-label={`Start ${month} ${activeYear} reconciliation for ${acct.name}`}
+                    className="mx-auto inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-slate-100 hover:text-[var(--color-app-header-teal)] dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-teal-300"
+                >
+                    <Plus className="h-3 w-3" />
+                </button>
+            );
+        }
+
+        return <span className="inline-block h-2 w-2 rounded-full bg-slate-200 dark:bg-slate-700" />;
+    };
+
     const completedCount = reconciliations.filter((r) => r.status === 'completed').length;
     const inProgressCount = reconciliations.filter((r) => r.status === 'in_progress').length;
 
@@ -431,11 +512,39 @@ export default function ReconciliationsIndex({
                             </div>
                         </div>
 
-                        <div className="scroll-x-shadow overflow-x-auto">
+                        <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-700/60">
+                            {financialAccounts.length === 0 ? (
+                                <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                                    No bank or credit card accounts configured yet.
+                                </div>
+                            ) : (
+                                financialAccounts.map((acct) => (
+                                    <section key={acct.id} aria-label={`${acct.name} reconciliation months`}>
+                                        <div className="px-4 pt-3">{renderAccountIdentity(acct)}</div>
+                                        <div className="scroll-x-shadow overflow-x-auto px-3 pt-2 pb-3">
+                                            <div className="grid min-w-[620px] grid-cols-12 gap-1">
+                                                {MONTHS.map((m, idx) => (
+                                                    <div key={m} className="flex min-w-11 flex-col items-center gap-1">
+                                                        <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+                                                            {m}
+                                                        </span>
+                                                        {renderMatrixAction(acct, m, idx)}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </section>
+                                ))
+                            )}
+                        </div>
+
+                        <div className="scroll-x-shadow hidden overflow-x-auto md:block">
                             <table className="w-full min-w-[780px] border-collapse text-sm">
                                 <thead>
                                     <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-400">
-                                        <th className="px-4 py-2.5 text-left">Account</th>
+                                        <th className="sticky left-0 z-10 bg-slate-50 px-4 py-2.5 text-left dark:bg-slate-800">
+                                            Account
+                                        </th>
                                         {MONTHS.map((m) => (
                                             <th key={m} className="px-2 py-2.5 text-center">
                                                 {m}
@@ -455,13 +564,12 @@ export default function ReconciliationsIndex({
                                         </tr>
                                     ) : (
                                         financialAccounts.map((acct) => {
-                                            const row = matrixByAccount.get(acct.id);
                                             return (
                                                 <tr
                                                     key={acct.id}
                                                     className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40"
                                                 >
-                                                    <td className="px-4 py-3">
+                                                    <td className="sticky left-0 z-10 bg-white px-4 py-3 dark:bg-slate-900">
                                                         <div className="flex items-center gap-1.5">
                                                             <span className="font-semibold text-slate-900 dark:text-slate-100">
                                                                 {acct.name}
@@ -485,67 +593,9 @@ export default function ReconciliationsIndex({
                                                         </div>
                                                     </td>
                                                     {MONTHS.map((m, idx) => {
-                                                        const cell = row?.get(idx);
-                                                        const matchedLines =
-                                                            cell?.matched_line_count ?? cell?.matched_count ?? 0;
-                                                        const totalLines = cell?.statement_line_count ?? 0;
-                                                        const unmatchedLines =
-                                                            cell?.unmatched_line_count ??
-                                                            Math.max(0, totalLines - matchedLines);
                                                         return (
                                                             <td key={m} className="px-1.5 py-2.5 text-center">
-                                                                {cell ? (
-                                                                    <Link
-                                                                        href={workspacePath(
-                                                                            slug,
-                                                                            `/reconciliations/${cell.id}`,
-                                                                        )}
-                                                                        title={
-                                                                            totalLines > 0
-                                                                                ? `${m} ${activeYear} — ${RECON_STATUS_LABELS[cell.status]} (${matchedLines}/${totalLines} matched${
-                                                                                      unmatchedLines > 0
-                                                                                          ? `, ${unmatchedLines} left`
-                                                                                          : ''
-                                                                                  }${cell.has_statement_document ? ', statement attached' : ''})`
-                                                                                : `${m} ${activeYear} — ${RECON_STATUS_LABELS[cell.status]}`
-                                                                        }
-                                                                        className={`mx-auto inline-flex min-w-[44px] flex-col items-center justify-center rounded-lg px-1.5 py-1 transition-transform hover:scale-105 ${
-                                                                            cell.status === 'completed'
-                                                                                ? 'bg-emerald-100/90 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-                                                                                : 'bg-amber-100/90 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-                                                                        }`}
-                                                                    >
-                                                                        <span className="inline-flex items-center gap-0.5">
-                                                                            {cell.status === 'completed' ? (
-                                                                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                                                            ) : (
-                                                                                <Clock className="h-3 w-3" />
-                                                                            )}
-                                                                            {cell.has_statement_document && (
-                                                                                <FileText className="h-2.5 w-2.5 opacity-75" />
-                                                                            )}
-                                                                        </span>
-                                                                        {totalLines > 0 && (
-                                                                            <span className="tabular-figures mt-0.5 font-mono text-[9px] leading-none font-bold">
-                                                                                {matchedLines}/{totalLines}
-                                                                            </span>
-                                                                        )}
-                                                                    </Link>
-                                                                ) : allowReconcile ? (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() =>
-                                                                            openStartForAccountMonth(acct.id, idx)
-                                                                        }
-                                                                        title={`Start ${m} ${activeYear} reconciliation for ${acct.name}`}
-                                                                        aria-label={`Start ${m} ${activeYear} reconciliation for ${acct.name}`}
-                                                                        className="mx-auto inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-slate-100 hover:text-[var(--color-app-header-teal)] dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-teal-300"
-                                                                    >
-                                                                        <Plus className="h-3 w-3" />
-                                                                    </button>
-                                                                ) : (
-                                                                    <span className="inline-block h-2 w-2 rounded-full bg-slate-200 dark:bg-slate-700" />
-                                                                )}
+                                                                {renderMatrixAction(acct, m, idx)}
                                                             </td>
                                                         );
                                                     })}

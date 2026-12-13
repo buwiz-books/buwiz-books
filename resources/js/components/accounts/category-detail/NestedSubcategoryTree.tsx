@@ -161,7 +161,7 @@ export function NestedSubcategoryTree({
                             <button
                                 type="button"
                                 onClick={() => hasChildren && toggle(node.id)}
-                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 transition-colors hover:bg-[#f1f5f9] dark:hover:bg-slate-800"
+                                className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-2 rounded-lg px-3 py-2 transition-colors hover:bg-[#f1f5f9] sm:flex-nowrap dark:hover:bg-slate-800"
                             >
                                 <span className="w-4 shrink-0 text-[#94a3b8]">
                                     {hasChildren ? (
@@ -183,8 +183,8 @@ export function NestedSubcategoryTree({
                                     </div>
                                 )}
 
-                                <div className="min-w-0 flex-1 text-left">
-                                    <div className="truncate text-sm font-medium text-[#1e293b] dark:text-white">
+                                <div className="min-w-0 flex-1 basis-[calc(100%-4.5rem)] text-left sm:basis-auto">
+                                    <div className="break-words text-sm font-medium text-[#1e293b] dark:text-white">
                                         {node.name}
                                     </div>
                                     {node.account_number && (
@@ -194,9 +194,11 @@ export function NestedSubcategoryTree({
                                     )}
                                 </div>
 
-                                <Sparkline data={sparklineData} dateFrom={dateFrom} dateTo={dateTo} />
+                                <div className="hidden shrink-0 md:block">
+                                    <Sparkline data={sparklineData} dateFrom={dateFrom} dateTo={dateTo} />
+                                </div>
 
-                                <span className="tabular-figures w-28 shrink-0 text-right text-sm font-semibold text-[#1e293b] dark:text-white">
+                                <span className="tabular-figures ml-auto w-20 shrink-0 text-right text-sm font-semibold text-[#1e293b] sm:ml-0 sm:w-28 dark:text-white">
                                     {formatMoney(absBalance, currency)}
                                 </span>
 

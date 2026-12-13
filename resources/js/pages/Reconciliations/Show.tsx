@@ -41,6 +41,7 @@ import { inputClass, labelClass } from '@/components/transactions/constants';
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
+import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getCsrfHeaders } from '@/lib/csrf';
@@ -161,6 +162,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         ],
         isDirty: false,
     });
+
+    useEscapeKeyWithRestore(menuOpen, () => setMenuOpen(false));
 
     useEffect(() => {
         if (!menuOpen) return;
@@ -1175,13 +1178,19 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                 <button
                                     type="button"
                                     aria-label="More reconciliation actions"
+                                    aria-expanded={menuOpen}
+                                    aria-controls="reconciliation-actions-menu"
                                     onClick={() => setMenuOpen((v) => !v)}
                                     className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-2xs transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
                                 >
                                     <MoreHorizontal className="h-4 w-4" />
                                 </button>
                                 {menuOpen && (
-                                    <div className="absolute right-0 z-30 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                                    <div
+                                        id="reconciliation-actions-menu"
+                                        role="menu"
+                                        className="absolute right-0 z-30 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                                    >
                                         {!readOnly && (
                                             <>
                                                 <button

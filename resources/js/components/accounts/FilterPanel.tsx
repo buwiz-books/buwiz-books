@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
 import { subtypeLabel } from '@/lib/coa';
 import type { AccountType } from '@/types/books';
 
@@ -280,6 +281,7 @@ export const FilterDrawer: React.FC<{
 }> = ({ open, onClose, filters, onChange, availableSubtypes, anchorRef }) => {
     const ref = useRef<HTMLDivElement>(null);
     const [position, setPosition] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+    useEscapeKeyWithRestore(open, onClose);
 
     useEffect(() => {
         if (open && anchorRef?.current) {
@@ -309,6 +311,8 @@ export const FilterDrawer: React.FC<{
     return (
         <div
             ref={ref}
+            role="dialog"
+            aria-label="Category filters"
             className="fixed z-50 overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-800"
             style={{
                 top: position.top,

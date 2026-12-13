@@ -1,5 +1,6 @@
 import { ChevronDown, Search, X } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
 
 export type LedgerSourceType = 'manual' | 'import' | 'invoice' | 'bill' | 'reconciliation' | 'system';
 export type LedgerMatchedStatus = 'matched' | 'unmatched';
@@ -93,6 +94,18 @@ export default function LedgerFilters({
     locationOptions,
     onClearAll,
 }: LedgerFiltersProps) {
+    const panelRef = useRef<HTMLDivElement>(null);
+    useEscapeKeyWithRestore(isOpen, onClose);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const onPointerDown = (event: MouseEvent) => {
+            if (panelRef.current && !panelRef.current.contains(event.target as Node)) onClose();
+        };
+        document.addEventListener('mousedown', onPointerDown);
+        return () => document.removeEventListener('mousedown', onPointerDown);
+    }, [isOpen, onClose]);
+
     if (!isOpen) return null;
 
     const totalActive =
@@ -107,132 +120,141 @@ export default function LedgerFilters({
         locationFilter.length;
 
     return (
-        <div
-            data-testid="ledger-filters-drawer"
-            className="fixed inset-y-0 right-0 z-40 flex w-80 max-w-[90vw] flex-col border-l border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
-        >
-            {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-700">
-                <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Filters</h2>
-                    {totalActive > 0 && (
-                        <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-[var(--color-app-header-teal)] dark:bg-teal-950/60 dark:text-teal-300">
-                            {totalActive}
-                        </span>
-                    )}
-                </div>
-                <div className="flex items-center gap-2">
-                    {totalActive > 0 && (
+        <>
+            <div className="fixed inset-0 z-30 bg-slate-900/10" aria-hidden="true" />
+            <div
+                ref={panelRef}
+                data-testid="ledger-filters-drawer"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Ledger filters"
+                className="fixed inset-y-0 right-0 z-40 flex w-80 max-w-[90vw] flex-col border-l border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            >
+                {/* Header */}
+                <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+                    <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Filters</h2>
+                        {totalActive > 0 && (
+                            <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-[var(--color-app-header-teal)] dark:bg-teal-950/60 dark:text-teal-300">
+                                {totalActive}
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                        {totalActive > 0 && (
+                            <button
+                                type="button"
+                                onClick={onClearAll}
+                                className="cursor-pointer text-xs font-medium text-[var(--color-app-header-teal)] hover:underline"
+                            >
+                                Clear all
+                            </button>
+                        )}
                         <button
                             type="button"
-                            onClick={onClearAll}
-                            className="cursor-pointer text-xs font-medium text-[var(--color-app-header-teal)] hover:underline"
+                            onClick={onClose}
+                            aria-label="Close filters"
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                         >
-                            Clear all
+                            <X className="h-4 w-4" />
                         </button>
-                    )}
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        aria-label="Close filters"
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                    >
-                        <X className="h-4 w-4" />
-                    </button>
+                    </div>
+                </div>
+
+                {/* Sections */}
+                <div className="flex-1 divide-y divide-slate-100 overflow-y-auto px-4 dark:divide-slate-800">
+                    <FilterSection title="Transaction Type" count={typeFilter.length} defaultOpen>
+                        <CheckboxList
+                            options={TRANSACTION_TYPES}
+                            selected={typeFilter}
+                            onToggle={(id) => onTypeFilterChange(toggleValue(typeFilter, id))}
+                        />
+                    </FilterSection>
+
+                    <FilterSection title="Status" count={statusFilter.length} defaultOpen>
+                        <CheckboxList
+                            options={STATUS_OPTIONS}
+                            selected={statusFilter}
+                            onToggle={(id) => onStatusFilterChange(toggleValue(statusFilter, id))}
+                        />
+                    </FilterSection>
+
+                    <FilterSection title="Source" count={sourceFilter.length}>
+                        <CheckboxList
+                            options={SOURCE_OPTIONS}
+                            selected={sourceFilter}
+                            onToggle={(id) => onSourceFilterChange(toggleValue(sourceFilter, id as LedgerSourceType))}
+                        />
+                    </FilterSection>
+
+                    <FilterSection title="Reconciliation Match" count={matchedFilter.length}>
+                        <CheckboxList
+                            options={MATCHED_OPTIONS}
+                            selected={matchedFilter}
+                            onToggle={(id) =>
+                                onMatchedFilterChange(toggleValue(matchedFilter, id as LedgerMatchedStatus))
+                            }
+                        />
+                    </FilterSection>
+
+                    <FilterSection title="Amount Range" count={(amountMin ? 1 : 0) + (amountMax ? 1 : 0)}>
+                        <div className="grid grid-cols-2 gap-2">
+                            <div>
+                                <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Min</label>
+                                <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={amountMin}
+                                    onChange={(e) => onAmountMinChange(e.target.value)}
+                                    placeholder="0.00"
+                                    data-testid="filter-amount-min"
+                                    className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Max</label>
+                                <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={amountMax}
+                                    onChange={(e) => onAmountMaxChange(e.target.value)}
+                                    placeholder="Any"
+                                    data-testid="filter-amount-max"
+                                    className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                />
+                            </div>
+                        </div>
+                    </FilterSection>
+
+                    <FilterSection title="Party" count={partyFilter.length}>
+                        <SearchableCheckboxList
+                            options={partyOptions}
+                            selected={partyFilter}
+                            placeholder="Search parties…"
+                            onToggle={(id) => onPartyFilterChange(toggleValue(partyFilter, id))}
+                        />
+                    </FilterSection>
+
+                    <FilterSection title="Department" count={departmentFilter.length}>
+                        <SearchableCheckboxList
+                            options={departmentOptions}
+                            selected={departmentFilter}
+                            placeholder="Search departments…"
+                            onToggle={(id) => onDepartmentFilterChange(toggleValue(departmentFilter, id))}
+                        />
+                    </FilterSection>
+
+                    <FilterSection title="Location" count={locationFilter.length}>
+                        <SearchableCheckboxList
+                            options={locationOptions}
+                            selected={locationFilter}
+                            placeholder="Search locations…"
+                            onToggle={(id) => onLocationFilterChange(toggleValue(locationFilter, id))}
+                        />
+                    </FilterSection>
                 </div>
             </div>
-
-            {/* Sections */}
-            <div className="flex-1 divide-y divide-slate-100 overflow-y-auto px-4 dark:divide-slate-800">
-                <FilterSection title="Transaction Type" count={typeFilter.length} defaultOpen>
-                    <CheckboxList
-                        options={TRANSACTION_TYPES}
-                        selected={typeFilter}
-                        onToggle={(id) => onTypeFilterChange(toggleValue(typeFilter, id))}
-                    />
-                </FilterSection>
-
-                <FilterSection title="Status" count={statusFilter.length} defaultOpen>
-                    <CheckboxList
-                        options={STATUS_OPTIONS}
-                        selected={statusFilter}
-                        onToggle={(id) => onStatusFilterChange(toggleValue(statusFilter, id))}
-                    />
-                </FilterSection>
-
-                <FilterSection title="Source" count={sourceFilter.length}>
-                    <CheckboxList
-                        options={SOURCE_OPTIONS}
-                        selected={sourceFilter}
-                        onToggle={(id) => onSourceFilterChange(toggleValue(sourceFilter, id as LedgerSourceType))}
-                    />
-                </FilterSection>
-
-                <FilterSection title="Reconciliation Match" count={matchedFilter.length}>
-                    <CheckboxList
-                        options={MATCHED_OPTIONS}
-                        selected={matchedFilter}
-                        onToggle={(id) => onMatchedFilterChange(toggleValue(matchedFilter, id as LedgerMatchedStatus))}
-                    />
-                </FilterSection>
-
-                <FilterSection title="Amount Range" count={(amountMin ? 1 : 0) + (amountMax ? 1 : 0)}>
-                    <div className="grid grid-cols-2 gap-2">
-                        <div>
-                            <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Min</label>
-                            <input
-                                type="text"
-                                inputMode="decimal"
-                                value={amountMin}
-                                onChange={(e) => onAmountMinChange(e.target.value)}
-                                placeholder="0.00"
-                                data-testid="filter-amount-min"
-                                className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                            />
-                        </div>
-                        <div>
-                            <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Max</label>
-                            <input
-                                type="text"
-                                inputMode="decimal"
-                                value={amountMax}
-                                onChange={(e) => onAmountMaxChange(e.target.value)}
-                                placeholder="Any"
-                                data-testid="filter-amount-max"
-                                className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                            />
-                        </div>
-                    </div>
-                </FilterSection>
-
-                <FilterSection title="Party" count={partyFilter.length}>
-                    <SearchableCheckboxList
-                        options={partyOptions}
-                        selected={partyFilter}
-                        placeholder="Search parties…"
-                        onToggle={(id) => onPartyFilterChange(toggleValue(partyFilter, id))}
-                    />
-                </FilterSection>
-
-                <FilterSection title="Department" count={departmentFilter.length}>
-                    <SearchableCheckboxList
-                        options={departmentOptions}
-                        selected={departmentFilter}
-                        placeholder="Search departments…"
-                        onToggle={(id) => onDepartmentFilterChange(toggleValue(departmentFilter, id))}
-                    />
-                </FilterSection>
-
-                <FilterSection title="Location" count={locationFilter.length}>
-                    <SearchableCheckboxList
-                        options={locationOptions}
-                        selected={locationFilter}
-                        placeholder="Search locations…"
-                        onToggle={(id) => onLocationFilterChange(toggleValue(locationFilter, id))}
-                    />
-                </FilterSection>
-            </div>
-        </div>
+        </>
     );
 }
 

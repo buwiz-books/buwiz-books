@@ -1,3 +1,4 @@
+import { Link } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
 import laravel from '../../images/laravel.svg';
@@ -14,6 +15,27 @@ export default function Welcome({ laravelVersion }: Props) {
         <>
             <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-white text-[#706f6c]">
                 <Terrain />
+
+                <main className="relative z-10 flex flex-col items-center px-6 text-center">
+                    <h1 className="max-w-xl text-3xl font-semibold text-zinc-800 sm:text-4xl">Buwiz Books</h1>
+                    <p className="mt-3 max-w-md text-sm text-zinc-600 sm:text-base">
+                        Sign in to continue to your workspace.
+                    </p>
+                    <div className="mt-7 flex flex-col items-center gap-3 sm:flex-row">
+                        <Link
+                            href="/login"
+                            className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                        >
+                            Sign in
+                        </Link>
+                        <Link
+                            href="/register"
+                            className="rounded-lg border border-zinc-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                        >
+                            Create an account
+                        </Link>
+                    </div>
+                </main>
 
                 <footer className="absolute inset-x-0 bottom-6 flex items-center justify-center gap-4">
                     <img
