@@ -471,6 +471,7 @@ impl MigrationMappingReviewService {
             let subject_key = row.subject_key.as_str();
             let decision_rows: Vec<MappingDecisionRow> = db::query!(
                 "SELECT decision.id AS decision_id,
+                        decision.mapping_version,
                         decision.decision_sha256,
                         decision.decision_type,
                         decision.decision_target_type,
@@ -497,6 +498,7 @@ impl MigrationMappingReviewService {
                 .map(|decision| {
                     json!({
                         "id": decision.decision_id,
+                        "mapping_version": decision.mapping_version,
                         "decision_sha256": decision.decision_sha256,
                         "decision_type": decision.decision_type,
                         "decision_target_type": decision.decision_target_type,
@@ -3179,6 +3181,7 @@ struct MappingListRow {
 #[derive(db::FromRow)]
 struct MappingDecisionRow {
     decision_id: Uuid,
+    mapping_version: i32,
     decision_sha256: String,
     decision_type: String,
     decision_target_type: Option<String>,

@@ -34,6 +34,7 @@ export interface MigrationMapping {
 
 export interface MigrationMappingDecision {
     id: string;
+    mapping_version: number;
     decision_sha256: string;
     decision_type: string;
     decision_target_type: string | null;

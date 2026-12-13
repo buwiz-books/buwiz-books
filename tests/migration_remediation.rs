@@ -596,6 +596,72 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     assert_eq!(failed.overall_result, "failed");
     assert_eq!(failed.batch_status, "remediation_required");
     let failed_report_id = failed.verification_report_id;
+    let journal_object_versions: Vec<(Uuid, Uuid)> = db::query!(
+        "SELECT objects.object_identity_id, objects.id AS migration_object_id
+         FROM migration_objects objects
+         WHERE objects.workspace_id = {workspace_id}
+           AND objects.batch_id = {parent_batch_id}
+           AND objects.source_object_type = 'journal_entry'"
+    )
+    .select_as()
+    .await?;
+    let failed_detail = app
+        .get(format!(
+            "/w/remediate-journal/migration/verification-reports/{failed_report_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    failed_detail.assert_status(200);
+    let failed_detail_json = failed_detail.json();
+    let journal_effect_exceptions = failed_detail_json["exceptions"]
+        .as_array()
+        .expect("journal exceptions")
+        .iter()
+        .filter(|exception| exception["reason_code"].as_str() == Some("journal_effect_oracle_mismatch"))
+        .collect::<Vec<_>>();
+    assert!(
+        !journal_effect_exceptions.is_empty()
+            && journal_effect_exceptions.iter().all(|exception| {
+                journal_object_versions
+                    .iter()
+                    .any(|(object_identity_id, migration_object_id)| {
+                        exception["object_identity_id"].as_str() == Some(&object_identity_id.to_string())
+                            && exception["migration_object_id"].as_str() == Some(&migration_object_id.to_string())
+                    })
+                    && exception["object_source_type"].as_str() == Some("journal_entry")
+                    && exception["object_journal_group_key"].as_str() == Some("T-1")
+            }),
+        "every journal tamper exception must machine-bind an exact journal object version and group: {}",
+        failed_detail_json["exceptions"]
+    );
+    let stored_group_key_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed_report_id}
+           AND reason_code = 'journal_effect_oracle_mismatch'
+           AND object_journal_group_key = 'T-1'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        stored_group_key_count as usize,
+        journal_effect_exceptions.len(),
+        "journal tamper exceptions must store the exact journal group key at emission time"
+    );
+    let mutate_group_key = db::query!(
+        "UPDATE migration_exceptions
+         SET object_journal_group_key = 'T-tampered'
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed_report_id}
+           AND reason_code = 'journal_effect_oracle_mismatch'"
+    )
+    .statement()
+    .await;
+    assert!(
+        mutate_group_key.is_err(),
+        "stored journal group evidence must remain immutable when exception status is later updated"
+    );
     let (_corrected_mapping_id, corrective_decision_id) =
         corrective_account_signoff(workspace_id, &user, "10100", parent_batch_id, failed_report_id).await?;
 
@@ -625,6 +691,24 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     assert!(replay_create.idempotent_replay);
     assert_eq!(replay_create.corrective_batch_id, created.corrective_batch_id);
 
+    let parent_detail = app
+        .get(format!("/w/remediate-journal/migration/batches/{parent_batch_id}"))
+        .acting_as(&user)
+        .await;
+    parent_detail.assert_status(200);
+    let parent_detail_json = parent_detail.json();
+    assert!(
+        parent_detail_json["corrective_children"]
+            .as_array()
+            .expect("corrective children")
+            .iter()
+            .any(|child| {
+                child["id"].as_str() == Some(&created.corrective_batch_id.to_string())
+                    && child["status"].as_str() == Some("mapping_review")
+                    && child["remediates_verification_report_id"].as_str() == Some(&failed_report_id.to_string())
+            })
+    );
+
     let corrective_precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
     assert_eq!(corrective_precommit.overall_result, "passed");
     let committed = commit_corrective(workspace_id, created.corrective_batch_id, &user).await?;
@@ -635,6 +719,66 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     let commit_replay = commit_corrective(workspace_id, created.corrective_batch_id, &user).await?;
     assert!(commit_replay.idempotent_replay);
     assert_eq!(commit_replay.journal_operation_id, committed.journal_operation_id);
+
+    let corrective_detail = app
+        .get(format!(
+            "/w/remediate-journal/migration/batches/{}",
+            created.corrective_batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    corrective_detail.assert_status(200);
+    let corrective_detail_json = corrective_detail.json();
+    let corrective_mapping_links = corrective_detail_json["target_links"]
+        .as_array()
+        .expect("corrective target links")
+        .iter()
+        .filter(|link| {
+            link["link_kind"].as_str() == Some("ownership")
+                && link["link_role"].as_str() == Some("primary")
+                && link["approved_mapping_decision_id"].as_str() == Some(&corrective_decision_id.to_string())
+                && link["approved_mapping_version"].is_number()
+                && link["approved_mapping_sha256"].is_string()
+        })
+        .count();
+    assert!(
+        corrective_mapping_links > 0,
+        "corrective ownership lineage must expose exact approved mapping evidence: {}",
+        corrective_detail_json["target_links"]
+    );
+    let mut corrective_mapping_operation_ids = corrective_detail_json["operations"]
+        .as_array()
+        .expect("corrective operations")
+        .iter()
+        .filter(|operation| operation["operation_type"].as_str() == Some("apply_corrective_mapping"))
+        .filter_map(|operation| operation["id"].as_str())
+        .collect::<Vec<_>>();
+    corrective_mapping_operation_ids.sort_unstable();
+    let projected_remediation_links = corrective_detail_json["target_links"]
+        .as_array()
+        .expect("corrective target links")
+        .iter()
+        .filter(|link| {
+            link["link_role"]
+                .as_str()
+                .is_some_and(|role| role.contains("remediat") || role.contains("reversal"))
+                || (link["approved_mapping_decision_id"].is_string()
+                    && link["operation_id"]
+                        .as_str()
+                        .is_some_and(|operation_id| corrective_mapping_operation_ids.contains(&operation_id))
+                    && (link["link_kind"].as_str() == Some("ownership")
+                        || link["assertion_state"]
+                            .as_str()
+                            .is_some_and(|state| state.starts_with("retracted"))))
+        })
+        .count();
+    let remediation_count = corrective_detail_json["remediation_target_link_count"]
+        .as_i64()
+        .unwrap_or(0);
+    assert_eq!(
+        remediation_count, projected_remediation_links as i64,
+        "remediation lineage count must include exactly the projected reversal/remediation/corrective-mapping links"
+    );
 
     let original_after: (String, Option<Uuid>, Option<String>) = db::query!(
         "SELECT status, reversed_by_journal_id, amendment_reason FROM journal_headers
@@ -816,6 +960,17 @@ async fn corrective_bank_remediation_rejects_replaces_and_preserves_exact_lineag
     .scalar()
     .await?
     .expect("bank object identity");
+    let bank_migration_object_id: Uuid = db::query!(
+        "SELECT id FROM migration_objects
+         WHERE workspace_id = {workspace_id}
+           AND batch_id = {parent_batch_id}
+           AND object_identity_id = {bank_object_identity_id}
+         ORDER BY object_version_number DESC, created_at DESC, id DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("bank immutable object version");
     let original_item_id: Uuid = db::query!(
         "SELECT ingestion_item_id FROM migration_target_links
          WHERE workspace_id = {workspace_id}
@@ -850,6 +1005,50 @@ async fn corrective_bank_remediation_rejects_replaces_and_preserves_exact_lineag
     .expect("corrupted original amount");
     let failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
     assert_eq!(failed.overall_result, "failed");
+    let failed_detail = app
+        .get(format!(
+            "/w/remediate-bank/migration/verification-reports/{}",
+            failed.verification_report_id
+        ))
+        .acting_as(&user)
+        .await;
+    failed_detail.assert_status(200);
+    let failed_detail_json = failed_detail.json();
+    let bank_lineage_exceptions = failed_detail_json["exceptions"]
+        .as_array()
+        .expect("bank exceptions")
+        .iter()
+        .filter(|exception| exception["reason_code"].as_str() == Some("bank_lineage_unresolved"))
+        .collect::<Vec<_>>();
+    assert!(
+        !bank_lineage_exceptions.is_empty()
+            && bank_lineage_exceptions.iter().all(|exception| {
+                exception["object_identity_id"].as_str() == Some(&bank_object_identity_id.to_string())
+                    && exception["migration_object_id"].as_str() == Some(&bank_migration_object_id.to_string())
+                    && exception["object_source_type"].as_str() == Some("bank_transaction")
+                    && exception["object_source_identity_key"].is_string()
+                    && exception["object_identity_basis"].is_string()
+            }),
+        "every bank amount tamper exception must machine-bind the exact bank object version: {}",
+        failed_detail_json["exceptions"]
+    );
+
+    let stored_bank_object_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed.verification_report_id}
+           AND reason_code = 'bank_lineage_unresolved'
+           AND object_identity_id = {bank_object_identity_id}
+           AND migration_object_id = {bank_migration_object_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        stored_bank_object_count as usize,
+        bank_lineage_exceptions.len(),
+        "bank tamper exceptions must store exact object identity/version at emission time"
+    );
 
     let created = create_corrective(
         workspace_id,
@@ -1788,6 +1987,26 @@ async fn terminal_remediation_rejection_http_endpoint_executes_owner_rejection(
     .await?
     .expect("parent status");
     assert_eq!(status, "failed");
+
+    let detail = app
+        .get(format!("/w/{slug}/migration/batches/{parent_batch_id}"))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    assert!(
+        detail_json["batch_events"]
+            .as_array()
+            .expect("batch lifecycle events")
+            .iter()
+            .any(|event| {
+                event["event_type"].as_str() == Some("terminal_chain_effect_classified")
+                    && event["verification_report_id"].as_str() == Some(&failed.verification_report_id.to_string())
+                    && event["reason"].as_str()
+                        == Some("owner determines correction is impossible from the available source evidence")
+                    && event["metadata"]["terminal_remediation_rejection"]["terminal_status"].as_str() == Some("failed")
+            })
+    );
     Ok(())
 }
 
@@ -1911,5 +2130,217 @@ async fn terminal_remediation_rejection_can_close_remediating_parent_after_termi
             .iter()
             .all(|(_, status)| matches!(status.as_str(), "failed" | "quarantined"))
     );
+    Ok(())
+}
+
+async fn committed_opening_balance_fixture(app: &Application, slug: &str) -> laravel::Result<(Uuid, User, Uuid)> {
+    let (workspace_id, user) = workspace(app, slug).await;
+    let bytes = zip_files(vec![
+        ("Accounts.csv", accounts_csv().as_bytes().to_vec()),
+        (
+            "Opening Balance.csv",
+            concat!(
+                "account,debit,credit\n",
+                "Cash on Hand,50.00000001,\n",
+                "Sales Revenue - Vatable,,50.00000001\n"
+            )
+            .as_bytes()
+            .to_vec(),
+        ),
+    ]);
+    let input = MigrationSnapshotImportInput {
+        workspace_id,
+        actor_user_id: user.id as i64,
+        filename: "opening.zip".to_string(),
+        content_type: Some("application/zip".to_string()),
+        bytes,
+        idempotency_key: format!("{slug}-import"),
+        migration_mode: "opening_balance_only".to_string(),
+        cutoff_date: Date::new(2026, 11, 30).expect("date"),
+        source_product_region: None,
+    };
+    let batch_id = with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationSnapshotImportService::import(input).await,
+    )
+    .await?
+    .batch_id;
+    generate(workspace_id, batch_id, &user).await?;
+    approve_fixture_mappings(workspace_id, &user).await?;
+    let policy_mapping = mapping_ids_for_subject_key(
+        workspace_id,
+        "opening_balance_policy",
+        "opening_balance_policy:opening_balance_only:2026-11-30",
+    )
+    .await?
+    .into_iter()
+    .next()
+    .expect("opening policy mapping");
+    signoff(
+        workspace_id,
+        &user,
+        policy_mapping,
+        "create_new",
+        None,
+        None,
+        Some(json!({
+            "opening_balance_date_basis": "adjudicated migration cutoff",
+            "opening_balance_equity_treatment": "source export supplies the complete balancing equity side",
+            "period_lock_policy": "never bypass existing Books period locks",
+        })),
+    )
+    .await?;
+    let precommit = validate_precommit(workspace_id, batch_id, &user).await?;
+    assert_eq!(precommit.overall_result, "passed");
+    transition_batch(workspace_id, batch_id, "committing").await?;
+    apply_reference_data(workspace_id, batch_id, &user).await?;
+    commit_journal(workspace_id, batch_id, &user).await?;
+    transition_batch(workspace_id, batch_id, "committed").await?;
+    Ok((workspace_id, user, batch_id))
+}
+
+async fn opening_effect_exception_rows(
+    workspace_id: Uuid,
+    verification_report_id: Uuid,
+) -> laravel::Result<Vec<(String, Option<Uuid>, Option<Uuid>, Option<String>)>> {
+    db::query!(
+        "SELECT identities.source_object_type,
+                exceptions.object_identity_id,
+                exceptions.migration_object_id,
+                exceptions.object_journal_group_key
+         FROM migration_exceptions exceptions
+         LEFT JOIN migration_object_identities identities
+           ON identities.workspace_id = exceptions.workspace_id
+          AND identities.id = exceptions.object_identity_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND exceptions.verification_report_id = {verification_report_id}
+           AND exceptions.reason_code = 'journal_effect_oracle_mismatch'"
+    )
+    .select_as()
+    .await
+}
+
+#[laravel::test]
+async fn reviewer_opening_balance_effect_exception_carries_corrective_group_scope(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, batch_id) = committed_opening_balance_fixture(&app, "reviewer-opening-scope").await?;
+
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!(
+        "UPDATE journal_lines
+         SET debit = 51.00000001
+         WHERE workspace_id = {workspace_id}
+           AND line_number = 1
+           AND journal_header_id IN (SELECT id FROM journal_headers WHERE workspace_id = {workspace_id} AND source = 'import')"
+    )
+    .statement()
+    .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+    let failed = verify_postcommit(workspace_id, batch_id, &user).await?;
+    assert_eq!(failed.overall_result, "failed");
+    let corrective = create_corrective(
+        workspace_id,
+        batch_id,
+        failed.verification_report_id,
+        &user,
+        vec!["opening-balances".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await;
+    let effect_rows = opening_effect_exception_rows(workspace_id, failed.verification_report_id).await?;
+    assert!(
+        !effect_rows.is_empty(),
+        "opening balance target tamper must produce journal effect exceptions"
+    );
+    let nonmatched_group_controls: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_control_totals
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {failed.verification_report_id}
+           AND subject_type = 'journal_group'
+           AND result NOT IN ('matched', 'not_applicable')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        nonmatched_group_controls, 0,
+        "this probe isolates exception evidence as the only machine-readable corrective scope source"
+    );
+    for (source_type, _, _, _) in &effect_rows {
+        assert_eq!(source_type, "opening_balance");
+    }
+    let valid_scope_rows = effect_rows
+        .iter()
+        .all(|(_, object_identity_id, migration_object_id, group_key)| {
+            object_identity_id.is_some()
+                && migration_object_id.is_some()
+                && group_key.as_deref() == Some("opening-balances")
+        });
+    assert!(
+        corrective.is_ok() && valid_scope_rows,
+        "opening-balances must be a valid corrective journal scope with exact machine-bound exception evidence; corrective={corrective:?} effect_rows={effect_rows:?}"
+    );
+    let created = corrective?;
+    assert_eq!(created.copied_object_count, 2);
+    let corrective_precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
+    assert_eq!(corrective_precommit.overall_result, "passed");
+    let commit_error = commit_corrective(workspace_id, created.corrective_batch_id, &user)
+        .await
+        .expect_err("an exact reversal of a directly corrupted unbalanced journal must fail closed");
+    assert!(
+        commit_error.to_string().contains("unbalanced posted journal"),
+        "unexpected commit error: {commit_error}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn opening_balance_corrective_remediation_commits_and_reverifies(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, batch_id) =
+        committed_opening_balance_fixture(&app, "opening-balanced-remediation").await?;
+
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!(
+        "UPDATE journal_lines
+         SET debit = CASE WHEN line_number = 1 THEN 51.00000001 ELSE debit END,
+             credit = CASE WHEN line_number = 2 THEN 51.00000001 ELSE credit END
+         WHERE workspace_id = {workspace_id}
+           AND journal_header_id IN (SELECT id FROM journal_headers WHERE workspace_id = {workspace_id} AND source = 'import')"
+    )
+    .statement()
+    .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+    let failed = verify_postcommit(workspace_id, batch_id, &user).await?;
+    assert_eq!(failed.overall_result, "failed");
+    let created = create_corrective(
+        workspace_id,
+        batch_id,
+        failed.verification_report_id,
+        &user,
+        vec!["opening-balances".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(created.copied_object_count, 2);
+    let corrective_precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
+    assert_eq!(corrective_precommit.overall_result, "passed");
+    let committed = commit_corrective(workspace_id, created.corrective_batch_id, &user).await?;
+    assert_eq!(committed.remediated_journal_group_count, 1);
+    let child_verification = verify_postcommit(workspace_id, created.corrective_batch_id, &user).await?;
+    assert_eq!(child_verification.overall_result, "passed");
+    let root_verification = verify_remediated(
+        workspace_id,
+        batch_id,
+        created.corrective_batch_id,
+        failed.verification_report_id,
+        &user,
+    )
+    .await?;
+    assert_eq!(root_verification.overall_result, "passed_with_remediation");
     Ok(())
 }

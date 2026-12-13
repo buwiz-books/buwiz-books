@@ -17,14 +17,15 @@ use crate::migration::bank_staging::{
 use crate::migration::dependency_input_sha256;
 use crate::migration::journal_history::{
     self, BatchRow as JournalBatchRow, JournalHeaderSnapshot, JournalLineTargetEvidence, PlannedState,
-    ReferenceResolver, ReferenceResolverSeed, SourceLine, decimal_key, exact_scale8_decimal, grouping_key,
-    journal_header_target_hash, journal_line_target_hash_evidence, payload_text, payload_text_values, source_order,
+    ReferenceResolver, ReferenceResolverSeed, SourceLine, canonical_journal_group_key, decimal_key,
+    exact_scale8_decimal, grouping_key, journal_header_target_hash, journal_line_target_hash_evidence, payload_text,
+    payload_text_values, source_order,
 };
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot_for_read};
 
-pub(crate) const VERIFIER_VERSION: &str = "migration-verification-v1";
+pub(crate) const VERIFIER_VERSION: &str = "migration-verification-v2";
 pub(crate) const RULE_VERSION: &str = "quickbooks-control-totals-v1";
-const SCHEMA_VERSION: &str = "migration-verification-schema-v1";
+const SCHEMA_VERSION: &str = "migration-verification-schema-v2";
 const PRE_OPERATION_KEY: &str = "validate-pre-commit";
 const POST_OPERATION_KEY: &str = "verify-post-commit";
 const FINAL_OPERATION_KEY: &str = "verify-final-cutover";
@@ -865,6 +866,7 @@ async fn execute_verification(
         "zero_tolerance_policy": ZERO_TOLERANCE_POLICY,
         "corrective_remediation": remediation_disclosure,
     });
+    bind_exception_journal_group_keys(workspace_id, &mut computation.exception_specs).await?;
     let report_hash_input = json!({
         "batch_id": batch_id,
         "verification_type": kind.report_type(),
@@ -957,11 +959,11 @@ async fn execute_verification(
         db::query!(
             "INSERT INTO migration_exceptions (
                  id, workspace_id, batch_id, verification_report_id, control_total_id,
-                 object_identity_id, migration_object_id, severity, reason_code, status,
+                 object_identity_id, migration_object_id, object_journal_group_key, severity, reason_code, status,
                  owner_explanation, actor_type, actor_user_id, correlation_id
              ) VALUES (
                  {exception_id}, {workspace_id}, {batch_id}, {report_id}, {control_total_id},
-                 {exception.object_identity_id}, {exception.migration_object_id}, {exception.severity}, {exception.reason_code},
+                 {exception.object_identity_id}, {exception.migration_object_id}, {exception.object_journal_group_key}, {exception.severity}, {exception.reason_code},
                  {exception.status}, {exception.owner_explanation}, 'system', {actor_user_id}, {correlation_id}
              )"
         )
@@ -2312,6 +2314,150 @@ struct ExceptionSpec {
     control_index: Option<usize>,
     object_identity_id: Option<Uuid>,
     migration_object_id: Option<Uuid>,
+    object_journal_group_key: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct EvidenceProblem {
+    pub(crate) owner_explanation: String,
+    pub(crate) object_identity_id: Option<Uuid>,
+    pub(crate) migration_object_id: Option<Uuid>,
+}
+
+impl EvidenceProblem {
+    fn object(
+        object_identity_id: Uuid,
+        migration_object_id: Option<Uuid>,
+        owner_explanation: impl Into<String>,
+    ) -> Self {
+        Self {
+            owner_explanation: owner_explanation.into(),
+            object_identity_id: Some(object_identity_id),
+            migration_object_id,
+        }
+    }
+}
+
+impl From<String> for EvidenceProblem {
+    fn from(owner_explanation: String) -> Self {
+        Self {
+            owner_explanation,
+            object_identity_id: None,
+            migration_object_id: None,
+        }
+    }
+}
+
+trait ProblemObjectId {
+    fn into_uuid(self) -> Uuid;
+}
+
+impl ProblemObjectId for Uuid {
+    fn into_uuid(self) -> Uuid {
+        self
+    }
+}
+
+impl ProblemObjectId for &Uuid {
+    fn into_uuid(self) -> Uuid {
+        *self
+    }
+}
+
+#[derive(Default)]
+struct EvidenceProblems {
+    problems: Vec<EvidenceProblem>,
+}
+
+impl EvidenceProblems {
+    fn push(&mut self, problem: impl Into<EvidenceProblem>) {
+        self.problems.push(problem.into());
+    }
+
+    fn object(
+        &mut self,
+        object_identity_id: impl ProblemObjectId,
+        migration_object_id: Option<Uuid>,
+        owner_explanation: impl Into<String>,
+    ) {
+        self.push(EvidenceProblem::object(
+            object_identity_id.into_uuid(),
+            migration_object_id,
+            owner_explanation,
+        ));
+    }
+
+    fn extend<T, I>(&mut self, problems: I)
+    where
+        T: Into<EvidenceProblem>,
+        I: IntoIterator<Item = T>,
+    {
+        for problem in problems {
+            self.push(problem);
+        }
+    }
+
+    fn into_vec(self) -> Vec<EvidenceProblem> {
+        self.problems
+    }
+}
+
+fn expected_evidence_object_version(
+    versions: &BTreeMap<Uuid, Uuid>,
+    object_identity_id: impl ProblemObjectId,
+) -> Option<Uuid> {
+    versions.get(&object_identity_id.into_uuid()).copied()
+}
+
+#[derive(db::FromRow)]
+struct ExceptionObjectEvidenceRow {
+    source_object_type: String,
+    canonical_payload_json: Value,
+}
+
+async fn bind_exception_journal_group_keys(
+    workspace_id: Uuid,
+    exception_specs: &mut [ExceptionSpec],
+) -> laravel::Result<()> {
+    let mut cache = BTreeMap::<Uuid, Option<String>>::new();
+    for exception in exception_specs.iter_mut() {
+        let Some(migration_object_id) = exception.migration_object_id else {
+            continue;
+        };
+        let group_key = if let Some(group_key) = cache.get(&migration_object_id) {
+            group_key.clone()
+        } else {
+            let row: Option<ExceptionObjectEvidenceRow> = db::query!(
+                "SELECT source_object_type, canonical_payload_json
+                 FROM migration_objects
+                 WHERE workspace_id = {workspace_id} AND id = {migration_object_id}"
+            )
+            .select_one_as()
+            .await?;
+            let group_key = match row {
+                Some(row) if matches!(row.source_object_type.as_str(), "journal_entry" | "opening_balance") => {
+                    canonical_journal_group_key(&row.source_object_type, &row.canonical_payload_json)
+                        .ok()
+                        .flatten()
+                }
+                _ => None,
+            };
+            cache.insert(migration_object_id, group_key.clone());
+            group_key
+        };
+        exception.object_journal_group_key = group_key;
+    }
+    Ok(())
+}
+
+fn push_problem_exception(exception_specs: &mut Vec<ExceptionSpec>, reason_code: &str, problem: EvidenceProblem) {
+    exception_specs.push(ExceptionSpec::critical(
+        reason_code,
+        problem.owner_explanation,
+        None,
+        problem.object_identity_id,
+        problem.migration_object_id,
+    ));
 }
 
 impl ExceptionSpec {
@@ -2330,6 +2476,7 @@ impl ExceptionSpec {
             control_index,
             object_identity_id,
             migration_object_id,
+            object_journal_group_key: None,
         }
     }
 
@@ -2342,6 +2489,7 @@ impl ExceptionSpec {
             "control_index": self.control_index,
             "object_identity_id": self.object_identity_id,
             "migration_object_id": self.migration_object_id,
+            "object_journal_group_key": self.object_journal_group_key,
         })
     }
 }
@@ -2567,7 +2715,7 @@ fn journal_source_groups(batch: &BatchRow, rows: &[SourceObjectRow]) -> laravel:
                     }
                 }
             }
-            let group_key = "opening-balances".to_string();
+            let group_key = journal_history::OPENING_GROUP_KEY.to_string();
             let currency_code = journal_history::group_currency(&opening_lines, &journal_batch, &group_key)?;
             let exchange_rate = journal_history::group_exchange_rate(
                 &opening_lines,
@@ -2983,6 +3131,7 @@ fn validate_bank_source_shape(rows: &[SourceObjectRow], exception_specs: &mut Ve
 #[derive(Clone)]
 pub(crate) struct ExpectedLine {
     pub(crate) object_identity_id: Uuid,
+    pub(crate) migration_object_id: Uuid,
     pub(crate) account_id: Uuid,
     pub(crate) party_id: Option<Uuid>,
     pub(crate) tax_code_id: Option<Uuid>,
@@ -3916,6 +4065,7 @@ fn expected_line(source: &SourceLine, resolver: &ReferenceResolver) -> laravel::
         .transpose()?;
     Ok(ExpectedLine {
         object_identity_id: source.object_identity_id,
+        migration_object_id: source.migration_object_id,
         account_id: account.target_id,
         party_id: party.as_ref().map(|reference| reference.target_id),
         tax_code_id: tax_code.as_ref().map(|reference| reference.target_id),
@@ -4327,7 +4477,7 @@ async fn load_actual_journal_fx(
     for row in rows {
         let group_key = match grouping_key(&row.canonical_payload_json) {
             Ok(Some(group_key)) => group_key,
-            Ok(None) if row.source_object_type == "opening_balance" => "opening-balances".to_string(),
+            Ok(None) if row.source_object_type == "opening_balance" => journal_history::OPENING_GROUP_KEY.to_string(),
             Ok(None) => {
                 problems.push(format!(
                     "migration journal header {} ownership lineage payload is missing its deterministic grouping key",
@@ -4850,6 +5000,7 @@ impl BankAmounts {
 #[derive(db::FromRow, Clone)]
 pub(crate) struct ActualBankRow {
     pub(crate) object_identity_id: Uuid,
+    pub(crate) migration_object_id: Uuid,
     pub(crate) financial_account_id: Uuid,
     pub(crate) amount: Decimal,
     pub(crate) direction: String,
@@ -4992,6 +5143,7 @@ async fn validate_committed_reference_links(
 #[derive(db::FromRow)]
 struct CommittedJournalReferenceRow {
     object_identity_id: Uuid,
+    migration_object_id: Uuid,
     target_type: String,
     link_role: String,
     assertion_state: String,
@@ -5236,8 +5388,8 @@ pub(crate) async fn validate_committed_journal_effects(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     expected: &[ExpectedJournal],
-) -> laravel::Result<Vec<String>> {
-    let mut problems = Vec::new();
+) -> laravel::Result<Vec<EvidenceProblem>> {
+    let mut problems = EvidenceProblems::default();
     let line_rows: Vec<CommittedJournalLineEffectRow> = db::query!(
         "SELECT links.object_identity_id,
                 links.migration_object_id,
@@ -5343,25 +5495,35 @@ pub(crate) async fn validate_committed_journal_effects(
     }
 
     let mut expected_objects = BTreeMap::<Uuid, (usize, usize)>::new();
+    let mut expected_object_versions = BTreeMap::<Uuid, Uuid>::new();
     for (journal_index, journal) in expected.iter().enumerate() {
         for (line_index, line) in journal.lines.iter().enumerate() {
+            expected_object_versions.insert(line.object_identity_id, line.migration_object_id);
             if expected_objects
                 .insert(line.object_identity_id, (journal_index, line_index))
                 .is_some()
             {
-                problems.push(format!(
-                    "independently recomputed journal oracle contains duplicate source object {}",
-                    line.object_identity_id
-                ));
+                problems.object(
+                    line.object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, line.object_identity_id),
+                    format!(
+                        "independently recomputed journal oracle contains duplicate source object {}",
+                        line.object_identity_id
+                    ),
+                );
             }
         }
     }
 
     for (object_identity_id, row) in &latest_lines {
         if row.assertion_state == "linked" && !expected_objects.contains_key(object_identity_id) {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                format!(
                 "committed journal-line ownership lineage exists for source object {object_identity_id}, which has no independently recomputed journal-line expectation"
-            ));
+            ),
+            );
         }
     }
 
@@ -5370,57 +5532,91 @@ pub(crate) async fn validate_committed_journal_effects(
         for (line_index, line) in journal.lines.iter().enumerate() {
             let object_identity_id = line.object_identity_id;
             let Some(actual) = latest_lines.get(&object_identity_id) else {
-                problems.push(format!(
-                    "journal source object {object_identity_id} is missing generated journal-line ownership lineage"
-                ));
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
+                        "journal source object {object_identity_id} is missing generated journal-line ownership lineage"
+                    ),
+                );
                 continue;
             };
             if actual.assertion_state != "linked" {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} generated journal-line ownership lineage is retracted"
-                ));
+                ),
+                );
                 continue;
             }
             if actual.action != "created" {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} journal-line ownership action {} is not migration-generated creation lineage",
                     actual.action
-                ));
+                ),
+                );
             }
             if actual.link_object_identity_id != object_identity_id {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} journal-line ownership lineage references immutable object version {} belonging to object identity {}",
                     actual.migration_object_id, actual.link_object_identity_id
-                ));
+                ),
+                );
             }
             if actual.operation_id.is_none() {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} journal-line ownership lineage is missing its generating operation"
-                ));
+                ),
+                );
             } else if !matches!(
                 actual.operation_type.as_deref(),
                 Some("commit_journal_history" | "reverse_committed_journal")
             ) {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} journal-line ownership lineage does not bind a journal-history commit or corrective reversal operation"
-                ));
+                ),
+                );
             }
             if actual.journal_line_id.is_none() {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} journal-line ownership lineage is missing its typed target id"
-                ));
+                ),
+                );
                 continue;
             }
             let actual_hash = journal_line_target_hash_evidence(&actual.line_evidence());
             if actual.target_hash_sha256.as_deref() != Some(actual_hash.as_str()) {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} journal-line ownership target hash does not match the committed line's exact generated state"
-                ));
+                ),
+                );
             }
             for mismatch in compare_committed_journal_line(line, (line_index + 1) as i32, journal, actual) {
-                problems.push(format!(
-                    "journal source object {object_identity_id} committed line mismatch: {mismatch}"
-                ));
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!("journal source object {object_identity_id} committed line mismatch: {mismatch}"),
+                );
             }
             rows_by_group
                 .entry(journal_index)
@@ -5432,6 +5628,7 @@ pub(crate) async fn validate_committed_journal_effects(
     let mut actual_header_by_group = BTreeMap::<String, Uuid>::new();
     let mut snapshot_by_header = BTreeMap::<Uuid, JournalHeaderSnapshot>::new();
     for (journal_index, journal) in expected.iter().enumerate() {
+        let group_object_identity_id = journal.lines[0].object_identity_id;
         let Some(rows) = rows_by_group.get(&journal_index) else {
             continue;
         };
@@ -5440,36 +5637,49 @@ pub(crate) async fn validate_committed_journal_effects(
         }
         let operation_ids = rows.iter().map(|(_, row)| row.operation_id).collect::<BTreeSet<_>>();
         if operation_ids.len() != 1 {
-            problems.push(format!(
-                "journal group {} generated lines were not produced by one atomic journal-history commit operation",
-                journal.group_key
-            ));
+            problems.object(
+                group_object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                format!(
+                    "journal group {} generated lines were not produced by one atomic journal-history commit operation",
+                    journal.group_key
+                ),
+            );
         }
         let header_ids = rows
             .iter()
             .map(|(_, row)| row.journal_header_id)
             .collect::<BTreeSet<_>>();
         if header_ids.len() != 1 {
-            problems.push(format!(
-                "journal group {} generated lines are split across multiple committed journal headers",
-                journal.group_key
-            ));
+            problems.object(
+                group_object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                format!(
+                    "journal group {} generated lines are split across multiple committed journal headers",
+                    journal.group_key
+                ),
+            );
             continue;
         }
         let header_id = *header_ids.iter().next().expect("one header id");
         let first = &rows[0].1;
         let snapshot = first.header_snapshot();
         for mismatch in compare_committed_journal_header(journal, &snapshot) {
-            problems.push(format!(
-                "journal group {} committed header {header_id} mismatch: {mismatch}",
-                journal.group_key
-            ));
+            problems.object(
+                group_object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                format!(
+                    "journal group {} committed header {header_id} mismatch: {mismatch}",
+                    journal.group_key
+                ),
+            );
         }
         actual_header_by_group.insert(journal.group_key.clone(), header_id);
         snapshot_by_header.insert(header_id, snapshot);
     }
 
     for journal in expected {
+        let group_object_identity_id = journal.lines[0].object_identity_id;
         let Some(actual_header_id) = actual_header_by_group.get(&journal.group_key).copied() else {
             continue;
         };
@@ -5480,36 +5690,52 @@ pub(crate) async fn validate_committed_journal_effects(
             PlannedState::Reversal(target_key) => {
                 let expected_original = actual_header_by_group.get(target_key).copied();
                 if Some(snapshot.reverses_journal_id) != expected_original.map(Some) {
-                    problems.push(format!(
-                        "journal group {} reversal linkage {:?} does not bind the committed source journal group {target_key}",
-                        journal.group_key, snapshot.reverses_journal_id
-                    ));
+                    problems.object(
+                        group_object_identity_id,
+                        expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                        format!(
+                            "journal group {} reversal linkage {:?} does not bind the committed source journal group {target_key}",
+                            journal.group_key, snapshot.reverses_journal_id
+                        ),
+                    );
                 }
                 if let Some(original_header_id) = expected_original
                     && let Some(original_snapshot) = snapshot_by_header.get(&original_header_id)
                     && original_snapshot.reversed_by_journal_id != Some(actual_header_id)
                 {
-                    problems.push(format!(
-                        "journal group {target_key} reversed_by linkage does not point back to committed reversal group {}",
-                        journal.group_key
-                    ));
+                    problems.object(
+                        group_object_identity_id,
+                        expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                        format!(
+                            "journal group {target_key} reversed_by linkage does not point back to committed reversal group {}",
+                            journal.group_key
+                        ),
+                    );
                 }
             }
             PlannedState::Normal | PlannedState::Voided => {
                 if snapshot.reverses_journal_id.is_some() {
-                    problems.push(format!(
-                        "journal group {} is not reversal evidence but committed header has a reverses_journal_id",
-                        journal.group_key
-                    ));
+                    problems.object(
+                        group_object_identity_id,
+                        expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                        format!(
+                            "journal group {} is not reversal evidence but committed header has a reverses_journal_id",
+                            journal.group_key
+                        ),
+                    );
                 }
                 let has_reversal = expected.iter().any(
                     |candidate| matches!(&candidate.state, PlannedState::Reversal(target) if target == &journal.group_key),
                 );
                 if !has_reversal && snapshot.reversed_by_journal_id.is_some() {
-                    problems.push(format!(
-                        "journal group {} has no immutable reversal evidence but committed header is marked reversed",
-                        journal.group_key
-                    ));
+                    problems.object(
+                        group_object_identity_id,
+                        expected_evidence_object_version(&expected_object_versions, group_object_identity_id),
+                        format!(
+                            "journal group {} has no immutable reversal evidence but committed header is marked reversed",
+                            journal.group_key
+                        ),
+                    );
                 }
             }
         }
@@ -5529,28 +5755,48 @@ pub(crate) async fn validate_committed_journal_effects(
             match latest_header_links.get(&evidence_key) {
                 Some(link) if link.assertion_state == "linked" => {
                     if link.action != "evidenced" {
-                        problems.push(format!(
+                        problems.object(
+                            object_identity_id,
+                            expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                            format!(
                             "journal source object {object_identity_id} journal-header evidence action {} is not evidenced",
                             link.action
-                        ));
+                        ),
+                        );
                     }
                     if link.journal_header_id != Some(actual_header_id) {
-                        problems.push(format!(
+                        problems.object(
+                            object_identity_id,
+                            expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                            format!(
                             "journal source object {object_identity_id} journal-header evidence does not bind its generated committed header"
-                        ));
+                        ),
+                        );
                     }
                     if link.target_hash_sha256.as_deref() != Some(actual_header_hash.as_str()) {
-                        problems.push(format!(
+                        problems.object(
+                            object_identity_id,
+                            expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                            format!(
                             "journal source object {object_identity_id} journal-header evidence target hash does not match the committed header's exact generated state"
-                        ));
+                        ),
+                        );
                     }
                 }
-                Some(_) => problems.push(format!(
-                    "journal source object {object_identity_id} journal-header evidence lineage is retracted"
-                )),
-                None => problems.push(format!(
-                    "journal source object {object_identity_id} is missing generated journal-header evidence lineage"
-                )),
+                Some(_) => problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
+                        "journal source object {object_identity_id} journal-header evidence lineage is retracted"
+                    ),
+                ),
+                None => problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
+                        "journal source object {object_identity_id} is missing generated journal-header evidence lineage"
+                    ),
+                ),
             }
 
             let ownership_key = (object_identity_id, "ownership".to_string(), "primary".to_string());
@@ -5559,33 +5805,57 @@ pub(crate) async fn validate_committed_journal_effects(
                 match ownership {
                     Some(link) if link.assertion_state == "linked" => {
                         if link.action != "created" {
-                            problems.push(format!(
+                            problems.object(
+                                object_identity_id,
+                                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                                format!(
                                 "journal source object {object_identity_id} journal-header ownership action {} is not migration-generated creation lineage",
                                 link.action
-                            ));
+                            ),
+                            );
                         }
                         if link.journal_header_id != Some(actual_header_id) {
-                            problems.push(format!(
+                            problems.object(
+                                object_identity_id,
+                                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                                format!(
                                 "journal source object {object_identity_id} journal-header ownership does not bind its generated committed header"
-                            ));
+                            ),
+                            );
                         }
                         if link.target_hash_sha256.as_deref() != Some(actual_header_hash.as_str()) {
-                            problems.push(format!(
+                            problems.object(
+                                object_identity_id,
+                                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                                format!(
                                 "journal source object {object_identity_id} journal-header ownership target hash does not match the committed header's exact generated state"
-                            ));
+                            ),
+                            );
                         }
                     }
-                    Some(_) => problems.push(format!(
-                        "journal source object {object_identity_id} primary journal-header ownership lineage is retracted"
-                    )),
-                    None => problems.push(format!(
-                        "first canonical journal source object {object_identity_id} is missing generated journal-header ownership lineage"
-                    )),
+                    Some(_) => problems.object(
+                        object_identity_id,
+                        expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                        format!(
+                            "journal source object {object_identity_id} primary journal-header ownership lineage is retracted"
+                        ),
+                    ),
+                    None => problems.object(
+                        object_identity_id,
+                        expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                        format!(
+                            "first canonical journal source object {object_identity_id} is missing generated journal-header ownership lineage"
+                        ),
+                    ),
                 }
             } else if ownership.is_some_and(|link| link.assertion_state == "linked") {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "non-first canonical journal source object {object_identity_id} unexpectedly owns the generated journal header"
-                ));
+                ),
+                );
             }
 
             let reversal_key = (
@@ -5600,38 +5870,62 @@ pub(crate) async fn validate_committed_journal_effects(
                     match (reversal_link, expected_original_id) {
                         (Some(link), Some(original_id)) if link.assertion_state == "linked" => {
                             if link.action != "evidenced" {
-                                problems.push(format!(
+                                problems.object(
+                                    object_identity_id,
+                                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                                    format!(
                                     "journal source object {object_identity_id} reversed-journal evidence action {} is not evidenced",
                                     link.action
-                                ));
+                                ),
+                                );
                             }
                             if link.journal_header_id != Some(original_id) {
-                                problems.push(format!(
+                                problems.object(
+                                    object_identity_id,
+                                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                                    format!(
                                     "journal source object {object_identity_id} reversed-journal evidence does not bind the committed original journal header"
-                                ));
+                                ),
+                                );
                             }
                             if let Some(original_snapshot) = snapshot_by_header.get(&original_id) {
                                 let original_hash = journal_header_target_hash(original_snapshot);
                                 if link.target_hash_sha256.as_deref() != Some(original_hash.as_str()) {
-                                    problems.push(format!(
+                                    problems.object(
+                                        object_identity_id,
+                                        expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                                        format!(
                                         "journal source object {object_identity_id} reversed-journal evidence target hash does not match the committed original header's exact generated state"
-                                    ));
+                                    ),
+                                    );
                                 }
                             }
                         }
-                        (Some(_), _) => problems.push(format!(
-                            "journal source object {object_identity_id} reversed-journal evidence lineage is retracted or its committed original is unavailable"
-                        )),
-                        (None, _) => problems.push(format!(
-                            "reversal journal source object {object_identity_id} is missing reversed-journal evidence lineage"
-                        )),
+                        (Some(_), _) => problems.object(
+                            object_identity_id,
+                            expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                            format!(
+                                "journal source object {object_identity_id} reversed-journal evidence lineage is retracted or its committed original is unavailable"
+                            ),
+                        ),
+                        (None, _) => problems.object(
+                            object_identity_id,
+                            expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                            format!(
+                                "reversal journal source object {object_identity_id} is missing reversed-journal evidence lineage"
+                            ),
+                        ),
                     }
                 }
                 PlannedState::Normal | PlannedState::Voided => {
                     if reversal_link.is_some_and(|link| link.assertion_state == "linked") {
-                        problems.push(format!(
+                        problems.object(
+                            object_identity_id,
+                            expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                            format!(
                             "non-reversal journal source object {object_identity_id} unexpectedly has reversed-journal evidence lineage"
-                        ));
+                        ),
+                        );
                     }
                 }
             }
@@ -5644,9 +5938,13 @@ pub(crate) async fn validate_committed_journal_effects(
             continue;
         }
         let Some((journal_index, line_index)) = expected_objects.get(object_identity_id).copied() else {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                format!(
                 "committed journal-header {link_kind}/{link_role} lineage exists for source object {object_identity_id}, which has no independently recomputed journal expectation"
-            ));
+            ),
+            );
             continue;
         };
         if link.operation_id.is_some()
@@ -5655,26 +5953,42 @@ pub(crate) async fn validate_committed_journal_effects(
                 Some("commit_journal_history" | "reverse_committed_journal")
             )
         {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                format!(
                 "journal source object {object_identity_id} generated journal-header {link_kind}/{link_role} lineage does not bind a journal-history commit or corrective reversal operation"
-            ));
+            ),
+            );
         }
         if link.link_object_identity_id != *object_identity_id {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                format!(
                 "journal source object {object_identity_id} journal-header {link_kind}/{link_role} lineage references immutable object version {} belonging to object identity {}",
                 link.migration_object_id, link.link_object_identity_id
-            ));
+            ),
+            );
         }
         if let Some(line_link) = latest_lines.get(object_identity_id) {
             if link.migration_object_id != line_link.migration_object_id {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} generated journal-header {link_kind}/{link_role} lineage binds a different immutable object version than its journal-line ownership"
-                ));
+                ),
+                );
             }
             if link.operation_id != line_link.operation_id {
-                problems.push(format!(
+                problems.object(
+                    object_identity_id,
+                    expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                    format!(
                     "journal source object {object_identity_id} generated journal-header {link_kind}/{link_role} lineage was not produced by the same operation as its journal-line ownership"
-                ));
+                ),
+                );
             }
         }
         let legitimate = match (link_kind.as_str(), link_role.as_str()) {
@@ -5686,32 +6000,42 @@ pub(crate) async fn validate_committed_journal_effects(
             _ => false,
         };
         if !legitimate {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                expected_evidence_object_version(&expected_object_versions, object_identity_id),
+                format!(
                 "journal source object {object_identity_id} has unexpected generated journal-header {link_kind}/{link_role} lineage"
-            ));
+            ),
+            );
         }
     }
-    Ok(problems)
+    Ok(problems.into_vec())
 }
 
 async fn validate_committed_journal_reference_links(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     expected_journals: &[ExpectedJournal],
-) -> laravel::Result<Vec<String>> {
+) -> laravel::Result<Vec<EvidenceProblem>> {
     let mut expected = BTreeMap::<(Uuid, String, String), Uuid>::new();
-    let mut problems = Vec::new();
+    let mut object_versions = BTreeMap::<Uuid, Uuid>::new();
+    let mut problems = EvidenceProblems::default();
     for journal in expected_journals {
         for line in &journal.lines {
+            object_versions.insert(line.object_identity_id, line.migration_object_id);
             let mut insert_expected = |target_type: &str, link_role: &str, target_id: Uuid| {
                 let key = (line.object_identity_id, target_type.to_string(), link_role.to_string());
                 if let Some(existing) = expected.insert(key.clone(), target_id)
                     && existing != target_id
                 {
-                    problems.push(format!(
-                        "journal source object {} has conflicting independently recomputed {target_type} reference targets",
-                        line.object_identity_id
-                    ));
+                    problems.object(
+                        line.object_identity_id,
+                        Some(line.migration_object_id),
+                        format!(
+                            "journal source object {} has conflicting independently recomputed {target_type} reference targets",
+                            line.object_identity_id
+                        ),
+                    );
                 }
             };
             insert_expected("account", "account", line.account_id);
@@ -5732,6 +6056,7 @@ async fn validate_committed_journal_reference_links(
 
     let rows: Vec<CommittedJournalReferenceRow> = db::query!(
         "SELECT links.object_identity_id,
+                links.migration_object_id,
                 links.target_type,
                 links.link_role,
                 links.assertion_state,
@@ -5764,44 +6089,72 @@ async fn validate_committed_journal_reference_links(
     for (key, expected_target_id) in &expected {
         let (object_identity_id, target_type, link_role) = key;
         let Some(actual) = latest.get(key) else {
-            problems.push(format!(
-                "journal source object {object_identity_id} is missing committed {target_type}/{link_role} reference usage lineage"
-            ));
+            problems.object(
+                *object_identity_id,
+                object_versions.get(object_identity_id).copied(),
+                format!(
+                    "journal source object {object_identity_id} is missing committed {target_type}/{link_role} reference usage lineage"
+                ),
+            );
             continue;
         };
         if actual.assertion_state != "linked" {
-            problems.push(format!(
-                "journal source object {object_identity_id} committed {target_type}/{link_role} reference usage lineage is retracted"
-            ));
+            problems.object(
+                *object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "journal source object {object_identity_id} committed {target_type}/{link_role} reference usage lineage is retracted"
+                ),
+            );
             continue;
         }
         if committed_journal_reference_target_id(actual) != Some(*expected_target_id) {
-            problems.push(format!(
-                "journal source object {object_identity_id} committed {target_type}/{link_role} reference target {:?} does not match the independent immutable mapping oracle target {expected_target_id}",
-                committed_journal_reference_target_id(actual)
-            ));
+            problems.object(
+                *object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "journal source object {object_identity_id} committed {target_type}/{link_role} reference target {:?} does not match the independent immutable mapping oracle target {expected_target_id}",
+                    committed_journal_reference_target_id(actual)
+                ),
+            );
         }
         if let Some(target_id) = committed_journal_reference_target_id(actual) {
             match load_reference_target_snapshot_for_read(workspace_id, target_type, target_id).await {
                 Ok(Some((snapshot, _active))) => {
                     let current_hash = dependency_input_sha256(&snapshot);
                     if actual.target_hash_sha256.as_deref() != Some(current_hash.as_str()) {
-                        problems.push(format!(
-                            "journal source object {object_identity_id} committed {target_type}/{link_role} reference target hash does not match independently verified target evidence"
-                        ));
+                        problems.object(
+                            *object_identity_id,
+                            Some(actual.migration_object_id),
+                            format!(
+                                "journal source object {object_identity_id} committed {target_type}/{link_role} reference target hash does not match independently verified target evidence"
+                            ),
+                        );
                     }
                 }
-                Ok(None) => problems.push(format!(
-                    "journal source object {object_identity_id} committed {target_type}/{link_role} reference target is missing"
-                )),
-                Err(error) => problems.push(format!(
-                    "journal source object {object_identity_id} committed {target_type}/{link_role} reference target evidence could not be loaded: {error}"
-                )),
+                Ok(None) => problems.object(
+                    *object_identity_id,
+                    Some(actual.migration_object_id),
+                    format!(
+                        "journal source object {object_identity_id} committed {target_type}/{link_role} reference target is missing"
+                    ),
+                ),
+                Err(error) => problems.object(
+                    *object_identity_id,
+                    Some(actual.migration_object_id),
+                    format!(
+                        "journal source object {object_identity_id} committed {target_type}/{link_role} reference target evidence could not be loaded: {error}"
+                    ),
+                ),
             }
         } else {
-            problems.push(format!(
-                "journal source object {object_identity_id} committed {target_type}/{link_role} reference usage lineage is missing its typed target id"
-            ));
+            problems.object(
+                *object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "journal source object {object_identity_id} committed {target_type}/{link_role} reference usage lineage is missing its typed target id"
+                ),
+            );
         }
     }
 
@@ -5809,17 +6162,27 @@ async fn validate_committed_journal_reference_links(
         if actual.assertion_state == "linked"
             && !expected.contains_key(&(object_identity_id, target_type.clone(), link_role.clone()))
         {
-            problems.push(format!(
-                "committed {target_type}/{link_role} reference usage lineage for journal source object {object_identity_id} has no independently recomputed oracle expectation"
-            ));
+            problems.object(
+                object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "committed {target_type}/{link_role} reference usage lineage for journal source object {object_identity_id} has no independently recomputed oracle expectation"
+                ),
+            );
         }
     }
-    Ok(problems)
+    Ok(problems.into_vec())
+}
+
+pub(crate) struct ExpectedBankUsage {
+    pub(crate) financial_account_id: Uuid,
+    pub(crate) migration_object_id: Uuid,
 }
 
 #[derive(db::FromRow)]
 struct CommittedBankUsageRow {
     object_identity_id: Uuid,
+    migration_object_id: Uuid,
     financial_account_id: Option<Uuid>,
     target_hash_sha256: Option<String>,
     assertion_state: String,
@@ -5828,10 +6191,11 @@ struct CommittedBankUsageRow {
 async fn validate_committed_bank_usage_links(
     workspace_id: Uuid,
     root_batch_id: Uuid,
-    expected_usage: &BTreeMap<Uuid, Uuid>,
-) -> laravel::Result<Vec<String>> {
+    expected_usage: &BTreeMap<Uuid, ExpectedBankUsage>,
+) -> laravel::Result<Vec<EvidenceProblem>> {
     let rows: Vec<CommittedBankUsageRow> = db::query!(
         "SELECT links.object_identity_id,
+                links.migration_object_id,
                 links.financial_account_id,
                 links.target_hash_sha256,
                 links.assertion_state
@@ -5852,57 +6216,84 @@ async fn validate_committed_bank_usage_links(
     for row in rows {
         latest.insert(row.object_identity_id, row);
     }
-    let mut problems = Vec::new();
-    for (object_identity_id, expected_financial_account_id) in expected_usage {
+    let mut problems = EvidenceProblems::default();
+    for (object_identity_id, expected) in expected_usage {
+        let expected_financial_account_id = expected.financial_account_id;
         let Some(actual) = latest.get(object_identity_id) else {
-            problems.push(format!(
-                "bank source object {object_identity_id} is missing committed financial-account usage lineage"
-            ));
+            problems.object(
+                *object_identity_id,
+                Some(expected.migration_object_id),
+                format!("bank source object {object_identity_id} is missing committed financial-account usage lineage"),
+            );
             continue;
         };
         if actual.assertion_state != "linked" {
-            problems.push(format!(
-                "bank source object {object_identity_id} financial-account usage lineage is retracted"
-            ));
+            problems.object(
+                *object_identity_id,
+                Some(actual.migration_object_id),
+                format!("bank source object {object_identity_id} financial-account usage lineage is retracted"),
+            );
             continue;
         }
-        if actual.financial_account_id != Some(*expected_financial_account_id) {
-            problems.push(format!(
-                "bank source object {object_identity_id} committed financial-account usage target {:?} does not match the independent immutable mapping oracle target {expected_financial_account_id}",
-                actual.financial_account_id
-            ));
+        if actual.financial_account_id != Some(expected_financial_account_id) {
+            problems.object(
+                *object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "bank source object {object_identity_id} committed financial-account usage target {:?} does not match the independent immutable mapping oracle target {expected_financial_account_id}",
+                    actual.financial_account_id
+                ),
+            );
         }
         if let Some(financial_account_id) = actual.financial_account_id {
             match load_reference_target_snapshot_for_read(workspace_id, "financial_account", financial_account_id).await {
                 Ok(Some((snapshot, _active))) => {
                     let current_hash = dependency_input_sha256(&snapshot);
                     if actual.target_hash_sha256.as_deref() != Some(current_hash.as_str()) {
-                        problems.push(format!(
-                            "bank source object {object_identity_id} committed financial-account usage target hash does not match independently verified target evidence"
-                        ));
+                        problems.object(
+                            *object_identity_id,
+                            Some(actual.migration_object_id),
+                            format!(
+                                "bank source object {object_identity_id} committed financial-account usage target hash does not match independently verified target evidence"
+                            ),
+                        );
                     }
                 }
-                Ok(None) => problems.push(format!(
-                    "bank source object {object_identity_id} committed financial-account usage target is missing"
-                )),
-                Err(error) => problems.push(format!(
-                    "bank source object {object_identity_id} committed financial-account usage target evidence could not be loaded: {error}"
-                )),
+                Ok(None) => problems.object(
+                    *object_identity_id,
+                    Some(actual.migration_object_id),
+                    format!("bank source object {object_identity_id} committed financial-account usage target is missing"),
+                ),
+                Err(error) => problems.object(
+                    *object_identity_id,
+                    Some(actual.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} committed financial-account usage target evidence could not be loaded: {error}"
+                    ),
+                ),
             }
         } else {
-            problems.push(format!(
-                "bank source object {object_identity_id} committed financial-account usage lineage is missing its typed target id"
-            ));
+            problems.object(
+                *object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "bank source object {object_identity_id} committed financial-account usage lineage is missing its typed target id"
+                ),
+            );
         }
     }
     for (object_identity_id, actual) in latest {
         if actual.assertion_state == "linked" && !expected_usage.contains_key(&object_identity_id) {
-            problems.push(format!(
-                "committed financial-account usage lineage for source object {object_identity_id} has no usable immutable bank-row oracle evidence"
-            ));
+            problems.object(
+                object_identity_id,
+                Some(actual.migration_object_id),
+                format!(
+                    "committed financial-account usage lineage for source object {object_identity_id} has no usable immutable bank-row oracle evidence"
+                ),
+            );
         }
     }
-    Ok(problems)
+    Ok(problems.into_vec())
 }
 
 #[derive(db::FromRow)]
@@ -6314,15 +6705,20 @@ pub(crate) async fn validate_bank_object_item_lineage(
     root_batch_id: Uuid,
     rows: &[SourceObjectRow],
     oracle: &VerificationOracle,
-) -> laravel::Result<Vec<String>> {
-    let mut problems = Vec::new();
+) -> laravel::Result<Vec<EvidenceProblem>> {
+    let mut problems = EvidenceProblems::default();
+    let source_versions = rows
+        .iter()
+        .filter(|row| row.source_object_type == "bank_transaction")
+        .map(|row| (row.object_identity_id, row.migration_object_id))
+        .collect::<BTreeMap<_, _>>();
     let expected_object_ids = rows
         .iter()
         .filter(|row| row.source_object_type == "bank_transaction" && row.usable())
         .map(|row| row.object_identity_id)
         .collect::<BTreeSet<_>>();
     if expected_object_ids.is_empty() {
-        return Ok(problems);
+        return Ok(problems.into_vec());
     }
     let staging_candidates = oracle
         .financial_candidates
@@ -6434,9 +6830,13 @@ pub(crate) async fn validate_bank_object_item_lineage(
 
     for ((object_identity_id, target_type), link) in &latest {
         if link.assertion_state == "linked" && !expected_object_ids.contains(object_identity_id) {
-            problems.push(format!(
-                "generated {target_type} ownership lineage exists for source object {object_identity_id}, which is not a usable immutable bank transaction in the verification oracle"
-            ));
+            problems.object(
+                object_identity_id,
+                Some(link.migration_object_id),
+                format!(
+                    "generated {target_type} ownership lineage exists for source object {object_identity_id}, which is not a usable immutable bank transaction in the verification oracle"
+                ),
+            );
         }
     }
 
@@ -6444,108 +6844,164 @@ pub(crate) async fn validate_bank_object_item_lineage(
         for target_type in ["ingestion_envelope", "ingestion_item"] {
             let key = (object_identity_id, target_type.to_string());
             let Some(link) = latest.get(&key) else {
-                problems.push(format!(
-                    "bank source object {object_identity_id} is missing generated {target_type} ownership lineage"
-                ));
+                problems.object(
+                    object_identity_id,
+                    source_versions.get(&object_identity_id).copied(),
+                    format!(
+                        "bank source object {object_identity_id} is missing generated {target_type} ownership lineage"
+                    ),
+                );
                 continue;
             };
             if link.assertion_state != "linked" {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated {target_type} ownership lineage is retracted"
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated {target_type} ownership lineage is retracted"
+                    ),
+                );
                 continue;
             }
             if link.action != "created" {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated {target_type} ownership action {} is not the migration-generated creation lineage",
-                    link.action
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated {target_type} ownership action {} is not the migration-generated creation lineage",
+                        link.action
+                    ),
+                );
             }
             let Some(source_version) = load_bank_object_version(workspace_id, link.migration_object_id).await? else {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated {target_type} lineage references missing immutable object version {}",
-                    link.migration_object_id
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated {target_type} lineage references missing immutable object version {}",
+                        link.migration_object_id
+                    ),
+                );
                 continue;
             };
             if source_version.object_identity_id != object_identity_id {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated {target_type} lineage binds object version {} belonging to a different object identity",
-                    link.migration_object_id
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated {target_type} lineage binds object version {} belonging to a different object identity",
+                        link.migration_object_id
+                    ),
+                );
                 continue;
             }
             let Some(staging_batch_id) = link.operation_batch_id else {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated {target_type} lineage does not resolve its staging operation batch"
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(link.migration_object_id),
+                    format!("bank source object {object_identity_id} generated {target_type} lineage does not resolve its staging operation batch"),
+                );
                 continue;
             };
             if !matches!(
                 link.operation_type.as_deref(),
                 Some("stage_bank_transactions" | "remediate_committed_staging")
             ) {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated {target_type} lineage does not bind a bank-transaction staging or corrective remediation operation"
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated {target_type} lineage does not bind a bank-transaction staging or corrective remediation operation"
+                    ),
+                );
             }
             let plan = match materialize_row(workspace_id, staging_batch_id, &source_version, &staging_candidates) {
                 Ok(plan) => plan,
                 Err(error) => {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} immutable object version {} cannot be recomputed into exact staging evidence: {error}",
-                        link.migration_object_id
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!(
+                            "bank source object {object_identity_id} immutable object version {} cannot be recomputed into exact staging evidence: {error}",
+                            link.migration_object_id
+                        ),
+                    );
                     continue;
                 }
             };
             if target_type == "ingestion_item" {
                 let Some(item_id) = link.ingestion_item_id else {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} generated ingestion-item lineage is missing its typed target id"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!("bank source object {object_identity_id} generated ingestion-item lineage is missing its typed target id"),
+                    );
                     continue;
                 };
                 let Some(item) = items.get(&item_id) else {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} generated ingestion item {item_id} is missing"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!(
+                            "bank source object {object_identity_id} generated ingestion item {item_id} is missing"
+                        ),
+                    );
                     continue;
                 };
                 let actual_hash = item_target_hash_evidence(&bank_item_target_evidence(item));
                 if link.target_hash_sha256.as_deref() != Some(actual_hash.as_str()) {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} ingestion-item ownership target hash does not match the committed item's exact generated state"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!(
+                            "bank source object {object_identity_id} ingestion-item ownership target hash does not match the committed item's exact generated state"
+                        ),
+                    );
                 }
                 for mismatch in compare_bank_generated_item(item, &plan, object_identity_id, staging_batch_id) {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} generated ingestion item {item_id} mismatch: {mismatch}"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!(
+                            "bank source object {object_identity_id} generated ingestion item {item_id} mismatch: {mismatch}"
+                        ),
+                    );
                 }
             } else {
                 let Some(envelope_id) = link.ingestion_envelope_id else {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} generated ingestion-envelope lineage is missing its typed target id"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!("bank source object {object_identity_id} generated ingestion-envelope lineage is missing its typed target id"),
+                    );
                     continue;
                 };
                 let Some(envelope) = envelopes.get(&envelope_id) else {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} generated ingestion envelope {envelope_id} is missing"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!("bank source object {object_identity_id} generated ingestion envelope {envelope_id} is missing"),
+                    );
                     continue;
                 };
                 let actual_hash = envelope_target_hash_evidence(&bank_envelope_target_evidence(envelope));
                 if link.target_hash_sha256.as_deref() != Some(actual_hash.as_str()) {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} ingestion-envelope ownership target hash does not match the committed envelope's exact generated state"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!(
+                            "bank source object {object_identity_id} ingestion-envelope ownership target hash does not match the committed envelope's exact generated state"
+                        ),
+                    );
                 }
                 for mismatch in compare_bank_generated_envelope(envelope, &plan, staging_batch_id) {
-                    problems.push(format!(
-                        "bank source object {object_identity_id} generated ingestion envelope {envelope_id} mismatch: {mismatch}"
-                    ));
+                    problems.object(
+                        object_identity_id,
+                        Some(link.migration_object_id),
+                        format!(
+                            "bank source object {object_identity_id} generated ingestion envelope {envelope_id} mismatch: {mismatch}"
+                        ),
+                    );
                 }
             }
         }
@@ -6557,17 +7013,25 @@ pub(crate) async fn validate_bank_object_item_lineage(
                 && envelope_link.assertion_state == "linked"
                 && item_link.migration_object_id != envelope_link.migration_object_id
             {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated ingestion item and envelope bind different immutable object versions"
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(item_link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated ingestion item and envelope bind different immutable object versions"
+                    ),
+                );
             }
             if item_link.assertion_state == "linked"
                 && envelope_link.assertion_state == "linked"
                 && item_link.operation_id != envelope_link.operation_id
             {
-                problems.push(format!(
-                    "bank source object {object_identity_id} generated ingestion item and envelope were not produced by the same staging operation"
-                ));
+                problems.object(
+                    object_identity_id,
+                    Some(item_link.migration_object_id),
+                    format!(
+                        "bank source object {object_identity_id} generated ingestion item and envelope were not produced by the same staging operation"
+                    ),
+                );
             }
         }
         let item_envelope_consistent = match (
@@ -6588,17 +7052,25 @@ pub(crate) async fn validate_bank_object_item_lineage(
             _ => true,
         };
         if !item_envelope_consistent {
-            problems.push(format!(
-                "bank source object {object_identity_id} generated ingestion item is not owned by its generated ingestion envelope"
-            ));
+            problems.object(
+                object_identity_id,
+                latest
+                    .get(&(object_identity_id, "ingestion_item".to_string()))
+                    .map(|link| link.migration_object_id)
+                    .or_else(|| source_versions.get(&object_identity_id).copied()),
+                format!(
+                    "bank source object {object_identity_id} generated ingestion item is not owned by its generated ingestion envelope"
+                ),
+            );
         }
     }
-    Ok(problems)
+    Ok(problems.into_vec())
 }
 
 #[derive(db::FromRow, Clone)]
 struct BankRemediationArtifactLinkRow {
     object_identity_id: Uuid,
+    migration_object_id: Uuid,
     link_version: i32,
     assertion_state: String,
     target_hash_sha256: Option<String>,
@@ -6649,9 +7121,10 @@ struct BankRemediationEnvelopeRow {
 pub(crate) async fn inspect_remediation_bank_artifacts(
     workspace_id: Uuid,
     root_batch_id: Uuid,
-) -> laravel::Result<Vec<String>> {
+) -> laravel::Result<Vec<EvidenceProblem>> {
     let rows: Vec<BankRemediationArtifactLinkRow> = db::query!(
         "SELECT links.object_identity_id,
+                links.migration_object_id,
                 links.link_version,
                 links.assertion_state,
                 links.target_hash_sha256,
@@ -6700,20 +7173,34 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
     }
 
     let mut artifact_objects_by_operation = BTreeMap::<Uuid, BTreeSet<Uuid>>::new();
-    let mut problems = Vec::new();
+    let mut artifact_object_versions = BTreeMap::<Uuid, Uuid>::new();
+    for rows in cycles.values() {
+        for row in rows.values() {
+            artifact_object_versions.insert(row.object_identity_id, row.migration_object_id);
+        }
+    }
+    let mut problems = EvidenceProblems::default();
     for key in duplicate_cycle_types {
-        problems.push(format!(
+        problems.object(
+            key.0,
+            artifact_object_versions.get(&key.0).copied(),
+            format!(
             "corrective bank artifact lineage for source object {} contains duplicate target evidence in one remediation operation",
             key.0
-        ));
+        ),
+        );
     }
     for ((object_identity_id, target_type), mut versions) in versions_by_object_type {
         versions.sort_unstable();
         let contiguous = (1..=versions.len() as i32).collect::<Vec<_>>();
         if versions != contiguous {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective bank artifact lineage for source object {object_identity_id} target {target_type} is not a contiguous versioned remediation chain"
-            ));
+            ),
+            );
         }
     }
     for ((object_identity_id, _cycle_operation), links) in cycles {
@@ -6724,42 +7211,64 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
                 .insert(object_identity_id);
         }
         let Some(item_link) = links.get("ingestion_item") else {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective bank artifact lineage for source object {object_identity_id} is missing remediated ingestion-item evidence"
-            ));
+            ),
+            );
             continue;
         };
         let Some(envelope_link) = links.get("ingestion_envelope") else {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective bank artifact lineage for source object {object_identity_id} is missing remediated ingestion-envelope evidence"
-            ));
+            ),
+            );
             continue;
         };
         if item_link.assertion_state != "linked" || envelope_link.assertion_state != "linked" {
-            problems.push(format!(
-                "corrective bank artifact lineage for source object {object_identity_id} is retracted"
-            ));
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!("corrective bank artifact lineage for source object {object_identity_id} is retracted"),
+            );
         }
         if item_link.operation_id != envelope_link.operation_id
             || item_link.operation_type.as_deref() != Some("remediate_committed_staging")
             || envelope_link.operation_type.as_deref() != Some("remediate_committed_staging")
         {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective bank artifact lineage for source object {object_identity_id} does not bind one corrective staging remediation operation"
-            ));
+            ),
+            );
         }
         if item_link.operation_batch_kind.as_deref() != Some("corrective_remediation")
             || item_link.operation_batch_root_id != Some(root_batch_id)
         {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective bank artifact lineage for source object {object_identity_id} does not belong to a corrective child in the verified root chain"
-            ));
+            ),
+            );
         }
         let (Some(item_id), Some(envelope_id)) = (item_link.ingestion_item_id, envelope_link.ingestion_envelope_id)
         else {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective bank artifact lineage for source object {object_identity_id} is missing typed ingestion targets"
-            ));
+            ),
+            );
             continue;
         };
         let item: Option<BankRemediationItemRow> = db::query!(
@@ -6772,7 +7281,11 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
         .select_one_as()
         .await?;
         let Some(item) = item else {
-            problems.push(format!("corrective remediated ingestion item {item_id} is missing"));
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!("corrective remediated ingestion item {item_id} is missing"),
+            );
             continue;
         };
         let envelope: Option<BankRemediationEnvelopeRow> = db::query!(
@@ -6784,25 +7297,39 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
         .select_one_as()
         .await?;
         let Some(envelope) = envelope else {
-            problems.push(format!(
-                "corrective remediated ingestion envelope {envelope_id} is missing"
-            ));
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!("corrective remediated ingestion envelope {envelope_id} is missing"),
+            );
             continue;
         };
         if item.envelope_id != envelope_id {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective remediated ingestion item {item_id} is not owned by its evidenced envelope {envelope_id}"
-            ));
+            ),
+            );
         }
         if item.review_state != "rejected" || item.commit_state != "commit_not_applicable" {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective remediated ingestion item {item_id} is not rejected and non-committable through the ordinary ingestion lifecycle"
-            ));
+            ),
+            );
         }
         if item.ingestion_state != "normalized" {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective remediated ingestion item {item_id} does not preserve its original normalized staging-state evidence"
-            ));
+            ),
+            );
         }
         let item_hash = item_target_hash_evidence(&IngestionItemTargetEvidence {
             amount: item.amount.clone(),
@@ -6821,9 +7348,13 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
             transaction_date: item.transaction_date,
         });
         if item_link.target_hash_sha256.as_deref() != Some(item_hash.as_str()) {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective remediated ingestion-item evidence for source object {object_identity_id} does not match exact current item state"
-            ));
+            ),
+            );
         }
         let envelope_hash = envelope_target_hash_evidence(&IngestionEnvelopeTargetEvidence {
             external_object_id: envelope.external_object_id.clone(),
@@ -6839,9 +7370,13 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
             target_kind: envelope.target_kind.clone(),
         });
         if envelope_link.target_hash_sha256.as_deref() != Some(envelope_hash.as_str()) {
-            problems.push(format!(
+            problems.object(
+                object_identity_id,
+                artifact_object_versions.get(&object_identity_id).copied(),
+                format!(
                 "corrective remediated ingestion-envelope evidence for source object {object_identity_id} does not match exact current envelope state"
-            ));
+            ),
+            );
         }
         for (target_type, target_id) in [("ingestion_item", item_id), ("ingestion_envelope", envelope_id)] {
             let active_ownership: i64 = db::query!(
@@ -6872,9 +7407,13 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
             .await?
             .unwrap_or(0);
             if active_ownership != 0 {
-                problems.push(format!(
-                    "corrective remediated {target_type} {target_id} still has active generated ownership lineage"
-                ));
+                problems.object(
+                    object_identity_id,
+                    artifact_object_versions.get(&object_identity_id).copied(),
+                    format!(
+                        "corrective remediated {target_type} {target_id} still has active generated ownership lineage"
+                    ),
+                );
             }
         }
     }
@@ -6895,10 +7434,14 @@ pub(crate) async fn inspect_remediation_bank_artifacts(
             ));
         }
     }
-    Ok(problems)
+    Ok(problems.into_vec())
 }
 
-type ExpectedBankEvidence = (BTreeMap<Uuid, BankAmounts>, BTreeMap<Uuid, Uuid>, Vec<String>);
+pub(crate) type ExpectedBankEvidence = (
+    BTreeMap<Uuid, BankAmounts>,
+    BTreeMap<Uuid, ExpectedBankUsage>,
+    Vec<EvidenceProblem>,
+);
 
 pub(crate) fn expected_bank_amounts(
     rows: &[SourceObjectRow],
@@ -6909,9 +7452,9 @@ pub(crate) fn expected_bank_amounts(
         .iter()
         .map(|candidate| (candidate.financial_account_id, &candidate.keys))
         .collect::<Vec<_>>();
-    let mut problems = Vec::new();
+    let mut problems = EvidenceProblems::default();
     let mut expected = BTreeMap::<Uuid, BankAmounts>::new();
-    let mut expected_usage = BTreeMap::<Uuid, Uuid>::new();
+    let mut expected_usage = BTreeMap::<Uuid, ExpectedBankUsage>::new();
     for row in rows
         .iter()
         .filter(|row| row.source_object_type == "bank_transaction" && row.usable())
@@ -6922,18 +7465,26 @@ pub(crate) fn expected_bank_amounts(
         ) {
             Ok(financial_account_id) => financial_account_id,
             Err(error) => {
-                problems.push(format!(
-                    "bank source object {} cannot be independently scoped by immutable canonical row evidence and approved mapping decisions: {error}",
-                    row.object_identity_id
-                ));
+                problems.object(
+                    row.object_identity_id,
+                    Some(row.migration_object_id),
+                    format!(
+                        "bank source object {} cannot be independently scoped by immutable canonical row evidence and approved mapping decisions: {error}",
+                        row.object_identity_id
+                    ),
+                );
                 continue;
             }
         };
         let Some(raw_amount) = payload_text(&row.canonical_payload_json, &["amount"]) else {
-            problems.push(format!(
-                "bank source object {} is missing exact amount evidence",
-                row.object_identity_id
-            ));
+            problems.object(
+                row.object_identity_id,
+                Some(row.migration_object_id),
+                format!(
+                    "bank source object {} is missing exact amount evidence",
+                    row.object_identity_id
+                ),
+            );
             continue;
         };
         let amount = crate::accounting::parse_import_decimal(&raw_amount).map_err(|_| {
@@ -6943,27 +7494,38 @@ pub(crate) fn expected_bank_amounts(
             ))
         })?;
         let Some(direction) = payload_text(&row.canonical_payload_json, &["direction"]) else {
-            problems.push(format!(
-                "bank source object {} is missing direction evidence",
-                row.object_identity_id
-            ));
+            problems.object(
+                row.object_identity_id,
+                Some(row.migration_object_id),
+                format!(
+                    "bank source object {} is missing direction evidence",
+                    row.object_identity_id
+                ),
+            );
             continue;
         };
-        expected_usage.insert(row.object_identity_id, financial_account_id);
+        expected_usage.insert(
+            row.object_identity_id,
+            ExpectedBankUsage {
+                financial_account_id,
+                migration_object_id: row.migration_object_id,
+            },
+        );
         expected
             .entry(financial_account_id)
             .or_insert_with(BankAmounts::zero)
             .add(&amount, &direction);
     }
-    Ok((expected, expected_usage, problems))
+    Ok((expected, expected_usage, problems.into_vec()))
 }
 
 pub(crate) async fn actual_bank_amounts(
     workspace_id: Uuid,
     root_batch_id: Uuid,
-) -> laravel::Result<(BTreeMap<Uuid, BankAmounts>, Vec<ActualBankRow>, Vec<String>)> {
+) -> laravel::Result<(BTreeMap<Uuid, BankAmounts>, Vec<ActualBankRow>, Vec<EvidenceProblem>)> {
     let actual_rows: Vec<ActualBankRow> = db::query!(
         "SELECT links.object_identity_id,
+                links.migration_object_id,
                 envelopes.financial_account_id,
                 items.amount,
                 items.direction,
@@ -6998,21 +7560,25 @@ pub(crate) async fn actual_bank_amounts(
     .select_as()
     .await?;
     let mut seen_objects = BTreeSet::new();
-    let mut problems = Vec::new();
+    let mut problems = EvidenceProblems::default();
     let mut actual = BTreeMap::<Uuid, BankAmounts>::new();
     for row in &actual_rows {
         if !seen_objects.insert(row.object_identity_id) {
-            problems.push(format!(
-                "bank source object {} has duplicate ingestion-item ownership lineage",
-                row.object_identity_id
-            ));
+            problems.object(
+                row.object_identity_id,
+                Some(row.migration_object_id),
+                format!(
+                    "bank source object {} has duplicate ingestion-item ownership lineage",
+                    row.object_identity_id
+                ),
+            );
         }
         actual
             .entry(row.financial_account_id)
             .or_insert_with(BankAmounts::zero)
             .add(&row.amount, &row.direction);
     }
-    Ok((actual, actual_rows, problems))
+    Ok((actual, actual_rows, problems.into_vec()))
 }
 
 async fn load_bank_evidence(
@@ -7023,10 +7589,11 @@ async fn load_bank_evidence(
 ) -> laravel::Result<(
     BTreeMap<Uuid, BankAmounts>,
     BTreeMap<Uuid, BankAmounts>,
-    Vec<String>,
-    BTreeMap<Uuid, Uuid>,
+    Vec<EvidenceProblem>,
+    BTreeMap<Uuid, ExpectedBankUsage>,
 )> {
-    let mut problems = inspect_remediation_bank_artifacts(workspace_id, root_batch_id).await?;
+    let mut problems = EvidenceProblems::default();
+    problems.extend(inspect_remediation_bank_artifacts(workspace_id, root_batch_id).await?);
     let (expected, expected_usage, expected_problems) = expected_bank_amounts(rows, oracle)?;
     problems.extend(expected_problems);
 
@@ -7087,7 +7654,7 @@ async fn load_bank_evidence(
     let (actual, _actual_rows, actual_problems) = actual_bank_amounts(workspace_id, root_batch_id).await?;
     problems.extend(actual_problems);
     problems.extend(validate_bank_object_item_lineage(workspace_id, root_batch_id, rows, oracle).await?);
-    Ok((expected, actual, problems, expected_usage))
+    Ok((expected, actual, problems.into_vec(), expected_usage))
 }
 
 #[derive(db::FromRow)]
@@ -7471,13 +8038,7 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
         match validate_committed_journal_reference_links(workspace_id, batch.root_batch_id, expected).await {
             Ok(problems) => {
                 for problem in problems {
-                    exception_specs.push(ExceptionSpec::critical(
-                        "journal_reference_link_oracle_mismatch",
-                        problem,
-                        None,
-                        None,
-                        None,
-                    ));
+                    push_problem_exception(&mut exception_specs, "journal_reference_link_oracle_mismatch", problem);
                 }
             }
             Err(error) => exception_specs.push(ExceptionSpec::critical(
@@ -7496,13 +8057,7 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
         match validate_committed_journal_effects(workspace_id, batch.root_batch_id, expected).await {
             Ok(problems) => {
                 for problem in problems {
-                    exception_specs.push(ExceptionSpec::critical(
-                        "journal_effect_oracle_mismatch",
-                        problem,
-                        None,
-                        None,
-                        None,
-                    ));
+                    push_problem_exception(&mut exception_specs, "journal_effect_oracle_mismatch", problem);
                 }
             }
             Err(error) => exception_specs.push(ExceptionSpec::critical(
@@ -7519,24 +8074,12 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
         match load_bank_evidence(workspace_id, batch.root_batch_id, &rows, oracle).await {
             Ok((expected_bank, actual_bank, problems, expected_usage)) => {
                 for problem in problems {
-                    exception_specs.push(ExceptionSpec::critical(
-                        "bank_lineage_unresolved",
-                        problem,
-                        None,
-                        None,
-                        None,
-                    ));
+                    push_problem_exception(&mut exception_specs, "bank_lineage_unresolved", problem);
                 }
                 match validate_committed_bank_usage_links(workspace_id, batch.root_batch_id, &expected_usage).await {
                     Ok(problems) => {
                         for problem in problems {
-                            exception_specs.push(ExceptionSpec::critical(
-                                "bank_usage_link_oracle_mismatch",
-                                problem,
-                                None,
-                                None,
-                                None,
-                            ));
+                            push_problem_exception(&mut exception_specs, "bank_usage_link_oracle_mismatch", problem);
                         }
                     }
                     Err(error) => exception_specs.push(ExceptionSpec::critical(
@@ -8466,7 +9009,17 @@ async fn compare_financial_account_balance_controls(
            AND objects.source_object_type = 'opening_balance'
            AND links.link_kind = 'ownership'
            AND links.target_type = 'journal_line'
+           AND links.link_role = 'primary'
            AND links.assertion_state = 'linked'
+           AND links.link_version = (
+               SELECT max(latest.link_version)
+               FROM migration_target_links latest
+               WHERE latest.workspace_id = links.workspace_id
+                 AND latest.object_identity_id = links.object_identity_id
+                 AND latest.link_kind = links.link_kind
+                 AND latest.target_type = links.target_type
+                 AND latest.link_role = links.link_role
+           )
            AND jh.status = 'posted'
          GROUP BY jl.account_id"
     )

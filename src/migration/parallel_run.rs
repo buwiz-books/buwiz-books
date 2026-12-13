@@ -1577,9 +1577,12 @@ async fn compute_parallel_comparison(
         Ok(shadow_expected_journals) => {
             match validate_committed_journal_effects(workspace_id, root.id, &shadow_expected_journals).await {
                 Ok(problems) => target_effect_problems.extend(problems),
-                Err(error) => target_effect_problems.push(format!(
-                    "committed journal effects could not be compared against the immutable shadow oracle: {error}"
-                )),
+                Err(error) => target_effect_problems.push(
+                    format!(
+                        "committed journal effects could not be compared against the immutable shadow oracle: {error}"
+                    )
+                    .into(),
+                ),
             }
         }
         Err(error) => evidence_problems.push(format!(
@@ -1607,16 +1610,32 @@ async fn compute_parallel_comparison(
         );
     }
     let (mut expected_bank, _usage, bank_expected_problems) = expected_bank_amounts(&period_delta_rows, &oracle)?;
-    evidence_problems.extend(bank_expected_problems);
-    evidence_problems.extend(inspect_remediation_bank_artifacts(workspace_id, root.id).await?);
+    evidence_problems.extend(
+        bank_expected_problems
+            .into_iter()
+            .map(|problem| problem.owner_explanation),
+    );
+    evidence_problems.extend(
+        inspect_remediation_bank_artifacts(workspace_id, root.id)
+            .await?
+            .into_iter()
+            .map(|problem| problem.owner_explanation),
+    );
     match validate_bank_object_item_lineage(workspace_id, root.id, &baseline_rows, &oracle).await {
         Ok(problems) => target_effect_problems.extend(problems),
-        Err(error) => target_effect_problems.push(format!(
-            "committed bank staging effects could not be compared against the immutable shadow oracle: {error}"
-        )),
+        Err(error) => target_effect_problems.push(
+            format!(
+                "committed bank staging effects could not be compared against the immutable shadow oracle: {error}"
+            )
+            .into(),
+        ),
     }
     let (_actual_bank_all, actual_bank_rows, bank_actual_problems) = actual_bank_amounts(workspace_id, root.id).await?;
-    evidence_problems.extend(bank_actual_problems);
+    evidence_problems.extend(
+        bank_actual_problems
+            .into_iter()
+            .map(|problem| problem.owner_explanation),
+    );
     let actual_period_bank_rows = actual_bank_rows
         .iter()
         .filter(|row| row.transaction_date >= period_start && row.transaction_date <= period_end)
@@ -1929,7 +1948,11 @@ async fn compute_parallel_comparison(
             "operational_write_detected": operational_write_detected || migration_target_effect_mismatch,
             "migration_target_effect_mismatch_without_corrective_evidence": migration_target_effect_mismatch,
             "target_effect_problem_count": target_effect_problems.len(),
-            "target_effect_problem_examples": target_effect_problems.iter().take(20).collect::<Vec<_>>(),
+            "target_effect_problem_examples": target_effect_problems
+                .iter()
+                .take(20)
+                .map(|problem| problem.owner_explanation.as_str())
+                .collect::<Vec<_>>(),
             "target_effect_problem_truncated": target_effect_problems.len() > 20,
             "target_effect_validation_scope": "full root-chain generated journal and bank effects; exact oracle/lineage tampering is an integrity incident even when aggregate period controls still match",
             "corrective_remediation_activity_detected": correction_activity,
