@@ -970,7 +970,14 @@ impl MigrationCutoverService {
             actor_user_id,
         )
         .await?;
-        execute_final_verification(workspace_id, batch, operation_id, 1, actor_user_id).await
+        Box::pin(execute_final_verification(
+            workspace_id,
+            batch,
+            operation_id,
+            1,
+            actor_user_id,
+        ))
+        .await
     }
 
     /// Must run inside `with_workspace_context`; the authority flip, batch lifecycle, and immutable evidence are atomic.
