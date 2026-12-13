@@ -151,7 +151,10 @@ export default function DateRangeNavigator({
         const centerActiveTab = () => {
             const active = activePeriodTabRef.current;
             if (!active) return;
-            strip.scrollLeft = Math.max(0, active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2);
+            const stripRect = strip.getBoundingClientRect();
+            const activeRect = active.getBoundingClientRect();
+            const activeCenter = strip.scrollLeft + (activeRect.left - stripRect.left) + activeRect.width / 2;
+            strip.scrollLeft = Math.max(0, activeCenter - strip.clientWidth / 2);
         };
 
         centerActiveTab();
