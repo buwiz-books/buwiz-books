@@ -2,6 +2,21 @@ use std::io::{Cursor, Write};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
+use app::accounting::{
+    AccountCommentService, AccountService, AmendJournalInput, BankImportRequest, BatchJournalUpdates,
+    BatchUpdateRequest, CategoryMappingService, CoaPreset, CreateAccountInput, CreateFinancialAccountInput,
+    CreateJournalInput, CreateReconciliationInput, ExchangeRateService, FinancialAccountService, ImportAccountRowInput,
+    JournalImportRequest, JournalService, LedgerBatchService, LedgerTransferService, PeriodCloseService,
+    ReconciliationService, StatementLineInput, TransactionKind, UpdateAccountInput, UpdateDraftInput,
+    UpdateFinancialAccountInput, UpdatePostedMetadataInput, apply_coa_preset_with_options, seed_ph_bir_tax_codes,
+};
+use app::ingestion::bank_import_commit::{StagedBankImportCommitInput, StagedBankImportCommitService};
+use app::ingestion::reconciliation_commit::{StagedReconciliationCommitInput, StagedReconciliationCommitService};
+use app::ingestion::{
+    ArtifactKind, CommitLinkage, CommitState, EnvelopeIngestionState, IngestionActor, IngestionService,
+    IngestionTargetKind, ItemDirection, ItemIngestionState, NewArtifact, NewEnvelope, NewItem, RetentionState,
+    ReviewState, SourceChannel, StorageBackend,
+};
 use app::migration::bank_staging::BankTransactionStagingService;
 use app::migration::journal_history::MigrationJournalHistoryService;
 use app::migration::mapping_review::{MappingSignoffInput, MigrationMappingReviewService};
@@ -12,11 +27,14 @@ use app::migration::reference_data::ReferenceDataApplicationService;
 use app::migration::snapshot_import::{MigrationSnapshotImportInput, MigrationSnapshotImportService};
 use app::migration::verification::MigrationVerificationService;
 use app::models::{User, WorkspaceRole};
+use app::proposals::{ApprovalRequestInput, ProposalService};
+use app::rule_feedback::{ManualCorrectionInput, RuleFeedbackService};
 use app::tenancy::with_workspace_context;
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::hash::Password;
 use laravel::model::create;
+use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
 use laravel::time::civil::Date;
@@ -130,6 +148,13 @@ fn parallel_fixture_zip(amount: &str, description: &str) -> Vec<u8> {
 fn parallel_fixture_zip_with_bank(bank_contents: String) -> Vec<u8> {
     zip_files(vec![
         ("Bank.csv", bank_contents.into_bytes()),
+        ("Journal.csv", journal_csv().as_bytes().to_vec()),
+        ("Accounts.csv", accounts_csv().as_bytes().to_vec()),
+    ])
+}
+
+fn parallel_fixture_without_bank() -> Vec<u8> {
+    zip_files(vec![
         ("Journal.csv", journal_csv().as_bytes().to_vec()),
         ("Accounts.csv", accounts_csv().as_bytes().to_vec()),
     ])
@@ -598,6 +623,41 @@ async fn parallel_activation_delta_import_and_matching_comparison_are_epoch_stam
         comparison.canonical_deltas_json["row_hash_evidence"]["new_count"],
         json!(0)
     );
+    assert_eq!(
+        comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        json!(true)
+    );
+    assert_eq!(
+        comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["member_metadata_present"],
+        json!(true)
+    );
+    assert_eq!(
+        comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["member_metadata_complete"],
+        json!(true)
+    );
+    assert_eq!(
+        comparison.canonical_deltas_json["coverage_completeness"]["watermark"]["complete"],
+        json!(true)
+    );
+    assert_eq!(
+        comparison.canonical_deltas_json["coverage_completeness"]["watermark"]["policy"],
+        json!("contiguous_inclusive_date_windows_per_operation_scope")
+    );
+    let source_members = comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["source_members"]
+        .as_array()
+        .expect("source member coverage");
+    assert!(
+        source_members
+            .iter()
+            .any(|member| member["member_name"] == json!("Bank.csv")
+                && member["inferred_object_type"] == json!("bank_transaction"))
+    );
+    assert!(
+        source_members
+            .iter()
+            .any(|member| member["member_name"] == json!("Journal.csv")
+                && member["inferred_object_type"] == json!("journal_entry"))
+    );
 
     let comparison_row: (Uuid, String, String) = db::query!(
         "SELECT authority_transition_event_id, parallel_run_write_policy, drift_classification
@@ -693,6 +753,33 @@ async fn delta_watermark_and_hash_only_missing_changed_semantics_are_fail_closed
     assert!(overlap.is_err());
     assert!(overlap.unwrap_err().to_string().contains("watermark"));
 
+    let gap = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-drift-gap",
+        parallel_fixture_zip("999.00000000", "Customer deposit edited in gap"),
+        nov(15),
+        nov(21),
+        Some("weekly-close"),
+    )
+    .await;
+    assert!(gap.is_err());
+    assert!(gap.unwrap_err().to_string().contains("coverage gap"));
+
+    let contiguous = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-drift-week-2",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(8),
+        nov(14),
+        Some("weekly-close"),
+    )
+    .await?;
+    assert!(!contiguous.idempotent_replay);
+
     let distinct_scope = import_delta(
         workspace_id,
         root_batch_id,
@@ -743,6 +830,625 @@ async fn delta_watermark_and_hash_only_missing_changed_semantics_are_fail_closed
     .await?
     .unwrap_or(0);
     assert_eq!(superseded_delta_objects, 0);
+    Ok(())
+}
+
+fn assert_hard_read_only_block<T>(result: laravel::Result<T>, label: &str) {
+    let error = match result {
+        Ok(_) => panic!("{label} must be hard-blocked"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.status(),
+        laravel::http::StatusCode::CONFLICT,
+        "{label} returned non-conflict error: {error}"
+    );
+    assert!(
+        error.to_string().contains("hard-blocked"),
+        "{label} returned unexpected error: {error}"
+    );
+}
+
+#[laravel::test]
+async fn hard_read_only_shadow_blocks_operational_write_families(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-hard-readonly").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let financial_account_id: Uuid = db::query!(
+        "SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id} ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("migration fixture financial account");
+    let actor = user.id as i64;
+    let random_id = str::uuid();
+    let other_id = str::uuid();
+
+    with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+        assert_hard_read_only_block(
+            ReconciliationService::create(
+                workspace_id,
+                CreateReconciliationInput {
+                    financial_account_id,
+                    statement_start_date: nov(1),
+                    statement_end_date: nov(30),
+                    beginning_balance: Some(Decimal::from(0)),
+                    statement_ending_balance: Decimal::from(0),
+                },
+            )
+            .await,
+            "reconciliation create",
+        );
+        assert_hard_read_only_block(
+            JournalService::delete_draft(workspace_id, actor, random_id).await,
+            "journal delete",
+        );
+        assert_hard_read_only_block(
+            JournalService::post_draft(workspace_id, actor, random_id).await,
+            "journal post",
+        );
+        assert_hard_read_only_block(
+            JournalService::void_journal(workspace_id, actor, random_id).await,
+            "journal void",
+        );
+        assert_hard_read_only_block(
+            JournalService::create_journal(
+                workspace_id,
+                "PHP",
+                actor,
+                CreateJournalInput {
+                    entry_date: nov(2),
+                    transaction_type: TransactionKind::Journal,
+                    description: "Blocked journal".into(),
+                    reference: None,
+                    currency_code: "PHP".into(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: Some(format!("hard-readonly-journal-{}", str::uuid())),
+                    lines: Vec::new(),
+                },
+                false,
+            )
+            .await,
+            "journal create",
+        );
+        assert_hard_read_only_block(
+            JournalService::amend_journal(
+                workspace_id,
+                "PHP",
+                actor,
+                random_id,
+                AmendJournalInput {
+                    amendment_date: nov(3),
+                    reason: "blocked".into(),
+                    replacement: None,
+                },
+            )
+            .await,
+            "journal amend/reverse",
+        );
+        assert_hard_read_only_block(
+            JournalService::update_draft(
+                workspace_id,
+                "PHP",
+                actor,
+                random_id,
+                UpdateDraftInput {
+                    entry_date: nov(2),
+                    description: "Blocked update".into(),
+                    reference: None,
+                    currency_code: "PHP".into(),
+                    exchange_rate: None,
+                    party_id: None,
+                    lines: Vec::new(),
+                },
+            )
+            .await,
+            "journal draft update",
+        );
+        assert_hard_read_only_block(
+            JournalService::update_posted_metadata(
+                workspace_id,
+                actor,
+                random_id,
+                UpdatePostedMetadataInput {
+                    reference: None,
+                    line_updates: Vec::new(),
+                },
+            )
+            .await,
+            "posted journal metadata update",
+        );
+        assert_hard_read_only_block(
+            LedgerBatchService::batch_update(BatchUpdateRequest {
+                workspace_id,
+                functional_currency: "PHP".into(),
+                actor_user_id: actor,
+                role: WorkspaceRole::Owner,
+                ids: vec![random_id],
+                updates: BatchJournalUpdates {
+                    account_id: Some(other_id),
+                    ..Default::default()
+                },
+                line_account_id: None,
+                reason: Some("blocked".into()),
+            })
+            .await,
+            "batch journal update",
+        );
+        assert_hard_read_only_block(
+            LedgerBatchService::batch_delete(workspace_id, actor, WorkspaceRole::Owner, vec![random_id]).await,
+            "batch journal delete",
+        );
+        assert_hard_read_only_block(
+            LedgerBatchService::match_confirm(
+                workspace_id,
+                actor,
+                WorkspaceRole::Owner,
+                random_id,
+                other_id,
+                "blocked",
+                "hard-readonly-duplicate-match",
+            )
+            .await,
+            "duplicate journal match",
+        );
+        assert_hard_read_only_block(
+            AccountService::create(
+                workspace_id,
+                "PHP",
+                CreateAccountInput {
+                    parent_id: None,
+                    account_number: "19999".into(),
+                    name: "Blocked account".into(),
+                    account_type: "asset".into(),
+                    subtype: None,
+                    currency_code: None,
+                    description: None,
+                    bir_income_category: None,
+                    vat_classification: None,
+                    is_vat_exempt: false,
+                    default_atc_code: None,
+                },
+            )
+            .await,
+            "account create",
+        );
+        assert_hard_read_only_block(
+            AccountService::import_atomic(workspace_id, "PHP", Vec::<ImportAccountRowInput>::new()).await,
+            "account import",
+        );
+        assert_hard_read_only_block(
+            AccountService::update(
+                workspace_id,
+                random_id,
+                UpdateAccountInput {
+                    parent_id: None,
+                    name: "Blocked update".into(),
+                    subtype: None,
+                    description: None,
+                    bir_income_category: None,
+                    vat_classification: None,
+                    is_vat_exempt: false,
+                    default_atc_code: None,
+                },
+            )
+            .await,
+            "account update",
+        );
+        assert_hard_read_only_block(
+            AccountService::deactivate(workspace_id, random_id).await,
+            "account deactivate",
+        );
+        assert_hard_read_only_block(
+            CategoryMappingService::update_mapping(workspace_id, random_id, other_id, None).await,
+            "category mapping update",
+        );
+        assert_hard_read_only_block(
+            AccountCommentService::create(workspace_id, random_id, actor, "blocked".into()).await,
+            "account comment creation",
+        );
+        assert_hard_read_only_block(
+            AccountCommentService::delete(workspace_id, random_id, other_id, actor, WorkspaceRole::Owner).await,
+            "account comment deletion",
+        );
+        assert_hard_read_only_block(
+            FinancialAccountService::create(
+                workspace_id,
+                "PHP",
+                CreateFinancialAccountInput {
+                    account_id: random_id,
+                    name: "Blocked financial account".into(),
+                    institution_name: None,
+                    account_mask: None,
+                    account_kind: "bank".into(),
+                    currency_code: None,
+                },
+            )
+            .await,
+            "financial account create",
+        );
+        assert_hard_read_only_block(
+            FinancialAccountService::update(
+                workspace_id,
+                financial_account_id,
+                UpdateFinancialAccountInput {
+                    account_id: None,
+                    name: "Blocked financial account update".into(),
+                    institution_name: None,
+                    account_mask: None,
+                    is_active: None,
+                },
+            )
+            .await,
+            "financial account update",
+        );
+        assert_hard_read_only_block(
+            ReconciliationService::add_statement_lines(
+                workspace_id,
+                random_id,
+                vec![StatementLineInput {
+                    transaction_date: nov(1),
+                    description: "blocked".into(),
+                    reference: None,
+                    amount: Decimal::from(1),
+                    external_id: None,
+                    bbox: None,
+                    page: None,
+                }],
+            )
+            .await,
+            "reconciliation statement-line write",
+        );
+        assert_hard_read_only_block(
+            ReconciliationService::match_statement_line(workspace_id, actor, random_id, other_id, vec![str::uuid()])
+                .await,
+            "reconciliation match",
+        );
+        assert_hard_read_only_block(
+            ReconciliationService::finalize(workspace_id, actor, random_id).await,
+            "reconciliation finalize",
+        );
+        assert_hard_read_only_block(
+            ReconciliationService::reopen(workspace_id, actor, random_id, "blocked").await,
+            "reconciliation reopen",
+        );
+        assert_hard_read_only_block(
+            StagedBankImportCommitService::commit(
+                StagedBankImportCommitInput {
+                    workspace_id,
+                    envelope_id: random_id,
+                    item_ids: vec![other_id],
+                    default_category_id: random_id,
+                    post: false,
+                },
+                WorkspaceRole::Owner,
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "staged bank-import commit",
+        );
+        assert_hard_read_only_block(
+            StagedReconciliationCommitService::commit(
+                StagedReconciliationCommitInput {
+                    workspace_id,
+                    envelope_id: random_id,
+                    reconciliation_id: other_id,
+                    item_ids: vec![str::uuid()],
+                },
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "staged reconciliation commit",
+        );
+        assert_hard_read_only_block(
+            LedgerTransferService::commit_bank_import(
+                workspace_id,
+                "PHP",
+                actor,
+                WorkspaceRole::Owner,
+                &BankImportRequest {
+                    bank_account_id: random_id,
+                    default_category_id: other_id,
+                    date_format: "YYYY-MM-DD".into(),
+                    positive_is_inflow: true,
+                    post: false,
+                    rows: Vec::new(),
+                },
+            )
+            .await,
+            "legacy bank-import commit",
+        );
+        assert_hard_read_only_block(
+            LedgerTransferService::commit_journal_import(
+                workspace_id,
+                "PHP",
+                actor,
+                WorkspaceRole::Owner,
+                &JournalImportRequest {
+                    date_format: "YYYY-MM-DD".into(),
+                    post: false,
+                    rows: Vec::new(),
+                },
+            )
+            .await,
+            "legacy journal-import commit",
+        );
+        assert_hard_read_only_block(
+            IngestionService::create_envelope(
+                NewEnvelope::manual(
+                    workspace_id,
+                    SourceChannel::ManualCsv,
+                    IngestionTargetKind::LedgerTransactionCandidate,
+                    "hard-readonly-source".into(),
+                    format!("hard-readonly-envelope-{}", str::uuid()),
+                    "not-a-valid-sha".into(),
+                    Some(actor),
+                ),
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "ingestion envelope creation",
+        );
+        assert_hard_read_only_block(
+            IngestionService::create_item(
+                NewItem {
+                    workspace_id,
+                    envelope_id: random_id,
+                    row_index: 0,
+                    external_line_id: None,
+                    transaction_date: nov(1),
+                    description: "blocked".into(),
+                    description_normalized: "blocked".into(),
+                    reference: None,
+                    reference_normalized: None,
+                    strong_reference: None,
+                    amount: Decimal::from(1),
+                    currency_code: "PHP".into(),
+                    direction: ItemDirection::Inflow,
+                    payee_name: None,
+                    payee_normalized: None,
+                    confidence: None,
+                    extraction_id: None,
+                    page: None,
+                    bbox: None,
+                    duplicate_metadata: json!({}),
+                    raw_payload: None,
+                },
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "ingestion item creation",
+        );
+        assert_hard_read_only_block(
+            IngestionService::create_artifact(
+                NewArtifact {
+                    workspace_id,
+                    envelope_id: random_id,
+                    artifact_kind: ArtifactKind::OriginalUpload,
+                    storage_backend: StorageBackend::PostgresBytea,
+                    storage_key: None,
+                    data: Some(b"blocked".to_vec()),
+                    sha256: "not-a-valid-sha".into(),
+                    content_type: "text/csv".into(),
+                    byte_size: 7,
+                    page_index: None,
+                    renderer_name: None,
+                    renderer_version: None,
+                    normalized_transform: None,
+                    retention_state: RetentionState::Retained,
+                    expires_at: None,
+                },
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "ingestion artifact creation",
+        );
+        assert_hard_read_only_block(
+            IngestionService::purge_artifact(workspace_id, random_id, IngestionActor::user(actor, str::uuid()), None)
+                .await,
+            "ingestion artifact purge",
+        );
+        assert_hard_read_only_block(
+            IngestionService::transition_envelope_ingestion_state_with_metadata(
+                workspace_id,
+                random_id,
+                EnvelopeIngestionState::Quarantined,
+                IngestionActor::user(actor, str::uuid()),
+                None,
+                json!({}),
+            )
+            .await,
+            "ingestion envelope state transition",
+        );
+        assert_hard_read_only_block(
+            IngestionService::supersede_envelope(
+                workspace_id,
+                random_id,
+                other_id,
+                IngestionActor::user(actor, str::uuid()),
+                None,
+            )
+            .await,
+            "ingestion envelope supersession",
+        );
+        assert_hard_read_only_block(
+            IngestionService::transition_item_ingestion_state(
+                workspace_id,
+                random_id,
+                ItemIngestionState::Removed,
+                IngestionActor::user(actor, str::uuid()),
+                None,
+            )
+            .await,
+            "ingestion item state transition",
+        );
+        assert_hard_read_only_block(
+            IngestionService::transition_review_state(
+                workspace_id,
+                random_id,
+                ReviewState::Rejected,
+                IngestionActor::user(actor, str::uuid()),
+                None,
+            )
+            .await,
+            "ingestion review-state transition",
+        );
+        assert_hard_read_only_block(
+            IngestionService::transition_commit_state(
+                workspace_id,
+                random_id,
+                CommitState::CommitNotApplicable,
+                IngestionActor::user(actor, str::uuid()),
+                None,
+            )
+            .await,
+            "ingestion commit-state transition",
+        );
+        assert_hard_read_only_block(
+            IngestionService::record_commit_transition(
+                workspace_id,
+                random_id,
+                CommitState::CommitFailed,
+                CommitLinkage::Failure {
+                    failure_reason: "blocked".into(),
+                    idempotency_key: None,
+                    source: None,
+                },
+                IngestionActor::user(actor, str::uuid()),
+                None,
+            )
+            .await,
+            "ingestion commit outcome transition",
+        );
+        assert_hard_read_only_block(
+            IngestionService::sync_voided_journal_commits(
+                workspace_id,
+                random_id,
+                "J-1",
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "voided journal commit synchronization",
+        );
+        assert_hard_read_only_block(
+            IngestionService::reset_deleted_journal_commits(
+                workspace_id,
+                random_id,
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "deleted journal commit reset",
+        );
+        assert_hard_read_only_block(
+            IngestionService::reopen_rejected_item(
+                workspace_id,
+                random_id,
+                IngestionActor::user(actor, str::uuid()),
+                None,
+            )
+            .await,
+            "rejected ingestion item reopening",
+        );
+        assert_hard_read_only_block(
+            RuleFeedbackService::manual_correction(
+                ManualCorrectionInput {
+                    workspace_id,
+                    ingestion_item_id: random_id,
+                    action_family: "assign_category".into(),
+                    target_account_id: Some(other_id),
+                    target_party_id: None,
+                    tags: None,
+                    reason: Some("blocked".into()),
+                    idempotency_key: format!("hard-readonly-correction-{}", str::uuid()),
+                },
+                IngestionActor::user(actor, str::uuid()),
+                WorkspaceRole::Owner,
+            )
+            .await,
+            "manual staging correction",
+        );
+        assert_hard_read_only_block(
+            IngestionService::set_financial_account(
+                workspace_id,
+                random_id,
+                financial_account_id,
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "ingestion financial-account reassignment",
+        );
+        assert_hard_read_only_block(
+            ProposalService::approve(
+                workspace_id,
+                ApprovalRequestInput {
+                    workspace_id,
+                    proposal_id: random_id,
+                    payload_version_id: other_id,
+                    payload_sha256: "0".repeat(64),
+                    base_state_sha256: "0".repeat(64),
+                    nonce: str::uuid(),
+                    selected_proposal_item_ids: vec![str::uuid()],
+                    idempotency_key: format!("hard-readonly-proposal-{}", str::uuid()),
+                },
+                IngestionActor::user(actor, str::uuid()),
+            )
+            .await,
+            "proposal approval/application",
+        );
+        assert_hard_read_only_block(
+            ProposalService::apply_next_chunk(workspace_id, random_id, other_id, str::uuid(), 1).await,
+            "queued proposal application",
+        );
+        assert_hard_read_only_block(
+            PeriodCloseService::close_period(workspace_id, nov(30), actor).await,
+            "period close",
+        );
+        assert_hard_read_only_block(
+            PeriodCloseService::reopen_period(workspace_id, None, "blocked", actor).await,
+            "period reopen",
+        );
+        assert_hard_read_only_block(
+            ExchangeRateService::upsert_rate(workspace_id, "PHP", "USD", Decimal::from(1), nov(1), "test").await,
+            "exchange-rate upsert",
+        );
+        assert_hard_read_only_block(
+            apply_coa_preset_with_options(workspace_id, "PHP", CoaPreset::PhilippinesSmb, None, "keep_existing").await,
+            "chart preset application",
+        );
+        assert_hard_read_only_block(seed_ph_bir_tax_codes(workspace_id).await, "tax-code seeding");
+        Ok(())
+    })
+    .await?;
+
+    let party = app
+        .post("/w/parallel-hard-readonly/parties")
+        .acting_as(&user)
+        .json(json!({ "name": "Blocked party", "party_type": "customer" }))
+        .await;
+    party.assert_status(409);
+    let dimension = app
+        .post("/w/parallel-hard-readonly/dimensions")
+        .acting_as(&user)
+        .json(json!({ "dimension_type": "class", "code": "BLK", "name": "Blocked" }))
+        .await;
+    dimension.assert_status(409);
+    let exchange_rate = app
+        .post("/w/parallel-hard-readonly/exchange-rates")
+        .acting_as(&user)
+        .json(json!({
+            "from_currency": "PHP",
+            "to_currency": "USD",
+            "rate": "1.00000000",
+            "effective_date": "2026-11-01",
+        }))
+        .await;
+    exchange_rate.assert_status(409);
+    let workspace_settings = app
+        .patch("/w/parallel-hard-readonly/settings")
+        .acting_as(&user)
+        .json(json!({ "functional_currency": "USD" }))
+        .await;
+    workspace_settings.assert_status(409);
     Ok(())
 }
 
@@ -1158,6 +1864,52 @@ async fn empty_bank_member_is_missing_evidence_not_an_omitted_file(app: Applicat
     assert_eq!(missing[0]["source_object_type"], json!("bank_transaction"));
     assert_eq!(missing[0]["baseline_rows"]["count"], json!(1));
     assert_eq!(row_evidence["missing_rows_auto_removed"], json!(false));
+    assert_eq!(
+        comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        json!(true)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn omitted_core_transaction_member_is_machine_readable_incomplete_coverage(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-omitted-bank").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "parallel-omitted-bank-week-1",
+        parallel_fixture_without_bank(),
+        nov(1),
+        nov(7),
+        Some("weekly-close"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(comparison.drift_classification, "unresolved");
+    let coverage = &comparison.canonical_deltas_json["coverage_completeness"]["object_families"];
+    assert_eq!(coverage["complete"], json!(false));
+    assert_eq!(
+        coverage["missing_transaction_object_types"],
+        json!(["bank_transaction"])
+    );
+    assert!(
+        !coverage["source_members"]
+            .as_array()
+            .expect("source member coverage")
+            .iter()
+            .any(|member| member["member_name"] == json!("Bank.csv"))
+    );
+    assert!(
+        comparison.canonical_deltas_json["drift"]["oracle_or_evidence_problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem.as_str().unwrap().contains("bank_transaction"))
+    );
     Ok(())
 }
 

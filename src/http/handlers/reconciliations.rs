@@ -20,6 +20,7 @@ use crate::accounting::{
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::lock_order::lock_financial_account_scope;
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{AiCapabilities, User, WorkspacePolicy, WorkspaceRole};
 use crate::statement_reading::extraction::StatementExtraction;
 use crate::statement_reading::pdf::{prepare_pdf, read_text_layer_for_manual_metadata};
@@ -165,6 +166,9 @@ pub(crate) fn map_domain_err<T>(res: laravel::Result<T>) -> laravel::Result<T> {
     match res {
         Ok(v) => Ok(v),
         Err(err) => {
+            if err.status() != StatusCode::INTERNAL_SERVER_ERROR {
+                return Err(err);
+            }
             let msg = err.to_string();
             if msg.contains("not found") || msg.contains("Not found") {
                 laravel::abort!(404, "{msg}");
@@ -1732,6 +1736,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         };
 
     let commit_res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
+        assert_operational_write_allowed(ws_id).await?;
         let stored: Option<StoredExtractionRow> = db::query!(
             "SELECT filename, content_type, file_data, status, result, reconciliation_id
              FROM statement_extractions

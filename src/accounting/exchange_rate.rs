@@ -4,6 +4,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 
 use crate::accounting::money::{MONEY_SCALE, Money, normalize_currency};
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::ExchangeRate;
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,7 @@ impl ExchangeRateService {
         effective_date: Date,
         source: &str,
     ) -> laravel::Result<ExchangeRate> {
+        assert_operational_write_allowed(workspace_id).await?;
         let from = normalize_currency(from_currency)?;
         let to = normalize_currency(to_currency)?;
         if from == to {

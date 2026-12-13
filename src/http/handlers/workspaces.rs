@@ -13,6 +13,7 @@ use crate::accounting::{
     AccountService, CoaPreset, ReportService, apply_coa_preset, date_in_timezone, is_valid_timezone,
     normalize_currency, seed_ph_bir_tax_codes,
 };
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_admin_context, with_workspace_context};
 use crate::webhooks::{WebhookService, WorkspaceApiTokenService};
@@ -613,6 +614,9 @@ pub async fn update_settings(
     let role = current.role;
 
     let res: laravel::Result<Workspace> = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+        if next_currency.is_some() || next_timezone.is_some() || next_fiscal_year_start_month.is_some() {
+            assert_operational_write_allowed(ws_id).await?;
+        }
         let current_currency: String =
             db::query!("SELECT functional_currency FROM workspaces WHERE id = {ws_id} FOR UPDATE")
                 .scalar()

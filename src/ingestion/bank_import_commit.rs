@@ -8,7 +8,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::accounting::journal::assert_operational_ledger_write_allowed;
 use crate::accounting::{
     BankImportCommitRowResult, BankImportRequest, BankImportRowInput, BankImportRowOutcome, LedgerTransferService,
 };
@@ -19,6 +18,7 @@ use crate::ingestion::{
     item_dedupe_hash, lock_items_in_canonical_order,
 };
 use crate::lock_order::lock_financial_account_scope;
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::WorkspaceRole;
 
 #[derive(Debug, Clone)]
@@ -142,7 +142,7 @@ impl StagedBankImportCommitService {
 
         let workspace_id = input.workspace_id;
         let envelope_id = input.envelope_id;
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
 
         // Discover the scope key without taking row locks, then enter the canonical order:
         // financial-account scope token -> workspace -> compatibility/envelope -> items.

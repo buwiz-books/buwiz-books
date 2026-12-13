@@ -11,6 +11,7 @@ use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
 use crate::events::{ReconciliationFinalized, ReconciliationUpdated, now_iso8601};
 use crate::lock_order::lock_financial_account_scope;
+use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{FinancialAccount, Reconciliation, ReconciliationMatch, StatementLine};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +258,24 @@ impl FinancialAccountService {
         functional_currency: &str,
         input: CreateFinancialAccountInput,
     ) -> laravel::Result<FinancialAccount> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::create_unchecked(workspace_id, functional_currency, input).await
+    }
+
+    pub(crate) async fn create_with_migration_authority(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        input: CreateFinancialAccountInput,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<FinancialAccount> {
+        Self::create_unchecked(workspace_id, functional_currency, input).await
+    }
+
+    async fn create_unchecked(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        input: CreateFinancialAccountInput,
+    ) -> laravel::Result<FinancialAccount> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
             return Err(laravel::Error::msg("Financial account name cannot be empty"));
@@ -293,6 +312,7 @@ impl FinancialAccountService {
         financial_account_id: Uuid,
         input: UpdateFinancialAccountInput,
     ) -> laravel::Result<FinancialAccount> {
+        assert_operational_write_allowed(workspace_id).await?;
         lock_financial_account_scope(workspace_id, financial_account_id).await?;
         let existing: Option<FinancialAccount> = db::query!(
             "SELECT id, workspace_id, account_id, name, institution_name, account_mask,
@@ -508,6 +528,7 @@ impl ReconciliationService {
     }
 
     pub async fn create(workspace_id: Uuid, input: CreateReconciliationInput) -> laravel::Result<Reconciliation> {
+        assert_operational_write_allowed(workspace_id).await?;
         if input.statement_end_date < input.statement_start_date {
             return Err(laravel::Error::msg(
                 "statement_end_date must be on or after statement_start_date",
@@ -589,6 +610,7 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         lines: Vec<StatementLineInput>,
     ) -> laravel::Result<Vec<StatementLine>> {
+        assert_operational_write_allowed(workspace_id).await?;
         if lines.is_empty() {
             return Err(laravel::Error::msg("At least one statement line is required"));
         }
@@ -674,6 +696,7 @@ impl ReconciliationService {
         extraction_id: Uuid,
         lines: Vec<ExtractedStatementLineInput>,
     ) -> laravel::Result<Vec<ExtractedStatementLineOutcome>> {
+        assert_operational_write_allowed(workspace_id).await?;
         if lines.is_empty() {
             return Err(laravel::Error::msg("At least one statement line is required"));
         }
@@ -836,6 +859,7 @@ impl ReconciliationService {
         statement_line_id: Uuid,
         journal_line_ids: Vec<Uuid>,
     ) -> laravel::Result<Vec<ReconciliationMatch>> {
+        assert_operational_write_allowed(workspace_id).await?;
         if journal_line_ids.is_empty() {
             return Err(laravel::Error::msg("At least one journal_line_id is required to match"));
         }
@@ -1007,6 +1031,7 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         statement_line_id: Uuid,
     ) -> laravel::Result<u64> {
+        assert_operational_write_allowed(workspace_id).await?;
         let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
         if rec.status != "in_progress" {
             return Err(laravel::Error::msg("Only in-progress reconciliations can be unmatched"));
@@ -1042,6 +1067,7 @@ impl ReconciliationService {
         statement_line_id: Uuid,
         ignored: bool,
     ) -> laravel::Result<StatementLine> {
+        assert_operational_write_allowed(workspace_id).await?;
         let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
         if rec.status != "in_progress" {
             return Err(laravel::Error::msg(
@@ -1092,6 +1118,7 @@ impl ReconciliationService {
         actor_user_id: i64,
         reconciliation_id: Uuid,
     ) -> laravel::Result<Reconciliation> {
+        assert_operational_write_allowed(workspace_id).await?;
         let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
         if rec.status != "in_progress" {
             return Err(laravel::Error::msg("Only in-progress reconciliations can be finalized"));
@@ -1184,6 +1211,7 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         reason: &str,
     ) -> laravel::Result<Reconciliation> {
+        assert_operational_write_allowed(workspace_id).await?;
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(laravel::Error::msg("A reason is required to reopen a reconciliation"));
@@ -1423,6 +1451,7 @@ impl ReconciliationService {
         content_type: &str,
         image_data: Vec<u8>,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         if page_index < 0 {
             return Err(laravel::Error::msg("Statement page_index must be >= 0"));
         }
@@ -1562,6 +1591,7 @@ impl ReconciliationService {
         actor_user_id: i64,
         input: StatementDocumentInput,
     ) -> laravel::Result<StatementDocumentMeta> {
+        assert_operational_write_allowed(workspace_id).await?;
         let StatementDocumentInput {
             reconciliation_id,
             filename,
@@ -1675,6 +1705,7 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         clear_lines: bool,
     ) -> laravel::Result<u64> {
+        assert_operational_write_allowed(workspace_id).await?;
         let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
         if rec.status != "in_progress" {
             return Err(laravel::Error::msg(
@@ -1796,6 +1827,7 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         input: ReconfigureReconciliationInput,
     ) -> laravel::Result<Reconciliation> {
+        assert_operational_write_allowed(workspace_id).await?;
         let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
         if rec.status != "in_progress" {
             return Err(laravel::Error::msg(
@@ -1959,6 +1991,7 @@ impl ReconciliationService {
         body: &str,
         statement_line_id: Option<Uuid>,
     ) -> laravel::Result<ReconciliationCommentView> {
+        assert_operational_write_allowed(workspace_id).await?;
         let trimmed = body.trim();
         if trimmed.is_empty() {
             return Err(laravel::Error::msg("Comment body cannot be empty"));
@@ -2052,6 +2085,7 @@ impl ReconciliationService {
         actor_user_id: i64,
         can_delete_any: bool,
     ) -> laravel::Result<bool> {
+        assert_operational_write_allowed(workspace_id).await?;
         let author_id: Option<i64> = db::query!(
             "SELECT user_id FROM reconciliation_comments
              WHERE id = {comment_id}
@@ -2241,6 +2275,7 @@ impl ReconciliationService {
         min_confidence: &str,
         ledger_lines: &[crate::accounting::reconciliation_smart::LedgerCandidate],
     ) -> laravel::Result<AutoMatchResult> {
+        assert_operational_write_allowed(workspace_id).await?;
         let locked: Option<Uuid> = db::query!(
             "SELECT id FROM reconciliations
              WHERE id = {reconciliation_id} AND workspace_id = {workspace_id}

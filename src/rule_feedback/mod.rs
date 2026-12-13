@@ -20,6 +20,7 @@ use crate::business_rules::{
     NewBusinessRuleInput,
 };
 use crate::ingestion::{ActorType, IngestionActor};
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{IngestionItemStagingAssignment, WorkspaceRole};
 use crate::proposals::{ProposalService, canonical_json, lock_assignment_advisory_in_canonical_order};
 use crate::rules::{MAX_TAGS_PER_RULE, MAX_TEXT_CHARS, RuleOrigin, normalize_rule_text};
@@ -212,6 +213,7 @@ impl RuleFeedbackService {
         actor: IngestionActor,
         role: WorkspaceRole,
     ) -> laravel::Result<ManualCorrectionOutcome> {
+        assert_operational_write_allowed(input.workspace_id).await?;
         require_feedback_user(actor, role)?;
         validate_reason(input.reason.as_deref())?;
         validate_idempotency_key(&input.idempotency_key)?;

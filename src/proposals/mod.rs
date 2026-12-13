@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::ingestion::{
     ActorType, CommitState, IngestionActor, IngestionService, ReviewState, manual_csv::normalize_manual_csv_text,
 };
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{
     Account, IngestionItemStagingAssignment, Party, Proposal, ProposalItem, ProposalPayloadVersion, RuleProposalItem,
     WorkspaceRole,
@@ -728,6 +729,7 @@ impl ProposalService {
         input: ApprovalRequestInput,
         actor: IngestionActor,
     ) -> laravel::Result<ApprovalOutcome> {
+        assert_operational_write_allowed(workspace_id).await?;
         let canonical_request = canonical_approval_request_json(&input)?;
         if input.workspace_id != workspace_id {
             return Err(laravel::Error::msg(
@@ -1039,6 +1041,7 @@ impl ProposalService {
         worker_id: Uuid,
         attempt: i32,
     ) -> laravel::Result<ApplyChunkOutcome> {
+        assert_operational_write_allowed(workspace_id).await?;
         let proposal = lock_proposal(workspace_id, proposal_id).await?;
         if proposal.status != "applying"
             || proposal.apply_token != Some(apply_token)

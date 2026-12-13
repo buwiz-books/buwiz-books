@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::accounting::reconciliation_smart::{date_diff_days, last_day_of_month};
 use crate::accounting::reports::date_in_timezone;
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, WorkspaceRole};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -796,6 +797,7 @@ impl AccountCommentService {
         user_id: i64,
         body: String,
     ) -> laravel::Result<AccountCommentView> {
+        assert_operational_write_allowed(workspace_id).await?;
         let exists: Option<i64> =
             db::query!("SELECT 1::BIGINT FROM accounts WHERE id = {account_id} AND workspace_id = {workspace_id}")
                 .scalar()
@@ -863,6 +865,7 @@ impl AccountCommentService {
         actor_user_id: i64,
         actor_role: WorkspaceRole,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         let owner_id: Option<i64> = db::query!(
             "SELECT user_id
              FROM account_comments

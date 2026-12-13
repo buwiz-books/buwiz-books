@@ -898,17 +898,115 @@ async fn enforce_delta_watermark(
     .scalar()
     .await?
     .flatten();
-    if let Some(latest_end) = latest_end
-        && window_start <= latest_end
-    {
-        return Err(conflict(format!(
-            "parallel delta watermark regression or overlap: scope {scope_key} already covers evidence through {latest_end}; overlapping hash-only file rows would make missing/new evidence ambiguous within one comparison series; use a distinct operation_scope_key for an independent overlapping monthly/weekly series"
-        )));
+    if let Some(latest_end) = latest_end {
+        let expected_start = latest_end
+            .tomorrow()
+            .map_err(|_| laravel::Error::msg("parallel delta watermark date overflow"))?;
+        if window_start <= latest_end {
+            return Err(conflict(format!(
+                "parallel delta watermark regression or overlap: scope {scope_key} already covers evidence through {latest_end}; overlapping hash-only file rows would make missing/new evidence ambiguous within one comparison series; use a distinct operation_scope_key for an independent overlapping monthly/weekly series"
+            )));
+        }
+        if window_start != expected_start {
+            return Err(conflict(format!(
+                "parallel delta watermark coverage gap: scope {scope_key} already covers evidence through {latest_end}, so the next contiguous window must start on {expected_start}; gapped hash-only file evidence cannot support a no-drift comparison classification"
+            )));
+        }
     }
     if window_end < window_start {
         return Err(unprocessable("delta operation window end cannot precede its start"));
     }
     Ok(())
+}
+
+#[derive(db::FromRow)]
+struct DeltaWindowRow {
+    id: Uuid,
+    operation_window_start: Option<Date>,
+    operation_window_end: Option<Date>,
+}
+
+async fn load_watermark_coverage(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    scope_key: &str,
+    current_batch_id: Uuid,
+) -> laravel::Result<Value> {
+    let windows: Vec<DeltaWindowRow> = db::query!(
+        "SELECT id, operation_window_start, operation_window_end
+         FROM migration_batches
+         WHERE workspace_id = {workspace_id}
+           AND root_batch_id = {root_batch_id}
+           AND batch_kind = 'delta_refresh'
+           AND operation_scope_type = 'parallel_comparison_period'
+           AND operation_scope_key = {scope_key}
+           AND status NOT IN ('failed', 'quarantined', 'cancelled')
+         ORDER BY operation_window_start ASC, created_at ASC, id ASC"
+    )
+    .select_as()
+    .await?;
+    let mut gaps = Vec::new();
+    let mut overlaps = Vec::new();
+    for pair in windows.windows(2) {
+        let prior = &pair[0];
+        let next = &pair[1];
+        let (Some(prior_end), Some(next_start)) = (prior.operation_window_end, next.operation_window_start) else {
+            gaps.push(json!({
+                "prior_delta_batch_id": prior.id,
+                "next_delta_batch_id": next.id,
+                "reason": "missing_window_boundary",
+            }));
+            continue;
+        };
+        let expected_start = prior_end
+            .tomorrow()
+            .map_err(|_| laravel::Error::msg("parallel watermark coverage date overflow"))?;
+        if next_start <= prior_end {
+            overlaps.push(json!({
+                "prior_delta_batch_id": prior.id,
+                "next_delta_batch_id": next.id,
+                "prior_window_end": prior_end.to_string(),
+                "next_window_start": next_start.to_string(),
+            }));
+        } else if next_start != expected_start {
+            gaps.push(json!({
+                "prior_delta_batch_id": prior.id,
+                "next_delta_batch_id": next.id,
+                "prior_window_end": prior_end.to_string(),
+                "expected_next_window_start": expected_start.to_string(),
+                "actual_next_window_start": next_start.to_string(),
+            }));
+        }
+    }
+    let window_entries = windows
+        .iter()
+        .take(64)
+        .map(|window| {
+            json!({
+                "delta_batch_id": window.id,
+                "start": window.operation_window_start.map(|date| date.to_string()),
+                "end": window.operation_window_end.map(|date| date.to_string()),
+                "current": window.id == current_batch_id,
+            })
+        })
+        .collect::<Vec<_>>();
+    let first = windows.first();
+    let latest_window_end = windows.iter().filter_map(|window| window.operation_window_end).max();
+    let complete = gaps.is_empty() && overlaps.is_empty() && !windows.is_empty();
+    Ok(json!({
+        "policy": "contiguous_inclusive_date_windows_per_operation_scope",
+        "operation_scope_key": scope_key,
+        "complete": complete,
+        "window_count": windows.len(),
+        "first_window_start": first.and_then(|window| window.operation_window_start).map(|date| date.to_string()),
+        "latest_window_end": latest_window_end.map(|date| date.to_string()),
+        "gap_count": gaps.len(),
+        "overlap_count": overlaps.len(),
+        "gaps": gaps,
+        "overlaps": overlaps,
+        "windows": window_entries,
+        "windows_truncated": windows.len() > 64,
+    }))
 }
 
 async fn root_timezone(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<String> {
@@ -1209,7 +1307,22 @@ async fn compute_parallel_comparison(
         .iter()
         .map(|row| row.source_object_type.clone())
         .collect::<BTreeSet<_>>();
-    if let Some(members) = artifact.metadata["members"].as_array() {
+    let mut source_member_coverage = Vec::new();
+    let source_members = artifact.metadata["members"].as_array();
+    let member_metadata_present = source_members.is_some();
+    let declared_member_count = artifact.metadata["member_count"].as_u64();
+    let member_metadata_entries_valid = source_members.is_some_and(|members| {
+        members.iter().all(|member| {
+            member["member_name"].as_str().is_some_and(|name| !name.is_empty())
+                && member["content_sha256"].as_str().is_some_and(|hash| hash.len() == 64)
+                && member["row_count"].as_u64().is_some()
+                && (member["sheet_name"].is_null() || member["sheet_name"].as_str().is_some())
+        })
+    });
+    let member_metadata_complete = member_metadata_present
+        && member_metadata_entries_valid
+        && declared_member_count == source_members.map(|members| members.len() as u64);
+    if let Some(members) = source_members {
         for member in members {
             let context = format!(
                 "{} {}",
@@ -1220,9 +1333,35 @@ async fn compute_parallel_comparison(
             if object_type != "unsupported" {
                 evidence_object_types.insert(object_type.to_string());
             }
+            source_member_coverage.push(json!({
+                "member_name": member["member_name"],
+                "sheet_name": member["sheet_name"],
+                "row_count": member["row_count"],
+                "content_sha256": member["content_sha256"],
+                "inferred_object_type": object_type,
+                "recognized": object_type != "unsupported",
+            }));
         }
     }
     let delta_object_types = evidence_object_types;
+    let required_transaction_object_types = ["bank_transaction", "journal_entry"];
+    let missing_transaction_object_types = required_transaction_object_types
+        .iter()
+        .filter(|object_type| !delta_object_types.contains(**object_type))
+        .map(|object_type| object_type.to_string())
+        .collect::<Vec<_>>();
+    let object_family_coverage = json!({
+        "policy": "core_transaction_members_must_be_recognizable_even_when_empty; absence_of_a_member_is_not_evidence_of_absence",
+        "required_transaction_object_types": required_transaction_object_types,
+        "recognized_object_types": delta_object_types.iter().collect::<Vec<_>>(),
+        "missing_transaction_object_types": missing_transaction_object_types,
+        "source_members": source_member_coverage,
+        "member_metadata_present": member_metadata_present,
+        "declared_member_count": declared_member_count,
+        "member_metadata_entries_valid": member_metadata_entries_valid,
+        "member_metadata_complete": member_metadata_complete,
+        "complete": missing_transaction_object_types.is_empty() && member_metadata_complete,
+    });
     let period_delta_rows = delta_rows
         .iter()
         .filter(|row| row_in_evidence_scope(row, period_start, period_end))
@@ -1247,6 +1386,24 @@ async fn compute_parallel_comparison(
         .collect::<Vec<_>>();
 
     let mut evidence_problems = oracle.problems.clone();
+    let missing_transaction_object_type_count = object_family_coverage["missing_transaction_object_types"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or(0);
+    if missing_transaction_object_type_count > 0 {
+        evidence_problems.push(format!(
+            "delta extract omits recognizable core transaction member coverage for {}; omission is not evidence that QuickBooks had no rows",
+            object_family_coverage["missing_transaction_object_types"]
+                .as_array()
+                .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))
+                .unwrap_or_default()
+        ));
+    }
+    if !member_metadata_complete {
+        evidence_problems.push(
+            "delta artifact member coverage metadata is absent, malformed, or inconsistent with its declared member count; empty-member coverage cannot be proven complete".to_string(),
+        );
+    }
     if delta_rows.is_empty() && delta_object_types.is_empty() {
         evidence_problems.push(
             "delta extract contains no typed source rows or recognizable source members; comparison input evidence is incomplete".to_string(),
@@ -1402,6 +1559,13 @@ async fn compute_parallel_comparison(
         })
     };
 
+    let watermark_coverage =
+        load_watermark_coverage(workspace_id, root.id, &delta.operation_scope_key, delta.id).await?;
+    if !watermark_coverage["complete"].as_bool().unwrap_or(false) {
+        evidence_problems.push(
+            "same-scope watermark coverage is not contiguous; an uncovered evidence interval cannot support a no-drift classification".to_string(),
+        );
+    }
     let operational_write_evidence = load_operational_write_evidence(workspace_id, root.id).await?;
     let operational_write_detected = operational_write_evidence["total_count"].as_i64().unwrap_or(0) > 0
         || actual_ledger.nonmigration_header_count > 0;
@@ -1413,8 +1577,8 @@ async fn compute_parallel_comparison(
         + row_hash_evidence["new_count"].as_i64().unwrap_or(0)
         > 0;
     let unresolved = !evidence_problems.is_empty();
-    let migration_target_effect_mismatch =
-        !target_effect_problems.is_empty() || (control_difference && !row_difference && !correction_activity);
+    let migration_target_effect_mismatch = !target_effect_problems.is_empty()
+        || (control_difference && !row_difference && !correction_activity && evidence_problems.is_empty());
     let drift_classification = if operational_write_detected || migration_target_effect_mismatch {
         "operational_write_drift"
     } else if unresolved {
@@ -1540,6 +1704,10 @@ async fn compute_parallel_comparison(
         "quickbooks_snapshot_sha256": artifact.payload_sha256,
         "quickbooks_canonical_snapshot_sha256": delta.source_snapshot_sha256.as_deref(),
         "oracle_evidence": oracle_evidence,
+        "coverage_completeness": {
+            "object_families": object_family_coverage,
+            "watermark": watermark_coverage,
+        },
         "quickbooks_period_source_rows": quickbooks_rows_json,
         "baseline_period_source_rows": baseline_rows_json,
         "books_period_journal_lines": actual_period_lines.iter().map(actual_journal_line_json).collect::<Vec<_>>(),
@@ -1596,6 +1764,10 @@ async fn compute_parallel_comparison(
                 "result": "not_applicable",
                 "reason": "QuickBooks file evidence in PR20a does not provide authoritative reconciliation-match state for this lane.",
             },
+        },
+        "coverage_completeness": {
+            "object_families": object_family_coverage,
+            "watermark": watermark_coverage,
         },
         "bounded_input_set": {
             "quickbooks_period_source_row_count": quickbooks_rows_json.len(),
