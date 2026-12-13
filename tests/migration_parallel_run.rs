@@ -5075,6 +5075,25 @@ async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_rep
     mark_superseded(omitting_report_id).await?;
     assert!(exception_closure_valid(workspace_id, exception_id).await?);
 
+    let sequenced_report_ids: Vec<Uuid> = db::query!(
+        "SELECT id
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id}
+           AND id IN ({original_report_id}, {unresolved_report_id}, {still_raises_report_id}, {omitting_report_id})
+         ORDER BY verification_sequence"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(
+        sequenced_report_ids,
+        vec![
+            original_report_id,
+            unresolved_report_id,
+            still_raises_report_id,
+            omitting_report_id,
+        ]
+    );
+
     let freeze = start_cutover(
         workspace_id,
         root_batch_id,
