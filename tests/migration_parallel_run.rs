@@ -1498,6 +1498,27 @@ async fn hash_ordering_instability_is_exception_evidence_not_exact_object_lineag
     .await?
     .unwrap_or(0);
     assert_eq!(reason_count, 1);
+    let (exception_id, version): (Uuid, i64) = db::query!(
+        "SELECT id, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND reason_code = 'parallel_hash_ordering_instability'"
+    )
+    .select_one_as()
+    .await?
+    .expect("ordering instability exception");
+    let accept = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        version,
+        "ordering-instability-acceptance",
+    )
+    .await;
+    assert!(accept.is_err());
+    assert_eq!(
+        accept.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
     Ok(())
 }
 
