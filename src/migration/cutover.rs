@@ -2107,6 +2107,7 @@ async fn evaluate_final_archive(workspace_id: Uuid, batch: &CutoverBatchRow) -> 
         "SELECT id, filename, content_type, payload_sha256, metadata, data
          FROM migration_source_artifacts
          WHERE workspace_id = {workspace_id} AND batch_id = {batch.id}
+           AND metadata ->> 'terminal_archive' = 'true'
          ORDER BY created_at ASC, id ASC LIMIT 1"
     )
     .select_one_as()
