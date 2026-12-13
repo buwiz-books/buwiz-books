@@ -3646,9 +3646,33 @@ async fn pr31_exact_acceptance_cannot_be_relinked_to_later_drift(app: Applicatio
 }
 
 #[laravel::test]
+async fn pr31_cutover_start_requires_complete_q4_proof_before_freeze(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-premature-start").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let premature = start_cutover(workspace_id, root_batch_id, &user, "pr31-premature-start").await;
+    assert!(
+        premature.is_err(),
+        "cutover freeze must not begin before complete Q4 proof exists"
+    );
+    assert_eq!(premature.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    let mode: String = db::query!(
+        "SELECT migration_interaction_mode FROM workspace_migration_states WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?
+    .expect("migration mode");
+    assert_eq!(mode, "quickbooks_authoritative_shadow");
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let started = start_cutover(workspace_id, root_batch_id, &user, "pr31-premature-start").await?;
+    assert_eq!(started.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
 async fn pr31_concurrent_cutover_start_is_serialized_and_exactly_replayable(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-concurrent-start").await?;
     activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
     let first = start_cutover(workspace_id, root_batch_id, &user, "pr31-concurrent-start-key");
     let second = start_cutover(workspace_id, root_batch_id, &user, "pr31-concurrent-start-key");
     let (first, second) = tokio::join!(first, second);

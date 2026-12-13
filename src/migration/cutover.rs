@@ -208,6 +208,12 @@ impl MigrationCutoverService {
                 "cutover freeze requires the active root initial migration to remain parallel_running",
             ));
         }
+        let q4_preflight = evaluate_q4_proof(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
+        if !q4_preflight.passed {
+            return Err(conflict(
+                "cutover freeze requires complete Q4 parallel proof before freezing because comparisons cannot be created during cutover_frozen",
+            ));
+        }
 
         let cutover_batch_id = str::uuid();
         let correlation_id = str::uuid();
