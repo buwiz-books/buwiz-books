@@ -29,7 +29,7 @@ import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
 import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import { useSidebar } from '@/components/SidebarContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
-import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
+import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavior';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getJsonHeaders } from '@/lib/csrf';
@@ -453,6 +453,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
     const [panelOpen, setPanelOpen] = useState(true);
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+    const mobileDrawerRef = useRef<HTMLDivElement>(null);
     const [filtersOpen, setFiltersOpen] = useState(false);
     const [allCollapsed, setAllCollapsed] = useState(false);
     const [closeModalOpen, setCloseModalOpen] = useState(false);
@@ -1365,6 +1366,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
     );
 
     useEscapeKeyWithRestore(mobileDrawerOpen, () => setMobileDrawerOpen(false));
+    useFocusTrap(mobileDrawerOpen, mobileDrawerRef);
 
     const handleTogglePanel = useCallback(() => {
         if (isMobile) {
@@ -1529,6 +1531,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                 onClick={() => setMobileDrawerOpen(false)}
                             />
                             <div
+                                ref={mobileDrawerRef}
                                 id="ledger-accounts-drawer"
                                 className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col bg-white shadow-xl dark:bg-slate-900"
                             >

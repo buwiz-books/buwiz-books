@@ -1,6 +1,6 @@
 import { ChevronDown, Search, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
+import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavior';
 
 export type LedgerSourceType = 'manual' | 'import' | 'invoice' | 'bill' | 'reconciliation' | 'system';
 export type LedgerMatchedStatus = 'matched' | 'unmatched';
@@ -96,6 +96,7 @@ export default function LedgerFilters({
 }: LedgerFiltersProps) {
     const panelRef = useRef<HTMLDivElement>(null);
     useEscapeKeyWithRestore(isOpen, onClose);
+    useFocusTrap(isOpen, panelRef);
 
     useEffect(() => {
         if (!isOpen) return;
