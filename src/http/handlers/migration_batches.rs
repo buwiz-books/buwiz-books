@@ -173,11 +173,13 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
         laravel::abort!(404, "migration batch not found");
     };
 
+    let requires_terminal_archive_artifact = batch.batch_kind == "final_archive";
     let artifact: Option<ArtifactRow> = laravel::db::query!(
         "SELECT id, artifact_kind, filename, content_type, byte_size,
                 payload_sha256, parser_version, metadata, created_at::text AS created_at
          FROM migration_source_artifacts
          WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND ({requires_terminal_archive_artifact} = false OR metadata ->> 'terminal_archive' = 'true')
          ORDER BY created_at ASC, id ASC
          LIMIT 1"
     )

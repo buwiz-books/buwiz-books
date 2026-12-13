@@ -3053,6 +3053,7 @@ async fn assert_exact_post_commit_replays(
     .await?;
     assert!(post_verification_archive_replay.idempotent_replay);
     assert_eq!(post_verification_archive_replay.status, "verifying");
+    assert_eq!(post_verification_archive_replay.artifact_kind, "zip_archive");
     assert_eq!(post_verification_archive_replay.member_count, 3);
     let post_commit_readiness_replay =
         verify_final(workspace_id, cutover_batch_id, &user, "pr31-readiness-final").await?;

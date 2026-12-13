@@ -1452,6 +1452,7 @@ async fn load_archive_import_result(
     .ok_or_else(|| laravel::Error::msg("final archive batch missing"))?;
     let artifact_id: Uuid = db::query!(
         "SELECT id FROM migration_source_artifacts WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND metadata ->> 'terminal_archive' = 'true'
          ORDER BY created_at ASC, id ASC LIMIT 1"
     )
     .scalar()
