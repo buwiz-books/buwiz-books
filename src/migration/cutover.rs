@@ -210,10 +210,11 @@ impl MigrationCutoverService {
                 "cutover freeze requires the active root initial migration to remain parallel_running",
             ));
         }
-        let q4_preflight = evaluate_q4_proof(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
+        let q4_preflight =
+            evaluate_q4_proof_shape(input.workspace_id, input.root_batch_id, state.comparison_epoch).await?;
         if !q4_preflight.passed {
             return Err(conflict(
-                "cutover freeze requires complete Q4 parallel proof before freezing because comparisons cannot be created during cutover_frozen",
+                "cutover freeze requires complete Q4 comparison coverage before freezing because missing comparison evidence cannot be created during cutover_frozen",
             ));
         }
 
@@ -2794,6 +2795,19 @@ struct Q4Evaluation {
 }
 
 async fn evaluate_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) -> laravel::Result<Q4Evaluation> {
+    evaluate_q4_proof_inner(workspace_id, root_batch_id, epoch, true).await
+}
+
+async fn evaluate_q4_proof_shape(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) -> laravel::Result<Q4Evaluation> {
+    evaluate_q4_proof_inner(workspace_id, root_batch_id, epoch, false).await
+}
+
+async fn evaluate_q4_proof_inner(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    epoch: i64,
+    require_drift_closed: bool,
+) -> laravel::Result<Q4Evaluation> {
     let rows: Vec<ComparisonGateRow> = db::query!(
         "SELECT id, canonical_comparison_sha256, comparison_period_start, comparison_period_end, drift_classification, canonical_deltas_json,
                 (comparison_period_start = date_trunc('month', comparison_period_start)::date
@@ -2837,7 +2851,7 @@ async fn evaluate_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) 
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
         let drift_closed = comparison_drift_closed(workspace_id, row.id, &row.drift_classification).await?;
-        let eligible = coverage_complete && drift_closed;
+        let eligible = coverage_complete && (!require_drift_closed || drift_closed);
         let detail = json!({
             "comparison_id": row.id,
             "period_start": row.comparison_period_start.to_string(),

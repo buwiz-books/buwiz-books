@@ -3620,7 +3620,15 @@ async fn pr31_stale_clean_comparison_cannot_resolve_later_critical_incomplete_ev
     .select_as()
     .await?;
     assert!(exception_rows.iter().any(|(_, _, severity)| severity == "critical"));
-    start_cutover(workspace_id, root_batch_id, &user, "stale-critical-start").await?;
+    let premature_start = start_cutover(workspace_id, root_batch_id, &user, "stale-critical-start").await;
+    assert!(
+        premature_start.is_err(),
+        "incomplete Q4 coverage evidence must not allow irreversible cutover freeze"
+    );
+    assert_eq!(
+        premature_start.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
     for (index, (exception_id, version, _)) in exception_rows.iter().enumerate() {
         let resolution = resolve_exception_with_evidence(
             workspace_id,
