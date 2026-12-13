@@ -184,7 +184,7 @@ export default function DateRangeNavigator({
             </div>
 
             {/* Granularity pill */}
-            <div className="hidden shrink-0 items-center rounded-md bg-white/10 p-0.5 text-[11px] sm:flex">
+            <div className="hidden shrink-0 items-center rounded-md bg-white/10 p-0.5 text-[11px] md:flex">
                 {(['month', 'quarter', 'year'] as const).map((g) => (
                     <button
                         key={g}
