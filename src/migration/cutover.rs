@@ -1751,6 +1751,7 @@ fn acceptance_eligible_reason_code(reason_code: &str) -> bool {
         reason_code,
         "parallel_hash_rows_missing"
             | "parallel_hash_rows_new"
+            | "parallel_hash_ordering_instability"
             | "parallel_target_correction_drift"
             | "parallel_control_total_drift"
             | "journal_count_mismatch"
@@ -3042,6 +3043,7 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
                          (exceptions.status = 'accepted' AND exceptions.reason_code IN (
                              'parallel_hash_rows_missing',
                              'parallel_hash_rows_new',
+                             'parallel_hash_ordering_instability',
                              'parallel_target_correction_drift',
                              'parallel_control_total_drift',
                              'journal_count_mismatch',
@@ -3707,6 +3709,7 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                              (exceptions.status = 'accepted' AND exceptions.reason_code IN (
                                  'parallel_hash_rows_missing',
                                  'parallel_hash_rows_new',
+                                 'parallel_hash_ordering_instability',
                                  'parallel_target_correction_drift',
                                  'parallel_control_total_drift',
                                  'journal_count_mismatch',
@@ -3734,6 +3737,7 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                        AND exceptions.reason_code IN (
                            'parallel_hash_rows_missing',
                            'parallel_hash_rows_new',
+                           'parallel_hash_ordering_instability',
                            'parallel_target_correction_drift',
                            'parallel_control_total_drift',
                            'journal_count_mismatch',
