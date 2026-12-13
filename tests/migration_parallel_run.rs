@@ -3363,6 +3363,289 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
 }
 
 #[laravel::test]
+async fn pr31_stale_clean_comparison_cannot_resolve_later_drift_or_satisfy_q4(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-stale-resolution").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            &format!("stale-resolution-weekly-{index}"),
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(end),
+            Some("stale-resolution-weekly"),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        assert_eq!(comparison.drift_classification, "none");
+    }
+    let earlier_clean_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-resolution-clean-monthly-first",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("stale-resolution-clean-monthly-first"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, earlier_clean_monthly.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let later_drifted_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-resolution-drifted-monthly-later",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("stale-resolution-drifted-monthly-later"),
+    )
+    .await?;
+    let drift_comparison = compare(workspace_id, later_drifted_monthly.batch_id, &user).await?;
+    assert_eq!(drift_comparison.drift_classification, "source_change");
+    let clean_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("clean comparison hash");
+    let exception_rows: Vec<(Uuid, i64)> = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {drift_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(exception_rows.len() >= 2);
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "stale-resolution-start").await?;
+    for (index, (exception_id, version)) in exception_rows.iter().enumerate() {
+        let resolution = resolve_exception_with_evidence(
+            workspace_id,
+            &user,
+            ExceptionResolutionInput {
+                workspace_id,
+                migration_exception_id: *exception_id,
+                actor_user_id: user.id as i64,
+                action: "resolved".to_string(),
+                exact_exception_version: *version,
+                reason: "stale clean comparison predates the drift".to_string(),
+                evidence_json: json!({
+                    "resolution_evidence": {
+                        "parallel_comparison_id": clean_comparison.comparison_id,
+                        "canonical_comparison_sha256": clean_hash,
+                    }
+                }),
+                idempotency_key: format!("stale-resolution-{index}"),
+            },
+        )
+        .await;
+        assert!(
+            resolution.is_err(),
+            "stale clean comparison must not resolve later drift exception {index}"
+        );
+        assert_eq!(
+            resolution.unwrap_err().status(),
+            laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-resolution-readiness",
+    )
+    .await?;
+    let q4_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'q4_parallel_proof' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let q4_control = q4_control.expect("q4 control");
+    assert_eq!(q4_control["passed"], Value::Bool(false));
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_stale_clean_comparison_cannot_resolve_later_critical_incomplete_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-stale-critical").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let earlier_clean_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-critical-clean-monthly-first",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("stale-critical-clean-monthly-first"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, earlier_clean_monthly.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let later_incomplete_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-critical-incomplete-monthly-later",
+        parallel_fixture_without_bank(),
+        nov(1),
+        nov(30),
+        Some("stale-critical-incomplete-monthly-later"),
+    )
+    .await?;
+    let incomplete_comparison = compare(workspace_id, later_incomplete_monthly.batch_id, &user).await?;
+    assert_eq!(incomplete_comparison.drift_classification, "unresolved");
+    let clean_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("clean comparison hash");
+    let exception_rows: Vec<(Uuid, i64, String)> = db::query!(
+        "SELECT exceptions.id, exceptions.version, exceptions.severity
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {incomplete_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(exception_rows.iter().any(|(_, _, severity)| severity == "critical"));
+    start_cutover(workspace_id, root_batch_id, &user, "stale-critical-start").await?;
+    for (index, (exception_id, version, _)) in exception_rows.iter().enumerate() {
+        let resolution = resolve_exception_with_evidence(
+            workspace_id,
+            &user,
+            ExceptionResolutionInput {
+                workspace_id,
+                migration_exception_id: *exception_id,
+                actor_user_id: user.id as i64,
+                action: "resolved".to_string(),
+                exact_exception_version: *version,
+                reason: "stale clean comparison predates later incomplete evidence".to_string(),
+                evidence_json: json!({
+                    "resolution_evidence": {
+                        "parallel_comparison_id": clean_comparison.comparison_id,
+                        "canonical_comparison_sha256": clean_hash,
+                    }
+                }),
+                idempotency_key: format!("stale-critical-resolution-{index}"),
+            },
+        )
+        .await;
+        assert!(
+            resolution.is_err(),
+            "stale evidence must not resolve critical exception {index}"
+        );
+    }
+    let open_critical: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions exceptions
+         JOIN migration_batches batches ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND exceptions.status IN ('open', 'acknowledged')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(
+        open_critical > 0,
+        "critical unresolved exceptions must remain open when stale evidence is rejected"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_exact_acceptance_cannot_be_relinked_to_later_drift(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-acceptance-relink").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let first_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "acceptance-relink-first-drift",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("acceptance-relink-first-drift"),
+    )
+    .await?;
+    let first_comparison = compare(workspace_id, first_import.batch_id, &user).await?;
+    assert_eq!(first_comparison.drift_classification, "source_change");
+    let (exception_id, version): (Uuid, i64) = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {first_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("drift exception");
+    let accepted = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        version,
+        "acceptance-relink-accept",
+    )
+    .await?;
+    assert_eq!(accepted.next_status, "accepted");
+
+    let later_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "acceptance-relink-later-drift",
+        parallel_fixture_zip("150.00000000", "Customer deposit re-edited"),
+        nov(1),
+        nov(30),
+        Some("acceptance-relink-later-drift"),
+    )
+    .await?;
+    let later_comparison = compare(workspace_id, later_import.batch_id, &user).await?;
+    assert_eq!(later_comparison.drift_classification, "source_change");
+    assert_ne!(first_comparison.comparison_id, later_comparison.comparison_id);
+    let relink_id = str::uuid();
+    let relink = db::query!(
+        "INSERT INTO migration_parallel_comparison_exceptions (id, workspace_id, comparison_id, migration_exception_id)
+         VALUES ({relink_id}, {workspace_id}, {later_comparison.comparison_id}, {exception_id})"
+    )
+    .insert()
+    .await;
+    assert!(
+        relink.is_err(),
+        "an exact-evidence accepted exception must not be relinked to later re-drift evidence"
+    );
+    let link_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_parallel_comparison_exceptions
+         WHERE workspace_id = {workspace_id} AND migration_exception_id = {exception_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(link_count, 1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn pr31_concurrent_cutover_start_is_serialized_and_exactly_replayable(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-concurrent-start").await?;
     activate(workspace_id, root_batch_id, &user).await?;

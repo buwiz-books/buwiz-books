@@ -1824,14 +1824,14 @@ async fn validate_resolution_evidence(
             .get("canonical_comparison_sha256")
             .and_then(Value::as_str)
             .ok_or_else(|| unprocessable("resolution comparison evidence must include canonical_comparison_sha256"))?;
-        let row: Option<(Uuid, String, String, Value)> = db::query!(
-            "SELECT id, canonical_comparison_sha256, drift_classification, canonical_deltas_json
+        let row: Option<(Uuid, String, String, Value, i64)> = db::query!(
+            "SELECT id, canonical_comparison_sha256, drift_classification, canonical_deltas_json, comparison_sequence
              FROM migration_parallel_run_comparisons
              WHERE workspace_id = {workspace_id} AND id = {comparison_id} AND root_batch_id = {root_batch_id}"
         )
         .select_one_as()
         .await?;
-        let Some((id, actual_hash, drift, canonical)) = row else {
+        let Some((id, actual_hash, drift, canonical, resolution_sequence)) = row else {
             return Err(unprocessable(
                 "resolution comparison evidence must exist in the same migration root chain",
             ));
@@ -1875,6 +1875,21 @@ async fn validate_resolution_evidence(
                 "resolution comparison evidence must cover the exact original drift window and financial-account scope",
             ));
         }
+        let original_sequence: i64 = db::query!(
+            "SELECT COALESCE(max(comparisons.comparison_sequence), 0)::bigint
+             FROM migration_parallel_comparison_exceptions links
+             JOIN migration_parallel_run_comparisons comparisons
+               ON comparisons.workspace_id = links.workspace_id AND comparisons.id = links.comparison_id
+             WHERE links.workspace_id = {workspace_id} AND links.migration_exception_id = {exception_id}"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if original_sequence == 0 || resolution_sequence <= original_sequence {
+            return Err(unprocessable(
+                "resolution comparison evidence must deterministically postdate the original drift comparison evidence",
+            ));
+        }
         let coverage_complete = canonical
             .pointer("/coverage_completeness/object_families/complete")
             .and_then(Value::as_bool)
@@ -1892,6 +1907,9 @@ async fn validate_resolution_evidence(
             "kind": "parallel_comparison",
             "parallel_comparison_id": id,
             "canonical_comparison_sha256": actual_hash,
+            "comparison_sequence": resolution_sequence,
+            "superseded_drift_comparison_sequence": original_sequence,
+            "ordering_semantics": "database-allocated comparison sequence under the serialized workspace migration-state lock; resolution evidence must be strictly later than all linked original drift comparisons",
         }));
     }
 
@@ -2773,12 +2791,25 @@ async fn evaluate_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) 
                 (comparison_period_start = date_trunc('month', comparison_period_start)::date
                  AND comparison_period_end = (date_trunc('month', comparison_period_start)::date + interval '1 month -1 day')::date) AS full_calendar_month,
                 ((comparison_period_end - comparison_period_start) = 6) AS seven_day_window
-         FROM migration_parallel_run_comparisons
-         WHERE workspace_id = {workspace_id}
-           AND root_batch_id = {root_batch_id}
-           AND comparison_epoch = {epoch}
-           AND financial_account_id IS NULL
-           AND parallel_run_write_policy = 'hard_read_only'
+         FROM migration_parallel_run_comparisons comparisons
+         WHERE comparisons.workspace_id = {workspace_id}
+           AND comparisons.root_batch_id = {root_batch_id}
+           AND comparisons.comparison_epoch = {epoch}
+           AND comparisons.financial_account_id IS NULL
+           AND comparisons.parallel_run_write_policy = 'hard_read_only'
+           AND NOT EXISTS (
+               SELECT 1
+               FROM migration_parallel_run_comparisons newer
+               WHERE newer.workspace_id = comparisons.workspace_id
+                 AND newer.root_batch_id = comparisons.root_batch_id
+                 AND newer.comparison_epoch = comparisons.comparison_epoch
+                 AND newer.comparison_period_start = comparisons.comparison_period_start
+                 AND newer.comparison_period_end = comparisons.comparison_period_end
+                 AND newer.currency_code = comparisons.currency_code
+                 AND newer.financial_account_id IS NOT DISTINCT FROM comparisons.financial_account_id
+                 AND newer.parallel_run_write_policy = comparisons.parallel_run_write_policy
+                 AND newer.comparison_sequence > comparisons.comparison_sequence
+           )
          ORDER BY comparison_period_start ASC, comparison_period_end ASC, id ASC"
     )
     .select_as()
@@ -2863,7 +2894,7 @@ async fn evaluate_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, epoch: i64) 
             "full_calendar_month_comparison_id": monthly_selected,
             "rejected_or_incomplete_comparison_count": rejected.len(),
             "rejected_or_incomplete_examples": rejected.into_iter().take(20).collect::<Vec<_>>(),
-            "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required",
+            "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required; only the deterministically latest comparison per exact scope/window can satisfy candidacy",
         }),
     })
 }
@@ -2896,7 +2927,18 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
                    SELECT 1 FROM migration_exception_resolutions resolutions
                    WHERE resolutions.workspace_id = exceptions.workspace_id
                      AND resolutions.migration_exception_id = exceptions.id
+                     AND resolutions.batch_id = exceptions.batch_id
                      AND resolutions.action = exceptions.status
+                     AND resolutions.next_status = exceptions.status
+                     AND resolutions.exact_exception_version = exceptions.version - 1
+                     AND (
+                         exceptions.status = 'accepted'
+                         OR migration_parallel_resolution_postdates_drift(
+                             exceptions.workspace_id,
+                             exceptions.id,
+                             resolutions.evidence_json -> 'validated_resolution_evidence'
+                         )
+                     )
                )
            )"
     )
@@ -3391,7 +3433,18 @@ async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid
                        SELECT 1 FROM migration_exception_resolutions resolutions
                        WHERE resolutions.workspace_id = exceptions.workspace_id
                          AND resolutions.migration_exception_id = exceptions.id
+                         AND resolutions.batch_id = exceptions.batch_id
                          AND resolutions.action = exceptions.status
+                         AND resolutions.next_status = exceptions.status
+                         AND resolutions.exact_exception_version = exceptions.version - 1
+                         AND (
+                             exceptions.status = 'accepted'
+                             OR migration_parallel_resolution_postdates_drift(
+                                 exceptions.workspace_id,
+                                 exceptions.id,
+                                 resolutions.evidence_json -> 'validated_resolution_evidence'
+                             )
+                         )
                    )
                    OR (
                        exceptions.status = 'accepted'
