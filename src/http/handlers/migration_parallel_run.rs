@@ -218,6 +218,33 @@ struct ParallelComparisonListRow {
     journal_count_delta: Option<i64>,
     bank_transaction_count_delta: Option<i64>,
     canonical_comparison_sha256: String,
+    coverage_completeness: Value,
+    exception_count: i64,
+}
+
+fn parallel_coverage_summary(coverage: &Value) -> Value {
+    let object_families = coverage.get("object_families").cloned().unwrap_or(Value::Null);
+    let watermark = coverage.get("watermark").cloned().unwrap_or(Value::Null);
+    json!({
+        "object_families": {
+            "complete": object_families.get("complete").cloned().unwrap_or(Value::Null),
+            "required_transaction_object_types": object_families.get("required_transaction_object_types").cloned().unwrap_or(Value::Null),
+            "recognized_object_types": object_families.get("recognized_object_types").cloned().unwrap_or(Value::Null),
+            "missing_transaction_object_types": object_families.get("missing_transaction_object_types").cloned().unwrap_or(Value::Null),
+            "member_metadata_present": object_families.get("member_metadata_present").cloned().unwrap_or(Value::Null),
+            "member_metadata_complete": object_families.get("member_metadata_complete").cloned().unwrap_or(Value::Null),
+            "declared_member_count": object_families.get("declared_member_count").cloned().unwrap_or(Value::Null),
+            "invalid_core_schema_member_count": object_families.get("invalid_core_schema_member_count").cloned().unwrap_or(Value::Null),
+        },
+        "watermark": {
+            "complete": watermark.get("complete").cloned().unwrap_or(Value::Null),
+            "window_count": watermark.get("window_count").cloned().unwrap_or(Value::Null),
+            "gap_count": watermark.get("gap_count").cloned().unwrap_or(Value::Null),
+            "overlap_count": watermark.get("overlap_count").cloned().unwrap_or(Value::Null),
+            "first_window_start": watermark.get("first_window_start").cloned().unwrap_or(Value::Null),
+            "latest_window_end": watermark.get("latest_window_end").cloned().unwrap_or(Value::Null),
+        }
+    })
 }
 
 pub async fn index_comparisons(
@@ -239,7 +266,11 @@ pub async fn index_comparisons(
                     comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.currency_code,
                     comparisons.financial_account_id, comparisons.comparison_epoch, comparisons.parallel_run_write_policy,
                     comparisons.drift_classification, comparisons.journal_count_delta,
-                    comparisons.bank_transaction_count_delta, comparisons.canonical_comparison_sha256
+                    comparisons.bank_transaction_count_delta, comparisons.canonical_comparison_sha256,
+                    comparisons.canonical_deltas_json->'coverage_completeness' AS coverage_completeness,
+                    (SELECT COUNT(*)::bigint FROM migration_parallel_comparison_exceptions exception_links
+                      WHERE exception_links.workspace_id = comparisons.workspace_id
+                        AND exception_links.comparison_id = comparisons.id) AS exception_count
              FROM migration_parallel_run_comparisons comparisons
              JOIN migration_source_artifacts quickbooks_artifacts
                ON quickbooks_artifacts.workspace_id = comparisons.workspace_id
@@ -280,6 +311,8 @@ pub async fn index_comparisons(
                 "journal_count_delta": row.journal_count_delta,
                 "bank_transaction_count_delta": row.bank_transaction_count_delta,
                 "canonical_comparison_sha256": row.canonical_comparison_sha256,
+                "coverage_completeness": parallel_coverage_summary(&row.coverage_completeness),
+                "exception_count": row.exception_count,
                 "authoritative_system": "quickbooks_online",
                 "books_system_role": "shadow",
             })
@@ -313,10 +346,61 @@ pub async fn show_comparison(
     let Some(canonical) = row else {
         laravel::abort!(404, "parallel comparison not found");
     };
+
+    #[derive(db::FromRow)]
+    struct ParallelExceptionRow {
+        id: Uuid,
+        batch_id: Uuid,
+        severity: String,
+        reason_code: String,
+        status: String,
+        owner_explanation: String,
+        object_identity_id: Option<Uuid>,
+        migration_object_id: Option<Uuid>,
+        created_at: String,
+        age_seconds: i64,
+    }
+
+    let exception_rows = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
+        db::query!(
+            "SELECT exceptions.id, exceptions.batch_id, exceptions.severity, exceptions.reason_code,
+                    exceptions.status, exceptions.owner_explanation, exceptions.object_identity_id,
+                    exceptions.migration_object_id, exceptions.created_at::text AS created_at,
+                    EXTRACT(EPOCH FROM now() - exceptions.created_at)::bigint AS age_seconds
+             FROM migration_parallel_comparison_exceptions links
+             JOIN migration_exceptions exceptions
+               ON exceptions.workspace_id = links.workspace_id
+              AND exceptions.id = links.migration_exception_id
+             WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {comparison_id}
+             ORDER BY exceptions.created_at ASC, exceptions.id ASC"
+        )
+        .select_as::<ParallelExceptionRow>()
+        .await
+    })
+    .await?;
+    let exceptions = exception_rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "batch_id": row.batch_id,
+                "severity": row.severity,
+                "reason_code": row.reason_code,
+                "status": row.status,
+                "owner_explanation": row.owner_explanation,
+                "object_identity_id": row.object_identity_id,
+                "migration_object_id": row.migration_object_id,
+                "created_at": row.created_at,
+                "age_seconds": row.age_seconds,
+            })
+        })
+        .collect::<Vec<_>>();
+
     Ok(Json(json!({
         "parallel_comparison": {
             "id": comparison_id,
             "canonical_deltas_json": canonical,
+            "exceptions": exceptions,
             "authoritative_system": "quickbooks_online",
             "books_system_role": "shadow",
         }

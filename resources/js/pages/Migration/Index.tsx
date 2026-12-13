@@ -13,6 +13,7 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ParallelRunPanel } from '@/components/migration/ParallelRunPanel';
 import {
     collisionCandidates,
     collisionSummaryText,
@@ -715,6 +716,14 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                         }}
                                     />
                                 )}
+                                {detail && (
+                                    <ParallelRunPanel
+                                        slug={slug}
+                                        batchId={selectedBatchId}
+                                        batchKind={detail.batch.batch_kind}
+                                        workspaceAuthority={detail.workspace_authority}
+                                    />
+                                )}
                                 <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
                                     <div className="border-b border-slate-200 p-4 dark:border-slate-800">
                                         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -893,6 +902,34 @@ function BatchInventoryPanel({
                         </button>
                     </div>
                 </div>
+                {authority?.migration_interaction_mode === 'quickbooks_authoritative_shadow' &&
+                    authority.parallel_run_write_policy === 'hard_read_only' && (
+                        <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-950 dark:border-teal-900 dark:bg-teal-950/30 dark:text-teal-100">
+                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                                <div>
+                                    <span className="font-semibold">
+                                        QuickBooks authoritative · Books hard read-only shadow · epoch{' '}
+                                        {authority.comparison_epoch}
+                                    </span>
+                                    <span className="block text-xs leading-5">
+                                        No write-back, bidirectional synchronization, or migrated-scope operational
+                                        writes.
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        document
+                                            .getElementById('parallel-run-dashboard')
+                                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                                    }
+                                    className="inline-flex min-h-9 items-center justify-center rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:border-teal-800 dark:bg-teal-950 dark:text-teal-100 dark:hover:bg-teal-900"
+                                >
+                                    View comparison dashboard
+                                </button>
+                            </div>
+                        </div>
+                    )}
                 {detail.batch.status !== 'mapping_review' && (
                     <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
                         Mapping proposals can be generated only while the batch is in mapping review. Current batch
