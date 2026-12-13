@@ -217,6 +217,7 @@ impl MigrationCutoverService {
                 "cutover freeze requires complete Q4 comparison coverage and closable latest evidence before freezing because missing or unresolved proof cannot be created during cutover_frozen",
             ));
         }
+        validate_prefreeze_critical_exceptions_recoverable(input.workspace_id, input.root_batch_id).await?;
 
         let cutover_batch_id = str::uuid();
         let correlation_id = str::uuid();
@@ -1874,14 +1875,14 @@ async fn validate_resolution_evidence(
             .get("canonical_comparison_sha256")
             .and_then(Value::as_str)
             .ok_or_else(|| unprocessable("resolution comparison evidence must include canonical_comparison_sha256"))?;
-        let row: Option<(Uuid, String, String, Value, i64)> = db::query!(
-            "SELECT id, canonical_comparison_sha256, drift_classification, canonical_deltas_json, comparison_sequence
+        let row: Option<(Uuid, String, i64)> = db::query!(
+            "SELECT id, canonical_comparison_sha256, comparison_sequence
              FROM migration_parallel_run_comparisons
              WHERE workspace_id = {workspace_id} AND id = {comparison_id} AND root_batch_id = {root_batch_id}"
         )
         .select_one_as()
         .await?;
-        let Some((id, actual_hash, drift, canonical, resolution_sequence)) = row else {
+        let Some((id, actual_hash, resolution_sequence)) = row else {
             return Err(unprocessable(
                 "resolution comparison evidence must exist in the same migration root chain",
             ));
@@ -1944,17 +1945,15 @@ async fn validate_resolution_evidence(
                 "resolution comparison evidence must deterministically postdate the original drift comparison evidence",
             ));
         }
-        let coverage_complete = canonical
-            .pointer("/coverage_completeness/object_families/complete")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && canonical
-                .pointer("/coverage_completeness/watermark/complete")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-        if drift != "none" || !coverage_complete {
+        let evidence_valid: bool = db::query!(
+            "SELECT migration_parallel_resolution_evidence_is_valid({workspace_id}, {exception_id}, {comparison_id}, {expected_hash})"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !evidence_valid {
             return Err(unprocessable(
-                "resolution comparison evidence must be drift-free with complete object-family and watermark coverage",
+                "resolution comparison evidence must be exact-scope, complete, evaluable, and deterministically postdate the original evidence",
             ));
         }
         return Ok(json!({
@@ -3010,20 +3009,21 @@ async fn comparison_unclosable_before_freeze(
     if drift == "unresolved" {
         return Ok(true);
     }
-    let linked: Vec<(String, String)> = db::query!(
-        "SELECT exceptions.reason_code, exceptions.status
+    let unclosable: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
          FROM migration_parallel_comparison_exceptions links
          JOIN migration_exceptions exceptions
            ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
          WHERE links.workspace_id = {workspace_id}
            AND links.comparison_id = {comparison_id}
-           AND exceptions.severity IN ('critical', 'warning')"
+           AND exceptions.severity IN ('critical', 'warning')
+           AND NOT migration_reason_code_acceptance_eligible(exceptions.reason_code)
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
     )
-    .select_as()
-    .await?;
-    Ok(linked
-        .iter()
-        .any(|(reason_code, status)| !acceptance_eligible_reason_code(reason_code) && status != "resolved"))
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    Ok(unclosable != 0)
 }
 
 async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift: &str) -> laravel::Result<bool> {
@@ -3038,43 +3038,7 @@ async fn comparison_drift_closed(workspace_id: Uuid, comparison_id: Uuid, drift:
          WHERE links.workspace_id = {workspace_id}
            AND links.comparison_id = {comparison_id}
            AND exceptions.severity IN ('critical', 'warning')
-           AND (
-               exceptions.status IN ('open', 'acknowledged')
-               OR NOT EXISTS (
-                   SELECT 1 FROM migration_exception_resolutions resolutions
-                   WHERE resolutions.workspace_id = exceptions.workspace_id
-                     AND resolutions.migration_exception_id = exceptions.id
-                     AND resolutions.batch_id = exceptions.batch_id
-                     AND resolutions.action = exceptions.status
-                     AND resolutions.next_status = exceptions.status
-                     AND resolutions.exact_exception_version = exceptions.version - 1
-                     AND (
-                         (exceptions.status = 'accepted' AND exceptions.reason_code IN (
-                             'parallel_hash_rows_missing',
-                             'parallel_hash_rows_new',
-                             'parallel_target_correction_drift',
-                             'parallel_control_total_drift',
-                             'journal_count_mismatch',
-                             'journal_sum_mismatch',
-                             'journal_exchange_rate_mismatch',
-                             'trial_balance_account_mismatch',
-                             'trial_balance_account_currency_mismatch',
-                             'statement_total_mismatch',
-                             'bank_transaction_count_mismatch',
-                             'bank_transaction_amount_mismatch',
-                             'cash_bank_closing_balance_mismatch',
-                             'cash_bank_opening_balance_mismatch',
-                             'tax_summary_mismatch',
-                             'final_archive_hash_set_mismatch'
-                         ))
-                         OR migration_parallel_resolution_postdates_drift(
-                             exceptions.workspace_id,
-                             exceptions.id,
-                             resolutions.evidence_json -> 'validated_resolution_evidence'
-                         )
-                     )
-               )
-           )"
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
     )
     .scalar()
     .await?
@@ -3693,107 +3657,74 @@ async fn validate_final_report_for_commit(workspace_id: Uuid, batch_id: Uuid, re
     Ok(())
 }
 
-async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<i64> {
+#[derive(db::FromRow)]
+struct CriticalCutoverBlockerRow {
+    id: Uuid,
+    reason_code: String,
+    status: String,
+}
+
+async fn critical_cutover_blocker_rows(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+) -> laravel::Result<Vec<CriticalCutoverBlockerRow>> {
     db::query!(
-        "SELECT COUNT(*)::bigint
+        "SELECT exceptions.id, exceptions.reason_code, exceptions.status
          FROM migration_exceptions exceptions
          JOIN migration_batches batches
            ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
          WHERE exceptions.workspace_id = {workspace_id}
            AND batches.root_batch_id = {root_batch_id}
            AND exceptions.severity = 'critical'
-           AND (
-               exceptions.status NOT IN ('resolved', 'accepted')
-               OR NOT (
-                   EXISTS (
-                       SELECT 1 FROM migration_exception_resolutions resolutions
-                       WHERE resolutions.workspace_id = exceptions.workspace_id
-                         AND resolutions.migration_exception_id = exceptions.id
-                         AND resolutions.batch_id = exceptions.batch_id
-                         AND resolutions.action = exceptions.status
-                         AND resolutions.next_status = exceptions.status
-                         AND resolutions.exact_exception_version = exceptions.version - 1
-                         AND (
-                             (exceptions.status = 'accepted' AND exceptions.reason_code IN (
-                                 'parallel_hash_rows_missing',
-                                 'parallel_hash_rows_new',
-                                 'parallel_target_correction_drift',
-                                 'parallel_control_total_drift',
-                                 'journal_count_mismatch',
-                                 'journal_sum_mismatch',
-                                 'journal_exchange_rate_mismatch',
-                                 'trial_balance_account_mismatch',
-                                 'trial_balance_account_currency_mismatch',
-                                 'statement_total_mismatch',
-                                 'bank_transaction_count_mismatch',
-                                 'bank_transaction_amount_mismatch',
-                                 'cash_bank_closing_balance_mismatch',
-                                 'cash_bank_opening_balance_mismatch',
-                                 'tax_summary_mismatch',
-                                 'final_archive_hash_set_mismatch'
-                             ))
-                             OR migration_parallel_resolution_postdates_drift(
-                                 exceptions.workspace_id,
-                                 exceptions.id,
-                                 resolutions.evidence_json -> 'validated_resolution_evidence'
-                             )
-                         )
-                   )
-                   OR (
-                       exceptions.status = 'accepted'
-                       AND exceptions.reason_code IN (
-                           'parallel_hash_rows_missing',
-                           'parallel_hash_rows_new',
-                           'parallel_target_correction_drift',
-                           'parallel_control_total_drift',
-                           'journal_count_mismatch',
-                           'journal_sum_mismatch',
-                           'journal_exchange_rate_mismatch',
-                           'trial_balance_account_mismatch',
-                           'trial_balance_account_currency_mismatch',
-                           'statement_total_mismatch',
-                           'bank_transaction_count_mismatch',
-                           'bank_transaction_amount_mismatch',
-                           'cash_bank_closing_balance_mismatch',
-                           'cash_bank_opening_balance_mismatch',
-                           'tax_summary_mismatch',
-                           'final_archive_hash_set_mismatch'
-                       )
-                       AND EXISTS (
-                           SELECT 1
-                           FROM migration_verification_acceptances acceptances
-                           JOIN migration_verification_reports reports
-                             ON reports.workspace_id = acceptances.workspace_id
-                            AND reports.id = acceptances.verification_report_id
-                           WHERE acceptances.workspace_id = exceptions.workspace_id
-                             AND acceptances.id = (exceptions.resolution_evidence_json ->> 'acceptance_id')::uuid
-                             AND acceptances.verification_report_id = exceptions.verification_report_id
-                             AND acceptances.verification_report_id = (exceptions.resolution_evidence_json ->> 'verification_report_id')::uuid
-                             AND acceptances.report_sha256 = reports.report_sha256
-                             AND reports.report_sha256 = exceptions.resolution_evidence_json ->> 'report_sha256'
-                       )
-                   )
-                   OR (
-                       exceptions.status = 'resolved'
-                       AND exceptions.resolution_evidence_json ->> 'resolution' = 'superseded_verification_passed_or_no_longer_raises_this_exception'
-                       AND EXISTS (
-                           SELECT 1
-                           FROM migration_verification_reports reports
-                           JOIN migration_verification_reports original_reports
-                             ON original_reports.workspace_id = reports.workspace_id
-                            AND original_reports.id = exceptions.verification_report_id
-                            AND original_reports.verification_type = reports.verification_type
-                           WHERE reports.workspace_id = exceptions.workspace_id
-                             AND reports.id = (exceptions.resolution_evidence_json ->> 'resolution_verification_report_id')::uuid
-                             AND reports.batch_id = exceptions.batch_id
-                       )
-                   )
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)
+         ORDER BY exceptions.created_at ASC, exceptions.id ASC"
+    )
+    .select_as()
+    .await
+}
+
+async fn count_critical_cutover_blockers(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<i64> {
+    Ok(critical_cutover_blocker_rows(workspace_id, root_batch_id).await?.len() as i64)
+}
+
+async fn exception_resolution_evidence_exists(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<bool> {
+    db::query!(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM migration_parallel_run_comparisons comparisons
+             WHERE comparisons.workspace_id = {workspace_id}
+               AND migration_parallel_resolution_evidence_is_valid(
+                   {workspace_id}, {exception_id}, comparisons.id, comparisons.canonical_comparison_sha256
                )
-           )"
+         )"
     )
     .scalar()
     .await
-    .map(|count| count.unwrap_or(0))
+    .map(|exists| exists.unwrap_or(false))
+}
+
+async fn validate_prefreeze_critical_exceptions_recoverable(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+) -> laravel::Result<()> {
+    let blockers = critical_cutover_blocker_rows(workspace_id, root_batch_id).await?;
+    let mut unrecoverable = 0_i64;
+    for blocker in blockers {
+        let recoverable_during_freeze = match blocker.status.as_str() {
+            "open" | "acknowledged" if acceptance_eligible_reason_code(&blocker.reason_code) => true,
+            "open" | "acknowledged" => exception_resolution_evidence_exists(workspace_id, blocker.id).await?,
+            _ => false,
+        };
+        if !recoverable_during_freeze {
+            unrecoverable += 1;
+        }
+    }
+    if unrecoverable != 0 {
+        return Err(conflict(format!(
+            "cutover freeze requires chain-wide critical exceptions to be validly closed or recoverable with existing immutable exact evidence; {unrecoverable} critical exceptions would become unrecoverable during cutover_frozen"
+        )));
+    }
+    Ok(())
 }
 
 async fn validate_no_inflight_root_operations(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<()> {
