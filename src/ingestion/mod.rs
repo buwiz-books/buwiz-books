@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::lock_order::lock_financial_account_scopes;
+use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{IngestionArtifact, IngestionEnvelope, IngestionItem};
 
 pub mod bank_import_commit;
@@ -592,6 +593,22 @@ pub struct IngestionService;
 
 impl IngestionService {
     pub async fn create_envelope(input: NewEnvelope, actor: IngestionActor) -> laravel::Result<IngestionEnvelope> {
+        assert_operational_write_allowed(input.workspace_id).await?;
+        Self::create_envelope_unchecked(input, actor).await
+    }
+
+    pub(crate) async fn create_envelope_with_migration_authority(
+        input: NewEnvelope,
+        actor: IngestionActor,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<IngestionEnvelope> {
+        Self::create_envelope_unchecked(input, actor).await
+    }
+
+    async fn create_envelope_unchecked(
+        input: NewEnvelope,
+        actor: IngestionActor,
+    ) -> laravel::Result<IngestionEnvelope> {
         validate_required_text(&input.source_key, "source_key")?;
         validate_required_text(&input.ingestion_idempotency_key, "ingestion_idempotency_key")?;
         validate_sha256(&input.payload_sha256, "payload_sha256")?;
@@ -677,6 +694,19 @@ impl IngestionService {
     }
 
     pub async fn create_item(input: NewItem, actor: IngestionActor) -> laravel::Result<IngestionItem> {
+        assert_operational_write_allowed(input.workspace_id).await?;
+        Self::create_item_unchecked(input, actor).await
+    }
+
+    pub(crate) async fn create_item_with_migration_authority(
+        input: NewItem,
+        actor: IngestionActor,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<IngestionItem> {
+        Self::create_item_unchecked(input, actor).await
+    }
+
+    async fn create_item_unchecked(input: NewItem, actor: IngestionActor) -> laravel::Result<IngestionItem> {
         validate_item_input(&input)?;
 
         #[derive(db::FromRow)]
@@ -820,6 +850,7 @@ impl IngestionService {
     }
 
     pub async fn create_artifact(input: NewArtifact, actor: IngestionActor) -> laravel::Result<IngestionArtifact> {
+        assert_operational_write_allowed(input.workspace_id).await?;
         validate_sha256(&input.sha256, "artifact sha256")?;
         validate_required_text(&input.content_type, "content_type")?;
         if let Some(renderer_name) = input.renderer_name.as_deref() {
@@ -931,6 +962,7 @@ impl IngestionService {
         actor: IngestionActor,
         reason: Option<String>,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         #[derive(db::FromRow)]
         struct ArtifactRetentionRow {
             envelope_id: Uuid,
@@ -1011,6 +1043,46 @@ impl IngestionService {
     }
 
     pub async fn transition_envelope_ingestion_state_with_metadata(
+        workspace_id: Uuid,
+        envelope_id: Uuid,
+        next: EnvelopeIngestionState,
+        actor: IngestionActor,
+        reason: Option<String>,
+        metadata: Value,
+    ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::transition_envelope_ingestion_state_with_metadata_unchecked(
+            workspace_id,
+            envelope_id,
+            next,
+            actor,
+            reason,
+            metadata,
+        )
+        .await
+    }
+
+    pub(crate) async fn transition_envelope_ingestion_state_with_migration_authority(
+        workspace_id: Uuid,
+        envelope_id: Uuid,
+        next: EnvelopeIngestionState,
+        actor: IngestionActor,
+        reason: Option<String>,
+        metadata: Value,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<()> {
+        Self::transition_envelope_ingestion_state_with_metadata_unchecked(
+            workspace_id,
+            envelope_id,
+            next,
+            actor,
+            reason,
+            metadata,
+        )
+        .await
+    }
+
+    async fn transition_envelope_ingestion_state_with_metadata_unchecked(
         workspace_id: Uuid,
         envelope_id: Uuid,
         next: EnvelopeIngestionState,
@@ -1100,6 +1172,7 @@ impl IngestionService {
         actor: IngestionActor,
         reason: Option<String>,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         if envelope_id == replacement_envelope_id {
             return Err(laravel::Error::msg("an envelope cannot supersede itself"));
         }
@@ -1136,6 +1209,7 @@ impl IngestionService {
         actor: IngestionActor,
         reason: Option<String>,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         transition_item_state(
             workspace_id,
             item_id,
@@ -1154,10 +1228,54 @@ impl IngestionService {
         actor: IngestionActor,
         reason: Option<String>,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::transition_review_state_unchecked(workspace_id, item_id, next, actor, reason).await
+    }
+
+    pub(crate) async fn transition_review_state_with_migration_authority(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        next: ReviewState,
+        actor: IngestionActor,
+        reason: Option<String>,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<()> {
+        Self::transition_review_state_unchecked(workspace_id, item_id, next, actor, reason).await
+    }
+
+    async fn transition_review_state_unchecked(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        next: ReviewState,
+        actor: IngestionActor,
+        reason: Option<String>,
+    ) -> laravel::Result<()> {
         transition_item_state(workspace_id, item_id, StateAxis::Review, next.as_str(), actor, reason).await
     }
 
     pub async fn transition_commit_state(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        next: CommitState,
+        actor: IngestionActor,
+        reason: Option<String>,
+    ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::transition_commit_state_unchecked(workspace_id, item_id, next, actor, reason).await
+    }
+
+    pub(crate) async fn transition_commit_state_with_migration_authority(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        next: CommitState,
+        actor: IngestionActor,
+        reason: Option<String>,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<()> {
+        Self::transition_commit_state_unchecked(workspace_id, item_id, next, actor, reason).await
+    }
+
+    async fn transition_commit_state_unchecked(
         workspace_id: Uuid,
         item_id: Uuid,
         next: CommitState,
@@ -1179,6 +1297,30 @@ impl IngestionService {
     }
 
     pub async fn record_commit_transition(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        next: CommitState,
+        linkage: CommitLinkage,
+        actor: IngestionActor,
+        reason: Option<String>,
+    ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::record_commit_transition_unchecked(workspace_id, item_id, next, linkage, actor, reason).await
+    }
+
+    pub(crate) async fn record_commit_transition_with_migration_authority(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        next: CommitState,
+        linkage: CommitLinkage,
+        actor: IngestionActor,
+        reason: Option<String>,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<()> {
+        Self::record_commit_transition_unchecked(workspace_id, item_id, next, linkage, actor, reason).await
+    }
+
+    async fn record_commit_transition_unchecked(
         workspace_id: Uuid,
         item_id: Uuid,
         next: CommitState,
@@ -1375,6 +1517,26 @@ impl IngestionService {
         entry_number: &str,
         actor: IngestionActor,
     ) -> laravel::Result<Vec<Uuid>> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::sync_voided_journal_commits_unchecked(workspace_id, journal_id, entry_number, actor).await
+    }
+
+    pub(crate) async fn sync_voided_journal_commits_with_migration_authority(
+        workspace_id: Uuid,
+        journal_id: Uuid,
+        entry_number: &str,
+        actor: IngestionActor,
+        _authority: &MigrationProductionWriteAuthority,
+    ) -> laravel::Result<Vec<Uuid>> {
+        Self::sync_voided_journal_commits_unchecked(workspace_id, journal_id, entry_number, actor).await
+    }
+
+    async fn sync_voided_journal_commits_unchecked(
+        workspace_id: Uuid,
+        journal_id: Uuid,
+        entry_number: &str,
+        actor: IngestionActor,
+    ) -> laravel::Result<Vec<Uuid>> {
         #[derive(db::FromRow)]
         struct LinkedRow {
             id: Uuid,
@@ -1431,6 +1593,7 @@ impl IngestionService {
         journal_id: Uuid,
         actor: IngestionActor,
     ) -> laravel::Result<Vec<Uuid>> {
+        assert_operational_write_allowed(workspace_id).await?;
         #[derive(db::FromRow)]
         struct LinkedCommitRow {
             id: Uuid,
@@ -1503,6 +1666,7 @@ impl IngestionService {
         actor: IngestionActor,
         reason: Option<String>,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         #[derive(db::FromRow)]
         struct Row {
             ingestion_state: String,
@@ -1557,6 +1721,7 @@ impl IngestionService {
         financial_account_id: Uuid,
         actor: IngestionActor,
     ) -> laravel::Result<()> {
+        assert_operational_write_allowed(workspace_id).await?;
         #[derive(db::FromRow, PartialEq, Eq)]
         struct EnvelopeRow {
             target_kind: String,

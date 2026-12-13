@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::accounting::{ExchangeRateService, parse_strict_decimal};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::lock_order::lock_party_reference_creation;
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Dimension, ExchangeRate, Party, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -205,6 +206,7 @@ pub async fn parties_store(
     let address = input.address.clone();
 
     let party: Party = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
+        assert_operational_write_allowed(ws_id).await?;
         lock_party_reference_creation(ws_id).await?;
         db::query!(
             "INSERT INTO parties (id, workspace_id, name, party_type, tax_id, email, phone, address)
@@ -266,6 +268,7 @@ pub async fn dimensions_store(
     let name = input.name.trim().to_string();
 
     let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
+        assert_operational_write_allowed(ws_id).await?;
         db::query!(
             "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name)
              VALUES ({id}, {ws_id}, {dtype}, {code}, {name})
@@ -282,7 +285,7 @@ pub async fn dimensions_store(
         Err(err) if db::is_unique_violation(&err) => {
             laravel::abort!(422, "A dimension with this type and code already exists");
         }
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(err),
     };
 
     Ok((StatusCode::CREATED, Json(json!({ "dimension": dim }))))
@@ -346,7 +349,7 @@ pub async fn exchange_rates_store(
 
     let record = match res {
         Ok(r) => r,
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(err),
     };
 
     Ok((StatusCode::CREATED, Json(json!({ "exchange_rate": record }))))

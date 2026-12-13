@@ -19,6 +19,7 @@ use crate::ingestion::{
     lock_items_in_canonical_order,
 };
 use crate::lock_order::lock_financial_account_scope;
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::statement_reading::extraction::valid_bbox;
 
 #[derive(Debug, Clone)]
@@ -162,6 +163,7 @@ impl StagedReconciliationCommitService {
         input: StagedReconciliationCommitInput,
         actor: IngestionActor,
     ) -> laravel::Result<StagedReconciliationCommitResult> {
+        assert_operational_write_allowed(input.workspace_id).await?;
         if actor.user_id.is_none() {
             return Err(laravel::Error::msg(
                 "staged reconciliation commit requires an explicit user actor",

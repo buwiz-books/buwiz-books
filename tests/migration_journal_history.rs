@@ -741,8 +741,7 @@ async fn journal_history_commit_preserves_explicit_reversal_and_voided_states(ap
 
 #[laravel::test]
 async fn journal_history_commit_never_bypasses_period_locks(app: Application) -> laravel::Result<()> {
-    let (workspace_id, user, batch_id) =
-        prepare_full_history_batch(&app, "journal-period", balanced_journal_csv()).await?;
+    let (workspace_id, user) = workspace(&app, "journal-period").await;
     with_workspace_context(
         workspace_id,
         Some(user.id as i64),
@@ -752,6 +751,18 @@ async fn journal_history_commit_never_bypasses_period_locks(app: Application) ->
         },
     )
     .await?;
+    let batch_id = import_bytes(
+        workspace_id,
+        &user,
+        "journal-period-import",
+        fixture_zip(Some(balanced_journal_csv()), None),
+        "full_history",
+    )
+    .await?;
+    generate(workspace_id, batch_id, user.id as i64).await?;
+    approve_common_mappings(workspace_id, &user).await?;
+    advance_to_committing(workspace_id, batch_id).await?;
+    apply_reference_data(workspace_id, batch_id, &user).await?;
     let err = commit(workspace_id, batch_id, &user)
         .await
         .expect_err("closed period must reject migration posting");

@@ -16,6 +16,7 @@ use crate::migration::file_import::parse_migration_date;
 use crate::migration::mapping_review::{
     active_party_duplicate_exists, canonical_mapping_text, load_reference_target_snapshot, mapping_dependency_input,
 };
+use crate::migration::write_authority::MigrationProductionWriteAuthority;
 
 const REFERENCE_DATA_APPLICATION_VERSION: &str = "reference-data-application-v1";
 const APPLY_OPERATION_KEY: &str = "apply-reference-data";
@@ -569,10 +570,15 @@ async fn create_target(
                 is_vat_exempt: false,
                 default_atc_code: None,
             };
-            AccountService::create(workspace_id, &batch.functional_currency, input)
-                .await
-                .map(|account| account.id)
-                .map_err(|err| application_error("account", err))
+            AccountService::create_with_migration_authority(
+                workspace_id,
+                &batch.functional_currency,
+                input,
+                &MigrationProductionWriteAuthority::issue(),
+            )
+            .await
+            .map(|account| account.id)
+            .map_err(|err| application_error("account", err))
         }
         "party" => {
             let id = str::uuid();
@@ -654,10 +660,15 @@ async fn create_target(
                 account_kind: required_attr(attrs, "account_kind")?,
                 currency_code: optional_attr(attrs, "currency_code"),
             };
-            FinancialAccountService::create(workspace_id, &batch.functional_currency, input)
-                .await
-                .map(|account| account.id)
-                .map_err(|err| application_error("financial account", err))
+            FinancialAccountService::create_with_migration_authority(
+                workspace_id,
+                &batch.functional_currency,
+                input,
+                &MigrationProductionWriteAuthority::issue(),
+            )
+            .await
+            .map(|account| account.id)
+            .map_err(|err| application_error("financial account", err))
         }
         subject => Err(laravel::abort_with(
             StatusCode::UNPROCESSABLE_ENTITY,

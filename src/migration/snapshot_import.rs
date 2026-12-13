@@ -441,7 +441,7 @@ async fn insert_object_version(
              source_object_identity_key, identity_basis
          ) VALUES (
              {identity_id}, {workspace_id}, {batch_id}, {batch_id}, {object_type},
-             {identity_key}, 'heuristic_file_key'
+             {identity_key}, 'hash_only_file_row'
          )"
     )
     .insert()

@@ -22,8 +22,8 @@ use crate::migration::journal_history::{
 };
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot_for_read};
 
-const VERIFIER_VERSION: &str = "migration-verification-v1";
-const RULE_VERSION: &str = "quickbooks-control-totals-v1";
+pub(crate) const VERIFIER_VERSION: &str = "migration-verification-v1";
+pub(crate) const RULE_VERSION: &str = "quickbooks-control-totals-v1";
 const SCHEMA_VERSION: &str = "migration-verification-schema-v1";
 const PRE_OPERATION_KEY: &str = "validate-pre-commit";
 const POST_OPERATION_KEY: &str = "verify-post-commit";
@@ -1061,17 +1061,19 @@ async fn execute_verification(
     })
 }
 
-#[derive(db::FromRow)]
-struct BatchRow {
-    id: Uuid,
-    status: String,
-    root_batch_id: Uuid,
-    batch_kind: String,
-    migration_mode: String,
-    cutoff_date: Date,
-    functional_currency: String,
-    operation_window_start: Option<Date>,
-    operation_window_end: Option<Date>,
+#[derive(db::FromRow, Clone)]
+pub(crate) struct BatchRow {
+    pub(crate) id: Uuid,
+    pub(crate) status: String,
+    pub(crate) root_batch_id: Uuid,
+    pub(crate) batch_kind: String,
+    pub(crate) migration_mode: String,
+    pub(crate) cutoff_date: Date,
+    pub(crate) functional_currency: String,
+    pub(crate) operation_scope_key: String,
+    pub(crate) source_snapshot_sha256: Option<String>,
+    pub(crate) operation_window_start: Option<Date>,
+    pub(crate) operation_window_end: Option<Date>,
 }
 
 impl BatchRow {
@@ -1090,10 +1092,22 @@ impl BatchRow {
 async fn load_batch_for_update(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<BatchRow> {
     db::query!(
         "SELECT id, status, root_batch_id, batch_kind, migration_mode, cutoff_date, functional_currency,
-                operation_window_start, operation_window_end
+                operation_scope_key, source_snapshot_sha256, operation_window_start, operation_window_end
          FROM migration_batches
          WHERE workspace_id = {workspace_id} AND id = {batch_id}
          FOR UPDATE"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::abort_with(StatusCode::NOT_FOUND, "migration batch not found"))
+}
+
+pub(crate) async fn load_batch(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<BatchRow> {
+    db::query!(
+        "SELECT id, status, root_batch_id, batch_kind, migration_mode, cutoff_date, functional_currency,
+                operation_scope_key, source_snapshot_sha256, operation_window_start, operation_window_end
+         FROM migration_batches
+         WHERE workspace_id = {workspace_id} AND id = {batch_id}"
     )
     .select_one_as()
     .await?
@@ -1775,6 +1789,7 @@ async fn load_object_heads_for_root_chain(
           AND object_batch.id = objects.batch_id
          WHERE objects.workspace_id = {workspace_id}
            AND object_batch.root_batch_id = {root_batch_id}
+           AND object_batch.batch_kind IN ('initial_migration', 'corrective_remediation')
          ORDER BY objects.object_identity_id ASC"
     )
     .select_as()
@@ -2344,21 +2359,21 @@ fn unprocessable(message: impl Into<String>) -> laravel::Error {
 }
 
 #[derive(db::FromRow, Clone)]
-struct SourceObjectRow {
-    object_identity_id: Uuid,
-    migration_object_id: Uuid,
-    source_object_type: String,
-    presence_state: String,
-    parse_status: String,
-    normalization_status: String,
-    disposition: String,
-    exception_reason_code: Option<String>,
-    canonical_payload_json: Value,
-    object_dedupe_sha256: String,
+pub(crate) struct SourceObjectRow {
+    pub(crate) object_identity_id: Uuid,
+    pub(crate) migration_object_id: Uuid,
+    pub(crate) source_object_type: String,
+    pub(crate) presence_state: String,
+    pub(crate) parse_status: String,
+    pub(crate) normalization_status: String,
+    pub(crate) disposition: String,
+    pub(crate) exception_reason_code: Option<String>,
+    pub(crate) canonical_payload_json: Value,
+    pub(crate) object_dedupe_sha256: String,
 }
 
 impl SourceObjectRow {
-    fn usable(&self) -> bool {
+    pub(crate) fn usable(&self) -> bool {
         self.presence_state == "present"
             && self.parse_status == "parsed"
             && self.normalization_status == "normalized"
@@ -2379,7 +2394,7 @@ impl SourceObjectRow {
     }
 }
 
-async fn load_source_objects(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<Vec<SourceObjectRow>> {
+pub(crate) async fn load_source_objects(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<Vec<SourceObjectRow>> {
     db::query!(
         "SELECT objects.object_identity_id,
                 objects.id AS migration_object_id,
@@ -2403,7 +2418,7 @@ async fn load_source_objects(workspace_id: Uuid, batch_id: Uuid) -> laravel::Res
     .await
 }
 
-async fn load_root_chain_source_objects(
+pub(crate) async fn load_root_chain_source_objects(
     workspace_id: Uuid,
     root_batch_id: Uuid,
 ) -> laravel::Result<Vec<SourceObjectRow>> {
@@ -2427,6 +2442,7 @@ async fn load_root_chain_source_objects(
           AND object_batch.id = objects.batch_id
          WHERE objects.workspace_id = {workspace_id}
            AND object_batch.root_batch_id = {root_batch_id}
+           AND object_batch.batch_kind IN ('initial_migration', 'corrective_remediation')
          ORDER BY objects.object_identity_id ASC"
     )
     .select_as()
@@ -2965,34 +2981,34 @@ fn validate_bank_source_shape(rows: &[SourceObjectRow], exception_specs: &mut Ve
 }
 
 #[derive(Clone)]
-struct ExpectedLine {
-    object_identity_id: Uuid,
-    account_id: Uuid,
-    party_id: Option<Uuid>,
-    tax_code_id: Option<Uuid>,
-    dimension_id: Option<Uuid>,
-    location_dimension_id: Option<Uuid>,
-    canonical_location_key: Option<String>,
-    description: Option<String>,
-    foreign_debit: Decimal,
-    foreign_credit: Decimal,
-    debit: Decimal,
-    credit: Decimal,
-    source_order: (String, String, i64, i64),
-    object_dedupe_sha256: String,
+pub(crate) struct ExpectedLine {
+    pub(crate) object_identity_id: Uuid,
+    pub(crate) account_id: Uuid,
+    pub(crate) party_id: Option<Uuid>,
+    pub(crate) tax_code_id: Option<Uuid>,
+    pub(crate) dimension_id: Option<Uuid>,
+    pub(crate) location_dimension_id: Option<Uuid>,
+    pub(crate) canonical_location_key: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) foreign_debit: Decimal,
+    pub(crate) foreign_credit: Decimal,
+    pub(crate) debit: Decimal,
+    pub(crate) credit: Decimal,
+    pub(crate) source_order: (String, String, i64, i64),
+    pub(crate) object_dedupe_sha256: String,
 }
 
-struct ExpectedJournal {
-    group_key: String,
-    opening_balance: bool,
-    entry_date: Date,
-    description: String,
-    reference: Option<String>,
-    currency_code: String,
-    exchange_rate: Option<Decimal>,
-    state: PlannedState,
-    reversed_evidence: Option<bool>,
-    lines: Vec<ExpectedLine>,
+pub(crate) struct ExpectedJournal {
+    pub(crate) group_key: String,
+    pub(crate) opening_balance: bool,
+    pub(crate) entry_date: Date,
+    pub(crate) description: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) currency_code: String,
+    pub(crate) exchange_rate: Option<Decimal>,
+    pub(crate) state: PlannedState,
+    pub(crate) reversed_evidence: Option<bool>,
+    pub(crate) lines: Vec<ExpectedLine>,
 }
 
 #[derive(db::FromRow, Clone)]
@@ -3111,27 +3127,27 @@ struct OracleMappingRow {
 }
 
 #[derive(Clone, PartialEq)]
-struct OracleTarget {
-    target_id: Uuid,
-    mapping_version: i32,
-    decision_id: Uuid,
-    decision_type: String,
-    decision_sha256: String,
-    decision_dependency_input_sha256: String,
+pub(crate) struct OracleTarget {
+    pub(crate) target_id: Uuid,
+    pub(crate) mapping_version: i32,
+    pub(crate) decision_id: Uuid,
+    pub(crate) decision_type: String,
+    pub(crate) decision_sha256: String,
+    pub(crate) decision_dependency_input_sha256: String,
 }
 
-struct OracleFinancialCandidate {
-    financial_account_id: Uuid,
-    ledger_account_id: Option<Uuid>,
-    currency_code: Option<String>,
-    keys: BTreeSet<String>,
+pub(crate) struct OracleFinancialCandidate {
+    pub(crate) financial_account_id: Uuid,
+    pub(crate) ledger_account_id: Option<Uuid>,
+    pub(crate) currency_code: Option<String>,
+    pub(crate) keys: BTreeSet<String>,
 }
 
-struct VerificationOracle {
-    resolver: ReferenceResolver,
-    targets: BTreeMap<(Uuid, String), OracleTarget>,
-    financial_candidates: Vec<OracleFinancialCandidate>,
-    problems: Vec<String>,
+pub(crate) struct VerificationOracle {
+    pub(crate) resolver: ReferenceResolver,
+    pub(crate) targets: BTreeMap<(Uuid, String), OracleTarget>,
+    pub(crate) financial_candidates: Vec<OracleFinancialCandidate>,
+    pub(crate) problems: Vec<String>,
 }
 
 fn record_oracle_target(
@@ -3166,7 +3182,10 @@ fn record_oracle_target(
     }
 }
 
-async fn load_verification_oracle(workspace_id: Uuid, batch: &BatchRow) -> laravel::Result<VerificationOracle> {
+pub(crate) async fn load_verification_oracle(
+    workspace_id: Uuid,
+    batch: &BatchRow,
+) -> laravel::Result<VerificationOracle> {
     let rows: Vec<OracleMappingRow> = db::query!(
         "SELECT mapping.mapping_version,
                 mapping.subject_type,
@@ -3809,7 +3828,7 @@ fn expected_group_reference(group: &SourceGroup) -> laravel::Result<Option<Strin
     }))
 }
 
-async fn build_expected_journals(
+pub(crate) async fn build_expected_journals(
     workspace_id: Uuid,
     batch: &BatchRow,
     rows: &[SourceObjectRow],
@@ -4210,25 +4229,25 @@ fn apply_reversal_inverse_semantics(expected: &mut [ExpectedJournal]) -> laravel
 }
 
 #[derive(Clone, Default)]
-struct Amounts {
-    debit: Decimal,
-    credit: Decimal,
+pub(crate) struct Amounts {
+    pub(crate) debit: Decimal,
+    pub(crate) credit: Decimal,
 }
 
 impl Amounts {
-    fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Self {
             debit: Decimal::from(0_i64),
             credit: Decimal::from(0_i64),
         }
     }
 
-    fn add(&mut self, debit: &Decimal, credit: &Decimal) {
+    pub(crate) fn add(&mut self, debit: &Decimal, credit: &Decimal) {
         self.debit = (&self.debit + debit).round(MONEY_SCALE);
         self.credit = (&self.credit + credit).round(MONEY_SCALE);
     }
 
-    fn net_debit(&self) -> Decimal {
+    pub(crate) fn net_debit(&self) -> Decimal {
         (self.debit.clone() - self.credit.clone()).round(MONEY_SCALE)
     }
 
@@ -4354,23 +4373,23 @@ async fn load_actual_journal_fx(
     Ok((fx_by_group, problems))
 }
 
-#[derive(db::FromRow)]
-struct ActualJournalLineRow {
-    journal_header_id: Uuid,
-    status: String,
-    entry_date: Date,
-    account_id: Uuid,
-    debit: Decimal,
-    credit: Decimal,
-    currency_code: String,
-    foreign_debit: Decimal,
-    foreign_credit: Decimal,
-    tax_code_id: Option<Uuid>,
+#[derive(db::FromRow, Clone)]
+pub(crate) struct ActualJournalLineRow {
+    pub(crate) journal_header_id: Uuid,
+    pub(crate) status: String,
+    pub(crate) entry_date: Date,
+    pub(crate) account_id: Uuid,
+    pub(crate) debit: Decimal,
+    pub(crate) credit: Decimal,
+    pub(crate) currency_code: String,
+    pub(crate) foreign_debit: Decimal,
+    pub(crate) foreign_credit: Decimal,
+    pub(crate) tax_code_id: Option<Uuid>,
 }
 
 #[derive(Clone, Default)]
-struct RemediationJournalArtifacts {
-    header_ids: BTreeSet<Uuid>,
+pub(crate) struct RemediationJournalArtifacts {
+    pub(crate) header_ids: BTreeSet<Uuid>,
 }
 
 #[derive(db::FromRow, Clone)]
@@ -4403,7 +4422,7 @@ struct ArtifactJournalLineRow {
     location_dimension_id: Option<Uuid>,
 }
 
-async fn inspect_remediation_journal_artifacts(
+pub(crate) async fn inspect_remediation_journal_artifacts(
     workspace_id: Uuid,
     root_batch_id: Uuid,
 ) -> laravel::Result<(RemediationJournalArtifacts, Vec<String>)> {
@@ -4709,17 +4728,17 @@ async fn reversal_exactly_inverts(workspace_id: Uuid, original_id: Uuid, reversa
     Ok(true)
 }
 
-struct ActualLedger {
-    lines: Vec<ActualJournalLineRow>,
-    header_count: i64,
-    debit_total: Decimal,
-    credit_total: Decimal,
-    tax_amounts: BTreeMap<(Uuid, Uuid), Amounts>,
-    nonmigration_header_count: i64,
-    draft_header_count: i64,
+pub(crate) struct ActualLedger {
+    pub(crate) lines: Vec<ActualJournalLineRow>,
+    pub(crate) header_count: i64,
+    pub(crate) debit_total: Decimal,
+    pub(crate) credit_total: Decimal,
+    pub(crate) tax_amounts: BTreeMap<(Uuid, Uuid), Amounts>,
+    pub(crate) nonmigration_header_count: i64,
+    pub(crate) draft_header_count: i64,
 }
 
-async fn load_actual_ledger(
+pub(crate) async fn load_actual_ledger(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     remediation_artifacts: &RemediationJournalArtifacts,
@@ -4803,14 +4822,14 @@ async fn load_actual_ledger(
 }
 
 #[derive(Clone, Default)]
-struct BankAmounts {
-    count: i64,
-    inflow: Decimal,
-    outflow: Decimal,
+pub(crate) struct BankAmounts {
+    pub(crate) count: i64,
+    pub(crate) inflow: Decimal,
+    pub(crate) outflow: Decimal,
 }
 
 impl BankAmounts {
-    fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Self {
             count: 0,
             inflow: Decimal::from(0_i64),
@@ -4818,7 +4837,7 @@ impl BankAmounts {
         }
     }
 
-    fn add(&mut self, amount: &Decimal, direction: &str) {
+    pub(crate) fn add(&mut self, amount: &Decimal, direction: &str) {
         self.count += 1;
         if direction == "inflow" {
             self.inflow = (&self.inflow + amount).round(MONEY_SCALE);
@@ -4828,12 +4847,13 @@ impl BankAmounts {
     }
 }
 
-#[derive(db::FromRow)]
-struct ActualBankRow {
-    object_identity_id: Uuid,
-    financial_account_id: Uuid,
-    amount: Decimal,
-    direction: String,
+#[derive(db::FromRow, Clone)]
+pub(crate) struct ActualBankRow {
+    pub(crate) object_identity_id: Uuid,
+    pub(crate) financial_account_id: Uuid,
+    pub(crate) amount: Decimal,
+    pub(crate) direction: String,
+    pub(crate) transaction_date: Date,
 }
 
 #[derive(db::FromRow)]
@@ -5212,7 +5232,7 @@ fn compare_committed_journal_header(expected: &ExpectedJournal, actual: &Journal
     mismatches
 }
 
-async fn validate_committed_journal_effects(
+pub(crate) async fn validate_committed_journal_effects(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     expected: &[ExpectedJournal],
@@ -6289,7 +6309,7 @@ fn compare_bank_generated_envelope(
     mismatches
 }
 
-async fn validate_bank_object_item_lineage(
+pub(crate) async fn validate_bank_object_item_lineage(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     rows: &[SourceObjectRow],
@@ -6626,7 +6646,10 @@ struct BankRemediationEnvelopeRow {
     target_kind: String,
 }
 
-async fn inspect_remediation_bank_artifacts(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<Vec<String>> {
+pub(crate) async fn inspect_remediation_bank_artifacts(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+) -> laravel::Result<Vec<String>> {
     let rows: Vec<BankRemediationArtifactLinkRow> = db::query!(
         "SELECT links.object_identity_id,
                 links.link_version,
@@ -6875,23 +6898,18 @@ async fn inspect_remediation_bank_artifacts(workspace_id: Uuid, root_batch_id: U
     Ok(problems)
 }
 
-async fn load_bank_evidence(
-    workspace_id: Uuid,
-    root_batch_id: Uuid,
+type ExpectedBankEvidence = (BTreeMap<Uuid, BankAmounts>, BTreeMap<Uuid, Uuid>, Vec<String>);
+
+pub(crate) fn expected_bank_amounts(
     rows: &[SourceObjectRow],
     oracle: &VerificationOracle,
-) -> laravel::Result<(
-    BTreeMap<Uuid, BankAmounts>,
-    BTreeMap<Uuid, BankAmounts>,
-    Vec<String>,
-    BTreeMap<Uuid, Uuid>,
-)> {
-    let mut problems = inspect_remediation_bank_artifacts(workspace_id, root_batch_id).await?;
+) -> laravel::Result<ExpectedBankEvidence> {
     let keyed_candidates = oracle
         .financial_candidates
         .iter()
         .map(|candidate| (candidate.financial_account_id, &candidate.keys))
         .collect::<Vec<_>>();
+    let mut problems = Vec::new();
     let mut expected = BTreeMap::<Uuid, BankAmounts>::new();
     let mut expected_usage = BTreeMap::<Uuid, Uuid>::new();
     for row in rows
@@ -6937,6 +6955,80 @@ async fn load_bank_evidence(
             .or_insert_with(BankAmounts::zero)
             .add(&amount, &direction);
     }
+    Ok((expected, expected_usage, problems))
+}
+
+pub(crate) async fn actual_bank_amounts(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+) -> laravel::Result<(BTreeMap<Uuid, BankAmounts>, Vec<ActualBankRow>, Vec<String>)> {
+    let actual_rows: Vec<ActualBankRow> = db::query!(
+        "SELECT links.object_identity_id,
+                envelopes.financial_account_id,
+                items.amount,
+                items.direction,
+                items.transaction_date
+         FROM migration_target_links links
+         JOIN migration_object_identities identities
+           ON identities.workspace_id = links.workspace_id
+          AND identities.id = links.object_identity_id
+         JOIN ingestion_items items
+           ON items.workspace_id = links.workspace_id
+          AND items.id = links.ingestion_item_id
+         JOIN ingestion_envelopes envelopes
+           ON envelopes.workspace_id = items.workspace_id
+          AND envelopes.id = items.envelope_id
+         WHERE links.workspace_id = {workspace_id}
+           AND identities.root_batch_id = {root_batch_id}
+           AND links.link_kind = 'ownership'
+           AND links.target_type = 'ingestion_item'
+           AND links.link_role = 'primary'
+           AND links.assertion_state = 'linked'
+           AND links.link_version = (
+               SELECT max(latest.link_version)
+               FROM migration_target_links latest
+               WHERE latest.workspace_id = links.workspace_id
+                 AND latest.object_identity_id = links.object_identity_id
+                 AND latest.link_kind = links.link_kind
+                 AND latest.target_type = links.target_type
+                 AND latest.link_role = links.link_role
+           )
+         ORDER BY links.object_identity_id ASC, links.link_version DESC, links.id ASC"
+    )
+    .select_as()
+    .await?;
+    let mut seen_objects = BTreeSet::new();
+    let mut problems = Vec::new();
+    let mut actual = BTreeMap::<Uuid, BankAmounts>::new();
+    for row in &actual_rows {
+        if !seen_objects.insert(row.object_identity_id) {
+            problems.push(format!(
+                "bank source object {} has duplicate ingestion-item ownership lineage",
+                row.object_identity_id
+            ));
+        }
+        actual
+            .entry(row.financial_account_id)
+            .or_insert_with(BankAmounts::zero)
+            .add(&row.amount, &row.direction);
+    }
+    Ok((actual, actual_rows, problems))
+}
+
+async fn load_bank_evidence(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    rows: &[SourceObjectRow],
+    oracle: &VerificationOracle,
+) -> laravel::Result<(
+    BTreeMap<Uuid, BankAmounts>,
+    BTreeMap<Uuid, BankAmounts>,
+    Vec<String>,
+    BTreeMap<Uuid, Uuid>,
+)> {
+    let mut problems = inspect_remediation_bank_artifacts(workspace_id, root_batch_id).await?;
+    let (expected, expected_usage, expected_problems) = expected_bank_amounts(rows, oracle)?;
+    problems.extend(expected_problems);
 
     let unlinked_bank_item_count: i64 = db::query!(
         "SELECT COUNT(*)::bigint
@@ -6992,54 +7084,8 @@ async fn load_bank_evidence(
         ));
     }
 
-    let actual_rows: Vec<ActualBankRow> = db::query!(
-        "SELECT links.object_identity_id,
-                envelopes.financial_account_id,
-                items.amount,
-                items.direction
-         FROM migration_target_links links
-         JOIN migration_object_identities identities
-           ON identities.workspace_id = links.workspace_id
-          AND identities.id = links.object_identity_id
-         JOIN ingestion_items items
-           ON items.workspace_id = links.workspace_id
-          AND items.id = links.ingestion_item_id
-         JOIN ingestion_envelopes envelopes
-           ON envelopes.workspace_id = items.workspace_id
-          AND envelopes.id = items.envelope_id
-         WHERE links.workspace_id = {workspace_id}
-           AND identities.root_batch_id = {root_batch_id}
-           AND links.link_kind = 'ownership'
-           AND links.target_type = 'ingestion_item'
-           AND links.link_role = 'primary'
-           AND links.assertion_state = 'linked'
-           AND links.link_version = (
-               SELECT max(latest.link_version)
-               FROM migration_target_links latest
-               WHERE latest.workspace_id = links.workspace_id
-                 AND latest.object_identity_id = links.object_identity_id
-                 AND latest.link_kind = links.link_kind
-                 AND latest.target_type = links.target_type
-                 AND latest.link_role = links.link_role
-           )
-         ORDER BY links.object_identity_id ASC, links.link_version DESC, links.id ASC"
-    )
-    .select_as()
-    .await?;
-    let mut seen_objects = BTreeSet::new();
-    let mut actual = BTreeMap::<Uuid, BankAmounts>::new();
-    for row in actual_rows {
-        if !seen_objects.insert(row.object_identity_id) {
-            problems.push(format!(
-                "bank source object {} has duplicate ingestion-item ownership lineage",
-                row.object_identity_id
-            ));
-        }
-        actual
-            .entry(row.financial_account_id)
-            .or_insert_with(BankAmounts::zero)
-            .add(&row.amount, &row.direction);
-    }
+    let (actual, _actual_rows, actual_problems) = actual_bank_amounts(workspace_id, root_batch_id).await?;
+    problems.extend(actual_problems);
     problems.extend(validate_bank_object_item_lineage(workspace_id, root_batch_id, rows, oracle).await?);
     Ok((expected, actual, problems, expected_usage))
 }

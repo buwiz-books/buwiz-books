@@ -1418,7 +1418,7 @@ async fn initial_snapshot_import_persists_immutable_inventory_and_exactly_replay
             .unwrap_or(0);
             let identities: i64 = db::query!(
                 "SELECT COUNT(*) FROM migration_object_identities
-                 WHERE workspace_id = {ws} AND root_batch_id = {first.batch_id} AND identity_basis = 'heuristic_file_key'"
+                 WHERE workspace_id = {ws} AND root_batch_id = {first.batch_id} AND identity_basis = 'hash_only_file_row'"
             )
             .scalar()
             .await?

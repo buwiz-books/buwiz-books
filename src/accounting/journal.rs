@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::str::FromStr;
 
 use laravel::db;
-use laravel::http::StatusCode;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
@@ -14,7 +13,7 @@ use crate::accounting::exchange_rate::ExchangeRateService;
 use crate::accounting::money::{MONEY_SCALE, normalize_currency};
 use crate::accounting::period_close::PeriodCloseService;
 use crate::accounting::sequences::NumberSequenceService;
-use crate::migration::write_authority::MigrationJournalWriteAuthority;
+use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{JournalHeader, JournalLine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,29 +198,6 @@ pub struct SugarLine {
 
 pub struct JournalService;
 
-pub(crate) async fn assert_operational_ledger_write_allowed(workspace_id: Uuid) -> laravel::Result<()> {
-    let state: Option<(String, Option<String>)> = db::query!(
-        "SELECT migration_interaction_mode, parallel_run_write_policy
-         FROM workspace_migration_states
-         WHERE workspace_id = {workspace_id}
-         FOR SHARE"
-    )
-    .select_one_as()
-    .await?;
-    let Some((mode, write_policy)) = state else {
-        return Err(laravel::Error::msg("workspace migration state missing"));
-    };
-    let hard_read_only_shadow =
-        mode == "quickbooks_authoritative_shadow" && write_policy.as_deref() == Some("hard_read_only");
-    if matches!(mode.as_str(), "migration_trial" | "cutover_frozen") || hard_read_only_shadow {
-        return Err(laravel::abort_with(
-            StatusCode::CONFLICT,
-            "operational journal writes are hard-blocked while the workspace is a QuickBooks migration trial, hard-read-only shadow, or cutover freeze",
-        ));
-    }
-    Ok(())
-}
-
 impl JournalService {
     /// Builds balanced lines for a `pay_in` (Debit bank/asset account, Credit revenue/category lines).
     pub fn build_pay_in_lines(
@@ -375,7 +351,7 @@ impl JournalService {
         input: CreateJournalInput,
         post_immediately: bool,
     ) -> laravel::Result<JournalWithLines> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         Self::create_journal_with_source(
             workspace_id,
             functional_currency,
@@ -396,7 +372,7 @@ impl JournalService {
         input: CreateJournalInput,
         post_immediately: bool,
     ) -> laravel::Result<JournalWithLines> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         Self::create_journal_with_source(
             workspace_id,
             functional_currency,
@@ -417,7 +393,7 @@ impl JournalService {
         actor_user_id: i64,
         input: CreateJournalInput,
         post_immediately: bool,
-        _authority: &MigrationJournalWriteAuthority,
+        _authority: &MigrationProductionWriteAuthority,
     ) -> laravel::Result<JournalWithLines> {
         Self::create_journal_with_source(
             workspace_id,
@@ -538,7 +514,7 @@ impl JournalService {
         journal_id: Uuid,
         input: UpdateDraftInput,
     ) -> laravel::Result<JournalWithLines> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         let existing = Self::fetch_header_for_update(workspace_id, journal_id).await?;
         if existing.status != "draft" {
             return Err(laravel::Error::msg(
@@ -634,7 +610,7 @@ impl JournalService {
     }
 
     pub async fn delete_draft(workspace_id: Uuid, actor_user_id: i64, journal_id: Uuid) -> laravel::Result<()> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         let existing = Self::fetch_header_for_update(workspace_id, journal_id).await?;
         if existing.status != "draft" {
             return Err(laravel::Error::msg("Only draft journals can be deleted"));
@@ -690,23 +666,24 @@ impl JournalService {
         actor_user_id: i64,
         journal_id: Uuid,
     ) -> laravel::Result<JournalWithLines> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
-        Self::post_draft_inner(workspace_id, actor_user_id, journal_id).await
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::post_draft_inner(workspace_id, actor_user_id, journal_id, None).await
     }
 
     pub(crate) async fn post_migration_draft(
         workspace_id: Uuid,
         actor_user_id: i64,
         journal_id: Uuid,
-        _authority: &MigrationJournalWriteAuthority,
+        authority: &MigrationProductionWriteAuthority,
     ) -> laravel::Result<JournalWithLines> {
-        Self::post_draft_inner(workspace_id, actor_user_id, journal_id).await
+        Self::post_draft_inner(workspace_id, actor_user_id, journal_id, Some(authority)).await
     }
 
     async fn post_draft_inner(
         workspace_id: Uuid,
         actor_user_id: i64,
         journal_id: Uuid,
+        migration_authority: Option<&MigrationProductionWriteAuthority>,
     ) -> laravel::Result<JournalWithLines> {
         let existing = Self::fetch_header_for_update(workspace_id, journal_id).await?;
         if existing.status != "draft" {
@@ -749,21 +726,37 @@ impl JournalService {
                 Some("connector") => crate::ingestion::CommitSource::Connector,
                 _ => continue,
             };
-            crate::ingestion::IngestionService::record_commit_transition(
-                workspace_id,
-                row.id,
-                crate::ingestion::CommitState::JournalPostCommitted,
-                crate::ingestion::CommitLinkage::Journal {
-                    journal_id,
-                    status: crate::ingestion::JournalCommitStatus::Posted,
-                    entry_number: header.entry_number.clone(),
-                    idempotency_key: row.commit_idempotency_key,
-                    source,
-                },
-                crate::ingestion::IngestionActor::user(actor_user_id, laravel::str::uuid()),
-                Some("existing journal posting linked back to staged row".to_string()),
-            )
-            .await?;
+            let linkage = crate::ingestion::CommitLinkage::Journal {
+                journal_id,
+                status: crate::ingestion::JournalCommitStatus::Posted,
+                entry_number: header.entry_number.clone(),
+                idempotency_key: row.commit_idempotency_key,
+                source,
+            };
+            let ingestion_actor = crate::ingestion::IngestionActor::user(actor_user_id, laravel::str::uuid());
+            let reason = Some("existing journal posting linked back to staged row".to_string());
+            if let Some(authority) = migration_authority {
+                crate::ingestion::IngestionService::record_commit_transition_with_migration_authority(
+                    workspace_id,
+                    row.id,
+                    crate::ingestion::CommitState::JournalPostCommitted,
+                    linkage,
+                    ingestion_actor,
+                    reason,
+                    authority,
+                )
+                .await?;
+            } else {
+                crate::ingestion::IngestionService::record_commit_transition(
+                    workspace_id,
+                    row.id,
+                    crate::ingestion::CommitState::JournalPostCommitted,
+                    linkage,
+                    ingestion_actor,
+                    reason,
+                )
+                .await?;
+            }
         }
 
         Ok(JournalWithLines { header, lines })
@@ -774,23 +767,24 @@ impl JournalService {
         actor_user_id: i64,
         journal_id: Uuid,
     ) -> laravel::Result<JournalWithLines> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
-        Self::void_journal_inner(workspace_id, actor_user_id, journal_id).await
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::void_journal_inner(workspace_id, actor_user_id, journal_id, None).await
     }
 
     pub(crate) async fn void_migration_journal(
         workspace_id: Uuid,
         actor_user_id: i64,
         journal_id: Uuid,
-        _authority: &MigrationJournalWriteAuthority,
+        authority: &MigrationProductionWriteAuthority,
     ) -> laravel::Result<JournalWithLines> {
-        Self::void_journal_inner(workspace_id, actor_user_id, journal_id).await
+        Self::void_journal_inner(workspace_id, actor_user_id, journal_id, Some(authority)).await
     }
 
     async fn void_journal_inner(
         workspace_id: Uuid,
         actor_user_id: i64,
         journal_id: Uuid,
+        migration_authority: Option<&MigrationProductionWriteAuthority>,
     ) -> laravel::Result<JournalWithLines> {
         let existing = Self::fetch_header_for_update(workspace_id, journal_id).await?;
         if existing.status != "posted" {
@@ -828,13 +822,25 @@ impl JournalService {
         .await?
         .ok_or_else(|| laravel::Error::msg("Posted journal not found"))?;
 
-        let synced_item_ids = crate::ingestion::IngestionService::sync_voided_journal_commits(
-            workspace_id,
-            journal_id,
-            &header.entry_number,
-            crate::ingestion::IngestionActor::user(actor_user_id, laravel::str::uuid()),
-        )
-        .await?;
+        let ingestion_actor = crate::ingestion::IngestionActor::user(actor_user_id, laravel::str::uuid());
+        let synced_item_ids = if let Some(authority) = migration_authority {
+            crate::ingestion::IngestionService::sync_voided_journal_commits_with_migration_authority(
+                workspace_id,
+                journal_id,
+                &header.entry_number,
+                ingestion_actor,
+                authority,
+            )
+            .await?
+        } else {
+            crate::ingestion::IngestionService::sync_voided_journal_commits(
+                workspace_id,
+                journal_id,
+                &header.entry_number,
+                ingestion_actor,
+            )
+            .await?
+        };
 
         let lines = Self::fetch_lines(journal_id).await?;
 
@@ -871,7 +877,7 @@ impl JournalService {
         journal_id: Uuid,
         input: UpdatePostedMetadataInput,
     ) -> laravel::Result<JournalWithLines> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         let existing = Self::fetch_header_for_update(workspace_id, journal_id).await?;
         if existing.status != "posted" {
             return Err(laravel::Error::msg(
@@ -1043,7 +1049,7 @@ impl JournalService {
         original_id: Uuid,
         input: AmendJournalInput,
     ) -> laravel::Result<AmendJournalResult> {
-        assert_operational_ledger_write_allowed(workspace_id).await?;
+        assert_operational_write_allowed(workspace_id).await?;
         Self::amend_journal_with_source(
             workspace_id,
             functional_currency,
@@ -1065,7 +1071,7 @@ impl JournalService {
         original_id: Uuid,
         input: AmendJournalInput,
         reversal_metadata: MigrationJournalReversalMetadata,
-        _authority: &MigrationJournalWriteAuthority,
+        _authority: &MigrationProductionWriteAuthority,
     ) -> laravel::Result<AmendJournalResult> {
         Self::amend_journal_with_source(
             workspace_id,
