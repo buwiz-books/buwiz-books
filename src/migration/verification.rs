@@ -312,8 +312,10 @@ impl MigrationVerificationService {
         .await
     }
 
-    /// Must run inside `with_workspace_context`.
-    pub async fn verify_final_cutover(
+    /// PR27 evidence-only final verification is superseded by `migration::cutover` in PR31.
+    /// It is crate-visible only for historical oracle internals and is no longer routed or callable as public API.
+    #[allow(dead_code)]
+    pub(crate) async fn verify_final_cutover_pr27_superseded(
         workspace_id: Uuid,
         batch_id: Uuid,
         actor_user_id: i64,

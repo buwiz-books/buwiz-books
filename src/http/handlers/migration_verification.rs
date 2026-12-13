@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::http::handlers::workspaces::current_workspace;
 use crate::http::json::parse_json;
+use crate::migration::cutover::MigrationCutoverService;
 use crate::migration::verification::{
     MigrationVerificationService, VerificationAcceptanceInput, VerificationRunResult,
 };
@@ -26,6 +27,11 @@ pub struct WorkspaceMigrationReportParam {
     #[allow(dead_code)]
     slug: String,
     report_id: Uuid,
+}
+
+#[derive(Deserialize)]
+pub struct StoreFinalCutoverPayload {
+    pub idempotency_key: String,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +60,7 @@ async fn run_verification(
     let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| match kind {
         "pre" => MigrationVerificationService::validate_pre_commit(workspace_id, batch_id, actor_user_id).await,
         "post" => MigrationVerificationService::verify_post_commit(workspace_id, batch_id, actor_user_id).await,
-        _ => MigrationVerificationService::verify_final_cutover(workspace_id, batch_id, actor_user_id).await,
+        _ => unreachable!("final cutover is superseded by the PR31 verifier"),
     })
     .await;
     verification_result_response(result)
@@ -106,7 +112,24 @@ pub async fn store_final_cutover(
     Params(params): Params<WorkspaceMigrationBatchParam>,
     request: Request,
 ) -> laravel::Result<Response> {
-    run_verification(auth, params, request, "final").await
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::manage_migration, &current.workspace)
+        .await?;
+    // PR31 supersedes the PR27 evidence-only final verifier with the truthful lifecycle verifier.
+    let payload: StoreFinalCutoverPayload = parse_json(&request)?;
+    let workspace_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role = current.role;
+    let batch_id = params.batch_id;
+    let idempotency_key = payload.idempotency_key;
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationCutoverService::verify_final_cutover(workspace_id, batch_id, actor_user_id, idempotency_key).await
+    })
+    .await;
+    verification_result_response(result)
 }
 
 pub async fn store_acceptance(
