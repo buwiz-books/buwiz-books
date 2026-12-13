@@ -5500,11 +5500,11 @@ async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_tra
         db::query!(
             tx,
             "INSERT INTO migration_verification_reports (
-                 id, workspace_id, batch_id, operation_id, verification_type, verifier_version, rules_version,
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
                  started_at, finished_at, overall_result, critical_count, blocking_count,
                  summary_json, report_sha256, actor_type, correlation_id, created_at
              ) VALUES (
-                 {original_report_id}, {workspace_id}, {root_batch_id}, {operation_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 {original_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
                  now(), now(), 'failed', 1, 1,
                  {original_summary}::jsonb, {original_hash}, 'system', {correlation_id}, now() + interval '2 seconds'
              )"
@@ -5522,11 +5522,11 @@ async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_tra
         db::query!(
             tx,
             "INSERT INTO migration_verification_reports (
-                 id, workspace_id, batch_id, operation_id, verification_type, verifier_version, rules_version,
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
                  started_at, finished_at, overall_result, critical_count, blocking_count,
                  summary_json, report_sha256, actor_type, correlation_id, created_at
              ) VALUES (
-                 {retry_report_id}, {workspace_id}, {root_batch_id}, {operation_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 {retry_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
                  now(), now(), 'documented_difference', 0, 0,
                  {retry_summary}::jsonb, {retry_hash}, 'system', {correlation_id}, now() + interval '1 second'
              )"
