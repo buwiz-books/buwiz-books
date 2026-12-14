@@ -471,7 +471,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                     </Tool>
                 )}
             </header>
-            {expanded && <Conversation thread={thread} />}
+            {expanded && <Conversation key={thread.id} thread={thread} />}
             {panel && (
                 <div className="ba-panel">
                     {(panel === 'commands' || panel === 'context') && (
