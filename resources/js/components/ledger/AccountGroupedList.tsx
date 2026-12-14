@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatMoney } from '@/lib/money';
 import type { LedgerAccountGroup } from '@/types/books';
+import LedgerEmptyState from './LedgerEmptyState';
 import LedgerRow, { type InlineRowEdit, LedgerColumnHeader, type LedgerInlinePickerOptions } from './LedgerRow';
 
 interface AccountGroupedListProps {
@@ -23,6 +24,11 @@ interface AccountGroupedListProps {
     pendingEdits?: Record<string, InlineRowEdit>;
     onInlineChange?: (rowId: string, lineAccountId: string, patch: Partial<InlineRowEdit>) => void;
     pickerOptions?: LedgerInlinePickerOptions;
+    searchQuery: string;
+    hasStructuredFilters: boolean;
+    onClearSearch: () => void;
+    onClearStructuredFilters: () => void;
+    onChangePeriod: () => void;
 }
 
 const TYPE_COLORS: Record<string, { bg: string; text: string; short: string }> = {
@@ -55,6 +61,11 @@ export default function AccountGroupedList({
     pendingEdits,
     onInlineChange,
     pickerOptions,
+    searchQuery,
+    hasStructuredFilters,
+    onClearSearch,
+    onClearStructuredFilters,
+    onChangePeriod,
 }: AccountGroupedListProps) {
     const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
 
@@ -79,14 +90,13 @@ export default function AccountGroupedList({
 
     if (groups.length === 0) {
         return (
-            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-                <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
-                    No transactions match the current period or filters
-                </p>
-                <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-                    Try broadening the date range, clearing filters, or adding a new transaction.
-                </p>
-            </div>
+            <LedgerEmptyState
+                searchQuery={searchQuery}
+                hasStructuredFilters={hasStructuredFilters}
+                onClearSearch={onClearSearch}
+                onClearStructuredFilters={onClearStructuredFilters}
+                onChangePeriod={onChangePeriod}
+            />
         );
     }
 

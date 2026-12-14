@@ -12,6 +12,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SmartDateFilter } from '@/components/smart-date-filter/SmartDateFilter';
 import type { DateRangeValue } from '@/components/smart-date-filter/types';
+import { useMediaQueryLive } from '@/hooks/useBreakpoint';
+import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
 
 interface DateRangeNavigatorProps {
     dateFrom: string;
@@ -112,6 +114,12 @@ export default function DateRangeNavigator({
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const splitRef = useRef<HTMLDivElement>(null);
     const moreRef = useRef<HTMLDivElement>(null);
+    const periodStripRef = useRef<HTMLDivElement>(null);
+    const activePeriodTabRef = useRef<HTMLButtonElement>(null);
+    const isPhone = useMediaQueryLive('(max-width: 767px)');
+
+    useEscapeKeyWithRestore(splitMenuOpen, () => setSplitMenuOpen(false));
+    useEscapeKeyWithRestore(moreMenuOpen, () => setMoreMenuOpen(false));
 
     const anchorYear = useMemo(() => {
         const parsed = Number((dateFrom || '').slice(0, 4));
@@ -136,7 +144,29 @@ export default function DateRangeNavigator({
         return () => document.removeEventListener('mousedown', onDocClick);
     }, []);
 
+    useEffect(() => {
+        const strip = periodStripRef.current;
+        if (!strip || isPhone) return;
+
+        const centerActiveTab = () => {
+            const active = activePeriodTabRef.current;
+            if (!active) return;
+            const stripRect = strip.getBoundingClientRect();
+            const activeRect = active.getBoundingClientRect();
+            const activeCenter = strip.scrollLeft + (activeRect.left - stripRect.left) + activeRect.width / 2;
+            strip.scrollLeft = Math.max(0, activeCenter - strip.clientWidth / 2);
+        };
+
+        centerActiveTab();
+        const observer = new ResizeObserver(centerActiveTab);
+        observer.observe(strip);
+        return () => observer.disconnect();
+    }, [tabs, dateFrom, dateTo, isPhone]);
+
     const dateRangeValue: DateRangeValue = useMemo(() => ({ from: dateFrom, to: dateTo }), [dateFrom, dateTo]);
+    const menuPositionClass = isPhone
+        ? 'fixed inset-x-3 bottom-3 z-[70] rounded-xl border border-slate-200 bg-white py-1 text-slate-700 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+        : 'absolute top-full right-0 z-50 mt-1 w-56 rounded-lg border border-slate-200 bg-white py-1 text-slate-700 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
 
     return (
         <div
@@ -154,7 +184,7 @@ export default function DateRangeNavigator({
             </div>
 
             {/* Granularity pill */}
-            <div className="hidden shrink-0 items-center rounded-md bg-white/10 p-0.5 text-[11px] sm:flex">
+            <div className="hidden shrink-0 items-center rounded-md bg-white/10 p-0.5 text-[11px] md:flex">
                 {(['month', 'quarter', 'year'] as const).map((g) => (
                     <button
                         key={g}
@@ -170,7 +200,10 @@ export default function DateRangeNavigator({
             </div>
 
             {/* Scrollable Period Tabs with close lock/pencil indicators */}
-            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
+            <div
+                ref={periodStripRef}
+                className="no-scrollbar hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1 py-0.5 md:flex"
+            >
                 {tabs.map((tab) => {
                     const isActive = dateFrom === tab.from && dateTo === tab.to;
                     return (
@@ -178,6 +211,7 @@ export default function DateRangeNavigator({
                             key={tab.id}
                             type="button"
                             onClick={() => onDateChange(tab.from, tab.to)}
+                            ref={isActive ? activePeriodTabRef : undefined}
                             data-testid={`period-tab-${tab.id}`}
                             title={tab.isClosed ? `${tab.label} (Closed)` : `${tab.label} (Open)`}
                             className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
@@ -204,7 +238,7 @@ export default function DateRangeNavigator({
                         type="button"
                         onClick={onManageClose}
                         data-testid="manage-close-btn"
-                        className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 md:inline-flex"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-white transition-colors hover:bg-white/20 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs"
                     >
                         <Lock className="h-3 w-3" />
                         <span>{closedDate ? `Closed ${closedDate}` : 'Manage Close'}</span>
@@ -217,6 +251,8 @@ export default function DateRangeNavigator({
                             type="button"
                             onClick={onAddTransaction}
                             data-testid="add-transaction-btn"
+                            aria-label="Add transaction"
+                            title="Add transaction"
                             className="flex cursor-pointer items-center gap-1.5 rounded-l-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-white transition-colors hover:bg-white/10 sm:px-3"
                         >
                             <Plus className="h-3.5 w-3.5" />
@@ -225,8 +261,13 @@ export default function DateRangeNavigator({
                         {(onImportBankTransactions || onImportJournalEntries) && (
                             <button
                                 type="button"
-                                onClick={() => setSplitMenuOpen((v) => !v)}
+                                onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    setSplitMenuOpen((v) => !v);
+                                }}
                                 aria-label="Import options"
+                                aria-expanded={splitMenuOpen}
+                                aria-controls="ledger-import-menu"
                                 data-testid="add-transaction-split-btn"
                                 className="flex w-7 cursor-pointer items-center justify-center rounded-r-lg border-l border-white/20 text-white transition-colors hover:bg-white/10"
                             >
@@ -234,7 +275,7 @@ export default function DateRangeNavigator({
                             </button>
                         )}
                         {splitMenuOpen && (
-                            <div className="absolute top-full right-0 z-50 mt-1 w-56 rounded-lg border border-slate-200 bg-white py-1 text-slate-700 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                            <div id="ledger-import-menu" role="menu" className={menuPositionClass}>
                                 {onImportBankTransactions && (
                                     <button
                                         type="button"
@@ -272,15 +313,20 @@ export default function DateRangeNavigator({
                     <div ref={moreRef} className="relative">
                         <button
                             type="button"
-                            onClick={() => setMoreMenuOpen((v) => !v)}
+                            onClick={() => {
+                                setSplitMenuOpen(false);
+                                setMoreMenuOpen((v) => !v);
+                            }}
                             data-testid="ledger-more-menu"
                             aria-label="Export options"
+                            aria-expanded={moreMenuOpen}
+                            aria-controls="ledger-export-menu"
                             className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/10 hover:text-white"
                         >
                             <MoreVertical className="h-4 w-4" />
                         </button>
                         {moreMenuOpen && (
-                            <div className="absolute top-full right-0 z-50 mt-1 w-56 rounded-lg border border-slate-200 bg-white py-1 text-slate-700 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                            <div id="ledger-export-menu" role="menu" className={menuPositionClass}>
                                 {onDownloadCSV && (
                                     <button
                                         type="button"

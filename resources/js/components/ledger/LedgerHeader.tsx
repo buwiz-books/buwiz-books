@@ -7,6 +7,7 @@ interface LedgerHeaderProps {
     onMaximize?: () => void;
     isMaximized?: boolean;
     panelOpen?: boolean;
+    panelControlsId?: string;
     onTogglePanel?: () => void;
 }
 
@@ -17,6 +18,7 @@ export default function LedgerHeader({
     onMaximize,
     isMaximized,
     panelOpen,
+    panelControlsId,
     onTogglePanel,
 }: LedgerHeaderProps) {
     return (
@@ -30,6 +32,8 @@ export default function LedgerHeader({
                     className="flex h-8 min-h-11 w-8 min-w-11 cursor-pointer items-center justify-center rounded-lg text-white/75 transition-colors hover:bg-white/10 hover:text-white lg:min-h-0 lg:min-w-0"
                     title={panelOpen ? 'Collapse accounts panel' : 'Expand accounts panel'}
                     aria-label={panelOpen ? 'Collapse accounts panel' : 'Expand accounts panel'}
+                    aria-expanded={Boolean(panelOpen)}
+                    aria-controls={panelControlsId}
                 >
                     <PanelLeft className="h-4 w-4" />
                 </button>
@@ -71,16 +75,20 @@ export default function LedgerHeader({
             </div>
 
             {/* Right: Maximize/Minimize button */}
-            <button
-                type="button"
-                onClick={onMaximize}
-                data-testid="header-maximize"
-                className="flex h-8 min-h-11 w-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/10 hover:text-white lg:min-h-0 lg:min-w-0"
-                title={isMaximized ? 'Restore sidebar' : 'Maximize ledger'}
-                aria-label={isMaximized ? 'Restore sidebar' : 'Maximize ledger'}
-            >
-                {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-            </button>
+            {onMaximize ? (
+                <button
+                    type="button"
+                    onClick={onMaximize}
+                    data-testid="header-maximize"
+                    className="flex h-8 min-h-11 w-8 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/10 hover:text-white lg:min-h-0 lg:min-w-0"
+                    title={isMaximized ? 'Restore sidebar' : 'Maximize ledger'}
+                    aria-label={isMaximized ? 'Restore sidebar' : 'Maximize ledger'}
+                >
+                    {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                </button>
+            ) : (
+                <span className="h-8 w-8 shrink-0" aria-hidden="true" />
+            )}
         </div>
     );
 }

@@ -11,6 +11,7 @@ import type { DatePreset } from '@/components/smart-date-filter/types';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { type EntityDetailBack, EntityDetailLayout, EntityDetailNotFound } from '@/layouts/EntityDetailLayout';
+import { buildCategoryDetailDateQuery } from '@/pages/Accounts/categoryDetailQuery';
 import { formatMoney, getCurrencyMeta, minorUnitsToMoney, moneyToMinorUnits } from '@/lib/money';
 import {
     type CategoryDetailPageProps,
@@ -40,13 +41,15 @@ export default function CategoryDetailPage({
     parent,
     children: childTree,
     date_range,
+    include_children,
     summary,
     transactions,
     child_stats,
     child_time_series,
     comments,
 }: CategoryDetailPageProps) {
-    const { workspace, auth } = usePage<SharedProps>().props;
+    const page = usePage<SharedProps>();
+    const { workspace, auth } = page.props;
     const slug = workspace?.slug ?? 'default';
     const currency = workspace?.functional_currency ?? 'PHP';
     const minorUnits = getCurrencyMeta(currency).minorUnits;
@@ -66,7 +69,6 @@ export default function CategoryDetailPage({
 
     const dateFrom = date_range?.from ?? '';
     const dateTo = date_range?.to ?? '';
-
     // Reset tab when navigating to a category without subcategories
     useEffect(() => {
         if (activeTab === 'subcategories' && childTree.length === 0) {
@@ -84,15 +86,12 @@ export default function CategoryDetailPage({
     const handleDateChange = (from: string, to: string, preset?: DatePreset) => {
         if (!category) return;
         setSelectedPreset(preset);
-        router.get(
-            workspacePath(slug, `/accounts/category/${category.id}`),
-            { from, to },
-            {
-                preserveState: true,
-                preserveScroll: true,
-                only: ['date_range', 'summary', 'transactions', 'child_stats', 'child_time_series'],
-            },
-        );
+        const query = buildCategoryDetailDateQuery(page.url, from, to);
+        router.get(workspacePath(slug, `/accounts/category/${category.id}`), query, {
+            preserveState: true,
+            preserveScroll: true,
+            only: ['date_range', 'include_children', 'summary', 'transactions', 'child_stats', 'child_time_series'],
+        });
     };
 
     const startYear = dateFrom ? Number(dateFrom.slice(0, 4)) : new Date().getFullYear();
@@ -328,7 +327,7 @@ export default function CategoryDetailPage({
                     }
                 >
                     {/* Indigo Gradient Header */}
-                    <div className="shrink-0 bg-gradient-to-r from-[#4338ca] to-[#6366f1] px-5 pt-4 pb-4 dark:from-[#312e81] dark:to-[#4f46e5]">
+                    <div className="shrink-0 bg-gradient-to-r from-[#4338ca] to-[#6366f1] px-4 pt-4 pb-4 sm:px-5 dark:from-[#312e81] dark:to-[#4f46e5]">
                         {/* Row 1: Avatar + Name */}
                         <div className="mb-3 flex items-center gap-3">
                             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/20 text-xs font-bold text-white">
@@ -338,7 +337,7 @@ export default function CategoryDetailPage({
                         </div>
 
                         {/* Row 2: Date Controls + Maximize */}
-                        <div className="relative flex h-8 items-center gap-3">
+                        <div className="relative flex min-h-8 flex-wrap items-center gap-2">
                             <div className="z-10 flex shrink-0 items-center">
                                 <SmartDateFilter
                                     variant="header"
@@ -352,6 +351,13 @@ export default function CategoryDetailPage({
                                     onChange={(next) => handleDateChange(next.from, next.to, next.preset)}
                                 />
                             </div>
+
+                            <span
+                                data-testid="category-scope-label"
+                                className="rounded-full bg-white/10 px-2 py-1 text-[10px] font-medium whitespace-nowrap text-white/85"
+                            >
+                                {include_children ? 'Including children' : 'Excluding children'}
+                            </span>
 
                             <div className="flex-1" />
 

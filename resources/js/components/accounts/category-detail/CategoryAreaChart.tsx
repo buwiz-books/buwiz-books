@@ -91,7 +91,7 @@ export function CategoryAreaChart({ buckets, currency }: CategoryAreaChartProps)
         <svg
             data-category-area-chart
             viewBox={`0 0 ${chartW} ${chartH}`}
-            className="block h-[180px] w-full overflow-visible"
+            className="block h-[180px] w-full overflow-visible [@media(max-height:700px)]:h-[104px]"
             preserveAspectRatio="none"
         >
             {yTicks.map((v) => (

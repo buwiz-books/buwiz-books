@@ -10,6 +10,7 @@ import FinancialPackageModal, { type FinancialPackageOptions } from '@/component
 import ImportBankTransactionsModal from '@/components/ledger/ImportBankTransactionsModal';
 import ImportJournalEntriesModal from '@/components/ledger/ImportJournalEntriesModal';
 import InlineEditBar from '@/components/ledger/InlineEditBar';
+import LedgerEmptyState from '@/components/ledger/LedgerEmptyState';
 import LedgerFilters, {
     type FilterOption,
     type LedgerMatchedStatus,
@@ -27,6 +28,8 @@ import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
 import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import { useSidebar } from '@/components/SidebarContext';
+import { useIsCompactNav } from '@/hooks/useBreakpoint';
+import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavior';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getJsonHeaders } from '@/lib/csrf';
@@ -450,6 +453,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
     const [panelOpen, setPanelOpen] = useState(true);
     const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+    const mobileDrawerRef = useRef<HTMLDivElement>(null);
     const [filtersOpen, setFiltersOpen] = useState(false);
     const [allCollapsed, setAllCollapsed] = useState(false);
     const [closeModalOpen, setCloseModalOpen] = useState(false);
@@ -458,6 +462,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
     const [importJournalOpen, setImportJournalOpen] = useState(false);
     const [exportLoading, setExportLoading] = useState<'csv' | 'package' | null>(null);
     const [isMobile, setIsMobile] = useState(false);
+    const isCompactNav = useIsCompactNav();
     const [extraGroupRows, setExtraGroupRows] = useState<
         Record<string, { transactions: LedgerRowData[]; has_more: boolean }>
     >({});
@@ -479,6 +484,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         const onKeyDown = (e: KeyboardEvent) => {
             const tag = (e.target as HTMLElement)?.tagName;
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            if (document.querySelector('[role="dialog"], [role="menu"]')) return;
             if (e.key === '/') {
                 e.preventDefault();
                 searchInputRef.current?.focus();
@@ -1198,8 +1204,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         else if (chipId === 'checked_accounts') setCheckedAccountIds(new Set());
     }, []);
 
-    const handleClearAllFilters = useCallback(() => {
-        setSearchQuery('');
+    const handleClearStructuredFilters = useCallback(() => {
         setTypeFilter([]);
         setStatusFilter([]);
         setSourceFilter([]);
@@ -1210,6 +1215,17 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         setDepartmentFilter([]);
         setLocationFilter([]);
         setCheckedAccountIds(new Set());
+    }, []);
+
+    const handleClearAllFilters = useCallback(() => {
+        setSearchQuery('');
+        handleClearStructuredFilters();
+    }, [handleClearStructuredFilters]);
+
+    const handleClearSearchOnly = useCallback(() => setSearchQuery(''), []);
+
+    const handleChangePeriodFromEmptyState = useCallback(() => {
+        document.querySelector<HTMLElement>('[data-testid="date-range-navigator"] [data-smart-date-trigger]')?.click();
     }, []);
 
     const handleToggleCheckAccount = useCallback((_accountId: string, allDescendantIds: string[]) => {
@@ -1349,6 +1365,9 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         [slug, exportLoading, dateFrom, dateTo],
     );
 
+    useEscapeKeyWithRestore(mobileDrawerOpen, () => setMobileDrawerOpen(false));
+    useFocusTrap(mobileDrawerOpen, mobileDrawerRef);
+
     const handleTogglePanel = useCallback(() => {
         if (isMobile) {
             setMobileDrawerOpen((v) => !v);
@@ -1361,14 +1380,15 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         <>
             <Head title="Ledger" />
 
-            <div className="relative flex h-[calc(100vh-1rem)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-900">
+            <div className="relative flex h-[calc(100dvh-4.5rem)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs lg:h-[calc(100dvh-1rem)] dark:border-slate-700 dark:bg-slate-900">
                 <LedgerHeader
                     mode={pageMode}
                     onModeChange={handleModeChange}
                     canEdit={canEdit}
-                    onMaximize={toggleAppSidebar}
+                    onMaximize={isCompactNav ? undefined : toggleAppSidebar}
                     isMaximized={appSidebarCollapsed}
-                    panelOpen={panelOpen}
+                    panelOpen={isMobile ? mobileDrawerOpen : panelOpen}
+                    panelControlsId={isMobile ? 'ledger-accounts-drawer' : 'ledger-accounts-panel'}
                     onTogglePanel={handleTogglePanel}
                 />
 
@@ -1483,7 +1503,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 {/* 3-Panel Body: COA Sidebar + Ledger Main Panel */}
                 <div className="relative flex min-h-0 flex-1 overflow-hidden">
                     {panelOpen && (
-                        <div className="hidden w-60 shrink-0 md:block">
+                        <div id="ledger-accounts-panel" className="hidden w-60 shrink-0 md:block">
                             <AccountSidebar
                                 accounts={accountTree}
                                 selectedAccountId={selectedAccountId}
@@ -1498,9 +1518,23 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                     )}
 
                     {mobileDrawerOpen && (
-                        <div className="fixed inset-0 z-50 flex md:hidden">
-                            <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileDrawerOpen(false)} />
-                            <div className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col bg-white shadow-xl dark:bg-slate-900">
+                        <div
+                            className="fixed inset-0 z-50 flex md:hidden"
+                            role="dialog"
+                            aria-modal="true"
+                            aria-label="Accounts"
+                        >
+                            <button
+                                type="button"
+                                aria-label="Close accounts panel"
+                                className="fixed inset-0 cursor-default bg-slate-900/40"
+                                onClick={() => setMobileDrawerOpen(false)}
+                            />
+                            <div
+                                ref={mobileDrawerRef}
+                                id="ledger-accounts-drawer"
+                                className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col bg-white shadow-xl dark:bg-slate-900"
+                            >
                                 <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 dark:border-slate-700">
                                     <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                                         Accounts
@@ -1508,6 +1542,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                     <button
                                         type="button"
                                         onClick={() => setMobileDrawerOpen(false)}
+                                        aria-label="Close accounts panel"
                                         className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                                     >
                                         <X className="h-4 w-4" />
@@ -1567,6 +1602,11 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                     pendingEdits={pendingEdits}
                                     onInlineChange={handleInlineChange}
                                     pickerOptions={pickerOptions}
+                                    searchQuery={searchQuery}
+                                    hasStructuredFilters={filterChips.length > 0}
+                                    onClearSearch={handleClearSearchOnly}
+                                    onClearStructuredFilters={handleClearStructuredFilters}
+                                    onChangePeriod={handleChangePeriodFromEmptyState}
                                 />
                             ) : (
                                 <div className="overflow-x-auto">
@@ -1593,17 +1633,24 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                         </div>
                                     )}
                                     {serverRows.length === 0 ? (
-                                        <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-                                            <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
-                                                No transactions for this account in the selected period
-                                            </p>
-                                            <button
-                                                type="button"
-                                                onClick={() => setSelectedAccountId(null)}
-                                                className="mt-2 cursor-pointer text-xs font-medium text-[var(--color-app-header-teal)] hover:underline"
-                                            >
-                                                Back to All Accounts
-                                            </button>
+                                        <div>
+                                            <LedgerEmptyState
+                                                searchQuery={searchQuery}
+                                                hasStructuredFilters={filterChips.length > 0}
+                                                onClearSearch={handleClearSearchOnly}
+                                                onClearStructuredFilters={handleClearStructuredFilters}
+                                                onChangePeriod={handleChangePeriodFromEmptyState}
+                                                accountScoped
+                                            />
+                                            <div className="-mt-8 pb-8 text-center">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedAccountId(null)}
+                                                    className="cursor-pointer text-xs font-medium text-[var(--color-app-header-teal)] hover:underline"
+                                                >
+                                                    Back to All Accounts
+                                                </button>
+                                            </div>
                                         </div>
                                     ) : (
                                         serverRows.map((row) => {

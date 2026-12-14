@@ -117,3 +117,16 @@ export function useEscapeKey(active: boolean, onEscape: () => void): void {
         };
     }, [active]);
 }
+
+export function useEscapeKeyWithRestore(active: boolean, onEscape: () => void): void {
+    const restoreRef = useRef<HTMLElement | null>(null);
+
+    useEffect(() => {
+        if (active) restoreRef.current = document.activeElement as HTMLElement | null;
+    }, [active]);
+
+    useEscapeKey(active, () => {
+        onEscape();
+        requestAnimationFrame(() => restoreRef.current?.focus({ preventScroll: true }));
+    });
+}
