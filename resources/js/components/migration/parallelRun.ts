@@ -5,6 +5,8 @@ export interface ParallelWorkspaceAuthority {
     comparison_epoch: number;
 }
 
+import type { ExceptionRecoveryTarget } from '@/components/migration/migrationVerification';
+
 export interface ParallelComparisonSummary {
     id: string;
     delta_batch_id: string;
@@ -14,6 +16,7 @@ export interface ParallelComparisonSummary {
     currency_code: string;
     financial_account_id: string | null;
     comparison_epoch: number;
+    root_chain_sequence: number;
     parallel_run_write_policy: string;
     drift_classification: string;
     journal_count_delta: number | null;
@@ -25,21 +28,23 @@ export interface ParallelComparisonSummary {
     books_system_role: string;
 }
 
-export interface ParallelComparisonException {
-    id: string;
-    batch_id: string;
-    severity: string;
-    reason_code: string;
-    status: string;
-    owner_explanation: string;
-    object_identity_id: string | null;
-    migration_object_id: string | null;
+export interface ParallelComparisonException extends ExceptionRecoveryTarget {
     created_at: string;
     age_seconds: number;
 }
 
 export interface ParallelComparisonDetail {
     id: string;
+    root_batch_id: string;
+    delta_batch_id: string;
+    operation_scope_key: string;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    root_chain_sequence: number;
+    drift_classification: string;
+    canonical_comparison_sha256: string;
     canonical_deltas_json: Record<string, any>;
     exceptions: ParallelComparisonException[];
     authoritative_system: string;

@@ -56,7 +56,7 @@ export interface VerificationControlTotal {
 export interface VerificationLinkedComparison {
     comparison_id: string;
     canonical_comparison_sha256: string;
-    comparison_sequence: number;
+    root_chain_sequence: number;
     comparison_period_start: string;
     comparison_period_end: string;
     currency_code: string;
@@ -72,21 +72,27 @@ export interface VerificationLinkedExactEvidence {
     } | null;
 }
 
-export interface VerificationException {
+export interface ExceptionRecoveryTarget {
     id: string;
     batch_id: string;
-    verification_report_id: string;
-    verification_report_sha256: string;
+    root_batch_id: string;
+    verification_report_id: string | null;
+    verification_report_sha256: string | null;
     version: number;
     resolution_evidence: Record<string, unknown> | null;
     linked_exact_evidence: VerificationLinkedExactEvidence;
-    control_total_id: string | null;
     object_identity_id: string | null;
     migration_object_id: string | null;
     severity: string;
     reason_code: string;
     status: string;
     owner_explanation: string;
+}
+
+export interface VerificationException extends ExceptionRecoveryTarget {
+    verification_report_id: string;
+    verification_report_sha256: string;
+    control_total_id: string | null;
     object_source_type: string | null;
     object_source_identity_key: string | null;
     object_identity_basis: string | null;
@@ -231,7 +237,7 @@ const acceptanceEligibleExceptionReasons = new Set([
     'final_archive_hash_set_mismatch',
 ]);
 
-export function exceptionHasLinkedExactEvidence(exception: VerificationException): boolean {
+export function exceptionHasLinkedExactEvidence(exception: ExceptionRecoveryTarget): boolean {
     return (
         exception.linked_exact_evidence.parallel_comparisons.length > 0 ||
         exception.linked_exact_evidence.verification_report !== null
@@ -239,7 +245,7 @@ export function exceptionHasLinkedExactEvidence(exception: VerificationException
 }
 
 export function exceptionResolutionEligibility(
-    exception: VerificationException,
+    exception: ExceptionRecoveryTarget,
     action: ExceptionResolutionAction,
     canManage: boolean,
     ownerOrAccountant: boolean,
@@ -284,6 +290,100 @@ export function exceptionResolutionEligibility(
         };
     }
     return { eligible: true, reason: 'Exact backend-projected version and immutable evidence are available.' };
+}
+
+export interface ParallelComparisonCandidate {
+    id: string;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    comparison_epoch: number;
+    root_chain_sequence: number;
+    drift_classification: string;
+    canonical_comparison_sha256: string;
+    exception_count: number;
+}
+
+export function correctiveComparisonCandidates(
+    exception: ExceptionRecoveryTarget,
+    comparisons: ParallelComparisonCandidate[],
+): ParallelComparisonCandidate[] {
+    const original = exception.linked_exact_evidence.parallel_comparisons;
+    const originalScope = original[0];
+    if (!originalScope) return [];
+    const originalIds = new Set(original.map((row) => row.comparison_id));
+    const latestOriginalSequence = original.reduce((latest, row) => Math.max(latest, row.root_chain_sequence), 0);
+    const unresolvedComparisonReasons = new Set([
+        'parallel_comparison_unresolved',
+        'parallel_hash_ordering_instability',
+    ]);
+    return comparisons
+        .filter(
+            (comparison) =>
+                !originalIds.has(comparison.id) &&
+                Number.isInteger(comparison.root_chain_sequence) &&
+                comparison.root_chain_sequence > latestOriginalSequence &&
+                comparison.comparison_period_start === originalScope.comparison_period_start &&
+                comparison.comparison_period_end === originalScope.comparison_period_end &&
+                comparison.currency_code === originalScope.currency_code &&
+                comparison.financial_account_id === originalScope.financial_account_id &&
+                (unresolvedComparisonReasons.has(exception.reason_code)
+                    ? !['unresolved', 'operational_write_drift'].includes(comparison.drift_classification)
+                    : comparison.drift_classification === 'none'),
+        )
+        .sort((left, right) => left.root_chain_sequence - right.root_chain_sequence);
+}
+
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+        const entries = Object.entries(value as Record<string, unknown>)
+            .filter(([, item]) => item !== undefined)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`);
+        return `{${entries.join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+function fallbackHash(value: string): string {
+    const makeHash = (seed: number) => {
+        let hash = seed;
+        for (let index = 0; index < value.length; index += 1) {
+            hash ^= value.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+        return (hash >>> 0).toString(16).padStart(8, '0');
+    };
+    return `${makeHash(0x811c9dc5)}${makeHash(0x01000193)}${makeHash(0x9e3779b9)}${makeHash(0x85ebca6b)}`;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+    if (globalThis.crypto?.subtle) {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+        return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    }
+    return fallbackHash(value).repeat(2).slice(0, 64);
+}
+
+export async function exceptionResolutionIdempotencyKey(input: {
+    exceptionId: string;
+    action: ExceptionResolutionAction;
+    exactExceptionVersion: number;
+    reason: string;
+    evidenceJson: Record<string, unknown>;
+}): Promise<string> {
+    const digest = await sha256Hex(
+        canonicalJson({
+            action: input.action,
+            evidence_json: input.evidenceJson,
+            exact_exception_version: input.exactExceptionVersion,
+            migration_exception_id: input.exceptionId,
+            reason: input.reason,
+        }),
+    );
+    return `exception-resolution-${input.exceptionId}-${input.action}-${digest}`.slice(0, 256);
 }
 
 export function openExceptions(exceptions: VerificationException[]): VerificationException[] {

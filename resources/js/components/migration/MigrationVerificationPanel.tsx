@@ -4,9 +4,11 @@ import {
     acceptanceScopePayload,
     bankRemediationCandidates,
     controlsByFamily,
+    correctiveComparisonCandidates,
     correctiveDecisionMatches,
     exceptionMatches,
     exceptionResolutionEligibility,
+    exceptionResolutionIdempotencyKey,
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
@@ -16,7 +18,9 @@ import {
     type MigrationCorrectiveChild,
     type MigrationOperationEvidence,
     type MigrationTargetLinkEvidence,
+    type ExceptionRecoveryTarget,
     type ExceptionResolutionAction,
+    type ParallelComparisonCandidate,
     type VerificationControlTotal,
     type VerificationException,
     type VerificationInventoryObject,
@@ -1147,7 +1151,7 @@ function ExceptionBrowser({
     toggle: (id: string) => void;
     canManage: boolean;
     ownerOrAccountant: boolean;
-    onResolutionAction: (exception: VerificationException, action: ExceptionResolutionAction) => void;
+    onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
 }) {
     return (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800">
@@ -1325,28 +1329,16 @@ function ExceptionBrowser({
     );
 }
 
-type ParallelComparisonCandidate = {
-    id: string;
-    comparison_period_start: string;
-    comparison_period_end: string;
-    currency_code: string;
-    financial_account_id: string | null;
-    comparison_epoch: number;
-    drift_classification: string;
-    canonical_comparison_sha256: string;
-    exception_count: number;
-};
-
-function ExceptionRecoveryEvidence({
+export function ExceptionRecoveryEvidence({
     exception,
     canManage,
     ownerOrAccountant,
     onResolutionAction,
 }: {
-    exception: VerificationException;
+    exception: ExceptionRecoveryTarget;
     canManage: boolean;
     ownerOrAccountant: boolean;
-    onResolutionAction: (exception: VerificationException, action: ExceptionResolutionAction) => void;
+    onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
 }) {
     const linked = exception.linked_exact_evidence;
     const actions: Array<{ action: ExceptionResolutionAction; label: string }> = [
@@ -1383,7 +1375,7 @@ function ExceptionRecoveryEvidence({
                             ) : (
                                 linked.parallel_comparisons.map((comparison) => (
                                     <div key={comparison.comparison_id} className="mt-1 break-all font-mono">
-                                        {comparison.comparison_id} · seq {comparison.comparison_sequence}
+                                        {comparison.comparison_id} · root-chain {comparison.root_chain_sequence}
                                         <div className="text-slate-500">
                                             SHA-256 {comparison.canonical_comparison_sha256}
                                         </div>
@@ -1449,7 +1441,7 @@ function ExceptionRecoveryEvidence({
     );
 }
 
-function ExceptionResolutionModal({
+export function ExceptionResolutionModal({
     slug,
     exception,
     action,
@@ -1460,7 +1452,7 @@ function ExceptionResolutionModal({
     onComplete,
 }: {
     slug: string;
-    exception: VerificationException;
+    exception: ExceptionRecoveryTarget;
     action: ExceptionResolutionAction;
     canManage: boolean;
     ownerOrAccountant: boolean;
@@ -1477,12 +1469,11 @@ function ExceptionResolutionModal({
     const [comparisonsLoading, setComparisonsLoading] = useState(false);
     const [comparisonsError, setComparisonsError] = useState<string | null>(null);
     const eligibility = exceptionResolutionEligibility(exception, action, canManage, ownerOrAccountant);
-    const originalComparisonIds = useMemo(
-        () => new Set(exception.linked_exact_evidence.parallel_comparisons.map((row) => row.comparison_id)),
-        [exception],
+    const selectableComparisons = useMemo(
+        () => correctiveComparisonCandidates(exception, comparisons),
+        [exception, comparisons],
     );
-    const selectableComparisons = comparisons.filter((comparison) => !originalComparisonIds.has(comparison.id));
-    const selectedComparison = comparisons.find((comparison) => comparison.id === comparisonId) ?? null;
+    const selectedComparison = selectableComparisons.find((comparison) => comparison.id === comparisonId) ?? null;
 
     useEffect(() => {
         setReason('');
@@ -1495,7 +1486,7 @@ function ExceptionResolutionModal({
         let cancelled = false;
         setComparisonsLoading(true);
         setComparisonsError(null);
-        fetch(workspacePath(slug, `/migration/batches/${exception.batch_id}/parallel-comparisons`), {
+        fetch(workspacePath(slug, `/migration/batches/${exception.root_batch_id}/parallel-comparisons`), {
             credentials: 'same-origin',
             headers: getJsonHeaders(),
         })
@@ -1521,7 +1512,7 @@ function ExceptionResolutionModal({
         return () => {
             cancelled = true;
         };
-    }, [action, exception.batch_id, slug]);
+    }, [action, exception.root_batch_id, slug]);
 
     const actionTitle =
         action === 'acknowledged'
@@ -1551,7 +1542,13 @@ function ExceptionResolutionModal({
                       },
                   }
                 : {};
-        const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}`;
+        const idempotencyKey = await exceptionResolutionIdempotencyKey({
+            exceptionId: exception.id,
+            action,
+            exactExceptionVersion: exception.version,
+            reason: reason.trim(),
+            evidenceJson,
+        });
         try {
             const response = await fetch(workspacePath(slug, `/migration/exceptions/${exception.id}/resolutions`), {
                 method: 'POST',
@@ -1562,7 +1559,7 @@ function ExceptionResolutionModal({
                     exact_exception_version: exception.version,
                     reason: reason.trim(),
                     evidence_json: evidenceJson,
-                    idempotency_key: `exception-resolution-${exception.id}-${action}-${random}`.slice(0, 256),
+                    idempotency_key: idempotencyKey,
                 }),
             });
             if (!response.ok) {
@@ -1647,9 +1644,9 @@ function ExceptionResolutionModal({
                     <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/40">
                         <dt className="font-semibold text-slate-500">Verification report / hash</dt>
                         <dd className="mt-1 break-all font-mono text-slate-900 dark:text-slate-100">
-                            {exception.verification_report_id}
+                            {exception.verification_report_id ?? 'No verification report — original parallel evidence'}
                             <br />
-                            {exception.verification_report_sha256}
+                            SHA-256 {exception.verification_report_sha256 ?? 'unavailable'}
                         </dd>
                     </div>
                 </dl>
@@ -1659,8 +1656,8 @@ function ExceptionResolutionModal({
                     </h4>
                     {exception.linked_exact_evidence.parallel_comparisons.length === 0 ? (
                         <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-                            No parallel-comparison evidence is linked. The exact verification report above remains
-                            immutable evidence.
+                            No parallel-comparison evidence is linked. Exact verification-report evidence is used when
+                            projected above; otherwise recovery remains limited by backend validation.
                         </p>
                     ) : (
                         <ul className="mt-2 space-y-2">
@@ -1674,9 +1671,9 @@ function ExceptionResolutionModal({
                                         SHA-256 {comparison.canonical_comparison_sha256}
                                     </div>
                                     <div className="mt-1 text-slate-600 dark:text-slate-300">
-                                        Sequence {comparison.comparison_sequence} · {comparison.comparison_period_start}{' '}
-                                        to {comparison.comparison_period_end} · {comparison.currency_code} ·{' '}
-                                        {titleize(comparison.drift_classification)}
+                                        Root-chain {comparison.root_chain_sequence} ·{' '}
+                                        {comparison.comparison_period_start} to {comparison.comparison_period_end} ·{' '}
+                                        {comparison.currency_code} · {titleize(comparison.drift_classification)}
                                     </div>
                                 </li>
                             ))}
@@ -1706,7 +1703,8 @@ function ExceptionResolutionModal({
                                     {selectableComparisons.map((comparison) => (
                                         <option key={comparison.id} value={comparison.id}>
                                             {comparison.comparison_period_start} to {comparison.comparison_period_end} ·
-                                            epoch {comparison.comparison_epoch} · {comparison.id}
+                                            root-chain {comparison.root_chain_sequence} · epoch{' '}
+                                            {comparison.comparison_epoch} · {comparison.id}
                                         </option>
                                     ))}
                                 </select>
@@ -1717,7 +1715,7 @@ function ExceptionResolutionModal({
                                 </p>
                                 {!comparisonsLoading && selectableComparisons.length === 0 && (
                                     <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-                                        No non-original comparison evidence is available for this batch. Manual
+                                        No later non-original root-chain comparison evidence is available. Manual
                                         resolution stays disabled rather than inventing evidence.
                                     </p>
                                 )}
@@ -1732,6 +1730,10 @@ function ExceptionResolutionModal({
                         )}
                     </div>
                 )}
+                <p className="rounded-lg bg-slate-50 p-2 text-xs leading-5 text-slate-500 dark:bg-slate-950/40 dark:text-slate-400">
+                    Retrying unchanged input after an uncertain network result reuses the same deterministic idempotency
+                    intent. Editing the reason, exact evidence, action, or exception version creates a new intent.
+                </p>
                 <div>
                     <label htmlFor="exception-resolution-reason" className={labelClass}>
                         Exact signed reason

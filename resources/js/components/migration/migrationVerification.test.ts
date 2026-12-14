@@ -3,9 +3,11 @@ import {
     acceptanceScopePayload,
     bankRemediationCandidates,
     controlsByFamily,
+    correctiveComparisonCandidates,
     correctiveDecisionMatches,
     exceptionMatches,
     exceptionResolutionEligibility,
+    exceptionResolutionIdempotencyKey,
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
@@ -261,7 +263,7 @@ describe('migration verification helpers', () => {
                     {
                         comparison_id: 'comparison',
                         canonical_comparison_sha256: 'hash',
-                        comparison_sequence: 1,
+                        root_chain_sequence: 1,
                         comparison_period_start: '2026-11-01',
                         comparison_period_end: '2026-11-07',
                         currency_code: 'PHP',
@@ -276,6 +278,73 @@ describe('migration verification helpers', () => {
             exceptionResolutionEligibility({ ...parallel, status: 'acknowledged' }, 'acknowledged', true, true)
                 .eligible,
         ).toBe(false);
+    });
+
+    it('selects only later non-original root-chain comparison evidence for resolution', () => {
+        const base = {
+            ...exception('parallel', null),
+            linked_exact_evidence: {
+                verification_report: null,
+                parallel_comparisons: [
+                    {
+                        comparison_id: 'original',
+                        canonical_comparison_sha256: 'original-hash',
+                        root_chain_sequence: 2,
+                        comparison_period_start: '2026-11-01',
+                        comparison_period_end: '2026-11-07',
+                        currency_code: 'PHP',
+                        financial_account_id: null,
+                        drift_classification: 'source_change',
+                    },
+                ],
+            },
+        };
+        const candidate = (id: string, rootChainSequence: number) => ({
+            id,
+            comparison_period_start: '2026-11-01',
+            comparison_period_end: '2026-11-07',
+            currency_code: 'PHP',
+            financial_account_id: null,
+            comparison_epoch: 1,
+            root_chain_sequence: rootChainSequence,
+            drift_classification: 'none',
+            canonical_comparison_sha256: `${id}-hash`,
+            exception_count: 0,
+        });
+        expect(
+            correctiveComparisonCandidates(base, [
+                candidate('earlier', 1),
+                candidate('original', 3),
+                candidate('same-position', 2),
+                { ...candidate('wrong-window', 4), comparison_period_end: '2026-11-30' },
+                { ...candidate('drifted-later', 5), drift_classification: 'source_change' },
+                { ...candidate('unresolved-later', 6), drift_classification: 'unresolved' },
+                candidate('later', 3),
+                candidate('latest', 7),
+            ]).map((row) => row.id),
+        ).toEqual(['later', 'latest']);
+    });
+
+    it('builds deterministic exception recovery idempotency keys for unchanged user intent', async () => {
+        const input = {
+            exceptionId: 'exception-1',
+            action: 'accepted' as const,
+            exactExceptionVersion: 3,
+            reason: 'Exact signed reason',
+            evidenceJson: { outer: { b: 2, a: 1 }, z: true },
+        };
+        const reordered = {
+            ...input,
+            evidenceJson: { z: true, outer: { a: 1, b: 2 } },
+        };
+        const key = await exceptionResolutionIdempotencyKey(input);
+        expect(key).toBe(await exceptionResolutionIdempotencyKey(reordered));
+        expect(key.length).toBeLessThanOrEqual(256);
+        expect(key).toContain('exception-resolution-exception-1-accepted-');
+        expect(key).not.toBe(
+            await exceptionResolutionIdempotencyKey({ ...input, reason: 'Changed exact signed reason' }),
+        );
+        expect(key).not.toBe(await exceptionResolutionIdempotencyKey({ ...input, exactExceptionVersion: 4 }));
     });
 
     it('counts exception recovery reason limits in UTF-8 bytes', () => {
@@ -357,6 +426,7 @@ function exception(id: string, objectIdentityId: string | null) {
     return {
         id,
         batch_id: 'batch',
+        root_batch_id: 'root-batch',
         verification_report_id: 'report',
         verification_report_sha256: 'report-hash',
         version: 1,

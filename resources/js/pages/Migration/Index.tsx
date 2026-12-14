@@ -741,6 +741,8 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                         batchId={selectedBatchId}
                                         batchKind={detail.batch.batch_kind}
                                         workspaceAuthority={detail.workspace_authority}
+                                        canManage={can_manage_migration}
+                                        role={role}
                                     />
                                 )}
                                 <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
