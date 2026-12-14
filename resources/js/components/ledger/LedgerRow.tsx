@@ -1,5 +1,10 @@
 import { ChevronRight, Lock } from 'lucide-react';
 import { Combobox, type ComboboxOption } from '@/components/ui/Combobox';
+import {
+    computeLedgerGrid,
+    DEFAULT_LEDGER_COLUMN_VISIBILITY,
+    type LedgerColumnVisibility,
+} from '@/components/ledger/ledgerColumns';
 import { formatMoney } from '@/lib/money';
 import type { LedgerRowData } from '@/types/books';
 
@@ -42,6 +47,7 @@ interface LedgerRowProps {
     pendingEdit?: InlineRowEdit;
     onInlineChange?: (patch: Partial<InlineRowEdit>) => void;
     pickerOptions?: LedgerInlinePickerOptions;
+    columnVisibility?: LedgerColumnVisibility;
 }
 
 function getStatusColor(status: string): string {
@@ -139,26 +145,20 @@ export function LedgerColumnHeader({
     editMode = false,
     allChecked = false,
     onToggleAll,
+    columnVisibility = DEFAULT_LEDGER_COLUMN_VISIBILITY,
 }: {
     showBalance?: boolean;
     editMode?: boolean;
     allChecked?: boolean;
     onToggleAll?: () => void;
+    columnVisibility?: LedgerColumnVisibility;
 }) {
-    const cols = editMode
-        ? showBalance
-            ? LEDGER_GRID_COLS_EDIT
-            : LEDGER_GRID_COLS_EDIT_NO_BALANCE
-        : showBalance
-          ? LEDGER_GRID_COLS
-          : LEDGER_GRID_COLS_NO_BALANCE;
-    const minW = editMode
-        ? showBalance
-            ? LEDGER_GRID_MIN_WIDTH_EDIT
-            : LEDGER_GRID_MIN_WIDTH_EDIT_NO_BALANCE
-        : showBalance
-          ? LEDGER_GRID_MIN_WIDTH
-          : LEDGER_GRID_MIN_WIDTH_NO_BALANCE;
+    const visibility = columnVisibility;
+    const { gridTemplateColumns: cols, minWidth: minW } = computeLedgerGrid({
+        showBalance,
+        editMode,
+        visibility,
+    });
 
     return (
         <div
@@ -178,13 +178,13 @@ export function LedgerColumnHeader({
             </div>
             <div className="px-2">Date</div>
             <div className="px-2">Party</div>
-            <div className="px-1 text-center">Src</div>
-            <div className="px-2">Category</div>
-            <div className="px-2">Department</div>
-            <div className="px-2">Location</div>
+            {visibility.source && <div className="px-1 text-center">Src</div>}
+            {visibility.category && <div className="px-2">Category</div>}
+            {visibility.department && <div className="px-2">Department</div>}
+            {visibility.location && <div className="px-2">Location</div>}
             <div className="px-2 text-right">Debit</div>
             <div className="px-2 text-right">Credit</div>
-            {showBalance && <div className="px-2 text-right">Balance</div>}
+            {showBalance && visibility.balance && <div className="px-2 text-right">Balance</div>}
             <div />
         </div>
     );
@@ -205,6 +205,7 @@ export default function LedgerRow({
     pendingEdit,
     onInlineChange,
     pickerOptions,
+    columnVisibility = DEFAULT_LEDGER_COLUMN_VISIBILITY,
 }: LedgerRowProps) {
     const displayParty = row.party_name || 'Unknown Party';
     const srcBadge = formatSourceShort(row.source, row.created_by_name, row.created_by_initials);
@@ -293,6 +294,11 @@ export default function LedgerRow({
                                 ) : (
                                     <span>{formatMoney(row.functional_total_debit ?? '0.00', functionalCurrency)}</span>
                                 )}
+                                {showBalance && columnVisibility.balance && row.running_balance && (
+                                    <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                        Bal {formatMoney(row.running_balance, functionalCurrency)}
+                                    </span>
+                                )}
                             </div>
                         </div>
                         {row.description && (
@@ -302,18 +308,26 @@ export default function LedgerRow({
                         )}
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                             <span>{formatShortDate(row.entry_date)}</span>
+                            {columnVisibility.source && (
+                                <span
+                                    title={srcBadge.title}
+                                    className={`flex h-4 w-4 items-center justify-center rounded-full text-[8px] font-semibold ${srcBadge.bg}`}
+                                >
+                                    {srcBadge.label}
+                                </span>
+                            )}
                             {isForeignCurrency && (
                                 <span className="rounded bg-indigo-50 px-1 py-0.5 font-mono text-[9px] font-semibold text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
                                     {row.currency_code}
                                 </span>
                             )}
-                            {row.category_name && (
+                            {columnVisibility.category && row.category_name && (
                                 <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                                     {row.category_name}
                                 </span>
                             )}
-                            {row.department_name && <span>· {row.department_name}</span>}
-                            {row.location_name && <span>· {row.location_name}</span>}
+                            {columnVisibility.department && row.department_name && <span>· {row.department_name}</span>}
+                            {columnVisibility.location && row.location_name && <span>· {row.location_name}</span>}
                         </div>
                     </div>
                     <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-slate-300" />
@@ -322,20 +336,12 @@ export default function LedgerRow({
         );
     }
 
-    const cols = editMode
-        ? showBalance
-            ? LEDGER_GRID_COLS_EDIT
-            : LEDGER_GRID_COLS_EDIT_NO_BALANCE
-        : showBalance
-          ? LEDGER_GRID_COLS
-          : LEDGER_GRID_COLS_NO_BALANCE;
-    const minW = editMode
-        ? showBalance
-            ? LEDGER_GRID_MIN_WIDTH_EDIT
-            : LEDGER_GRID_MIN_WIDTH_EDIT_NO_BALANCE
-        : showBalance
-          ? LEDGER_GRID_MIN_WIDTH
-          : LEDGER_GRID_MIN_WIDTH_NO_BALANCE;
+    const visibility = columnVisibility;
+    const { gridTemplateColumns: cols, minWidth: minW } = computeLedgerGrid({
+        showBalance,
+        editMode,
+        visibility,
+    });
 
     const canInlineEditRow = editMode && !isLocked && Boolean(onInlineChange) && Boolean(pickerOptions);
     const effectivePartyId =
@@ -451,90 +457,100 @@ export default function LedgerRow({
             </div>
 
             {/* 4. Source / Creator */}
-            <div className="flex justify-center px-1">
-                <span
-                    title={srcBadge.title}
-                    className={`flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-semibold ${srcBadge.bg}`}
-                >
-                    {srcBadge.label}
-                </span>
-            </div>
+            {visibility.source && (
+                <div className="flex justify-center px-1">
+                    <span
+                        title={srcBadge.title}
+                        className={`flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-semibold ${srcBadge.bg}`}
+                    >
+                        {srcBadge.label}
+                    </span>
+                </div>
+            )}
 
             {/* 5. Category */}
-            <div className="min-w-0 px-1.5">
-                {canInlineEditRow && pickerOptions && row.line_count <= 2 && row.category_account_id ? (
-                    <div className={pendingEdit?.account_id !== undefined ? 'rounded ring-1 ring-amber-400' : ''}>
-                        <Combobox
-                            options={pickerOptions.categoryOptions}
-                            value={effectiveCategoryId}
-                            onChange={(val) => {
-                                if (val) onInlineChange?.({ account_id: val });
-                            }}
-                            placeholder={row.category_name || 'Category…'}
-                            searchPlaceholder="Find category…"
-                            ariaLabel={`Ledger entry ${row.entry_date} category`}
-                            triggerClassName="h-7 px-2 text-[11px]"
-                        />
-                    </div>
-                ) : row.category_name ? (
-                    <span
-                        title={
-                            canInlineEditRow && row.line_count > 2
-                                ? 'Split journal — open detail page to edit individual lines'
-                                : row.category_name
-                        }
-                        className="inline-block max-w-full truncate rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                    >
-                        {row.category_name}
-                    </span>
-                ) : (
-                    <span className="text-[11px] text-slate-300 dark:text-slate-600">—</span>
-                )}
-            </div>
+            {visibility.category && (
+                <div className="min-w-0 px-1.5">
+                    {canInlineEditRow && pickerOptions && row.line_count <= 2 && row.category_account_id ? (
+                        <div className={pendingEdit?.account_id !== undefined ? 'rounded ring-1 ring-amber-400' : ''}>
+                            <Combobox
+                                options={pickerOptions.categoryOptions}
+                                value={effectiveCategoryId}
+                                onChange={(val) => {
+                                    if (val) onInlineChange?.({ account_id: val });
+                                }}
+                                placeholder={row.category_name || 'Category…'}
+                                searchPlaceholder="Find category…"
+                                ariaLabel={`Ledger entry ${row.entry_date} category`}
+                                triggerClassName="h-7 px-2 text-[11px]"
+                            />
+                        </div>
+                    ) : row.category_name ? (
+                        <span
+                            title={
+                                canInlineEditRow && row.line_count > 2
+                                    ? 'Split journal — open detail page to edit individual lines'
+                                    : row.category_name
+                            }
+                            className="inline-block max-w-full truncate rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        >
+                            {row.category_name}
+                        </span>
+                    ) : (
+                        <span className="text-[11px] text-slate-300 dark:text-slate-600">—</span>
+                    )}
+                </div>
+            )}
 
             {/* 6. Department */}
-            <div className="min-w-0 px-1.5 text-[11px] text-slate-600 dark:text-slate-400">
-                {canInlineEditRow && pickerOptions ? (
-                    <div className={pendingEdit?.department_id !== undefined ? 'rounded ring-1 ring-amber-400' : ''}>
-                        <Combobox
-                            options={pickerOptions.departmentOptions}
-                            value={effectiveDeptId}
-                            onChange={(val) => onInlineChange?.({ department_id: val ? val : null })}
-                            placeholder="—"
-                            searchPlaceholder="Department…"
-                            ariaLabel={`Ledger entry ${row.entry_date} department`}
-                            allowClear
-                            triggerClassName="h-7 px-1.5 text-[11px]"
-                        />
-                    </div>
-                ) : (
-                    <span className="block truncate">
-                        {row.department_name || <span className="text-slate-300 dark:text-slate-600">—</span>}
-                    </span>
-                )}
-            </div>
+            {visibility.department && (
+                <div className="min-w-0 px-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                    {canInlineEditRow && pickerOptions ? (
+                        <div
+                            className={pendingEdit?.department_id !== undefined ? 'rounded ring-1 ring-amber-400' : ''}
+                        >
+                            <Combobox
+                                options={pickerOptions.departmentOptions}
+                                value={effectiveDeptId}
+                                onChange={(val) => onInlineChange?.({ department_id: val ? val : null })}
+                                placeholder="—"
+                                searchPlaceholder="Department…"
+                                ariaLabel={`Ledger entry ${row.entry_date} department`}
+                                allowClear
+                                triggerClassName="h-7 px-1.5 text-[11px]"
+                            />
+                        </div>
+                    ) : (
+                        <span className="block truncate">
+                            {row.department_name || <span className="text-slate-300 dark:text-slate-600">—</span>}
+                        </span>
+                    )}
+                </div>
+            )}
 
             {/* 7. Location */}
-            <div className="min-w-0 px-1.5 text-[11px] text-slate-600 dark:text-slate-400">
-                {canInlineEditRow && pickerOptions ? (
-                    <div className={pendingEdit?.location_id !== undefined ? 'rounded ring-1 ring-amber-400' : ''}>
-                        <Combobox
-                            options={pickerOptions.locationOptions}
-                            value={effectiveLocationId}
-                            onChange={(val) => onInlineChange?.({ location_id: val ? val : null })}
-                            placeholder="—"
-                            searchPlaceholder="Location…"
-                            ariaLabel={`Ledger entry ${row.entry_date} location`}
-                            allowClear
-                            triggerClassName="h-7 px-1.5 text-[11px]"
-                        />
-                    </div>
-                ) : (
-                    <span className="block truncate">
-                        {row.location_name || <span className="text-slate-300 dark:text-slate-600">—</span>}
-                    </span>
-                )}
-            </div>
+            {visibility.location && (
+                <div className="min-w-0 px-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                    {canInlineEditRow && pickerOptions ? (
+                        <div className={pendingEdit?.location_id !== undefined ? 'rounded ring-1 ring-amber-400' : ''}>
+                            <Combobox
+                                options={pickerOptions.locationOptions}
+                                value={effectiveLocationId}
+                                onChange={(val) => onInlineChange?.({ location_id: val ? val : null })}
+                                placeholder="—"
+                                searchPlaceholder="Location…"
+                                ariaLabel={`Ledger entry ${row.entry_date} location`}
+                                allowClear
+                                triggerClassName="h-7 px-1.5 text-[11px]"
+                            />
+                        </div>
+                    ) : (
+                        <span className="block truncate">
+                            {row.location_name || <span className="text-slate-300 dark:text-slate-600">—</span>}
+                        </span>
+                    )}
+                </div>
+            )}
 
             {/* 8. Debit */}
             <div className="tabular-figures min-w-0 overflow-hidden px-1.5 text-right font-mono text-[11px] font-medium whitespace-nowrap text-slate-800 dark:text-slate-200">
@@ -571,7 +587,7 @@ export default function LedgerRow({
             </div>
 
             {/* 10. Running Balance (single-account view) */}
-            {showBalance && (
+            {showBalance && visibility.balance && (
                 <div
                     className={`tabular-figures px-2 text-right font-mono text-[11px] font-semibold whitespace-nowrap ${
                         row.running_balance?.startsWith('-')

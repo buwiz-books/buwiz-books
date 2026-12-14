@@ -18,6 +18,7 @@ interface AccountSidebarProps {
     onSelectAccount: (accountId: string | null) => void;
     checkedAccountIds?: Set<string>;
     onToggleCheckAccount?: (accountId: string, allDescendantIds: string[]) => void;
+    onToggleCheckAllAccounts?: (accountIds: string[]) => void;
     totalCount?: number;
     loading?: boolean;
 }
@@ -53,20 +54,41 @@ function getRolledUpCount(account: SidebarAccount): number {
     return total;
 }
 
-function getCheckState(account: SidebarAccount, checkedIds: Set<string>): 'none' | 'some' | 'all' {
-    const allIds = getDescendantIds(account);
-    const checkedCount = allIds.filter((id) => checkedIds.has(id)).length;
+export type AccountCheckState = 'none' | 'some' | 'all';
+
+export function getIdsCheckState(ids: string[], checkedIds: Set<string>): AccountCheckState {
+    if (ids.length === 0) return 'none';
+    const checkedCount = ids.filter((id) => checkedIds.has(id)).length;
     if (checkedCount === 0) return 'none';
-    if (checkedCount === allIds.length) return 'all';
+    if (checkedCount === ids.length) return 'all';
     return 'some';
 }
 
-function filterTree(nodes: SidebarAccount[], query: string): SidebarAccount[] {
+export function toggleCheckedAccountIds(checkedIds: Set<string>, ids: string[]): Set<string> {
+    const next = new Set(checkedIds);
+    const allChecked = ids.length > 0 && ids.every((id) => next.has(id));
+    if (allChecked) {
+        for (const id of ids) next.delete(id);
+    } else {
+        for (const id of ids) next.add(id);
+    }
+    return next;
+}
+
+export function collectVisibleAccountIds(accounts: SidebarAccount[]): string[] {
+    return Array.from(new Set(accounts.flatMap((account) => getDescendantIds(account))));
+}
+
+function getCheckState(account: SidebarAccount, checkedIds: Set<string>): AccountCheckState {
+    return getIdsCheckState(getDescendantIds(account), checkedIds);
+}
+
+export function filterAccountTree(nodes: SidebarAccount[], query: string): SidebarAccount[] {
     const q = query.trim().toLowerCase();
     if (!q) return nodes;
     const out: SidebarAccount[] = [];
     for (const node of nodes) {
-        const filteredChildren = node.children ? filterTree(node.children, q) : [];
+        const filteredChildren = node.children ? filterAccountTree(node.children, q) : [];
         const selfMatch =
             node.name.toLowerCase().includes(q) ||
             (node.account_number ?? '').toLowerCase().includes(q) ||
@@ -131,6 +153,7 @@ export default function AccountSidebar({
     onSelectAccount,
     checkedAccountIds,
     onToggleCheckAccount,
+    onToggleCheckAllAccounts,
     totalCount = 0,
     loading = false,
 }: AccountSidebarProps) {
@@ -146,8 +169,12 @@ export default function AccountSidebar({
         });
     }, []);
 
-    const visibleAccounts = useMemo(() => filterTree(accounts, lookup), [accounts, lookup]);
+    const visibleAccounts = useMemo(() => filterAccountTree(accounts, lookup), [accounts, lookup]);
+    const visibleAccountIds = useMemo(() => collectVisibleAccountIds(visibleAccounts), [visibleAccounts]);
     const hasAnyChecked = (checkedAccountIds?.size ?? 0) > 0;
+    const allCheckState = checkedAccountIds ? getIdsCheckState(visibleAccountIds, checkedAccountIds) : 'none';
+    const isFiltering = lookup.trim().length > 0;
+    const allToggleLabel = `${allCheckState === 'all' ? 'Deselect' : 'Select'} all ${isFiltering ? 'visible ' : ''}accounts`;
 
     return (
         <aside
@@ -172,21 +199,51 @@ export default function AccountSidebar({
             {/* Tree */}
             <div className="flex-1 overflow-y-auto px-1.5 py-2">
                 {/* All Accounts row */}
-                <button
-                    type="button"
-                    onClick={() => onSelectAccount(null)}
-                    data-testid="sidebar-all-accounts"
-                    className={`mb-1 flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left text-xs font-semibold transition-colors ${
+                <div
+                    className={`group mb-1 flex w-full items-center gap-1 rounded-md py-1 pr-1.5 pl-1 text-xs transition-colors ${
                         selectedAccountId === null
                             ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
                             : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
                     }`}
                 >
-                    <span>All Accounts</span>
-                    <span className="tabular-figures rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                        {totalCount}
-                    </span>
-                </button>
+                    {onToggleCheckAllAccounts && (
+                        <>
+                            <span className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={
+                                    allCheckState === 'all' ? true : allCheckState === 'some' ? 'mixed' : false
+                                }
+                                aria-label={allToggleLabel}
+                                disabled={visibleAccountIds.length === 0}
+                                onClick={() => onToggleCheckAllAccounts(visibleAccountIds)}
+                                data-testid="sidebar-check-all-accounts"
+                                className={`flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded border transition-opacity focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 ${
+                                    allCheckState !== 'none'
+                                        ? 'border-[var(--color-app-header-teal)] bg-[var(--color-app-header-teal)] text-white opacity-100'
+                                        : hasAnyChecked
+                                          ? 'border-slate-300 bg-white opacity-100 hover:border-teal-500 dark:border-slate-600 dark:bg-slate-800'
+                                          : 'border-slate-300 bg-white opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-teal-500 dark:border-slate-600 dark:bg-slate-800 [@media(pointer:coarse)]:opacity-100'
+                                }`}
+                            >
+                                {allCheckState === 'all' && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                {allCheckState === 'some' && <Minus className="h-2.5 w-2.5 stroke-[3]" />}
+                            </button>
+                        </>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => onSelectAccount(null)}
+                        data-testid="sidebar-all-accounts"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded text-left font-semibold"
+                    >
+                        <span>All Accounts</span>
+                        <span className="tabular-figures rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                            {totalCount}
+                        </span>
+                    </button>
+                </div>
 
                 {loading ? (
                     <div className="space-y-1.5 px-2 py-3">
