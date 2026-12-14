@@ -573,8 +573,8 @@ export function MigrationVerificationPanel({
                     )}
             </div>
 
-            <div className="grid min-w-0 gap-0 @lg:grid-cols-[320px_minmax(0,1fr)]">
-                <aside className="border-b border-slate-200 p-4 @lg:border-r @lg:border-b-0 dark:border-slate-800">
+            <div className="grid min-w-0 gap-0 @5xl:grid-cols-[320px_minmax(0,1fr)]">
+                <aside className="border-b border-slate-200 p-4 @5xl:border-r @5xl:border-b-0 dark:border-slate-800">
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                         Immutable reports
                     </h3>
@@ -593,7 +593,7 @@ export function MigrationVerificationPanel({
                         </p>
                     ) : (
                         <ul
-                            className="mt-3 grid gap-2 @sm:grid-cols-2 @lg:grid-cols-1"
+                            className="mt-3 grid gap-2 @sm:grid-cols-2 @xl:grid-cols-3 @5xl:grid-cols-1"
                             aria-label="Verification reports"
                         >
                             {reports.map((item) => (
@@ -696,7 +696,7 @@ export function MigrationVerificationPanel({
                                         and the signer is an owner or accountant.
                                     </p>
                                 )}
-                                <dl className="mt-4 grid gap-3 text-sm @sm:grid-cols-2 @lg:grid-cols-4">
+                                <dl className="mt-4 grid gap-3 text-sm @sm:grid-cols-2 @3xl:grid-cols-4">
                                     <div>
                                         <dt className="text-xs text-slate-500">Report ID</dt>
                                         <dd className="break-all font-mono text-xs">{report.id}</dd>
@@ -774,7 +774,7 @@ export function MigrationVerificationPanel({
                                         are selectable. If that evidence is unavailable, remediation scope stays
                                         unavailable; healthy or unlinked journal groups are never inferred.
                                     </p>
-                                    <div className="mt-4 grid gap-4 @md:grid-cols-2 @lg:grid-cols-3">
+                                    <div className="mt-4 grid gap-4 @md:grid-cols-2 @3xl:grid-cols-3">
                                         <RemediationChecklist
                                             title={`Journal groups in exact report (${journalCandidates.length})`}
                                             empty="No exact failing or unresolved journal-group evidence is available; scope is unavailable rather than widened."
@@ -1259,7 +1259,7 @@ function ExceptionBrowser({
                                     </span>
                                 </button>
                                 {open && (
-                                    <div className="grid gap-3 bg-slate-50 p-4 text-xs dark:bg-slate-950/40 @md:grid-cols-2 @xl:grid-cols-3">
+                                    <div className="grid gap-3 bg-slate-50 p-4 text-xs dark:bg-slate-950/40 @xl:grid-cols-2 @3xl:grid-cols-3">
                                         <div>
                                             <h4 className="font-semibold">Exception evidence</h4>
                                             <EvidenceTable
@@ -1351,7 +1351,7 @@ export function ExceptionRecoveryEvidence({
         { action: 'accepted', label: 'Accept' },
     ];
     return (
-        <div className="@container rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 @md:col-span-2 @xl:col-span-3">
+        <div className="@container rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 @xl:col-span-2 @3xl:col-span-3">
             <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between">
                 <div className="min-w-0 flex-1">
                     <h4 className="font-semibold">Exact recovery evidence</h4>

@@ -523,7 +523,7 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                     </div>
                 )}
 
-                <div className="grid gap-5 @lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
+                <div className="grid gap-5 @7xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
                     <div className="space-y-5">
                         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                             <div className="mb-4 flex items-start gap-3">
