@@ -50,7 +50,26 @@ exists=$(psql -X "${pg_args[@]}" -d postgres -tAc "SELECT 1 FROM pg_database WHE
 [[ $exists == 1 ]] || createdb "${pg_args[@]}" books
 
 step "Poppler (PDF statement extraction)"
-command -v pdftotext >/dev/null 2>&1 || scripts/ci/install-poppler.sh
+poppler_supported() {
+    local tool help version expected='' flag
+    local -A flags=([pdfinfo]='-f -l' [pdftotext]='-tsv' [pdftoppm]='-cropbox -scale-to')
+    for tool in pdfinfo pdftotext pdftoppm; do
+        help=$("$tool" -h 2>&1) || return 1
+        [[ $help =~ version[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1
+        version=${BASH_REMATCH[1]}
+        dpkg --compare-versions "$version" ge 22.05.0 || return 1
+        [[ $version == "${expected:-$version}" ]] || return 1
+        expected=$version
+        for flag in ${flags[$tool]}; do
+            grep -Eq "^[[:space:]]*${flag}([[:space:]]|$)" <<<"$help" || return 1
+        done
+    done
+}
+if ! poppler_supported; then
+    scripts/ci/install-poppler.sh
+    hash -r
+    poppler_supported || { echo 'Check PATH for conflicting Poppler tools.' >&2; exit 1; }
+fi
 
 step "Rust toolchain and Node dependencies"
 if ! printf '%s\n' 1.99.0 "$(rustc --version | cut -d" " -f2)" | sort -VC; then
