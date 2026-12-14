@@ -198,8 +198,8 @@ export function predicateOperators(field: string): string[] {
 }
 
 export function changeOperator(row: PredicateDraft, op: string): PredicateDraft {
-    if (op === 'in') return { ...row, op, values: row.value ? [row.value] : [] };
-    if (row.op === 'in') return { ...row, op, value: row.values[0] ?? '', values: [] };
+    if (op === 'in' && !row.values.length && row.value) return { ...row, op, values: [row.value] };
+    if (row.op === 'in' && op !== 'in') return { ...row, op, value: row.values[0] ?? '' };
     return { ...row, op };
 }
 

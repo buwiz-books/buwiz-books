@@ -57,7 +57,14 @@ describe('Rule editor', () => {
         const scalar = { ...blankPredicate(), field: 'description_normalized', value: 'fuel, diesel' };
         const list = changeOperator(scalar, 'in');
         expect(list.values).toEqual(['fuel, diesel']);
-        expect(changeOperator(list, 'eq')).toEqual(scalar);
+        expect(changeOperator(list, 'eq').value).toBe(scalar.value);
+    });
+    it('restores every list item when switching back to is one of', () => {
+        const list = { ...blankPredicate(), field: 'reference_normalized', op: 'in', values: ['fuel, diesel', 'oil'] };
+        const single = changeOperator(list, 'eq');
+        expect(single.value).toBe('fuel, diesel');
+        const restored = changeOperator(changeOperator(single, 'is_null'), 'in');
+        expect(restored.values).toEqual(list.values);
     });
     it('can undo negation without growing the group or changing a pinned rule hash', () => {
         const group = parseAstDraft(ast)!.condition;
