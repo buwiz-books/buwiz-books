@@ -1404,7 +1404,7 @@ async fn load_superseded_archive_evidence(
                  AND exceptions.severity = 'critical'
                  AND exceptions.status IN ('open', 'acknowledged')
            )
-         ORDER BY reports.created_at DESC, reports.id DESC LIMIT 1"
+         ORDER BY reports.verification_sequence DESC LIMIT 1"
     )
     .select_one_as()
     .await?
