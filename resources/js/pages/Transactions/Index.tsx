@@ -38,6 +38,8 @@ import { useIsCompactNav } from '@/hooks/useBreakpoint';
 import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavior';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
+import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
+import { ledgerItem } from '@/components/transactions/assistant';
 import { getJsonHeaders } from '@/lib/csrf';
 import { parseContentDispositionFilename, triggerBlobDownload } from '@/lib/csv';
 import { formatMoney } from '@/lib/money';
@@ -714,6 +716,30 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         Record<string, InlineRowEdit & { rowId: string; line_account_id?: string }>
     >({});
     const [isApplyingBatch, setIsApplyingBatch] = useState(false);
+    useAssistantSource(
+        useMemo<AssistantSource>(
+            () => ({
+                scope: 'page',
+                commands: [
+                    { label: 'Search ledger', run: () => searchInputRef.current?.focus() },
+                    { label: 'Filter ledger', run: () => setFiltersOpen(true) },
+                ],
+                items:
+                    pageMode === 'edit'
+                        ? []
+                        : selectedAccountId
+                          ? serverRows.map((row) =>
+                                ledgerItem(selectedAccountId, selectedAccount?.name ?? '', row, currency),
+                            )
+                          : mergedGroups.flatMap((group) =>
+                                group.transactions.map((row) =>
+                                    ledgerItem(group.account_id, group.account_name, row, currency),
+                                ),
+                            ),
+            }),
+            [pageMode, selectedAccountId, selectedAccount, serverRows, mergedGroups, currency],
+        ),
+    );
     const [isDeletingBatch, setIsDeletingBatch] = useState(false);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [matchPair, setMatchPair] = useState<[LedgerRowData, LedgerRowData] | null>(null);
@@ -1601,7 +1627,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                             showBalance={selectedAccountId !== null}
                         />
 
-                        <div className="min-h-0 flex-1 overflow-y-auto">
+                        <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--assistant-space,0px)]">
                             {selectedAccountId === null ? (
                                 <AccountGroupedList
                                     groups={mergedGroups}
@@ -1680,6 +1706,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                             return (
                                                 <LedgerRow
                                                     key={row.line_id ?? `${selectedAccountId}-${row.id}`}
+                                                    accountId={selectedAccountId}
                                                     row={row}
                                                     currency={currency}
                                                     isSelected={selectedRowId === row.id}
@@ -1818,7 +1845,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
 export default function TransactionsIndex(props: LedgerIndexPageProps) {
     return (
-        <AppLayout>
+        <AppLayout internalScroll>
             <LedgerWorkspace {...props} />
         </AppLayout>
     );
