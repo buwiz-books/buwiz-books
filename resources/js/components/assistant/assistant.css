@@ -301,3 +301,42 @@
         margin-bottom: max(10px, env(safe-area-inset-bottom));
     }
 }
+.ba-markdown > * + *,
+.ba-markdown li > * + * {
+    margin-top: 0.6em;
+}
+.ba-markdown :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 1.1em;
+    font-weight: 650;
+    line-height: 1.35;
+}
+.ba-markdown ul {
+    list-style: disc;
+}
+.ba-markdown ol {
+    list-style: decimal;
+}
+.ba-markdown :is(ul, ol) {
+    padding-left: 1.4em;
+}
+.ba-markdown a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.ba-markdown :is(pre, code, blockquote, th) {
+    background: var(--soft);
+}
+.ba-markdown :is(pre, blockquote) {
+    padding: 10px;
+    border-radius: 8px;
+    overflow: auto;
+}
+.ba-markdown table {
+    width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+.ba-markdown :is(th, td) {
+    padding: 5px 9px;
+    border-bottom: 1px solid var(--rule);
+}

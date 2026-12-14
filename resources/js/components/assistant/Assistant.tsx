@@ -36,6 +36,7 @@ import { useSidebar } from '@/components/SidebarContext';
 import { changed, type AssistantSource, type ContextItem } from './api';
 import { ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
+import { Markdown } from './Markdown';
 import './assistant.css';
 
 type Panel = 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
@@ -97,7 +98,7 @@ function title(t: Thread) {
     return t.messages[0]?.question ?? t.queue[0]?.question ?? `New thread`;
 }
 
-function Conversation({ thread }: { thread: Thread }) {
+function Conversation({ thread, slug, navigate }: { thread: Thread; slug: string; navigate: () => void }) {
     const scroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -126,7 +127,7 @@ function Conversation({ thread }: { thread: Thread }) {
                         <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
                     ) : (
                         <div className="space-y-2">
-                            <p className="whitespace-pre-wrap">{message.answer}</p>
+                            {message.answer && <Markdown text={message.answer} slug={slug} navigate={navigate} />}
                             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                                 {message.model}
                                 {message.answer && <ReadAloud text={message.answer} />}
@@ -475,7 +476,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                     </Tool>
                 )}
             </header>
-            {expanded && <Conversation key={thread.id} thread={thread} />}
+            {expanded && <Conversation key={thread.id} thread={thread} slug={slug} navigate={close} />}
             {panel && (
                 <div className="ba-panel">
                     {(panel === 'commands' || panel === 'context') && (
