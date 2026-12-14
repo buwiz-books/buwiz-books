@@ -6,22 +6,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DB_PASSWORD=${DB_PASSWORD:-password}
-DB_NAME=${DB_NAME:-laravel}
-DEMO_PASSWORD=${DEMO_SEED_PASSWORD:-password}
-DB_URL="postgres://postgres:${DB_PASSWORD}@127.0.0.1/${DB_NAME}"
+umask 077
+DB_URL=postgres://postgres:password@127.0.0.1:55432/books
+if [[ -n ${DATABASE_URL:-}${ADMIN_DATABASE_URL:-}${APP_ENV:-} ]]; then
+    echo 'Existing environment detected. Use the manual setup in README.md.' >&2
+    exit 1
+fi
 
 step() { printf '\n==> %s\n' "$*"; }
-
-set_env() {
-    local key=$1 value=$2
-    if grep -q "^${key}=" .env; then
-        [ -n "${3:-}" ] && grep -q "^${key}=..*" .env && return
-        sed -i "s#^${key}=.*#${key}=${value}#" .env
-    else
-        echo "${key}=${value}" >> .env
-    fi
-}
 
 step "PostgreSQL 18"
 if ! command -v /usr/lib/postgresql/18/bin/postgres >/dev/null 2>&1; then
@@ -32,40 +24,50 @@ if ! command -v /usr/lib/postgresql/18/bin/postgres >/dev/null 2>&1; then
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
 fi
-sudo service postgresql start >/dev/null
-sudo -u postgres psql -qc "ALTER USER postgres PASSWORD '${DB_PASSWORD}';"
-sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}'" | grep -q 1 ||
-    sudo -u postgres createdb "${DB_NAME}"
+if ! pg_lsclusters -h | grep -Eq '^18 +books '; then
+    sudo pg_createcluster 18 books --port 55432 --start
+    sudo -u postgres psql -p 55432 -v ON_ERROR_STOP=1 -c "ALTER USER postgres PASSWORD 'password'"
+else
+    sudo pg_ctlcluster 18 books status >/dev/null || sudo pg_ctlcluster 18 books start
+fi
+sudo -u postgres psql -p 55432 -tAc "SELECT 1 FROM pg_database WHERE datname = 'books'" | grep -qx 1 ||
+    sudo -u postgres createdb -p 55432 books
 
 step "Poppler (PDF statement extraction)"
 command -v pdftotext >/dev/null 2>&1 || scripts/ci/install-poppler.sh
 
 step "Rust toolchain and Node dependencies"
-rustup show active-toolchain >/dev/null
+if ! printf '%s\n' 1.99.0 "$(rustc --version | cut -d" " -f2)" | sort -VC; then
+    rustup toolchain install 1.99.0
+    rustup override set 1.99.0
+fi
 npm ci --no-audit --no-fund
 
 step ".env"
-[ -f .env ] || cp .env.example .env
-set_env DATABASE_URL "$DB_URL"
-set_env ADMIN_DATABASE_URL "$DB_URL"
-set_env REVERB_APP_ID books-local keep
-set_env REVERB_APP_KEY books-local-key keep
-set_env REVERB_APP_SECRET books-local-secret keep
-set_env DEMO_SEED_PASSWORD "$DEMO_PASSWORD" keep
+if [[ ! -e .env ]]; then
+    sed -e "s|^\(ADMIN_\)\?DATABASE_URL=.*|\1DATABASE_URL=$DB_URL|" \
+        -e 's/^REVERB_APP_ID=$/REVERB_APP_ID=books-local/' \
+        -e 's/^REVERB_APP_KEY=$/REVERB_APP_KEY=books-local-key/' \
+        -e "s/^REVERB_APP_SECRET=$/REVERB_APP_SECRET=$(openssl rand -hex 32)/" .env.example > .env
+fi
+for setting in APP_ENV=local DATABASE_URL=$DB_URL ADMIN_DATABASE_URL=$DB_URL; do
+    grep -Fxq "$setting" .env || { echo 'Custom environment: use manual setup.' >&2; exit 1; }
+done
 grep -q '^APP_KEY=..*' .env || cargo run -q -- key:generate
 
 step "Migrations and demo data"
 cargo run -q -- migrate
-if [ "$(sudo -u postgres psql -d "${DB_NAME}" -tAc "SELECT count(*) FROM users WHERE email = 'demo@books.local'")" = 0 ]; then
-    DEMO_SEED_PASSWORD="$DEMO_PASSWORD" cargo run -q -- db:seed
+if [ "$(sudo -u postgres psql -p 55432 -d books -tAc "SELECT count(*) FROM users WHERE email = 'demo@books.local'")" = 0 ]; then
+    DEMO_SEED_PASSWORD="${DEMO_SEED_PASSWORD:-password}" cargo run -q -- db:seed
 fi
 
 step "Ready"
-echo "Sign in at http://localhost:8000 as demo@books.local / ${DEMO_PASSWORD}"
+echo "Sign in at http://localhost:8000 as demo@books.local"
 echo "Start with: npm run dev   (and cargo run -- reverb:start for live updates)"
 
 if [ "${1:-}" = "--start" ]; then
-    trap 'kill 0' EXIT
     cargo run -q -- reverb:start &
+    reverb=$!
+    trap 'kill "$reverb" 2>/dev/null || true' EXIT
     npm run dev
 fi

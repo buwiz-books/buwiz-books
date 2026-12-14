@@ -26,7 +26,7 @@ scripts/setup.sh          # PostgreSQL 18, Poppler, npm deps, .env, key, migrati
 scripts/setup.sh --start  # same, then start the dev stack and Reverb
 ```
 
-Safe to re-run. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`). Manual steps follow.
+Requires Rust and Node as below. Uses an isolated PostgreSQL cluster (`18/books`, port 55432). Re-run on the same local setup; use the manual steps for a custom environment. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`). Manual steps follow.
 
 ### Prerequisites
 
@@ -37,8 +37,8 @@ Safe to re-run. Sign in at `http://localhost:8000` as `demo@books.local` / `pass
 ### 1. Install dependencies & configure `.env`
 
 ```bash
-git clone https://github.com/fullstackcrabs/books.git
-cd books
+git clone https://github.com/buwiz-books/buwiz-books.git
+cd buwiz-books
 
 cp .env.example .env
 npm ci
