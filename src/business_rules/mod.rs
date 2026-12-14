@@ -15,6 +15,8 @@ use crate::rules::{
     EvaluationContext, OutputEffect, ReviewRoute, RowEvaluation, RuleOrigin, RuleRowInput, RuleVersion, evaluate_rules,
 };
 
+pub mod scans;
+
 pub const MAX_SIMULATION_INPUT_ROWS: usize = 1_000;
 pub const MAX_SIMULATION_RULE_VERSIONS: usize = 500;
 pub const MAX_SIMULATION_TTL_SECONDS: i64 = 86_400;
@@ -176,6 +178,7 @@ impl BusinessRuleService {
             return replay_rule_or_conflict(existing, &canonical_request);
         }
         validate_create_actor(&input, &actor, role)?;
+        scans::validate_dependencies(workspace_id, &parsed, None).await?;
 
         if let Some(owner_user_id) = input.owner_user_id {
             let workspace_id = input.workspace_id;
@@ -301,6 +304,7 @@ impl BusinessRuleService {
             "edit business rule drafts",
         )?;
 
+        scans::validate_dependencies(workspace_id, &parsed, Some(input.rule_id)).await?;
         let status = BusinessRuleStatus::parse(&rule.status)?;
         if let Some(revision_status) = rule.revision_status.as_deref() {
             let revision_status = BusinessRuleStatus::parse(revision_status)?;
@@ -732,15 +736,11 @@ impl BusinessRuleService {
             input.expires_in_seconds,
         )
         .await?;
-        let mut rules = Vec::new();
-        for version in &materialization.versions {
-            let ast: Value = serde_json::from_str(&version.canonical_ast_json)
-                .map_err(|_| laravel::Error::msg("stored canonical rule AST is invalid JSON"))?;
-            rules.push(
-                RuleVersion::from_json(&ast, parse_origin(&version.rule_origin)?, version.priority)
-                    .map_err(|err| laravel::Error::msg(err.to_string()))?,
-            );
-        }
+        let rules = materialization
+            .versions
+            .iter()
+            .map(scans::compile)
+            .collect::<laravel::Result<Vec<_>>>()?;
         let mut evaluator_rows = Vec::new();
         for row in &materialization.input_rows {
             let row_value = row
@@ -751,8 +751,13 @@ impl BusinessRuleService {
         }
         let context = EvaluationContext::new(materialization.workspace_timezone.clone())
             .map_err(|err| laravel::Error::msg(err.to_string()))?;
-        let batch =
-            evaluate_rules(&rules, &evaluator_rows, &context).map_err(|err| laravel::Error::msg(err.to_string()))?;
+        let batch = match rules.as_slice() {
+            [subject] if subject.reads_prior() => {
+                crate::rules::evaluate_candidate(subject, &materialization.earlier, &evaluator_rows, &context)
+            }
+            _ => evaluate_rules(&rules, &evaluator_rows, &context),
+        }
+        .map_err(|err| laravel::Error::msg(err.to_string()))?;
 
         let simulation_id = str::uuid();
         let actor_type = actor.actor_type.as_str();
@@ -878,6 +883,13 @@ impl BusinessRuleService {
             .target_snapshots_json
             .as_object()
             .ok_or_else(|| laravel::Error::msg("simulation target snapshots must be an object"))?;
+        if let Some(context) = targets.get("prior_context") {
+            let subject = json_uuid(context.get("subject"), "subject")?;
+            let current = simulation_prior_context(workspace_id, subject).await?;
+            if context["versions"] != json!(current.iter().map(|v| v.id).collect::<Vec<_>>()) {
+                return Ok(SimulationFreshness::Stale);
+            }
+        }
         for stored in json_array(targets.get("accounts"), "accounts")? {
             let id = json_uuid(stored.get("account_id"), "account_id")?;
             if &snapshot_rule_account(workspace_id, id).await? != stored {
@@ -1022,6 +1034,7 @@ pub fn simulation_snapshot_hash(canonical_snapshot_json: &str) -> String {
 #[derive(Debug)]
 struct SimulationMaterialization {
     versions: Vec<BusinessRuleVersion>,
+    earlier: Vec<RuleVersion>,
     item_ids: Vec<Uuid>,
     input_rows: Vec<Value>,
     rule_snapshots: Vec<Value>,
@@ -1044,9 +1057,32 @@ struct SimulationItemRow {
     currency_code: String,
     direction: String,
     source_channel: String,
+    content_type: Option<String>,
+    source_connection_id: Option<Uuid>,
     target_kind: String,
     financial_account_id: Option<Uuid>,
     envelope_version: i32,
+}
+
+// Include the whole earlier cohort, not just the named producer: a competing
+// category can withhold an otherwise matching input. Only the subject earns evidence.
+async fn simulation_prior_context(workspace_id: Uuid, subject: Uuid) -> laravel::Result<Vec<BusinessRuleVersion>> {
+    let version: Option<BusinessRuleVersion> =
+        db::query!("SELECT * FROM business_rule_versions WHERE workspace_id={workspace_id} AND id={subject}")
+            .select_one_as()
+            .await?;
+    let version = version.ok_or_else(|| laravel::Error::msg("business rule version not found"))?;
+    let consumer = scans::compile(&version)?;
+    if !consumer.reads_prior() {
+        return Ok(Vec::new());
+    }
+    let mut earlier = Vec::new();
+    for candidate in scans::enabled_versions(workspace_id, Some(version.rule_id)).await? {
+        if scans::compile(&candidate)?.stage() < consumer.stage() {
+            earlier.push(candidate);
+        }
+    }
+    Ok(earlier)
 }
 
 async fn build_simulation_materialization(
@@ -1091,6 +1127,15 @@ async fn build_simulation_materialization(
         versions.push(version);
     }
 
+    let mut earlier = Vec::new();
+    let mut prior_context = None;
+    if let [subject] = versions.as_slice()
+        && scans::compile(subject)?.reads_prior()
+    {
+        earlier = simulation_prior_context(workspace_id, subject.id).await?;
+        parent_rule_ids.extend(earlier.iter().map(|v| v.rule_id));
+        prior_context = Some(json!({"subject":subject.id,"versions":earlier.iter().map(|v|v.id).collect::<Vec<_>>() }));
+    }
     for rule_id in parent_rule_ids {
         db::query!(
             "SELECT id FROM business_rules
@@ -1145,7 +1190,7 @@ async fn build_simulation_materialization(
     let mut party_ids = BTreeSet::new();
     let mut financial_account_ids = BTreeSet::new();
     let mut tags = BTreeSet::new();
-    for version in &versions {
+    for version in versions.iter().chain(&earlier) {
         collect_action_references(version, &mut account_ids, &mut party_ids, &mut tags)?;
     }
     for row in &input_rows {
@@ -1200,12 +1245,15 @@ async fn build_simulation_materialization(
     for party_id in party_ids {
         party_snapshots.push(snapshot_rule_party(workspace_id, party_id).await?);
     }
-    let target_snapshots = json!({
+    let mut target_snapshots = json!({
         "accounts": account_snapshots,
         "financial_accounts": financial_snapshots,
         "parties": party_snapshots,
         "tags": tags.into_iter().collect::<Vec<_>>(),
     });
+    if let Some(context) = prior_context {
+        target_snapshots["prior_context"] = context;
+    }
     let canonical_snapshot_json = canonical_json(&json!({
         "evaluator_version": 1,
         "expires_in_seconds": expires_in_seconds,
@@ -1222,6 +1270,10 @@ async fn build_simulation_materialization(
     let snapshot_sha256 = simulation_snapshot_hash(&canonical_snapshot_json);
     Ok(SimulationMaterialization {
         versions,
+        earlier: earlier
+            .iter()
+            .map(scans::compile)
+            .collect::<laravel::Result<Vec<_>>>()?,
         item_ids,
         input_rows,
         rule_snapshots,
@@ -1237,7 +1289,7 @@ async fn load_simulation_item_row(workspace_id: Uuid, item_id: Uuid) -> laravel:
     db::query!(
         "SELECT i.id, i.version, i.transaction_date, i.description_normalized, i.reference_normalized,
                 i.strong_reference, i.amount, i.currency_code, i.direction,
-                e.source_channel, e.target_kind, e.financial_account_id, e.envelope_version
+                e.source_channel, e.content_type, e.source_connection_id, e.target_kind, e.financial_account_id, e.envelope_version
          FROM ingestion_items i
          INNER JOIN ingestion_envelopes e
            ON e.workspace_id = i.workspace_id AND e.id = i.envelope_id
@@ -1260,6 +1312,8 @@ fn simulation_input_row_json(row: &SimulationItemRow) -> Value {
             "financial_account_id": row.financial_account_id,
             "reference_normalized": row.reference_normalized,
             "source_channel": row.source_channel,
+            "content_type": row.content_type,
+            "source_connection_id": row.source_connection_id,
             "strong_reference": row.strong_reference,
             "target_kind": row.target_kind,
             "transaction_date": row.transaction_date.to_string(),
@@ -1274,6 +1328,7 @@ async fn validate_rule_version_targets(workspace_id: Uuid, version_id: Uuid) -> 
             .await?;
     let version =
         version.ok_or_else(|| laravel::Error::msg("business rule version not found for target validation"))?;
+    scans::validate_dependencies(workspace_id, &scans::compile(&version)?, Some(version.rule_id)).await?;
     let mut account_ids = BTreeSet::new();
     let mut party_ids = BTreeSet::new();
     let mut tags = BTreeSet::new();
@@ -1439,7 +1494,7 @@ fn json_array<'a>(value: Option<&'a Value>, field: &str) -> laravel::Result<&'a 
         .ok_or_else(|| laravel::Error::msg(format!("simulation target snapshots missing {field}")))
 }
 
-fn evaluation_output_json(
+pub(crate) fn evaluation_output_json(
     version: &BusinessRuleVersion,
     item_id: Uuid,
     row_index: usize,
@@ -1482,6 +1537,7 @@ fn evaluation_output_json(
         "ingestion_item_id": item_id,
         "matched": row.matched_rule_version_hashes.iter().any(|candidate| candidate == hash),
         "matched_rule_version_hashes": row.matched_rule_version_hashes,
+        "missing_inputs": row.missing_inputs.get(hash),
         "row_index": row_index,
         "rule_version_hash": hash,
     })
@@ -1499,7 +1555,7 @@ fn action_candidate_json(candidate: &crate::rules::ActionCandidate) -> Value {
     })
 }
 
-fn output_effect_json(effect: &OutputEffect) -> Value {
+pub(crate) fn output_effect_json(effect: &OutputEffect) -> Value {
     json!({
         "action_family": effect.action_family.as_str(),
         "canonical_target_key": effect.canonical_target_key,

@@ -65,7 +65,7 @@ export const PayForm: React.FC<PayFormProps> = ({
     return (
         <div className="space-y-5">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div>
+                <div data-assistant="tx-bank">
                     <label className={labelClass}>
                         {mode === 'pay_in' ? 'Deposit To (Bank / Cash Account)' : 'Pay From (Bank / Cash Account)'}
                     </label>
@@ -80,7 +80,7 @@ export const PayForm: React.FC<PayFormProps> = ({
                         disabled={readOnly}
                     />
                 </div>
-                <div>
+                <div data-assistant="tx-party">
                     <label className={labelClass}>
                         {mode === 'pay_in' ? 'Received From (Customer / Party)' : 'Paid To (Vendor / Party)'}
                     </label>
@@ -109,10 +109,11 @@ export const PayForm: React.FC<PayFormProps> = ({
                     {splits.map((split, idx) => (
                         <div
                             key={split.key}
+                            data-assistant={`draft:${split.key}`}
                             className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-800/60"
                         >
                             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12 md:items-center">
-                                <div className="md:col-span-4">
+                                <div className="md:col-span-4" data-assistant={`draft:${split.key}:account`}>
                                     <Combobox
                                         options={categoryOptions}
                                         value={split.account_id}
@@ -126,6 +127,7 @@ export const PayForm: React.FC<PayFormProps> = ({
                                     <input
                                         type="text"
                                         value={split.description}
+                                        data-assistant={`draft:${split.key}:description`}
                                         onChange={(e) => onUpdateSplit(split.key, 'description', e.target.value)}
                                         placeholder="Line description (optional)"
                                         disabled={readOnly}
@@ -137,6 +139,7 @@ export const PayForm: React.FC<PayFormProps> = ({
                                         type="text"
                                         inputMode="decimal"
                                         value={split.amount}
+                                        data-assistant={`draft:${split.key}:amount`}
                                         onChange={(e) =>
                                             onUpdateSplit(split.key, 'amount', sanitizeDecimalInput(e.target.value))
                                         }
@@ -164,24 +167,28 @@ export const PayForm: React.FC<PayFormProps> = ({
                             {(taxCodeOptions.length > 0 || dimensionOptions.length > 0) && (
                                 <div className="mt-2 grid grid-cols-1 gap-2 border-t border-slate-200/70 pt-2 sm:grid-cols-2 dark:border-slate-700/70">
                                     {taxCodeOptions.length > 0 && (
-                                        <Combobox
-                                            options={taxCodeOptions}
-                                            value={split.tax_code_id}
-                                            onChange={(val) => onUpdateSplit(split.key, 'tax_code_id', val)}
-                                            placeholder="Tax / ATC code (optional)"
-                                            ariaLabel={`Split ${idx + 1} tax code`}
-                                            disabled={readOnly}
-                                        />
+                                        <div data-assistant={`draft:${split.key}:tax`}>
+                                            <Combobox
+                                                options={taxCodeOptions}
+                                                value={split.tax_code_id}
+                                                onChange={(val) => onUpdateSplit(split.key, 'tax_code_id', val)}
+                                                placeholder="Tax / ATC code (optional)"
+                                                ariaLabel={`Split ${idx + 1} tax code`}
+                                                disabled={readOnly}
+                                            />
+                                        </div>
                                     )}
                                     {dimensionOptions.length > 0 && (
-                                        <Combobox
-                                            options={dimensionOptions}
-                                            value={split.dimension_id}
-                                            onChange={(val) => onUpdateSplit(split.key, 'dimension_id', val)}
-                                            placeholder="Dimension (optional)"
-                                            ariaLabel={`Split ${idx + 1} dimension`}
-                                            disabled={readOnly}
-                                        />
+                                        <div data-assistant={`draft:${split.key}:dimension`}>
+                                            <Combobox
+                                                options={dimensionOptions}
+                                                value={split.dimension_id}
+                                                onChange={(val) => onUpdateSplit(split.key, 'dimension_id', val)}
+                                                placeholder="Dimension (optional)"
+                                                ariaLabel={`Split ${idx + 1} dimension`}
+                                                disabled={readOnly}
+                                            />
+                                        </div>
                                     )}
                                 </div>
                             )}

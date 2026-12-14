@@ -35,7 +35,7 @@ export const TransferForm: React.FC<TransferFormProps> = ({
     return (
         <div className="space-y-4">
             <div className="flex flex-col gap-3 md:grid md:grid-cols-[1fr_auto_1fr] md:items-end">
-                <div>
+                <div data-assistant="tx-from">
                     <label className={labelClass}>Transfer From (Credit)</label>
                     <Combobox
                         options={accountOptions}
@@ -52,7 +52,7 @@ export const TransferForm: React.FC<TransferFormProps> = ({
                     <ArrowRight className="hidden h-5 w-5 text-slate-400 md:block" />
                 </div>
 
-                <div>
+                <div data-assistant="tx-to">
                     <label className={labelClass}>Transfer To (Debit)</label>
                     <Combobox
                         options={accountOptions}
@@ -82,6 +82,7 @@ export const TransferForm: React.FC<TransferFormProps> = ({
                 ) : (
                     <input
                         id="transfer-amount"
+                        data-assistant="transfer-amount"
                         type="text"
                         inputMode="decimal"
                         value={amount}

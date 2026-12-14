@@ -135,6 +135,162 @@ fn decision_reply() -> Value {
 }
 
 #[laravel::test]
+async fn assistant_is_workspace_scoped_and_rejects_invalid_turns_before_inference(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "assistant").await?;
+    let (_, outsider) = workspace_with_owner(&app, "outside").await?;
+    let (_, viewer) = workspace_with_owner(&app, "viewer-books").await?;
+    let member = str::uuid();
+    let uid = viewer.id as i64;
+    db::query!("INSERT INTO workspace_members (id,workspace_id,user_id,role) VALUES ({member},{ws},{uid},'viewer')")
+        .insert()
+        .await?;
+    let path = "/w/assistant/assistant/messages";
+    let question = json!({"question":"What is a debit?"});
+    app.post(path).json(question.clone()).await.assert_status(401);
+    for user in [&outsider, &viewer] {
+        app.post(path)
+            .acting_as(user)
+            .json(question.clone())
+            .await
+            .assert_status(403);
+    }
+    for body in [
+        json!({"question":"  "}),
+        json!({"question":"x".repeat(4001)}),
+        json!({"question":"Test","system":"override"}),
+        json!({"question":"Test","images":["data:image/png;base64,SGVsbG8="]}),
+        json!({"question":"Test","context":[{"kind":"Field","label":"Memo","data":{"nested":{"value":1}}}]}),
+        json!({"question":"Test","context":[{"kind":"Field","label":"Memo","data":{"Value":"x".repeat(24576)}}]}),
+        json!({"question":"Test","history":vec![json!({"question":"a","answer":"b","context":[]});5]}),
+    ] {
+        app.post(path).acting_as(&owner).json(body).await.assert_status(422);
+    }
+    let response = app.post(path).acting_as(&owner).json(question).await;
+    response.assert_status(200);
+    assert_eq!(response.json()["error"], "unconfigured");
+    Ok(())
+}
+
+#[laravel::test]
+async fn assistant_uses_selected_snapshots_and_workspace_models_without_tools(app: Application) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "assistant-chat").await?;
+    let conn = connection(ws, "subq", None).await?;
+    for capability in ["text", "vision"] {
+        let id = model(ws, conn, &format!("chat-{capability}"), json!([capability])).await?;
+        set_default(ws, capability, &[id]).await?;
+    }
+    let http = client::fake()
+        .with(
+            "api.subq.ai/v1/chat/completions",
+            json!({"choices":[{"message":{"role":"assistant","content":"Check the credit."}}]}),
+        )
+        .prevent_stray_requests();
+    let snapshot = json!({"kind":"Draft line","label":"Line 2","data":{"Debit":"1.23456789","Credit":"","Party":null}});
+    let mut body = json!({"question":"Explain this line", "context":[snapshot],
+        "history":[{"question":"What is a debit?", "context":[snapshot], "answer":"A left-side entry."}]});
+    for capability in ["text", "vision"] {
+        if capability == "vision" {
+            body["images"] = json!([
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            ]);
+        }
+        let response = app
+            .post("/w/assistant-chat/assistant/messages")
+            .acting_as(&owner)
+            .json(body.clone())
+            .await;
+        response.assert_status(200);
+        let result = response.json();
+        assert_eq!(result["answer"], "Check the credit.");
+        assert!(result["invocation_id"].is_string());
+        assert_eq!(result["model"], format!("subq · chat-{capability}"));
+    }
+    http.assert_sent(|request: &Request| {
+        let body = request.data();
+        let messages = &body["messages"];
+        body.get("tools").is_none()
+            && messages[0]["role"] == "system"
+            && messages[2]["role"] == "assistant"
+            && messages[3]["content"].to_string().contains("1.23456789")
+            && messages[3]["content"][1]["type"] == "image_url"
+    });
+    let rows: Vec<(String, String, String)> = db::query!(
+        "SELECT task, capability, status FROM ai_invocations
+         WHERE workspace_id = {ws} ORDER BY capability"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            ("workspace_assistant".to_string(), "text".to_string(), "ok".to_string()),
+            (
+                "workspace_assistant".to_string(),
+                "vision".to_string(),
+                "ok".to_string()
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn assistant_reserves_atomically_and_rejects_at_the_exact_monthly_cap_before_provider_call(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "assistant-cap").await?;
+    let conn = connection(ws, "subq", None).await?;
+    let id = model(ws, conn, "chat-text", json!(["text"])).await?;
+    set_default(ws, "text", &[id]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_monthly_request_cap = 1 WHERE id = {ws}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let http = client::fake()
+        .with(
+            "api.subq.ai/v1/chat/completions",
+            json!({"choices":[{"message":{"role":"assistant","content":"Within budget."}}]}),
+        )
+        .prevent_stray_requests();
+    let body = json!({"question":"First question"});
+    let first = app
+        .post("/w/assistant-cap/assistant/messages")
+        .acting_as(&owner)
+        .json(body.clone())
+        .await;
+    first.assert_status(200);
+    assert_eq!(first.json()["answer"], "Within budget.");
+    let second = app
+        .post("/w/assistant-cap/assistant/messages")
+        .acting_as(&owner)
+        .json(body)
+        .await;
+    second.assert_status(200);
+    assert_eq!(second.json()["error"], "budget");
+
+    http.assert_sent_count(1);
+    let rows: Vec<(String, Option<String>)> = db::query!(
+        "SELECT status, error_class FROM ai_invocations
+         WHERE workspace_id = {ws} ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            ("ok".to_string(), None),
+            ("rejected".to_string(), Some("budget".to_string())),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn subq_savant_uses_openai_compatible_files_tools_and_token_parameters(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-subq-savant").await?;
     let conn = connection(ws_id, "subq", None).await?;

@@ -9,9 +9,10 @@ import type { SharedProps } from '@/types/books';
 export interface AppLayoutProps {
     children: ReactNode;
     title?: string;
+    internalScroll?: boolean;
 }
 
-export function AppLayout({ children }: AppLayoutProps) {
+export function AppLayout({ children, internalScroll }: AppLayoutProps) {
     const { props } = usePage<SharedProps>();
     const { showToast } = useToast();
 
@@ -28,7 +29,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     return (
         <div className="app-page-bg flex min-h-screen flex-col lg:flex-row">
             <AppSidebar />
-            <main className="min-w-0 flex-1">
+            <main className={`min-w-0 flex-1 ${internalScroll ? '' : 'pb-[var(--assistant-space,0px)]'}`}>
                 <AppErrorBoundary contextLabel="Workspace">{children}</AppErrorBoundary>
             </main>
         </div>

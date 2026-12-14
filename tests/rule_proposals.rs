@@ -2049,6 +2049,36 @@ async fn inactive_target_is_not_proposed_and_reactivation_is_a_new_semantic_gene
 }
 
 #[laravel::test]
+async fn generation_records_missing_inputs_only_for_the_dependent_rule(_app: Application) -> laravel::Result<()> {
+    let (ws_id, user_id) = setup_workspace("rulegen-missing-input").await?;
+    let item_id = create_item(ws_id, user_id, "missing-input-item").await?;
+    let account_id = expense_account_id(ws_id).await?;
+    let mut producer = category_ast(account_id);
+    producer["condition"]["all"][0]["value"] = json!("inflow");
+    let (_, first) = create_enabled_rule(ws_id, user_id, "inflow-only", producer).await?;
+    let mut dependent = tag_ast("travel");
+    dependent["stage"] = json!("enrich");
+    dependent["condition"] = json!({"all":[{"field":"prior_category","op":"eq","value":account_id}]});
+    let (_, second) = create_enabled_rule(ws_id, user_id, "requires-category", dependent).await?;
+
+    let outcome = generate(ws_id, user_id, vec![item_id], false, "gen-missing-input").await?;
+    assert_eq!(outcome.evaluation_count, 2);
+    assert!(outcome.generated_proposals.is_empty());
+    for (version_id, expected) in [(second, json!(["prior_category"])), (first, Value::Null)] {
+        let output = db::query!(
+            "SELECT output_json FROM rule_evaluations
+             WHERE workspace_id = {ws_id} AND ingestion_item_id = {item_id} AND rule_version_id = {version_id}
+               AND simulation_id IS NULL AND outcome = 'no_match'"
+        )
+        .scalar::<Value>()
+        .await?
+        .expect("production no-match evidence");
+        assert_eq!(output.get("missing_inputs"), Some(&expected));
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn nonmatching_rule_persistently_explains_no_match_without_proposal(_app: Application) -> laravel::Result<()> {
     let (ws_id, user_id) = setup_workspace("rulegen-no-match").await?;
     let account_id = expense_account_id(ws_id).await?;

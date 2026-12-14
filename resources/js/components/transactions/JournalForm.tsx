@@ -186,6 +186,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                 {lines.map((line, idx) => (
                     <div
                         key={line.key}
+                        data-assistant={`draft:${line.key}`}
                         className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 transition-colors focus-within:border-[var(--color-app-header-teal)] dark:border-slate-700 dark:bg-slate-800/60"
                     >
                         <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12 lg:items-center">
@@ -193,7 +194,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                 <span className="tabular-figures hidden w-5 shrink-0 text-center text-xs font-semibold text-slate-400 lg:inline-block">
                                     {idx + 1}
                                 </span>
-                                <div className="min-w-0 flex-1">
+                                <div className="min-w-0 flex-1" data-assistant={`draft:${line.key}:account`}>
                                     <Combobox
                                         options={accountOptions}
                                         value={line.account_id}
@@ -209,6 +210,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                 <input
                                     type="text"
                                     value={line.description}
+                                    data-assistant={`draft:${line.key}:description`}
                                     onChange={(e) => onUpdateLine(line.key, 'description', e.target.value)}
                                     placeholder="Line memo (optional)"
                                     className={inputClass}
@@ -224,6 +226,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                         type="text"
                                         inputMode="decimal"
                                         value={line.debit}
+                                        data-assistant={`draft:${line.key}:debit`}
                                         onChange={(e) => {
                                             const val = sanitizeDecimalInput(e.target.value);
                                             onUpdateLine(line.key, 'debit', val);
@@ -244,6 +247,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                         type="text"
                                         inputMode="decimal"
                                         value={line.credit}
+                                        data-assistant={`draft:${line.key}:credit`}
                                         onChange={(e) => {
                                             const val = sanitizeDecimalInput(e.target.value);
                                             onUpdateLine(line.key, 'credit', val);
@@ -284,31 +288,37 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                         {(partyOptions.length > 0 || taxCodeOptions.length > 0 || dimensionOptions.length > 0) && (
                             <div className="mt-2 grid grid-cols-1 gap-2 border-t border-slate-200/70 pt-2 sm:grid-cols-3 lg:pl-7 dark:border-slate-700/70">
                                 {partyOptions.length > 0 && (
-                                    <Combobox
-                                        options={partyOptions}
-                                        value={line.party_id}
-                                        onChange={(val) => onUpdateLine(line.key, 'party_id', val)}
-                                        placeholder="Party (optional)"
-                                        ariaLabel={`Line ${idx + 1} party`}
-                                    />
+                                    <div data-assistant={`draft:${line.key}:party`}>
+                                        <Combobox
+                                            options={partyOptions}
+                                            value={line.party_id}
+                                            onChange={(val) => onUpdateLine(line.key, 'party_id', val)}
+                                            placeholder="Party (optional)"
+                                            ariaLabel={`Line ${idx + 1} party`}
+                                        />
+                                    </div>
                                 )}
                                 {taxCodeOptions.length > 0 && (
-                                    <Combobox
-                                        options={taxCodeOptions}
-                                        value={line.tax_code_id}
-                                        onChange={(val) => onUpdateLine(line.key, 'tax_code_id', val)}
-                                        placeholder="Tax / ATC code (optional)"
-                                        ariaLabel={`Line ${idx + 1} tax code`}
-                                    />
+                                    <div data-assistant={`draft:${line.key}:tax`}>
+                                        <Combobox
+                                            options={taxCodeOptions}
+                                            value={line.tax_code_id}
+                                            onChange={(val) => onUpdateLine(line.key, 'tax_code_id', val)}
+                                            placeholder="Tax / ATC code (optional)"
+                                            ariaLabel={`Line ${idx + 1} tax code`}
+                                        />
+                                    </div>
                                 )}
                                 {dimensionOptions.length > 0 && (
-                                    <Combobox
-                                        options={dimensionOptions}
-                                        value={line.dimension_id}
-                                        onChange={(val) => onUpdateLine(line.key, 'dimension_id', val)}
-                                        placeholder="Dimension (optional)"
-                                        ariaLabel={`Line ${idx + 1} dimension`}
-                                    />
+                                    <div data-assistant={`draft:${line.key}:dimension`}>
+                                        <Combobox
+                                            options={dimensionOptions}
+                                            value={line.dimension_id}
+                                            onChange={(val) => onUpdateLine(line.key, 'dimension_id', val)}
+                                            placeholder="Dimension (optional)"
+                                            ariaLabel={`Line ${idx + 1} dimension`}
+                                        />
+                                    </div>
                                 )}
                             </div>
                         )}

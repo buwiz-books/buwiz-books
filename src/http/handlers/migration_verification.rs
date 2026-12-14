@@ -290,6 +290,7 @@ struct VerificationExceptionRow {
     verification_report_overall_result: String,
     version: i64,
     resolution_evidence_json: Option<Value>,
+    closure_valid: bool,
     linked_parallel_comparisons: Value,
     control_total_id: Option<Uuid>,
     object_identity_id: Option<Uuid>,
@@ -365,6 +366,7 @@ pub async fn show(
                     reports.report_sha256 AS verification_report_sha256,
                     reports.overall_result AS verification_report_overall_result,
                     exceptions.version, exceptions.resolution_evidence_json,
+                    migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id) AS closure_valid,
                     COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
                     exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
                     exceptions.severity, exceptions.reason_code, exceptions.status, exceptions.owner_explanation,
@@ -493,6 +495,7 @@ pub async fn show(
                     .resolution_evidence_json
                     .as_ref()
                     .map(redact_internal_parallel_comparison_sequences),
+                "closure_valid": row.closure_valid,
                 "linked_exact_evidence": linked_exact_evidence,
                 "acceptance_eligibility": recovery.acceptance_eligibility,
                 "resolution_candidates": recovery.resolution_candidates,

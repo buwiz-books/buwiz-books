@@ -90,6 +90,7 @@ pub fn routes(route: &mut Router) {
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
             route.get("/ai", ai_settings::show);
+            route.post("/assistant/messages", crate::http::handlers::assistant::store);
             route.patch("/ai", ai_settings::update);
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);
@@ -108,6 +109,9 @@ pub fn routes(route: &mut Router) {
             route.get("/review", proposals::approval_center_page);
             route.get("/review/transactions", ingestion::review_transactions_page);
             route.get("/rules", business_rules::index);
+            route.get("/rules/new", business_rules::create);
+            route.get("/rules/{id}/edit", business_rules::edit);
+            route.post("/rules/scans", crate::http::handlers::rule_scans::store);
             route.post("/rules", business_rules::store);
             route.post("/rules/simulations", business_rules::store_simulation);
             route.get("/rules/simulations/{id}", business_rules::show_simulation);
@@ -213,6 +217,12 @@ pub fn routes(route: &mut Router) {
                 .post(
                     "/migration/batches/{batch_id}/final-archive-import",
                     migration_cutover::store_final_archive_import,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+            route
+                .post(
+                    "/migration/batches/{batch_id}/final-archive-supersession",
+                    migration_cutover::store_final_archive_supersession,
                 )
                 .middleware(laravel::http::middleware::LimitBody::megabytes(35));
             route

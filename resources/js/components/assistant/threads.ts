@@ -1,0 +1,97 @@
+import { getJsonHeaders } from '@/lib/csrf';
+import { workspacePath } from '@/types/books';
+import { changed, snapshot, type ContextItem, type Snapshot } from './api';
+
+export const questionLimit = 4000;
+
+export function canSend(draft: string) {
+    return draft.length <= questionLimit && draft.trim().length > 0;
+}
+
+interface Turn {
+    question: string;
+    context: Snapshot[];
+    images: string[];
+}
+
+interface Reply {
+    answer?: string;
+    model?: string;
+    error?: string;
+}
+
+export interface Thread {
+    id: number;
+    draft: string;
+    items: ContextItem[];
+    images: string[];
+    queue: Turn[];
+    messages: (Omit<Turn, 'images'> & Reply & { imageCount: number })[];
+    unread: boolean;
+}
+
+export function newThread(id: number): Thread {
+    return { id, draft: '', items: [], images: [], queue: [], messages: [], unread: false };
+}
+
+export function enqueue(thread: Thread, available: Map<string, ContextItem>): Thread {
+    const question = thread.draft.trim();
+    if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
+    const turn = { question, context: thread.items.map(snapshot), images: thread.images };
+    return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
+}
+
+export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
+    if (thread.queue[0] !== turn) return thread;
+    const message = { ...result, question: turn.question, context: turn.context, imageCount: turn.images.length };
+    return {
+        ...thread,
+        messages: [...thread.messages, message],
+        queue: thread.queue.slice(1),
+        unread: true,
+    };
+}
+
+export function stop(thread: Thread): Thread {
+    return {
+        ...thread,
+        queue: [],
+        messages: [
+            ...thread.messages,
+            ...thread.queue.map(({ question, context, images }) => ({
+                question,
+                context,
+                imageCount: images.length,
+                error: 'Stopped',
+            })),
+        ],
+    };
+}
+
+export function history(thread: Thread) {
+    return thread.messages
+        .filter(({ answer }) => answer && new TextEncoder().encode(answer).length <= 16_384)
+        .slice(-4)
+        .map(({ question, context, answer }) => ({ question, context, answer }));
+}
+
+export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
+    const response = await fetch(workspacePath(slug, '/assistant/messages'), {
+        method: 'POST',
+        signal,
+        headers: getJsonHeaders(),
+        body: JSON.stringify({ ...thread.queue[0], history: history(thread) }),
+    });
+    if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
+    if (response.status === 422) return { error: 'Check the question and attachment sizes, then try again.' };
+    if (!response.ok) return { error: 'Could not send. Check your workspace access and try again.' };
+    const reply = await response.json();
+    if (typeof reply.answer === 'string' && reply.answer.trim()) return { answer: reply.answer, model: reply.model };
+    const errors: Record<string, string> = {
+        unconfigured: `Ask an admin to set a default ${thread.queue[0].images.length ? 'vision' : 'text'} model in AI settings.`,
+        budget: 'The workspace AI budget is exhausted.',
+        auth: 'Ask an admin to check the AI connection.',
+        rate_limited: 'The AI provider is busy. Try again shortly.',
+    };
+    return { error: errors[reply.error] ?? 'The AI provider could not answer. Try again.' };
+}
