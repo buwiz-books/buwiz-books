@@ -198,7 +198,11 @@ export function predicateOperators(field: string): string[] {
 }
 
 export function changeOperator(row: PredicateDraft, op: string): PredicateDraft {
-    if (op === 'in' && !row.values.length && row.value) return { ...row, op, values: [row.value] };
+    if (op === 'in' && row.op !== 'in' && row.value !== row.values[0]) {
+        const tail = row.values.slice(1);
+        const values = row.value ? [row.value, ...tail.filter((v) => v !== row.value)] : tail;
+        return { ...row, op, values };
+    }
     if (row.op === 'in' && op !== 'in') return { ...row, op, value: row.values[0] ?? '' };
     return { ...row, op };
 }

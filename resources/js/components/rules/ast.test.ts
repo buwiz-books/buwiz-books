@@ -65,6 +65,9 @@ describe('Rule editor', () => {
         expect(single.value).toBe('fuel, diesel');
         const restored = changeOperator(changeOperator(single, 'is_null'), 'in');
         expect(restored.values).toEqual(list.values);
+        expect(changeOperator({ ...single, value: 'gas' }, 'in').values).toEqual(['gas', 'oil']);
+        expect(changeOperator({ ...single, value: 'oil' }, 'in').values).toEqual(['oil']);
+        expect(changeOperator({ ...single, value: '' }, 'in').values).toEqual(['oil']);
     });
     it('can undo negation without growing the group or changing a pinned rule hash', () => {
         const group = parseAstDraft(ast)!.condition;
