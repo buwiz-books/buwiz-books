@@ -174,20 +174,23 @@ function secondaryButton(): string {
     return 'inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus:ring-2 focus:ring-[#2a9d8f] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800';
 }
 
-function EvaluationCard({
+export function EvaluationCard({
     evaluation,
     simulation,
     accounts,
     parties,
 }: {
     evaluation: RuleEvaluationDetail;
-    simulation: RuleSimulation;
+    simulation: Pick<RuleSimulation, 'input_rows_json'>;
     accounts: RuleIndexResponse['accounts'];
     parties: RuleIndexResponse['parties'];
 }) {
     const output = objectValue(evaluation.output_json);
     const effects = arrayValue(output?.effects);
     const conflicts = arrayValue(output?.conflicts);
+    const missing = arrayValue(output?.missing_inputs).filter(
+        (field): field is string => typeof field === 'string' && field.trim() !== '',
+    );
     const inputRows = arrayValue(simulation.input_rows_json);
     const snapshotEnvelope = inputRows
         .map((row) => objectValue(row))
@@ -297,10 +300,17 @@ function EvaluationCard({
                     })}
                 </div>
             )}
-            {evaluation.outcome === 'no_match' && (
-                <p className="mt-3 rounded-md bg-slate-50 px-2.5 py-2 text-sm text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
-                    No match: this rule version’s structured conditions did not match the immutable row snapshot.
+            {missing.length > 0 ? (
+                <p className="mt-3 rounded-md bg-amber-50 px-2.5 py-2 text-sm wrap-anywhere text-amber-900 dark:bg-amber-950/35 dark:text-amber-100">
+                    Missing inputs: {missing.join(', ').replaceAll('_', ' ')}. This rule could not be evaluated because
+                    an earlier stage did not supply the required values.
                 </p>
+            ) : (
+                evaluation.outcome === 'no_match' && (
+                    <p className="mt-3 rounded-md bg-slate-50 px-2.5 py-2 text-sm text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
+                        No match: this rule version’s structured conditions did not match the immutable row snapshot.
+                    </p>
+                )
             )}
         </article>
     );

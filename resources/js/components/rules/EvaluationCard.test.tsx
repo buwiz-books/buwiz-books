@@ -1,0 +1,47 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { EvaluationCard } from '@/pages/Rules/Index';
+import type { JsonValue } from '@/types/books';
+
+function renderEvidence(output: JsonValue) {
+    return renderToStaticMarkup(
+        <EvaluationCard
+            accounts={[]}
+            parties={[]}
+            simulation={{ input_rows_json: [{ ingestion_item_id: 'item', row: { description_normalized: 'fuel' } }] }}
+            evaluation={{
+                id: 'evaluation',
+                rule_version_id: 'version',
+                ingestion_item_id: 'item',
+                outcome: 'no_match',
+                output_json: output,
+                version_number: 1,
+                canonical_sha256: 'hash',
+                row_index: 0,
+                transaction_date: '2026-12-01',
+                description: 'Fuel',
+                amount: '25.00',
+                currency_code: 'PHP',
+                direction: 'outflow',
+                ingestion_state: 'accepted',
+                review_state: 'pending',
+                commit_state: 'pending',
+            }}
+        />,
+    );
+}
+
+describe('Saved simulation evidence', () => {
+    it('names each missing input instead of reporting an ordinary condition mismatch', () => {
+        const html = renderEvidence({ missing_inputs: ['prior_category', 'prior_party'] });
+        expect(html).toContain('Missing inputs: prior category, prior party');
+        expect(html).not.toContain('structured conditions did not match');
+    });
+
+    it('keeps the ordinary explanation for old snapshots and empty evidence', () => {
+        const snapshots: JsonValue[] = [{}, { missing_inputs: null }, { missing_inputs: [] }];
+        for (const output of snapshots) {
+            expect(renderEvidence(output)).toContain('structured conditions did not match');
+        }
+    });
+});
