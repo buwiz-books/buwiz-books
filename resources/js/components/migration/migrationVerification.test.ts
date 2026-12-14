@@ -11,6 +11,8 @@ import {
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
+    resolutionCandidateBlockingText,
+    resolutionCandidateIsSelectable,
     utf8ByteLength,
 } from '@/components/migration/migrationVerification';
 
@@ -238,7 +240,7 @@ describe('migration verification helpers', () => {
         expect(correctiveDecisionMatches({}, 'parent', 'report')).toBe(false);
     });
 
-    it('gates exception recovery on exact projected version, role, status, and evidence class', () => {
+    it('gates exception recovery on exact projected version, role, status, and backend acceptance eligibility', () => {
         const base = { ...exception('recoverable', null), reason_code: 'journal_sum_mismatch' };
         expect(exceptionResolutionEligibility(base, 'accepted', true, true).eligible).toBe(true);
         expect(exceptionResolutionEligibility(base, 'accepted', true, false).eligible).toBe(false);
@@ -247,9 +249,40 @@ describe('migration verification helpers', () => {
         );
         expect(exceptionResolutionEligibility({ ...base, version: 0 }, 'accepted', true, true).eligible).toBe(false);
         expect(
-            exceptionResolutionEligibility({ ...base, reason_code: 'source_object_unresolved' }, 'accepted', true, true)
-                .eligible,
+            exceptionResolutionEligibility({ ...base, acceptance_eligibility: null }, 'accepted', true, true).eligible,
         ).toBe(false);
+    });
+
+    it('never offers acceptance when backend projects unresolved parallel evidence as ineligible', () => {
+        const unresolvedParallel = {
+            ...exception('parallel-acceptance', null),
+            reason_code: 'parallel_hash_rows_new',
+            linked_exact_evidence: {
+                verification_report: null,
+                parallel_comparisons: [
+                    {
+                        comparison_id: 'comparison',
+                        canonical_comparison_sha256: 'hash',
+                        root_chain_sequence: 1,
+                        comparison_period_start: '2026-11-01',
+                        comparison_period_end: '2026-11-07',
+                        currency_code: 'PHP',
+                        financial_account_id: null,
+                        drift_classification: 'unresolved',
+                        coverage_object_families_complete: true,
+                        coverage_watermark_complete: true,
+                        acceptance_evidence_eligible: false,
+                    },
+                ],
+            },
+            acceptance_eligibility: {
+                eligible: false,
+                blocking_reasons: ['linked_parallel_evidence_not_exactly_acceptable'],
+            },
+        };
+        const eligibility = exceptionResolutionEligibility(unresolvedParallel, 'accepted', true, true);
+        expect(eligibility.eligible).toBe(false);
+        expect(eligibility.reason).toContain('linked parallel evidence not exactly acceptable');
     });
 
     it('requires linked parallel evidence for manual resolution but never treats acknowledgment as closure', () => {
@@ -280,49 +313,56 @@ describe('migration verification helpers', () => {
         ).toBe(false);
     });
 
-    it('selects only later non-original root-chain comparison evidence for resolution', () => {
-        const base = {
-            ...exception('parallel', null),
-            linked_exact_evidence: {
-                verification_report: null,
-                parallel_comparisons: [
-                    {
-                        comparison_id: 'original',
-                        canonical_comparison_sha256: 'original-hash',
-                        root_chain_sequence: 2,
-                        comparison_period_start: '2026-11-01',
-                        comparison_period_end: '2026-11-07',
-                        currency_code: 'PHP',
-                        financial_account_id: null,
-                        drift_classification: 'source_change',
-                    },
-                ],
-            },
-        };
-        const candidate = (id: string, rootChainSequence: number) => ({
-            id,
+    it('consumes backend resolution candidates without re-inferring warning or coverage eligibility', () => {
+        const candidate = (
+            id: string,
+            rootChainSequence: number,
+            eligible: boolean,
+            blockingReasons: string[] = [],
+            nonAcceptanceEligibleReasons: string[] = [],
+        ) => ({
+            comparison_id: id,
             comparison_period_start: '2026-11-01',
             comparison_period_end: '2026-11-07',
             currency_code: 'PHP',
             financial_account_id: null,
-            comparison_epoch: 1,
             root_chain_sequence: rootChainSequence,
             drift_classification: 'none',
             canonical_comparison_sha256: `${id}-hash`,
-            exception_count: 0,
+            coverage_object_families_complete: true,
+            coverage_watermark_complete: true,
+            non_acceptance_eligible_exception_reasons: nonAcceptanceEligibleReasons,
+            eligible,
+            blocking_reasons: blockingReasons,
         });
+        const base = {
+            ...exception('parallel', null),
+            resolution_candidates: [
+                candidate('latest-clean', 7, true),
+                candidate('clean-later', 3, true),
+                candidate(
+                    'ordering-warning-none',
+                    4,
+                    false,
+                    ['non_acceptance_eligible_exception_present'],
+                    ['parallel_hash_ordering_instability'],
+                ),
+            ],
+        };
+        const candidates = correctiveComparisonCandidates(base);
+        expect(candidates.map((row) => row.comparison_id)).toEqual([
+            'clean-later',
+            'ordering-warning-none',
+            'latest-clean',
+        ]);
+        const orderingWarning = candidates.find((row) => row.comparison_id === 'ordering-warning-none');
+        expect(orderingWarning && resolutionCandidateIsSelectable(orderingWarning)).toBe(false);
+        expect(orderingWarning ? resolutionCandidateBlockingText(orderingWarning) : '').toContain(
+            'non acceptance eligible exception present',
+        );
         expect(
-            correctiveComparisonCandidates(base, [
-                candidate('earlier', 1),
-                candidate('original', 3),
-                candidate('same-position', 2),
-                { ...candidate('wrong-window', 4), comparison_period_end: '2026-11-30' },
-                { ...candidate('drifted-later', 5), drift_classification: 'source_change' },
-                { ...candidate('unresolved-later', 6), drift_classification: 'unresolved' },
-                candidate('later', 3),
-                candidate('latest', 7),
-            ]).map((row) => row.id),
-        ).toEqual(['later', 'latest']);
+            candidates.filter((row) => resolutionCandidateIsSelectable(row)).map((row) => row.comparison_id),
+        ).toEqual(['clean-later', 'latest-clean']);
     });
 
     it('builds deterministic exception recovery idempotency keys for unchanged user intent', async () => {
@@ -436,8 +476,11 @@ function exception(id: string, objectIdentityId: string | null) {
             verification_report: {
                 verification_report_id: 'report',
                 report_sha256: 'report-hash',
+                overall_result: 'documented_difference',
             },
         },
+        acceptance_eligibility: { eligible: true, blocking_reasons: [] },
+        resolution_candidates: [],
         control_total_id: null,
         object_identity_id: objectIdentityId,
         migration_object_id: objectIdentityId === null ? null : `${objectIdentityId}-version`,

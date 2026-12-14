@@ -62,6 +62,9 @@ export interface VerificationLinkedComparison {
     currency_code: string;
     financial_account_id: string | null;
     drift_classification: string;
+    coverage_object_families_complete?: boolean;
+    coverage_watermark_complete?: boolean;
+    acceptance_evidence_eligible?: boolean;
 }
 
 export interface VerificationLinkedExactEvidence {
@@ -69,7 +72,29 @@ export interface VerificationLinkedExactEvidence {
     verification_report: {
         verification_report_id: string;
         report_sha256: string;
+        overall_result?: string;
     } | null;
+}
+
+export interface ExceptionAcceptanceEligibility {
+    eligible: boolean;
+    blocking_reasons: string[];
+}
+
+export interface ExceptionResolutionCandidate {
+    comparison_id: string;
+    canonical_comparison_sha256: string;
+    root_chain_sequence: number;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    drift_classification: string;
+    coverage_object_families_complete: boolean;
+    coverage_watermark_complete: boolean;
+    non_acceptance_eligible_exception_reasons: string[];
+    eligible: boolean;
+    blocking_reasons: string[];
 }
 
 export interface ExceptionRecoveryTarget {
@@ -81,6 +106,8 @@ export interface ExceptionRecoveryTarget {
     version: number;
     resolution_evidence: Record<string, unknown> | null;
     linked_exact_evidence: VerificationLinkedExactEvidence;
+    acceptance_eligibility?: ExceptionAcceptanceEligibility | null;
+    resolution_candidates?: ExceptionResolutionCandidate[] | null;
     object_identity_id: string | null;
     migration_object_id: string | null;
     severity: string;
@@ -218,24 +245,9 @@ export function utf8ByteLength(value: string): number {
 
 export type ExceptionResolutionAction = 'acknowledged' | 'resolved' | 'accepted';
 
-const acceptanceEligibleExceptionReasons = new Set([
-    'parallel_hash_rows_missing',
-    'parallel_hash_rows_new',
-    'parallel_target_correction_drift',
-    'parallel_control_total_drift',
-    'journal_count_mismatch',
-    'journal_sum_mismatch',
-    'journal_exchange_rate_mismatch',
-    'trial_balance_account_mismatch',
-    'trial_balance_account_currency_mismatch',
-    'statement_total_mismatch',
-    'bank_transaction_count_mismatch',
-    'bank_transaction_amount_mismatch',
-    'cash_bank_closing_balance_mismatch',
-    'cash_bank_opening_balance_mismatch',
-    'tax_summary_mismatch',
-    'final_archive_hash_set_mismatch',
-]);
+function humanizeBlockingReasons(reasons: string[] | null | undefined): string {
+    return (reasons ?? []).map((reason) => reason.replaceAll('_', ' ')).join(', ');
+}
 
 export function exceptionHasLinkedExactEvidence(exception: ExceptionRecoveryTarget): boolean {
     return (
@@ -277,62 +289,43 @@ export function exceptionResolutionEligibility(
             reason: 'Manual resolution requires exact linked parallel-comparison evidence; use backend-validated acceptance or the verification lifecycle instead.',
         };
     }
-    if (action === 'accepted' && !exceptionHasLinkedExactEvidence(exception)) {
+    if (action === 'resolved' && !Array.isArray(exception.resolution_candidates)) {
         return {
             eligible: false,
-            reason: 'Acceptance requires exact immutable comparison or verification-report evidence.',
+            reason: 'Backend-projected resolution candidates are unavailable; refresh exact evidence before recording recovery.',
         };
     }
-    if (action === 'accepted' && !acceptanceEligibleExceptionReasons.has(exception.reason_code)) {
-        return {
-            eligible: false,
-            reason: 'This exception class is not acceptance-eligible; corrected immutable evidence or the verification lifecycle is required.',
-        };
+    if (action === 'accepted') {
+        const acceptance = exception.acceptance_eligibility;
+        if (!acceptance) {
+            return {
+                eligible: false,
+                reason: 'Backend acceptance eligibility evidence is unavailable; refresh exact evidence before signing.',
+            };
+        }
+        if (acceptance.eligible !== true) {
+            const blocking = humanizeBlockingReasons(acceptance.blocking_reasons);
+            return {
+                eligible: false,
+                reason: `Backend acceptance validation rejects this evidence${blocking ? `: ${blocking}` : ''}.`,
+            };
+        }
     }
     return { eligible: true, reason: 'Exact backend-projected version and immutable evidence are available.' };
 }
 
-export interface ParallelComparisonCandidate {
-    id: string;
-    comparison_period_start: string;
-    comparison_period_end: string;
-    currency_code: string;
-    financial_account_id: string | null;
-    comparison_epoch: number;
-    root_chain_sequence: number;
-    drift_classification: string;
-    canonical_comparison_sha256: string;
-    exception_count: number;
+export function correctiveComparisonCandidates(exception: ExceptionRecoveryTarget): ExceptionResolutionCandidate[] {
+    return [...(exception.resolution_candidates ?? [])].sort(
+        (left, right) => left.root_chain_sequence - right.root_chain_sequence,
+    );
 }
 
-export function correctiveComparisonCandidates(
-    exception: ExceptionRecoveryTarget,
-    comparisons: ParallelComparisonCandidate[],
-): ParallelComparisonCandidate[] {
-    const original = exception.linked_exact_evidence.parallel_comparisons;
-    const originalScope = original[0];
-    if (!originalScope) return [];
-    const originalIds = new Set(original.map((row) => row.comparison_id));
-    const latestOriginalSequence = original.reduce((latest, row) => Math.max(latest, row.root_chain_sequence), 0);
-    const unresolvedComparisonReasons = new Set([
-        'parallel_comparison_unresolved',
-        'parallel_hash_ordering_instability',
-    ]);
-    return comparisons
-        .filter(
-            (comparison) =>
-                !originalIds.has(comparison.id) &&
-                Number.isInteger(comparison.root_chain_sequence) &&
-                comparison.root_chain_sequence > latestOriginalSequence &&
-                comparison.comparison_period_start === originalScope.comparison_period_start &&
-                comparison.comparison_period_end === originalScope.comparison_period_end &&
-                comparison.currency_code === originalScope.currency_code &&
-                comparison.financial_account_id === originalScope.financial_account_id &&
-                (unresolvedComparisonReasons.has(exception.reason_code)
-                    ? !['unresolved', 'operational_write_drift'].includes(comparison.drift_classification)
-                    : comparison.drift_classification === 'none'),
-        )
-        .sort((left, right) => left.root_chain_sequence - right.root_chain_sequence);
+export function resolutionCandidateIsSelectable(candidate: ExceptionResolutionCandidate): boolean {
+    return candidate.eligible === true;
+}
+
+export function resolutionCandidateBlockingText(candidate: ExceptionResolutionCandidate): string {
+    return humanizeBlockingReasons(candidate.blocking_reasons);
 }
 
 function canonicalJson(value: unknown): string {

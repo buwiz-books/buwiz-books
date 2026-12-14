@@ -12,6 +12,8 @@ import {
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
+    resolutionCandidateBlockingText,
+    resolutionCandidateIsSelectable,
     utf8ByteLength,
     verificationResultLabel,
     type MigrationBatchEvent,
@@ -20,7 +22,6 @@ import {
     type MigrationTargetLinkEvidence,
     type ExceptionRecoveryTarget,
     type ExceptionResolutionAction,
-    type ParallelComparisonCandidate,
     type VerificationControlTotal,
     type VerificationException,
     type VerificationInventoryObject,
@@ -1464,55 +1465,20 @@ export function ExceptionResolutionModal({
     const [reason, setReason] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [comparisons, setComparisons] = useState<ParallelComparisonCandidate[]>([]);
     const [comparisonId, setComparisonId] = useState('');
-    const [comparisonsLoading, setComparisonsLoading] = useState(false);
-    const [comparisonsError, setComparisonsError] = useState<string | null>(null);
     const eligibility = exceptionResolutionEligibility(exception, action, canManage, ownerOrAccountant);
-    const selectableComparisons = useMemo(
-        () => correctiveComparisonCandidates(exception, comparisons),
-        [exception, comparisons],
+    const resolutionCandidates = useMemo(() => correctiveComparisonCandidates(exception), [exception]);
+    const selectedComparison =
+        resolutionCandidates.find((comparison) => comparison.comparison_id === comparisonId) ?? null;
+    const blockedResolutionCandidates = resolutionCandidates.filter(
+        (comparison) => !resolutionCandidateIsSelectable(comparison),
     );
-    const selectedComparison = selectableComparisons.find((comparison) => comparison.id === comparisonId) ?? null;
 
     useEffect(() => {
         setReason('');
         setError(null);
         setComparisonId('');
     }, [action, exception.id]);
-
-    useEffect(() => {
-        if (action !== 'resolved') return;
-        let cancelled = false;
-        setComparisonsLoading(true);
-        setComparisonsError(null);
-        fetch(workspacePath(slug, `/migration/batches/${exception.root_batch_id}/parallel-comparisons`), {
-            credentials: 'same-origin',
-            headers: getJsonHeaders(),
-        })
-            .then(async (response) => {
-                if (!response.ok)
-                    throw new Error(await parseError(response, 'Could not load exact comparison evidence'));
-                return (await response.json()) as { parallel_comparisons: ParallelComparisonCandidate[] };
-            })
-            .then((body) => {
-                if (!cancelled) setComparisons(body.parallel_comparisons ?? []);
-            })
-            .catch((loadError) => {
-                if (!cancelled) {
-                    setComparisons([]);
-                    setComparisonsError(
-                        loadError instanceof Error ? loadError.message : 'Could not load exact comparison evidence',
-                    );
-                }
-            })
-            .finally(() => {
-                if (!cancelled) setComparisonsLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [action, exception.root_batch_id, slug]);
 
     const actionTitle =
         action === 'acknowledged'
@@ -1527,7 +1493,7 @@ export function ExceptionResolutionModal({
         !eligibility.eligible ||
         reasonByteLength === 0 ||
         reasonTooLong ||
-        (action === 'resolved' && (!selectedComparison || comparisonsLoading || Boolean(comparisonsError)));
+        (action === 'resolved' && (!selectedComparison || !resolutionCandidateIsSelectable(selectedComparison)));
 
     const submit = async () => {
         if (submitDisabled) return;
@@ -1537,7 +1503,7 @@ export function ExceptionResolutionModal({
             action === 'resolved' && selectedComparison
                 ? {
                       resolution_evidence: {
-                          parallel_comparison_id: selectedComparison.id,
+                          parallel_comparison_id: selectedComparison.comparison_id,
                           canonical_comparison_sha256: selectedComparison.canonical_comparison_sha256,
                       },
                   }
@@ -1685,48 +1651,76 @@ export function ExceptionResolutionModal({
                         <label htmlFor="resolution-comparison" className={labelClass}>
                             Later exact comparison evidence
                         </label>
-                        {comparisonsLoading ? (
-                            <p className="mt-2 flex items-center gap-2 text-sm text-slate-500">
-                                <Loader2 className="h-4 w-4 animate-spin" /> Loading exact comparison evidence…
+                        <select
+                            id="resolution-comparison"
+                            className={inputClass}
+                            value={comparisonId}
+                            onChange={(event) => setComparisonId(event.target.value)}
+                            aria-describedby={
+                                blockedResolutionCandidates.length > 0
+                                    ? 'resolution-comparison-help resolution-comparison-blocked'
+                                    : 'resolution-comparison-help'
+                            }
+                        >
+                            <option value="">Select a later comparison</option>
+                            {resolutionCandidates.map((comparison) => {
+                                const selectable = resolutionCandidateIsSelectable(comparison);
+                                const blocking = resolutionCandidateBlockingText(comparison);
+                                return (
+                                    <option
+                                        key={comparison.comparison_id}
+                                        value={comparison.comparison_id}
+                                        disabled={!selectable}
+                                    >
+                                        {comparison.comparison_period_start} to {comparison.comparison_period_end} ·
+                                        root-chain {comparison.root_chain_sequence} · {comparison.comparison_id}
+                                        {selectable ? '' : ` · blocked${blocking ? `: ${blocking}` : ''}`}
+                                    </option>
+                                );
+                            })}
+                        </select>
+                        <p
+                            id="resolution-comparison-help"
+                            className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400"
+                        >
+                            Backend-projected root-chain candidates are already later, non-original, exact-scope, and
+                            coverage-evaluated. Ineligible rows stay visible but cannot be selected; the backend still
+                            revalidates the exact comparison ID and hash on submit.
+                        </p>
+                        {resolutionCandidates.length === 0 && (
+                            <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                                No backend-projected later root-chain comparison evidence is available. Manual
+                                resolution stays disabled rather than inventing evidence.
                             </p>
-                        ) : comparisonsError ? (
-                            <p className="mt-2 text-sm text-red-700 dark:text-red-300">{comparisonsError}</p>
-                        ) : (
-                            <>
-                                <select
-                                    id="resolution-comparison"
-                                    className={inputClass}
-                                    value={comparisonId}
-                                    onChange={(event) => setComparisonId(event.target.value)}
-                                >
-                                    <option value="">Select a later comparison</option>
-                                    {selectableComparisons.map((comparison) => (
-                                        <option key={comparison.id} value={comparison.id}>
-                                            {comparison.comparison_period_start} to {comparison.comparison_period_end} ·
-                                            root-chain {comparison.root_chain_sequence} · epoch{' '}
-                                            {comparison.comparison_epoch} · {comparison.id}
-                                        </option>
-                                    ))}
-                                </select>
-                                <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                                    Original drift comparisons are excluded. The backend still verifies that the
-                                    selected evidence is later, exact-scope, complete, and evaluable; it is not inferred
-                                    client-side.
-                                </p>
-                                {!comparisonsLoading && selectableComparisons.length === 0 && (
-                                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-                                        No later non-original root-chain comparison evidence is available. Manual
-                                        resolution stays disabled rather than inventing evidence.
-                                    </p>
-                                )}
-                                {selectedComparison && (
-                                    <div className="mt-2 rounded-lg bg-slate-50 p-2 font-mono text-[11px] break-all dark:bg-slate-950/40">
-                                        {selectedComparison.id}
-                                        <br />
-                                        SHA-256 {selectedComparison.canonical_comparison_sha256}
-                                    </div>
-                                )}
-                            </>
+                        )}
+                        {blockedResolutionCandidates.length > 0 && (
+                            <ul
+                                id="resolution-comparison-blocked"
+                                className="mt-2 space-y-1 rounded-lg bg-slate-50 p-2 text-xs text-slate-600 dark:bg-slate-950/40 dark:text-slate-300"
+                            >
+                                {blockedResolutionCandidates.map((comparison) => (
+                                    <li key={`blocked-${comparison.comparison_id}`}>
+                                        Root-chain {comparison.root_chain_sequence} blocked:{' '}
+                                        {resolutionCandidateBlockingText(comparison) || 'backend eligibility rejected'}
+                                        {comparison.non_acceptance_eligible_exception_reasons.length > 0
+                                            ? ` · exception classes ${comparison.non_acceptance_eligible_exception_reasons
+                                                  .map((reason) => titleize(reason))
+                                                  .join(', ')}`
+                                            : ''}
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        {selectedComparison && (
+                            <div className="mt-2 rounded-lg bg-slate-50 p-2 font-mono text-[11px] break-all dark:bg-slate-950/40">
+                                {selectedComparison.comparison_id}
+                                <br />
+                                SHA-256 {selectedComparison.canonical_comparison_sha256}
+                                <br />
+                                Coverage object families{' '}
+                                {selectedComparison.coverage_object_families_complete ? 'complete' : 'incomplete'} ·
+                                watermark {selectedComparison.coverage_watermark_complete ? 'complete' : 'incomplete'}
+                            </div>
                         )}
                     </div>
                 )}
