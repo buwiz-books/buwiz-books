@@ -8,6 +8,7 @@ export interface PredicateDraft {
     field: string;
     op: string;
     value: string;
+    values: string[];
     valueEnd: string;
     currency: string;
 }
@@ -17,8 +18,7 @@ export interface RuleActionDraft {
     categoryAccountId: string;
     assignParty: boolean;
     partyId: string;
-    addTag: boolean;
-    tagsText: string;
+    tags: string[];
     routeReview: boolean;
     reviewRoute: string;
 }
@@ -165,15 +165,22 @@ export function blankActions(): RuleActionDraft {
         categoryAccountId: '',
         assignParty: false,
         partyId: '',
-        addTag: false,
-        tagsText: '',
+        tags: [],
         routeReview: false,
         reviewRoute: 'needs_review',
     };
 }
 
 export function blankPredicate(currency = 'PHP'): PredicateDraft {
-    return { id: crypto.randomUUID(), field: 'direction', op: 'eq', value: 'outflow', valueEnd: '', currency };
+    return {
+        id: crypto.randomUUID(),
+        field: 'direction',
+        op: 'eq',
+        value: 'outflow',
+        values: [],
+        valueEnd: '',
+        currency,
+    };
 }
 
 export function blankRuleDraft(currency = 'PHP'): RuleEditorDraft {
@@ -190,11 +197,10 @@ export function predicateOperators(field: string): string[] {
     return FIELD_CONFIGS[field]?.operators ?? ['eq'];
 }
 
-function splitList(raw: string): string[] {
-    return raw
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean);
+export function changeOperator(row: PredicateDraft, op: string): PredicateDraft {
+    if (op === 'in') return { ...row, op, values: row.value ? [row.value] : [] };
+    if (row.op === 'in') return { ...row, op, value: row.values[0] ?? '', values: [] };
+    return { ...row, op };
 }
 
 function validateScalar(field: string, op: string, value: string): string | null {
@@ -251,9 +257,8 @@ function buildPredicate(row: PredicateDraft): { ast?: JsonObject; error?: string
         };
     }
     if (row.op === 'in') {
-        const values = splitList(row.value);
-        if (values.length === 0)
-            return { error: `${config.label} in-list requires at least one comma-separated value.` };
+        const values = row.values.map((value) => value.trim()).filter(Boolean);
+        if (values.length === 0) return { error: `Add at least one value for ${config.label}.` };
         for (const value of values) {
             const error = validateScalar(row.field, row.op, value);
             if (error) return { error };
@@ -276,7 +281,8 @@ function buildPredicate(row: PredicateDraft): { ast?: JsonObject; error?: string
 export function buildAst(draft: RuleEditorDraft): { ast?: JsonObject; error?: string } {
     if (draft.stage !== 'classify' && (draft.actions.assignCategory || draft.actions.assignParty))
         return { error: 'Clear category and party suggestions or use Classify.' };
-    if (draft.stage === 'review' && draft.actions.addTag) return { error: 'Clear tags or use an earlier stage.' };
+    const tags = draft.actions.tags.map((tag) => tag.trim()).filter(Boolean);
+    if (draft.stage === 'review' && tags.length) return { error: 'Clear tags or use an earlier stage.' };
     const condition = buildCondition(draft.condition);
     if (!condition.ast) return condition;
 
@@ -290,11 +296,7 @@ export function buildAst(draft: RuleEditorDraft): { ast?: JsonObject; error?: st
         if (!UUID_RE.test(draft.actions.partyId)) return { error: 'Choose an existing active party.' };
         actions.push({ family: 'assign_party', target_party_id: draft.actions.partyId });
     }
-    if (draft.actions.addTag) {
-        const tags = splitList(draft.actions.tagsText);
-        if (tags.length === 0) return { error: 'Add at least one comma-separated tag or disable the tag action.' };
-        actions.push({ family: 'add_tag', tags });
-    }
+    if (tags.length) actions.push({ family: 'add_tag', tags });
     if (draft.actions.routeReview) {
         actions.push({ family: 'route_review', target_review_state: draft.actions.reviewRoute });
     }
@@ -318,16 +320,17 @@ function scalarText(value: JsonValue): string {
     return JSON.stringify(value);
 }
 
-function parsePredicateValue(predicate: JsonObject, op: string): Pick<PredicateDraft, 'value' | 'valueEnd'> {
+function parsePredicateValue(predicate: JsonObject, op: string): Pick<PredicateDraft, 'value' | 'values' | 'valueEnd'> {
     const value = predicate.value;
     if (op === 'date_between' && value && typeof value === 'object' && !Array.isArray(value)) {
         return {
             value: typeof value.start === 'string' ? value.start : '',
+            values: [],
             valueEnd: typeof value.end === 'string' ? value.end : '',
         };
     }
-    if (Array.isArray(value)) return { value: value.map((item) => scalarText(item)).join(', '), valueEnd: '' };
-    return { value: value === null || value === undefined ? '' : scalarText(value), valueEnd: '' };
+    if (Array.isArray(value)) return { value: '', values: value.map(scalarText), valueEnd: '' };
+    return { value: value === null || value === undefined ? '' : scalarText(value), values: [], valueEnd: '' };
 }
 
 function parseCondition(raw: JsonValue, fallbackCurrency: string): ConditionDraft | null {
@@ -348,14 +351,13 @@ function parseCondition(raw: JsonValue, fallbackCurrency: string): ConditionDraf
     if (typeof predicate.field !== 'string' || typeof predicate.op !== 'string') return null;
     const config = FIELD_CONFIGS[predicate.field];
     if (!config?.operators.includes(predicate.op)) return null;
-    const parsed = parsePredicateValue(predicate, predicate.op);
+    if ((predicate.op === 'in') !== Array.isArray(predicate.value)) return null;
     return {
         id: crypto.randomUUID(),
         producer: typeof predicate.producer === 'string' ? predicate.producer : undefined,
         field: predicate.field,
         op: predicate.op,
-        value: parsed.value,
-        valueEnd: parsed.valueEnd,
+        ...parsePredicateValue(predicate, predicate.op),
         currency: typeof predicate.currency === 'string' ? predicate.currency : fallbackCurrency,
     };
 }
@@ -381,8 +383,7 @@ export function parseAstDraft(astValue: JsonValue, fallbackCurrency = 'PHP'): Ru
             actions.assignParty = true;
             actions.partyId = action.target_party_id;
         } else if (action.family === 'add_tag' && Array.isArray(action.tags)) {
-            actions.addTag = true;
-            actions.tagsText = action.tags.map((tag) => scalarText(tag)).join(', ');
+            actions.tags.push(...action.tags.map(scalarText));
         } else if (action.family === 'route_review' && typeof action.target_review_state === 'string') {
             actions.routeReview = true;
             actions.reviewRoute = action.target_review_state;

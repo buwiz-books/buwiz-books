@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildAst, changeJoin, conditionDepth, parseAstDraft, type JsonObject } from './ast';
+import {
+    blankPredicate,
+    buildAst,
+    changeJoin,
+    changeOperator,
+    conditionDepth,
+    parseAstDraft,
+    type JsonObject,
+} from './ast';
 
 describe('Rule editor', () => {
     const ast: JsonObject = {
@@ -31,6 +39,25 @@ describe('Rule editor', () => {
     it('preserves mixed groups, previous versions, source metadata and exact money', () => {
         const parsed = parseAstDraft(ast);
         expect(parsed && buildAst(parsed).ast).toEqual(ast);
+    });
+    it.each(['description_normalized', 'reference_normalized', 'strong_reference', 'prior_tag'])(
+        'preserves individual %s list values and tags containing commas',
+        (field) => {
+            const rule = {
+                ...ast,
+                stage: 'enrich',
+                condition: { all: [{ field, op: 'in', value: ['fuel, diesel', 'oil'] }] },
+                actions: [{ family: 'add_tag', tags: ['fuel, diesel', 'a,b,c'] }],
+            };
+            const draft = parseAstDraft(rule);
+            expect(draft && buildAst(draft).ast).toEqual(rule);
+        },
+    );
+    it('keeps a comma-containing single value intact when changing comparisons', () => {
+        const scalar = { ...blankPredicate(), field: 'description_normalized', value: 'fuel, diesel' };
+        const list = changeOperator(scalar, 'in');
+        expect(list.values).toEqual(['fuel, diesel']);
+        expect(changeOperator(list, 'eq')).toEqual(scalar);
     });
     it('can undo negation without growing the group or changing a pinned rule hash', () => {
         const group = parseAstDraft(ast)!.condition;

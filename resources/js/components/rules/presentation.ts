@@ -56,6 +56,10 @@ export function astOf(version?: BusinessRuleVersion): JsonObject | null {
     }
 }
 
+export function listText(values: string[]): string {
+    return values.map((value) => (/[",]/.test(value) ? JSON.stringify(value) : value)).join(', ');
+}
+
 export function conditionText(node: JsonValue | undefined, data: RuleIndexResponse): string {
     if (!node || typeof node !== 'object' || Array.isArray(node)) return '';
     if (node.not) return `NOT (${conditionText(node.not, data)})`;
@@ -80,7 +84,7 @@ export function conditionText(node: JsonValue | undefined, data: RuleIndexRespon
     const show = (v: JsonValue) =>
         options.find((item) => item.id === v)?.name ?? (typeof v === 'string' ? v : JSON.stringify(v));
     const label = Array.isArray(value)
-        ? value.map(show).join(', ')
+        ? listText(value.map(show))
         : value && typeof value === 'object'
           ? `${show(value.start)} – ${show(value.end)}`
           : value != null

@@ -1,7 +1,10 @@
 import { Plus, X } from 'lucide-react';
+import { MultiCheckboxCombobox } from '@/components/ui/MultiCheckboxCombobox';
+import { ValueList } from './ValueList';
 import {
     blankPredicate,
     changeJoin,
+    changeOperator,
     conditionDepth,
     FIELD_CONFIGS,
     comparison,
@@ -181,7 +184,7 @@ export function ConditionBuilder(props: Props) {
                     aria-label="Comparison"
                     className={`${field} flex-[1_1_113px]`}
                     value={node.op}
-                    onChange={(e) => edit({ op: e.target.value })}
+                    onChange={(e) => change(changeOperator(node, e.target.value))}
                 >
                     {config.operators.map((op) => (
                         <option key={op} value={op}>
@@ -200,7 +203,27 @@ export function ConditionBuilder(props: Props) {
                                 onChange={(e) => edit({ currency: e.target.value.toUpperCase() })}
                             />
                         )}
-                        {!list && options ? (
+                        {list && options && node.field !== 'currency_code' ? (
+                            <MultiCheckboxCombobox
+                                ariaLabel="Match values"
+                                className="min-w-0 flex-1"
+                                options={[
+                                    ...options.map(({ id, name }) => ({ value: id, label: name })),
+                                    ...node.values
+                                        .filter((value) => !options.some((option) => option.id === value))
+                                        .map((value) => ({ value, label: value })),
+                                ]}
+                                values={node.values}
+                                onChange={(values) => edit({ values })}
+                            />
+                        ) : list ? (
+                            <ValueList
+                                item="value"
+                                values={node.values}
+                                change={(values) => edit({ values })}
+                                type={config.type === 'date' ? 'date' : 'text'}
+                            />
+                        ) : options ? (
                             <select
                                 aria-label="Match value"
                                 className={`${field} flex-1`}
@@ -221,17 +244,15 @@ export function ConditionBuilder(props: Props) {
                             <input
                                 className={`${field} min-w-20 flex-1`}
                                 aria-label="Match value"
-                                type={config.type === 'date' && !list ? 'date' : 'text'}
+                                type={config.type === 'date' ? 'date' : 'text'}
                                 value={node.value}
                                 onChange={(e) => edit({ value: e.target.value })}
                                 placeholder={
-                                    list
-                                        ? 'Separate values with commas'
-                                        : node.field === 'content_type'
-                                          ? 'application/pdf'
-                                          : node.field === 'amount'
-                                            ? '-54.20'
-                                            : 'Value'
+                                    node.field === 'content_type'
+                                        ? 'application/pdf'
+                                        : node.field === 'amount'
+                                          ? '-54.20'
+                                          : 'Value'
                                 }
                             />
                         )}

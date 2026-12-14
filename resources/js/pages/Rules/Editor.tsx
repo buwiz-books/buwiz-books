@@ -11,6 +11,7 @@ import {
     type Stage,
 } from '@/components/rules/ast';
 import { ConditionBuilder } from '@/components/rules/ConditionBuilder';
+import { ValueList } from '@/components/rules/ValueList';
 import { LivePreview } from '@/components/rules/Scan';
 import { astOf, button, field, muted, nameOf, primary, surface, targetVersion } from '@/components/rules/presentation';
 import type { RuleIndexResponse, RuleDetailResponse, RuleMutationOutcome } from '@/components/rules/types';
@@ -75,16 +76,11 @@ function Suggestions({
                     </select>
                 </label>
             )}
-            {(stage !== 'review' || actions.addTag) && (
-                <label className={label}>
-                    Tags
-                    <input
-                        className={field}
-                        placeholder="Separate tags with commas"
-                        value={actions.tagsText}
-                        onChange={(e) => update({ addTag: !!e.target.value.trim(), tagsText: e.target.value })}
-                    />
-                </label>
+            {(stage !== 'review' || actions.tags.some((tag) => tag.trim())) && (
+                <fieldset className={label}>
+                    <legend className="mb-1.5">Tags</legend>
+                    <ValueList item="tag" values={actions.tags} change={(tags) => update({ tags })} />
+                </fieldset>
             )}
             <label className={label}>
                 Review status

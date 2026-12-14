@@ -1,6 +1,6 @@
 import type { BusinessRuleVersion, RuleIndexResponse } from './types';
 import type { JsonValue } from '@/types/books';
-import { astOf as parseCanonicalAst } from './presentation';
+import { astOf as parseCanonicalAst, listText } from './presentation';
 import type { JsonObject } from './ast';
 import { shortHash, stateLabel } from '@/components/review/ingestionUi';
 function objectValue(value: JsonValue | undefined): JsonObject | null {
@@ -65,10 +65,7 @@ export function actionSummary(
                 const party = parties.find((candidate) => candidate.id === id);
                 return `party ${party?.name ?? shortHash(id, 8)}`;
             }
-            if (family === 'add_tag')
-                return `tags ${arrayValue(action?.tags)
-                    .map((tag) => scalarText(tag))
-                    .join(', ')}`;
+            if (family === 'add_tag') return `tags ${listText(arrayValue(action?.tags).map(scalarText))}`;
             if (family === 'route_review') return `route ${stateLabel(stringValue(action?.target_review_state))}`;
             return stateLabel(family);
         })

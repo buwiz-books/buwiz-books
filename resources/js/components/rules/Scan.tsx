@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ScanLine } from 'lucide-react';
 import { postWorkspaceJson } from '@/components/review/api';
 import { formatMoney } from '@/lib/money';
-import { button, field, muted, nameOf, surface } from './presentation';
+import { button, field, listText, muted, nameOf, surface } from './presentation';
 import type { RuleIndexResponse } from './types';
 
 interface Snapshot {
@@ -65,7 +65,7 @@ function Trace({ snapshot, result, data }: { snapshot: Snapshot; result: Result;
                         : effect.target_party_id
                           ? `Party: ${data.parties.find((p) => p.id === effect.target_party_id)?.name ?? effect.target_party_id}`
                           : effect.tags.length
-                            ? `Tags: ${effect.tags.join(', ')}`
+                            ? `Tags: ${listText(effect.tags)}`
                             : `Route: ${effect.target_review_state?.replaceAll('_', ' ')}`}
                 </div>
             ))}
