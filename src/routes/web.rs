@@ -221,6 +221,12 @@ pub fn routes(route: &mut Router) {
                 .middleware(laravel::http::middleware::LimitBody::megabytes(35));
             route
                 .post(
+                    "/migration/batches/{batch_id}/final-archive-supersession",
+                    migration_cutover::store_final_archive_supersession,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+            route
+                .post(
                     "/migration/batches/{batch_id}/cutover-attestations",
                     migration_cutover::store_attestation,
                 )
