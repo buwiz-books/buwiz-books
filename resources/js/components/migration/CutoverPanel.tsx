@@ -155,7 +155,7 @@ export function CutoverPanel({
 }: CutoverPanelProps) {
     const { showToast } = useToast();
     const rootBatchId = detail.batch.root_batch_id;
-    const chain = useMemo(() => chainBatches(batches, rootBatchId), [batches, rootBatchId]);
+    const chain = useMemo(() => chainBatches(batches, rootBatchId, detail.batch), [batches, detail.batch, rootBatchId]);
     const authority = detail.workspace_authority;
     const isPostFlip =
         authority?.current_authoritative_system === 'books' &&

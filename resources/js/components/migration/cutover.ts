@@ -61,8 +61,15 @@ export interface ChainBatches {
     cutover: CutoverBatchSummary | null;
 }
 
-export function chainBatches(batches: CutoverBatchSummary[], rootBatchId: string): ChainBatches {
-    const inChain = batches.filter((batch) => batch.root_batch_id === rootBatchId);
+export function chainBatches(
+    batches: CutoverBatchSummary[],
+    rootBatchId: string,
+    currentBatch?: CutoverBatchSummary,
+): ChainBatches {
+    const withCurrent = currentBatch
+        ? [currentBatch, ...batches.filter((batch) => batch.id !== currentBatch.id)]
+        : batches;
+    const inChain = withCurrent.filter((batch) => batch.root_batch_id === rootBatchId);
     return {
         root: inChain.find((batch) => batch.id === rootBatchId) ?? null,
         finalArchive: inChain.find((batch) => batch.batch_kind === 'final_archive') ?? null,
