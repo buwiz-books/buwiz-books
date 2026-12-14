@@ -38,7 +38,20 @@ describe('Rule editor', () => {
         const inverted = changeJoin(group, 'not');
         expect(conditionDepth(inverted)).toBe(conditionDepth(group) + 1);
         expect(changeJoin(inverted, 'all')).toEqual(group);
-        expect(changeJoin(inverted, 'any').children).toEqual(group.children);
+    });
+    it('keeps a nested OR intact when the parent changes from NOT to AND and back', () => {
+        const draft = parseAstDraft(ast)!;
+        if (!('join' in draft.condition)) throw new Error('Expected an AND group');
+        const inner = draft.condition.children[0];
+        if (!('join' in inner)) throw new Error('Expected an OR group');
+        const inverted = changeJoin(inner, 'not');
+        const all = changeJoin(inverted, 'all');
+        expect(all.children).toEqual(inverted.children);
+        const restored = changeJoin(all, 'not');
+        const original = buildAst({ ...draft, condition: inner }).ast!;
+        expect(buildAst({ ...draft, condition: restored }).ast?.condition).toEqual({
+            not: { all: [original.condition] },
+        });
     });
     it('does not drop unsupported children or silently match empty groups', () => {
         expect(parseAstDraft({ ...ast, condition: { any: [] } })).toBeNull();

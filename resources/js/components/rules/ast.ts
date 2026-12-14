@@ -35,7 +35,7 @@ export function changeJoin(group: GroupDraft, join: GroupDraft['join']): GroupDr
     if (join === group.join) return group;
     if (join === 'not') return { ...group, join, children: [{ ...group, id: crypto.randomUUID() }] };
     const inner = group.children[0];
-    if (group.join === 'not' && inner && 'join' in inner && inner.join !== 'not')
+    if (group.join === 'not' && inner && 'join' in inner && inner.join === join)
         return { ...group, join, children: inner.children };
     return { ...group, join };
 }
