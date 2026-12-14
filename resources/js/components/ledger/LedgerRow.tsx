@@ -294,6 +294,11 @@ export default function LedgerRow({
                                 ) : (
                                     <span>{formatMoney(row.functional_total_debit ?? '0.00', functionalCurrency)}</span>
                                 )}
+                                {showBalance && columnVisibility.balance && row.running_balance && (
+                                    <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                        Bal {formatMoney(row.running_balance, functionalCurrency)}
+                                    </span>
+                                )}
                             </div>
                         </div>
                         {row.description && (
@@ -303,6 +308,14 @@ export default function LedgerRow({
                         )}
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                             <span>{formatShortDate(row.entry_date)}</span>
+                            {columnVisibility.source && (
+                                <span
+                                    title={srcBadge.title}
+                                    className={`flex h-4 w-4 items-center justify-center rounded-full text-[8px] font-semibold ${srcBadge.bg}`}
+                                >
+                                    {srcBadge.label}
+                                </span>
+                            )}
                             {isForeignCurrency && (
                                 <span className="rounded bg-indigo-50 px-1 py-0.5 font-mono text-[9px] font-semibold text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
                                     {row.currency_code}
