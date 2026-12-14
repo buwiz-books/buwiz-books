@@ -257,6 +257,9 @@ export default function LedgerRow({
                             />
                         )
                     ))}
+                {!editMode && (
+                    <span data-assistant-slot className="relative hidden size-6 shrink-0 pointer-fine:block" />
+                )}
                 <button
                     type="button"
                     onClick={onClick}
@@ -444,7 +447,10 @@ export default function LedgerRow({
                     </div>
                 ) : (
                     <div className="flex min-w-0 items-center gap-2 px-0.5">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        <span
+                            data-assistant-slot
+                            className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                        >
                             {getInitials(displayParty)}
                         </span>
                         <div className="min-w-0 flex-1">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AtSign } from 'lucide-react';
 import type { ContextItem } from './api';
 
@@ -35,16 +36,23 @@ export function HoverAttach({
     if (!target?.isConnected) return null;
     const item = available.get(target.dataset.assistant ?? '');
     if (!item) return null;
+    const slot = target.querySelector<HTMLElement>('[data-assistant-slot]');
     const bounds = target.getBoundingClientRect();
-    const left = Math.min(window.innerWidth - 36, bounds.right - (item.id.startsWith('ledger:') ? 32 : 0));
     const name = `Attach ${item.label} to Books`;
-    return (
+    const button = (
         <button
             type="button"
             className="ba-attach"
             title={name}
             aria-label={name}
-            style={{ left, top: bounds.top + Math.min(bounds.height / 2, 22) - 15 }}
+            style={
+                slot
+                    ? undefined
+                    : {
+                          left: Math.min(window.innerWidth - 36, bounds.right),
+                          top: bounds.top + Math.min(bounds.height / 2, 22) - 15,
+                      }
+            }
             onClick={() => {
                 setTarget(null);
                 attach(item);
@@ -53,4 +61,5 @@ export function HoverAttach({
             <AtSign size={16} />
         </button>
     );
+    return slot ? createPortal(button, slot) : button;
 }
