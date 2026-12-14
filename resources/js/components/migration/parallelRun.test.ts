@@ -7,6 +7,7 @@ import {
     effectiveDriftState,
     exactCountDelta,
     parallelAuthorityActive,
+    parallelAuthorityPostFlip,
     rowHashSummary,
 } from './parallelRun';
 
@@ -94,6 +95,25 @@ describe('parallel run comparison evidence helpers', () => {
                 current_authoritative_system: 'quickbooks_online',
                 migration_interaction_mode: 'quickbooks_authoritative_shadow',
                 parallel_run_write_policy: 'drift_allowed',
+                comparison_epoch: 1,
+            }),
+        ).toBe(false);
+    });
+
+    it('detects the exact post-flip Books-authoritative tuple', () => {
+        expect(
+            parallelAuthorityPostFlip({
+                current_authoritative_system: 'books',
+                migration_interaction_mode: 'books_authoritative',
+                parallel_run_write_policy: null,
+                comparison_epoch: 2,
+            }),
+        ).toBe(true);
+        expect(
+            parallelAuthorityPostFlip({
+                current_authoritative_system: 'quickbooks_online',
+                migration_interaction_mode: 'cutover_frozen',
+                parallel_run_write_policy: 'hard_read_only',
                 comparison_epoch: 1,
             }),
         ).toBe(false);

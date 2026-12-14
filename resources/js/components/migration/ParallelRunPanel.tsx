@@ -9,6 +9,7 @@ import {
     effectiveDriftState,
     exactCountDelta,
     parallelAuthorityActive,
+    parallelAuthorityPostFlip,
     rowHashSummary,
     stringList,
     type CoverageAssessment,
@@ -1003,6 +1004,7 @@ export function ParallelRunPanel({
     }, [selectedComparisonId, slug]);
 
     const active = parallelAuthorityActive(workspaceAuthority);
+    const postFlip = parallelAuthorityPostFlip(workspaceAuthority);
     const selectedSummary = comparisons.find((comparison) => comparison.id === selectedComparisonId) ?? null;
     const activationEventId =
         typeof detail?.canonical_deltas_json?.authority_transition_event_id === 'string'
@@ -1029,7 +1031,11 @@ export function ParallelRunPanel({
                             >
                                 Parallel-run comparison dashboard
                             </h2>
-                            {active ? (
+                            {postFlip ? (
+                                <Pill tone="border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                                    Cutover committed · Books authoritative
+                                </Pill>
+                            ) : active ? (
                                 <Pill tone="border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
                                     Shadow active · hard read-only
                                 </Pill>
@@ -1040,9 +1046,9 @@ export function ParallelRunPanel({
                             )}
                         </div>
                         <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                            QuickBooks remains authoritative during parallel run. Books is a frozen shadow: no
-                            write-back, no bidirectional synchronization, and no operational write workflow for migrated
-                            scope.
+                            {postFlip
+                                ? 'Books is now authoritative. Parallel-run comparisons below are immutable historical evidence only; they are not a write-back, synchronization, or shadow-write workflow.'
+                                : 'QuickBooks remains authoritative during parallel run. Books is a frozen shadow: no write-back, no bidirectional synchronization, and no operational write workflow for migrated scope.'}
                         </p>
                     </div>
                     <button
@@ -1061,20 +1067,33 @@ export function ParallelRunPanel({
                 <div
                     className={cx(
                         'mb-4 rounded-xl border p-3 text-sm',
-                        active
+                        active || postFlip
                             ? 'border-teal-200 bg-teal-50 text-teal-950 dark:border-teal-900 dark:bg-teal-950/25 dark:text-teal-100'
                             : 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900 dark:bg-amber-950/25 dark:text-amber-100',
                     )}
-                    role={active ? 'status' : 'alert'}
+                    role={active || postFlip ? 'status' : 'alert'}
                 >
                     <div className="flex gap-2">
-                        {active ? (
+                        {active || postFlip ? (
                             <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" />
                         ) : (
                             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
                         )}
                         <div>
-                            {active ? (
+                            {postFlip ? (
+                                <>
+                                    <div className="font-semibold">
+                                        Books is authoritative; parallel-run evidence is historical only.
+                                    </div>
+                                    <div className="mt-1 text-xs leading-5">
+                                        Authority epoch {workspaceAuthority?.comparison_epoch ?? 'unknown'} · authority{' '}
+                                        {workspaceAuthority?.current_authoritative_system ?? 'unknown'} · mode{' '}
+                                        {workspaceAuthority?.migration_interaction_mode ?? 'unknown'} · no active
+                                        hard-read-only shadow policy. These comparisons remain immutable pre-flip proof
+                                        and do not synchronize or write back to QuickBooks.
+                                    </div>
+                                </>
+                            ) : active ? (
                                 <>
                                     <div className="font-semibold">
                                         QuickBooks is authoritative; Books is hard read-only shadow evidence.

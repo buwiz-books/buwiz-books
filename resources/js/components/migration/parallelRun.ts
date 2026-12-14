@@ -195,6 +195,13 @@ export function parallelAuthorityActive(authority: ParallelWorkspaceAuthority | 
     );
 }
 
+export function parallelAuthorityPostFlip(authority: ParallelWorkspaceAuthority | null | undefined): boolean {
+    return (
+        authority?.current_authoritative_system === 'books' &&
+        authority.migration_interaction_mode === 'books_authoritative'
+    );
+}
+
 export function exactCountDelta(value: number | null | undefined): string {
     return value === null || value === undefined ? 'Not evaluable' : String(value);
 }

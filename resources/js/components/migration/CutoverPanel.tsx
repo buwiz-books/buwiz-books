@@ -555,7 +555,8 @@ export function CutoverPanel({
         ownerOnly = false,
     ) => {
         if (attestationSigned(batchDetail, type)) return signedAttestation(batchDetail, type, label);
-        const archiveHash = batchDetail.artifact?.payload_sha256 ?? null;
+        const evidenceArtifact = archiveDetail?.artifact ?? null;
+        const archiveHash = evidenceArtifact?.payload_sha256 ?? null;
         const isRunbook = type === 'archive_restore_runbook';
         const isCutoff = type === 'cutoff_no_quickbooks_writes';
         const disabled =
@@ -566,6 +567,7 @@ export function CutoverPanel({
             (ownerOnly && !owner) ||
             actionRunning !== null ||
             !(statementValues[type] ?? '').trim() ||
+            !evidenceArtifact ||
             (isRunbook &&
                 (!restoreOwner.trim() ||
                     !rollbackAuthority.trim() ||
@@ -577,9 +579,9 @@ export function CutoverPanel({
             <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
                 <h4 className="text-sm font-semibold text-slate-950 dark:text-slate-50">{label}</h4>
                 <p className="mt-1 text-xs leading-5 text-slate-600">{description}</p>
-                {batchDetail.artifact && (
+                {evidenceArtifact && (
                     <p className="mt-2 break-all rounded-lg bg-slate-50 p-2 font-mono text-[11px] text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
-                        Bound archive artifact: {batchDetail.artifact.id} · SHA-256 {archiveHash}
+                        Bound terminal archive artifact: {evidenceArtifact?.id ?? 'Unavailable'} · SHA-256 {archiveHash}
                     </p>
                 )}
                 {isCutoff && (
@@ -699,7 +701,7 @@ export function CutoverPanel({
                             batchDetail.batch.id,
                             type,
                             evidence,
-                            batchDetail.artifact?.id ?? null,
+                            evidenceArtifact?.id ?? null,
                             isCutoff ? passedArchiveReport?.id : null,
                         );
                     }}
