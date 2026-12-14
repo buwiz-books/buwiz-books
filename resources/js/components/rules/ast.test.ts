@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildAst, parseAstDraft, type JsonObject } from './ast';
+import { buildAst, changeJoin, conditionDepth, parseAstDraft, type JsonObject } from './ast';
 
 describe('Rule editor', () => {
     const ast: JsonObject = {
@@ -31,6 +31,14 @@ describe('Rule editor', () => {
     it('preserves mixed groups, previous versions, source metadata and exact money', () => {
         const parsed = parseAstDraft(ast);
         expect(parsed && buildAst(parsed).ast).toEqual(ast);
+    });
+    it('can undo negation without growing the group or changing a pinned rule hash', () => {
+        const group = parseAstDraft(ast)!.condition;
+        if (!('join' in group)) throw new Error('Expected an AND group');
+        const inverted = changeJoin(group, 'not');
+        expect(conditionDepth(inverted)).toBe(conditionDepth(group) + 1);
+        expect(changeJoin(inverted, 'all')).toEqual(group);
+        expect(changeJoin(inverted, 'any').children).toEqual(group.children);
     });
     it('does not drop unsupported children or silently match empty groups', () => {
         expect(parseAstDraft({ ...ast, condition: { any: [] } })).toBeNull();

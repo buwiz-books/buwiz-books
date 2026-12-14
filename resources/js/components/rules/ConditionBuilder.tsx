@@ -1,5 +1,14 @@
 import { Plus, X } from 'lucide-react';
-import { blankPredicate, FIELD_CONFIGS, comparison, type ConditionDraft, type PredicateDraft, type Stage } from './ast';
+import {
+    blankPredicate,
+    changeJoin,
+    conditionDepth,
+    FIELD_CONFIGS,
+    comparison,
+    type ConditionDraft,
+    type PredicateDraft,
+    type Stage,
+} from './ast';
 import { astOf, field, muted, nameOf } from './presentation';
 import type { RuleIndexResponse } from './types';
 
@@ -52,16 +61,12 @@ export function ConditionBuilder(props: Props) {
                         value={node.join}
                         onChange={(e) => {
                             const join = e.target.value as 'all' | 'any' | 'not';
-                            change({
-                                ...node,
-                                join,
-                                children: join === 'not' ? [{ ...node, id: crypto.randomUUID() }] : node.children,
-                            });
+                            change(changeJoin(node, join));
                         }}
                     >
                         <option value="all">All · AND</option>
                         <option value="any">Any · OR</option>
-                        <option value="not" disabled={depth >= 7}>
+                        <option value="not" disabled={!only && depth + conditionDepth(node) > 8}>
                             Not
                         </option>
                     </select>

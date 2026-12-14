@@ -31,6 +31,19 @@ export interface GroupDraft {
     children: ConditionDraft[];
 }
 
+export function changeJoin(group: GroupDraft, join: GroupDraft['join']): GroupDraft {
+    if (join === group.join) return group;
+    if (join === 'not') return { ...group, join, children: [{ ...group, id: crypto.randomUUID() }] };
+    const inner = group.children[0];
+    if (group.join === 'not' && inner && 'join' in inner && inner.join !== 'not')
+        return { ...group, join, children: inner.children };
+    return { ...group, join };
+}
+
+export function conditionDepth(node: ConditionDraft): number {
+    return 'join' in node ? 1 + Math.max(0, ...node.children.map(conditionDepth)) : 1;
+}
+
 export interface RuleEditorDraft {
     name: string;
     priority: string;
