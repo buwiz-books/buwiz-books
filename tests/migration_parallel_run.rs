@@ -4876,23 +4876,19 @@ async fn insert_verification_operation_fixture(
     Ok(operation_id)
 }
 
-async fn insert_verification_report_fixture_with_topology(
+async fn insert_verification_report_fixture_with_summary_topology(
     workspace_id: Uuid,
     root_batch_id: Uuid,
     input_snapshot_id: Uuid,
-    overall_result: &str,
-    critical_count: i32,
+    result: (&str, i32),
     report_hash: String,
-    topology: (Uuid, i64),
+    operation_id: Option<Uuid>,
+    summary_json: Value,
 ) -> laravel::Result<Uuid> {
-    let (operation_id, attempt_count) = topology;
+    let (overall_result, critical_count) = result;
     let report_id = str::uuid();
     let report_input_id = str::uuid();
     let report_correlation_id = str::uuid();
-    let summary_json = json!({
-        "operation_id": operation_id,
-        "attempt_count": attempt_count,
-    });
     db::transaction(async move |tx| {
         db::query!(
             tx,
@@ -4922,6 +4918,32 @@ async fn insert_verification_report_fixture_with_topology(
     })
     .await?;
     Ok(report_id)
+}
+
+async fn insert_verification_report_fixture_with_topology(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    input_snapshot_id: Uuid,
+    overall_result: &str,
+    critical_count: i32,
+    report_hash: String,
+    topology: (Uuid, i64),
+) -> laravel::Result<Uuid> {
+    let (operation_id, attempt_count) = topology;
+    let summary_json = json!({
+        "operation_id": operation_id,
+        "attempt_count": attempt_count,
+    });
+    insert_verification_report_fixture_with_summary_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        (overall_result, critical_count),
+        report_hash,
+        Some(operation_id),
+        summary_json,
+    )
+    .await
 }
 
 async fn insert_verification_exception_fixture(
@@ -5894,12 +5916,12 @@ async fn pr118_reviewer_passed_verification_report_must_not_be_acceptance_eviden
     Ok(())
 }
 
-#[laravel::test]
-async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_closed(
-    app: Application,
+async fn assert_conflicting_remediation_operation_identity_fails_closed(
+    app: &Application,
+    probe_label: &str,
+    conflicting_operation_id: String,
 ) -> laravel::Result<()> {
-    let (workspace_id, user, root_batch_id) =
-        prepare_verified_parallel_root(&app, "pr118-reviewer-remediation-operation-conflict").await?;
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(app, probe_label).await?;
     activate(workspace_id, root_batch_id, &user).await?;
     import_q4_proof(workspace_id, root_batch_id, &user).await?;
 
@@ -5924,13 +5946,9 @@ async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_clo
     )
     .await?;
 
-    let corrective_batch_id = insert_corrective_batch_fixture(
-        workspace_id,
-        root_batch_id,
-        "conflicting-remediation-operation",
-        original_report_id,
-    )
-    .await?;
+    let corrective_scope_key = format!("{probe_label}-corrective");
+    let corrective_batch_id =
+        insert_corrective_batch_fixture(workspace_id, root_batch_id, &corrective_scope_key, original_report_id).await?;
     let remediation_operation_key = format!("verify-post-commit-remediation-{corrective_batch_id}");
     let remediation_operation_id =
         insert_verification_operation_fixture(workspace_id, root_batch_id, &remediation_operation_key, 920, 1).await?;
@@ -5939,9 +5957,8 @@ async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_clo
     let resolution_input_id = str::uuid();
     let resolution_correlation_id = str::uuid();
     let resolution_hash = "b".repeat(64);
-    let conflicting_operation_id = str::uuid();
     let conflicting_summary = json!({
-        "operation_id": conflicting_operation_id,
+        "operation_id": conflicting_operation_id.clone(),
         "attempt_count": 1,
     });
     let resolution_hash_for_insert = resolution_hash.clone();
@@ -6004,13 +6021,8 @@ async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_clo
         conflicting_operation_id,
         closure_valid
     );
-    let freeze = start_cutover(
-        workspace_id,
-        root_batch_id,
-        &user,
-        "conflicting-remediation-operation-start",
-    )
-    .await;
+    let start_scope_key = format!("{probe_label}-start");
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, &start_scope_key).await;
     if !closure_valid {
         let Err(error) = freeze else {
             panic!("conflicting remediation operation identity passed prefreeze without valid closure");
@@ -6029,4 +6041,187 @@ async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_clo
         closure_valid,
         frozen.cutover_batch_id
     );
+}
+
+#[laravel::test]
+async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_closed(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_conflicting_remediation_operation_identity_fails_closed(
+        &app,
+        "pr118-reviewer-remediation-operation-valid-uuid-conflict",
+        str::uuid().to_string(),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn pr118_reviewer_malformed_remediation_operation_identity_must_fail_closed(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_conflicting_remediation_operation_identity_fails_closed(
+        &app,
+        "pr118-reviewer-remediation-operation-malformed",
+        "not-a-valid-operation-id".to_string(),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn pr118_reviewer_zero_attempt_count_must_not_be_causal_topology(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-zero-attempt-topology").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, "zero-attempt-topology", 930, 1).await?;
+    let original_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+        (operation_id, 0),
+    )
+    .await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "mapping_validation_failed",
+        "original proof failure with impossible zero attempt topology",
+    )
+    .await?;
+    let resolution_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        0,
+        "b".repeat(64),
+        (operation_id, 1),
+    )
+    .await?;
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": resolution_report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+    let closure_valid = exception_closure_valid(workspace_id, exception_id).await?;
+    eprintln!(
+        "zero-attempt probe closure state: exception={}, original_report={}, resolution_report={}, operation={}, closure_valid={}",
+        exception_id, original_report_id, resolution_report_id, operation_id, closure_valid
+    );
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "zero-attempt-topology-start").await;
+    if !closure_valid {
+        let Err(error) = freeze else {
+            panic!("zero-attempt topology passed prefreeze without valid closure");
+        };
+        assert_eq!(error.status(), laravel::http::StatusCode::CONFLICT);
+        return Ok(());
+    }
+    let frozen = freeze.expect("freeze outcome checked");
+    panic!(
+        "impossible zero attempt topology closed exception and passed prefreeze: exception={}, original_report={}, resolution_report={}, operation={}, closure_valid={}, freeze_batch={}",
+        exception_id, original_report_id, resolution_report_id, operation_id, closure_valid, frozen.cutover_batch_id
+    );
+}
+
+#[laravel::test]
+async fn malformed_attempt_count_topology_is_not_absent_causal_evidence(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "malformed-attempt-count-topology").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, "malformed-attempt-topology", 931, 2)
+            .await?;
+    let original_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+        (operation_id, 1),
+    )
+    .await?;
+    let resolution_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        0,
+        "b".repeat(64),
+        (operation_id, 2),
+    )
+    .await?;
+    let valid_causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {resolution_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(valid_causal_order);
+
+    let malformed_original_attempts = [json!(-1), json!("one"), json!(null), json!(1.5)];
+    for (index, malformed_attempt) in malformed_original_attempts.into_iter().enumerate() {
+        let malformed_summary = json!({
+            "operation_id": operation_id,
+            "attempt_count": malformed_attempt,
+        });
+        let malformed_original_report_id = insert_verification_report_fixture_with_summary_topology(
+            workspace_id,
+            root_batch_id,
+            input_snapshot_id,
+            ("failed", 1),
+            format!("{:064x}", index + 16),
+            Some(operation_id),
+            malformed_summary,
+        )
+        .await?;
+        let malformed_original_causal_order: bool = db::query!(
+            "SELECT migration_verification_report_causally_postdates({workspace_id}, {malformed_original_report_id}, {resolution_report_id})"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        assert!(!malformed_original_causal_order);
+    }
+
+    let malformed_resolution_summary = json!({
+        "operation_id": operation_id,
+        "attempt_count": "2",
+    });
+    let malformed_resolution_report_id = insert_verification_report_fixture_with_summary_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        ("documented_difference", 0),
+        "f".repeat(64),
+        Some(operation_id),
+        malformed_resolution_summary,
+    )
+    .await?;
+    let malformed_resolution_causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {malformed_resolution_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(!malformed_resolution_causal_order);
+    Ok(())
 }

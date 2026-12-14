@@ -18,10 +18,41 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
              IF text_value !~ '^[0-9]+$' THEN
                  RETURN NULL;
              END IF;
+             IF text_value::bigint <= 0 THEN
+                 RETURN NULL;
+             END IF;
              RETURN text_value::bigint;
          EXCEPTION
              WHEN others THEN RETURN NULL;
          END;
+         $$"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "CREATE FUNCTION migration_verification_summary_operation_identity_is_malformed(p_summary_json JSONB)
+         RETURNS BOOLEAN
+         LANGUAGE sql
+         IMMUTABLE
+         AS $$
+             SELECT COALESCE((p_summary_json ? 'operation_id'), FALSE)
+                    AND migration_text_uuid_or_null(p_summary_json ->> 'operation_id') IS NULL
+         $$"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "CREATE FUNCTION migration_verification_summary_attempt_count_is_malformed(p_summary_json JSONB)
+         RETURNS BOOLEAN
+         LANGUAGE sql
+         IMMUTABLE
+         AS $$
+             SELECT COALESCE((p_summary_json ? 'attempt_count'), FALSE)
+                    AND migration_jsonb_positive_integer_or_null(p_summary_json -> 'attempt_count') IS NULL
          $$"
     )
     .statement()
@@ -236,6 +267,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                  SELECT reports.id, reports.batch_id, reports.verification_type, reports.operation_id,
                         migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') AS summary_operation_id,
                         migration_jsonb_positive_integer_or_null(reports.summary_json -> 'attempt_count') AS attempt_count,
+                        migration_verification_summary_operation_identity_is_malformed(reports.summary_json) AS operation_identity_malformed,
+                        migration_verification_summary_attempt_count_is_malformed(reports.summary_json) AS attempt_count_malformed,
                         reports.remediates_verification_report_id,
                         CASE
                             WHEN reports.operation_id IS NOT NULL
@@ -273,6 +306,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                          AND operations.operation_key = 'verify-post-commit-remediation-' || corrective.id::text
                    )
                  WHERE reports.workspace_id = p_workspace_id
+                   AND NOT migration_verification_summary_operation_identity_is_malformed(reports.summary_json)
+                   AND NOT migration_verification_summary_attempt_count_is_malformed(reports.summary_json)
                    AND NOT (
                        reports.operation_id IS NOT NULL
                        AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
@@ -291,6 +326,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                    AND original.verification_type = resolution.verification_type
                    AND NOT original.operation_identity_conflict
                    AND NOT resolution.operation_identity_conflict
+                   AND NOT original.operation_identity_malformed
+                   AND NOT resolution.operation_identity_malformed
+                   AND NOT original.attempt_count_malformed
+                   AND NOT resolution.attempt_count_malformed
                    AND (
                        resolution.id IN (SELECT id FROM remediation_chain)
                        OR (
@@ -478,9 +517,13 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                  SELECT reports.id, reports.batch_id, reports.verification_type, reports.created_at,
                         migration_jsonb_positive_integer_or_null(reports.summary_json -> 'attempt_count') AS attempt_count,
                         CASE
-                            WHEN reports.operation_id IS NOT NULL
-                              AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
-                              AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
+                            WHEN migration_verification_summary_operation_identity_is_malformed(reports.summary_json)
+                              OR migration_verification_summary_attempt_count_is_malformed(reports.summary_json)
+                              OR (
+                                  reports.operation_id IS NOT NULL
+                                  AND migration_text_uuid_or_null(reports.summary_json ->> 'operation_id') IS NOT NULL
+                                  AND reports.operation_id <> migration_text_uuid_or_null(reports.summary_json ->> 'operation_id')
+                              )
                             THEN reports.id
                             ELSE COALESCE(
                                 reports.operation_id,
