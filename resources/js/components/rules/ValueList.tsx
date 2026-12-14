@@ -1,4 +1,5 @@
 import { Plus, X } from 'lucide-react';
+import { useId } from 'react';
 import { field } from './presentation';
 
 interface Props {
@@ -6,9 +7,11 @@ interface Props {
     values: string[];
     change: (values: string[]) => void;
     type?: 'text' | 'date';
+    suggestions?: { id: string; name: string }[];
 }
 
-export function ValueList({ item, values, change, type = 'text' }: Props) {
+export function ValueList({ item, values, change, type = 'text', suggestions }: Props) {
+    const listId = useId();
     const rows = values.length ? values : [''];
     return (
         <div className="grid min-w-0 flex-1 gap-1.5">
@@ -18,7 +21,8 @@ export function ValueList({ item, values, change, type = 'text' }: Props) {
                         className={`${field} flex-1`}
                         type={type}
                         aria-label={`${item === 'tag' ? 'Tag' : 'Match value'} ${index + 1}`}
-                        placeholder={item === 'tag' ? 'Tag' : 'Value'}
+                        placeholder={suggestions ? 'Choose or paste ID' : item === 'tag' ? 'Tag' : 'Value'}
+                        list={suggestions ? listId : undefined}
                         value={value}
                         onChange={(e) => change(rows.map((v, i) => (i === index ? e.target.value : v)))}
                     />
@@ -34,6 +38,13 @@ export function ValueList({ item, values, change, type = 'text' }: Props) {
                     )}
                 </div>
             ))}
+            {suggestions && (
+                <datalist id={listId}>
+                    {suggestions.map(({ id, name }) => (
+                        <option key={id} value={id} label={name} />
+                    ))}
+                </datalist>
+            )}
             <button
                 type="button"
                 className="inline-flex items-center gap-1 justify-self-start py-1 text-sm font-medium text-emerald-800 disabled:opacity-50 dark:text-emerald-300"

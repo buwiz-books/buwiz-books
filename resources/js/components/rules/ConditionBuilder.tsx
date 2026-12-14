@@ -203,7 +203,7 @@ export function ConditionBuilder(props: Props) {
                                 onChange={(e) => edit({ currency: e.target.value.toUpperCase() })}
                             />
                         )}
-                        {list && options && node.field !== 'currency_code' ? (
+                        {list && options && config.type === 'enum' && node.field !== 'currency_code' ? (
                             <MultiCheckboxCombobox
                                 ariaLabel="Match values"
                                 className="min-w-0 flex-1"
@@ -222,6 +222,7 @@ export function ConditionBuilder(props: Props) {
                                 values={node.values}
                                 change={(values) => edit({ values })}
                                 type={config.type === 'date' ? 'date' : 'text'}
+                                suggestions={config.type === 'uuid' ? options : undefined}
                             />
                         ) : options ? (
                             <select
