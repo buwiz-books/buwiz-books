@@ -1348,8 +1348,8 @@ export function ExceptionRecoveryEvidence({
         { action: 'accepted', label: 'Accept' },
     ];
     return (
-        <div className="lg:col-span-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="@container lg:col-span-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between">
                 <div className="min-w-0 flex-1">
                     <h4 className="font-semibold">Exact recovery evidence</h4>
                     <p className="mt-1 text-[11px] leading-5 text-slate-500 dark:text-slate-400">
@@ -1357,7 +1357,7 @@ export function ExceptionRecoveryEvidence({
                         markers only and are not closure. Resolved/accepted transitions use the exact version and
                         backend-validated immutable evidence.
                     </p>
-                    <div className="mt-2 grid gap-2 text-[11px] md:grid-cols-2">
+                    <div className="mt-2 grid gap-2 text-[11px] @sm:grid-cols-2">
                         <div className="rounded bg-slate-50 p-2 dark:bg-slate-950/50">
                             <div className="font-semibold">Verification report</div>
                             <div className="mt-1 break-all font-mono">
@@ -1410,7 +1410,7 @@ export function ExceptionRecoveryEvidence({
                         </div>
                     )}
                 </div>
-                <div className="grid gap-2 sm:grid-cols-3 lg:w-[24rem] lg:grid-cols-1">
+                <div className="grid gap-2 @sm:grid-cols-3 @2xl:w-64 @2xl:grid-cols-1">
                     {actions.map(({ action, label }) => {
                         const eligibility = exceptionResolutionEligibility(
                             exception,

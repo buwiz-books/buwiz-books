@@ -823,7 +823,7 @@ function ComparisonDetailView({
             <CoverageDetail canonical={canonical} />
             <ControlsDetail canonical={canonical} />
 
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+            <div className="grid gap-4">
                 <section
                     className="rounded-xl border border-slate-200 p-4 dark:border-slate-800"
                     aria-labelledby="aging-heading"
