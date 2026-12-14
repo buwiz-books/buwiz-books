@@ -200,12 +200,20 @@ pub async fn preview(workspace: &Workspace, draft: Option<Draft>, item_id: Optio
     if item_id.is_some() && items.is_empty() {
         return Err(laravel::Error::msg("ingestion item not found"));
     }
-    let mut snapshots = items.iter().map(simulation_input_row_json).collect::<Vec<_>>();
-    let rows = snapshots
-        .iter()
-        .map(|s| RuleRowInput::from_json(&s["row"]))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| laravel::Error::msg(e.to_string()))?;
+    let mut snapshots = Vec::new();
+    let mut rows = Vec::new();
+    for item in &items {
+        let snapshot = simulation_input_row_json(item);
+        match RuleRowInput::from_json(&snapshot["row"]) {
+            Ok(row) => {
+                snapshots.push(snapshot);
+                rows.push(row);
+            }
+            Err(e) if item_id.is_some() => return Err(laravel::Error::msg(e.to_string())),
+            Err(_) => continue,
+        }
+    }
+    let skipped = items.len() - rows.len();
     let ctx = EvaluationContext::new(workspace.timezone.clone()).map_err(|e| laravel::Error::msg(e.to_string()))?;
     let batch = evaluate_rules(&rules, &rows, &ctx).map_err(|e| laravel::Error::msg(e.to_string()))?;
     for (snapshot, result) in snapshots.iter_mut().zip(batch.rows) {
@@ -216,5 +224,5 @@ pub async fn preview(workspace: &Workspace, draft: Option<Draft>, item_id: Optio
             "family":c.action_family.as_str(),"targets":c.competing_targets,"hashes":c.competing_rule_version_hashes
         })).collect::<Vec<_>>());
     }
-    Ok(json!({"rules":sources,"rows":snapshots}))
+    Ok(json!({"rules":sources,"rows":snapshots,"skipped":skipped}))
 }

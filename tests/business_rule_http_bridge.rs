@@ -56,6 +56,10 @@ async fn stage_items(app: &Application, owner: &User, slug: &str, key: &str) -> 
         "2026-12-01,HILLTOP FUEL,-54.20,REF-1,Hilltop,PHP,line-1\n",
         "2026-12-02,HILLTOP FUEL,-55.20,REF-2,Hilltop,PHP,line-2\n"
     );
+    stage_csv(app, owner, slug, key, csv).await
+}
+
+async fn stage_csv(app: &Application, owner: &User, slug: &str, key: &str, csv: &str) -> Vec<Value> {
     let upload = app
         .post(format!("/w/{slug}/ingestion/uploads"))
         .acting_as(owner)
@@ -328,6 +332,34 @@ async fn rule_revision_and_lifecycle_transitions_are_exact_and_authorized(app: A
     assert_eq!(detail.json()["versions"].as_array().expect("versions").len(), 2);
     assert_eq!(detail.json()["approvals"].as_array().expect("approvals").len(), 1);
     assert_eq!(detail.json()["rule"]["status"], "disabled");
+}
+
+#[laravel::test]
+async fn recent_scans_skip_oversized_rows_without_truncating_or_explaining_them(app: Application) {
+    let owner = create_user("long@example.com", "Scan Owner").await;
+    create_workspace(&app, &owner, "Long Co", "long-co").await;
+    let csv = format!(
+        "date,description,amount,reference,payee,currency,external_line_id\n\
+         2026-12-01,{},-54.20,REF-1,Hilltop,PHP,line-1\n",
+        "x".repeat(1025)
+    );
+    stage_items(&app, &owner, "long-co", "standard").await;
+    let oversized = stage_csv(&app, &owner, "long-co", "long", &csv).await;
+    let path = "/w/long-co/rules/scans";
+    for body in [json!({}), json!({"draft":{"ast":tag_ast("fuel"),"priority":0}})] {
+        let response = app.post(path).acting_as(&owner).json(body).await;
+        response.assert_status(200);
+        let scan = response.json();
+        assert_eq!(scan["skipped"], 1);
+        let rows = scan["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r["ingestion_item_id"] != oversized[0]["id"]));
+    }
+    app.post(path)
+        .acting_as(&owner)
+        .json(json!({"item_id":oversized[0]["id"],"explain":true}))
+        .await
+        .assert_status(422);
 }
 
 #[laravel::test]

@@ -30,6 +30,7 @@ interface Snapshot {
     conflicts: { family: string; hashes: string[] }[];
 }
 interface Result {
+    skipped: number;
     rules: { draft?: boolean; rule_id?: string; version?: number; hash: string; stage: string }[];
     rows: Snapshot[];
     ai?: { model?: string; note?: { evidence: string; explanation: string }; error?: string };
@@ -112,6 +113,16 @@ function caption({ row }: Snapshot) {
     return `${row.description_normalized} · ${formatMoney(row.amount, row.currency_code)}`;
 }
 
+function SkippedRows({ result }: { result: Result | null }) {
+    if (!result?.skipped) return null;
+    return (
+        <p role="status" className="text-sm text-amber-800 dark:text-amber-300">
+            Skipped {result.skipped} recent {result.skipped === 1 ? 'transaction' : 'transactions'} with unsupported
+            input. Check the staged data in Review.
+        </p>
+    );
+}
+
 export function LivePreview({ slug, data, request, hint }: Props & { request: string | null; hint?: string }) {
     const [result, setResult] = useState<Result | null>(null);
     const [error, setError] = useState('');
@@ -147,9 +158,12 @@ export function LivePreview({ slug, data, request, hint }: Props & { request: st
                     (!result
                         ? 'Checking recent transactions…'
                         : !result.rows.length
-                          ? 'Stage a transaction to see matches here.'
+                          ? result.skipped
+                              ? 'No recent transactions could be checked.'
+                              : 'Stage a transaction to see matches here.'
                           : `${matches} of ${result.rows.length} recent transactions match this draft.`)}
             </p>
+            <SkippedRows result={result} />
             {result?.rows.map((snapshot) => (
                 <details
                     key={snapshot.ingestion_item_id}
@@ -211,7 +225,8 @@ export function Scan({ slug, data }: Props) {
         <div className={`${surface} p-4`}>
             {error && <p role="alert">{error}</p>}
             {!error && !result && <p>Loading recent transactions…</p>}
-            {result && !snapshot && <p>Stage a transaction in Review to scan it here.</p>}
+            <SkippedRows result={result} />
+            {result && !snapshot && !result.skipped && <p>Stage a transaction in Review to scan it here.</p>}
             {result && snapshot && (
                 <>
                     <label className="grid gap-2 font-semibold">
