@@ -2,6 +2,12 @@ import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 import { changed, snapshot, type ContextItem, type Snapshot } from './api';
 
+export const questionLimit = 4000;
+
+export function canSend(draft: string) {
+    return draft.length <= questionLimit && draft.trim().length > 0;
+}
+
 interface Turn {
     question: string;
     context: Snapshot[];
@@ -30,7 +36,7 @@ export function newThread(id: number): Thread {
 
 export function enqueue(thread: Thread, available: Map<string, ContextItem>): Thread {
     const question = thread.draft.trim();
-    if (!question || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
+    if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
     const turn = { question, context: thread.items.map(snapshot), images: thread.images };
     return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
 }

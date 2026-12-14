@@ -53,6 +53,12 @@ describe('Assistant snapshots', () => {
 });
 
 describe('Thread ownership', () => {
+    it('preserves an oversized dictated draft and attachments until shortened', () => {
+        const t = { ...newThread(1), draft: 'a'.repeat(4001), items: [item], images: ['photo'] };
+        expect(enqueue(t, available)).toBe(t);
+        expect(enqueue({ ...t, draft: t.draft.slice(1) }, available).queue).toHaveLength(1);
+    });
+
     it('keeps the active request stable while queuing and typing, and ignores late or out-of-order completions', () => {
         const first = enqueue({ ...newThread(1), items: [item], draft: 'Explain' }, available);
         const second = enqueue({ ...first, draft: 'Check again' }, available);

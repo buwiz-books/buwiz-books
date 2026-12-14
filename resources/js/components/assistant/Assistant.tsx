@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
 import { changed, type AssistantSource, type ContextItem } from './api';
-import { ask, enqueue, finish, newThread, stop, type Thread } from './threads';
+import { ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
 import './assistant.css';
 
@@ -281,7 +281,7 @@ export function Assistant({ sources, slug, preference }: Props) {
             open('inspect');
             return;
         }
-        if (!thread.draft.trim() || uploading) return;
+        if (!canSend(thread.draft) || uploading) return;
         update(selected, (t) => enqueue(t, available));
         open(null);
         focus();
@@ -687,7 +687,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                 <textarea
                     ref={input}
                     rows={1}
-                    maxLength={4000}
+                    maxLength={questionLimit}
                     aria-label="Ask Books"
                     placeholder={busy ? 'Queue a follow-up…' : 'Ask Books…'}
                     value={thread.draft}
@@ -720,7 +720,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                 <Tool
                     name={stale ? 'Review changed context' : busy ? 'Queue question' : 'Send question'}
                     className="ba-send"
-                    disabled={!thread.draft.trim() || uploading || thread.draft.length > 4000}
+                    disabled={!canSend(thread.draft) || uploading}
                     onClick={send}
                 >
                     <ArrowUp />
@@ -729,7 +729,7 @@ export function Assistant({ sources, slug, preference }: Props) {
             <footer className="flex items-center justify-between gap-2" role="status">
                 <span className="flex flex-wrap items-center gap-1">
                     {error ||
-                        (thread.draft.length > 4000
+                        (thread.draft.length > questionLimit
                             ? 'Shorten your question to 4,000 characters.'
                             : uploading
                               ? 'Preparing images…'
