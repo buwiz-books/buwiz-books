@@ -188,7 +188,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
              state_event_type TEXT;
              state_previous_archive UUID;
              state_next_archive UUID;
+             state_actor_type TEXT;
+             state_actor_user_id BIGINT;
              state_actor_capability TEXT;
+             state_correlation_id UUID;
          BEGIN
              SELECT batch_kind, root_batch_id, source_snapshot_sha256, status
                INTO superseded_kind, superseded_root, superseded_snapshot, superseded_status
@@ -251,16 +254,31 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
              END IF;
 
              SELECT event_type, previous_final_archive_batch_id, next_final_archive_batch_id,
-                    metadata ->> 'actor_capability'
-               INTO state_event_type, state_previous_archive, state_next_archive, state_actor_capability
+                    actor_type, actor_user_id, metadata ->> 'actor_capability', correlation_id
+               INTO state_event_type, state_previous_archive, state_next_archive,
+                    state_actor_type, state_actor_user_id, state_actor_capability, state_correlation_id
              FROM workspace_migration_state_events
              WHERE workspace_id = NEW.workspace_id
                AND id = NEW.workspace_state_event_id
-               AND metadata ->> 'supersession_id' = NEW.id::text;
+               AND metadata ->> 'supersession_id' = NEW.id::text
+               AND metadata ->> 'actor_capability' = NEW.actor_capability
+               AND metadata ->> 'superseded_final_archive_batch_id' = NEW.superseded_final_archive_batch_id::text
+               AND metadata ->> 'superseded_artifact_id' = NEW.superseded_artifact_id::text
+               AND metadata ->> 'superseded_payload_sha256' = NEW.superseded_payload_sha256
+               AND metadata ->> 'superseded_canonical_snapshot_sha256' = NEW.superseded_canonical_snapshot_sha256
+               AND metadata ->> 'failure_verification_report_id' = NEW.failure_verification_report_id::text
+               AND metadata ->> 'failure_verification_report_sha256' = NEW.failure_verification_report_sha256
+               AND metadata ->> 'replacement_final_archive_batch_id' = NEW.replacement_final_archive_batch_id::text
+               AND metadata ->> 'replacement_artifact_id' = NEW.replacement_artifact_id::text
+               AND metadata ->> 'replacement_payload_sha256' = NEW.replacement_payload_sha256
+               AND metadata ->> 'replacement_canonical_snapshot_sha256' = NEW.replacement_canonical_snapshot_sha256;
              IF NOT FOUND OR state_event_type <> 'terminal_archive_superseded'
                 OR state_previous_archive IS DISTINCT FROM NEW.superseded_final_archive_batch_id
                 OR state_next_archive IS DISTINCT FROM NEW.replacement_final_archive_batch_id
-                OR state_actor_capability IS DISTINCT FROM NEW.actor_capability THEN
+                OR state_actor_type IS DISTINCT FROM NEW.actor_type
+                OR state_actor_user_id IS DISTINCT FROM NEW.actor_user_id
+                OR state_actor_capability IS DISTINCT FROM NEW.actor_capability
+                OR state_correlation_id IS DISTINCT FROM NEW.correlation_id THEN
                  RAISE EXCEPTION 'terminal archive supersession requires exact workspace-state supersession event evidence';
              END IF;
              RETURN NEW;

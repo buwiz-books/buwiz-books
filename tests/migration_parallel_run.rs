@@ -3540,7 +3540,8 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     let forged_event_id = str::uuid();
     let forged_supersession_id = str::uuid();
     let forged_correlation_id = str::uuid();
-    let forged_metadata = json!({"supersession_id": forged_supersession_id});
+    let mut forged_metadata = event.metadata.clone();
+    forged_metadata["supersession_id"] = json!(forged_supersession_id);
     db::query!(
         "INSERT INTO workspace_migration_state_events (
              id, workspace_id, workspace_migration_state_id, event_type,
