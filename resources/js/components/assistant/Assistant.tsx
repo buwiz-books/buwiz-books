@@ -192,6 +192,10 @@ export function Assistant({ sources, slug, preference }: Props) {
     const latest = available.get(inspected);
     const lastError = thread.messages.at(-1)?.error;
 
+    useLayoutEffect(() => {
+        if (!expanded) input.current?.scrollTo(0, 0);
+    }, [expanded, selected]);
+
     useEffect(() => {
         try {
             setHidden(localStorage.getItem(preference) === 'hidden');
@@ -689,7 +693,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                     ref={input}
                     rows={expanded ? 2 : 1}
                     wrap={expanded ? 'soft' : 'off'}
-                    maxLength={questionLimit}
+                    aria-invalid={thread.draft.length > questionLimit}
                     aria-label="Ask Books"
                     placeholder={busy ? 'Queue a follow-up…' : 'Ask Books…'}
                     value={thread.draft}
