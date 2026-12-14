@@ -573,8 +573,8 @@ export function MigrationVerificationPanel({
                     )}
             </div>
 
-            <div className="grid min-w-0 gap-0 @5xl:grid-cols-[320px_minmax(0,1fr)]">
-                <aside className="border-b border-slate-200 p-4 @5xl:border-r @5xl:border-b-0 dark:border-slate-800">
+            <div className="grid min-w-0 gap-0">
+                <aside className="border-b border-slate-200 p-4 dark:border-slate-800">
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                         Immutable reports
                     </h3>
@@ -593,7 +593,7 @@ export function MigrationVerificationPanel({
                         </p>
                     ) : (
                         <ul
-                            className="mt-3 grid gap-2 @sm:grid-cols-2 @xl:grid-cols-3 @5xl:grid-cols-1"
+                            className="mt-3 grid gap-2 @sm:grid-cols-2 @xl:grid-cols-3"
                             aria-label="Verification reports"
                         >
                             {reports.map((item) => (
