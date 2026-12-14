@@ -49,6 +49,11 @@ describe('cutover chain helpers', () => {
         expect(chain.cutover?.id).toBe('cutover');
     });
 
+    it('keeps the directly opened root available when the limited batch list omits it', () => {
+        const root = batch('root', 'root', 'initial_migration', 'parallel_running');
+        expect(chainBatches([], 'root', root).root?.id).toBe('root');
+    });
+
     it('chooses the latest final-cutover verification report only', () => {
         expect(latestFinalVerification([report('pre', 'pre_commit_validation'), report('final')])?.id).toBe('final');
         expect(latestFinalVerification([report('post', 'post_commit_verification')])).toBeNull();
