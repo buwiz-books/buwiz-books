@@ -3446,8 +3446,85 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     .await?;
     assert!(exception_rows.len() >= 2);
 
+    let drift_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {drift_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("drift comparison hash");
+    let detail = app
+        .get(format!(
+            "/w/pr31-drift-ack/migration/parallel-comparisons/{}",
+            drift_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let detail_comparison = &detail_json["parallel_comparison"];
+    assert_eq!(detail_comparison["root_batch_id"], json!(root_batch_id));
+    assert_eq!(detail_comparison["delta_batch_id"], json!(monthly.batch_id));
+    assert_eq!(detail_comparison["canonical_comparison_sha256"], json!(drift_hash));
+    assert!(
+        detail_comparison["comparison_sequence"]
+            .as_i64()
+            .is_some_and(|sequence| sequence > 0)
+    );
+    let projected_exceptions = detail_comparison["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions");
+    assert!(projected_exceptions.len() >= 2);
+    let first_exception_id = exception_rows[0].0;
+    let projected_first = projected_exceptions
+        .iter()
+        .find(|exception| exception["id"] == json!(first_exception_id))
+        .expect("original comparison exception projection")
+        .clone();
+    assert_eq!(projected_first["batch_id"], json!(monthly.batch_id));
+    assert_eq!(projected_first["root_batch_id"], json!(root_batch_id));
+    assert!(projected_first["verification_report_id"].is_null());
+    assert!(projected_first["linked_exact_evidence"]["verification_report"].is_null());
+    assert_eq!(projected_first["version"], json!(exception_rows[0].1));
+    assert!(projected_first["resolution_evidence"].is_null());
+    let linked_comparisons = projected_first["linked_exact_evidence"]["parallel_comparisons"]
+        .as_array()
+        .expect("linked exact comparison evidence");
+    assert!(linked_comparisons.iter().any(|comparison| {
+        comparison["comparison_id"] == json!(drift_comparison.comparison_id)
+            && comparison["canonical_comparison_sha256"] == json!(drift_hash)
+            && comparison["comparison_sequence"]
+                .as_i64()
+                .is_some_and(|sequence| sequence > 0)
+    }));
+
+    let projected_ack_version = projected_first["version"]
+        .as_i64()
+        .expect("projected original exception version");
+    let http_ack = app
+        .post(format!(
+            "/w/pr31-drift-ack/migration/exceptions/{first_exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "acknowledged",
+            "exact_exception_version": projected_ack_version,
+            "reason": "acknowledge original comparison exception using projected exact version",
+            "evidence_json": {},
+            "idempotency_key": "drift-ack-0"
+        }))
+        .await;
+    http_ack.assert_status(201);
+    assert_eq!(
+        http_ack.json()["exception_resolution"]["next_status"],
+        json!("acknowledged")
+    );
+
     let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-ack-start").await?;
     for (index, (exception_id, version, _)) in exception_rows.iter().enumerate() {
+        if index == 0 {
+            continue;
+        }
         let resolution = resolve_exception(
             workspace_id,
             *exception_id,
@@ -3501,6 +3578,55 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     assert_eq!(q4_after_ack["detail"]["full_calendar_month_comparison_id"], Value::Null);
 
     for (index, (exception_id, _, _)) in exception_rows.iter().enumerate() {
+        if index == 0 {
+            let refreshed_detail = app
+                .get(format!(
+                    "/w/pr31-drift-ack/migration/parallel-comparisons/{}",
+                    drift_comparison.comparison_id
+                ))
+                .acting_as(&user)
+                .await;
+            refreshed_detail.assert_status(200);
+            let refreshed = refreshed_detail.json()["parallel_comparison"]["exceptions"]
+                .as_array()
+                .expect("refreshed comparison exceptions")
+                .iter()
+                .find(|exception| exception["id"] == json!(*exception_id))
+                .expect("refreshed original exception")
+                .clone();
+            let current_version = refreshed["version"]
+                .as_i64()
+                .expect("refreshed projected exception version");
+            let payload = json!({
+                "action": "accepted",
+                "exact_exception_version": current_version,
+                "reason": "accept original comparison exception using projected exact immutable evidence",
+                "evidence_json": {},
+                "idempotency_key": format!("drift-accept-{index}")
+            });
+            let accepted = app
+                .post(format!(
+                    "/w/pr31-drift-ack/migration/exceptions/{exception_id}/resolutions"
+                ))
+                .acting_as(&user)
+                .json(payload.clone())
+                .await;
+            accepted.assert_status(201);
+            assert_eq!(
+                accepted.json()["exception_resolution"]["next_status"],
+                json!("accepted")
+            );
+            let replay = app
+                .post(format!(
+                    "/w/pr31-drift-ack/migration/exceptions/{exception_id}/resolutions"
+                ))
+                .acting_as(&user)
+                .json(payload)
+                .await;
+            replay.assert_status(200);
+            assert_eq!(replay.json()["exception_resolution"]["idempotent_replay"], json!(true));
+            continue;
+        }
         let current_version: i64 = db::query!(
             "SELECT version FROM migration_exceptions WHERE workspace_id = {workspace_id} AND id = {exception_id}"
         )
@@ -3615,8 +3741,110 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
     .select_as()
     .await?;
     assert!(exception_rows.len() >= 2);
+
+    let root_index = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/batches/{root_batch_id}/parallel-comparisons"
+        ))
+        .acting_as(&user)
+        .await;
+    root_index.assert_status(200);
+    let root_comparisons = root_index.json()["parallel_comparisons"]
+        .as_array()
+        .expect("root-chain comparison list")
+        .clone();
+    assert!(root_comparisons.iter().any(|comparison| {
+        comparison["id"] == json!(drift_comparison.comparison_id)
+            && comparison["comparison_sequence"]
+                .as_i64()
+                .is_some_and(|sequence| sequence > 0)
+    }));
+    assert!(
+        root_comparisons
+            .iter()
+            .any(|comparison| comparison["id"] == json!(clean_comparison.comparison_id))
+    );
+    let delta_index = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/delta-refresh-batches/{}/parallel-comparisons",
+            drifted_monthly.batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    delta_index.assert_status(200);
+    let delta_index_json = delta_index.json();
+    let delta_comparisons = delta_index_json["parallel_comparisons"]
+        .as_array()
+        .expect("delta comparison list");
+    assert!(
+        delta_comparisons
+            .iter()
+            .any(|comparison| comparison["id"] == json!(drift_comparison.comparison_id))
+    );
+    assert!(
+        !delta_comparisons
+            .iter()
+            .any(|comparison| comparison["id"] == json!(clean_comparison.comparison_id))
+    );
+
+    let detail = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/parallel-comparisons/{}",
+            drift_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let first_exception_id = exception_rows[0].0;
+    let projected_first = detail_json["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(first_exception_id))
+        .expect("original comparison exception projection")
+        .clone();
+    assert_eq!(projected_first["root_batch_id"], json!(root_batch_id));
+    assert_eq!(projected_first["batch_id"], json!(drifted_monthly.batch_id));
+    assert!(
+        projected_first["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("linked original comparisons")
+            .iter()
+            .any(|comparison| comparison["comparison_id"] == json!(drift_comparison.comparison_id))
+    );
+    let projected_version = projected_first["version"]
+        .as_i64()
+        .expect("projected original exception version");
+    let resolved = app
+        .post(format!(
+            "/w/pr31-drift-resolve/migration/exceptions/{first_exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "resolved",
+            "exact_exception_version": projected_version,
+            "reason": "corrective source state was re-exported and the exact clean monthly comparison is bound",
+            "evidence_json": {
+                "resolution_evidence": {
+                    "parallel_comparison_id": clean_comparison.comparison_id,
+                    "canonical_comparison_sha256": clean_hash,
+                }
+            },
+            "idempotency_key": "drift-resolve-0"
+        }))
+        .await;
+    resolved.assert_status(201);
+    assert_eq!(
+        resolved.json()["exception_resolution"]["next_status"],
+        json!("resolved")
+    );
+
     let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-resolve-start").await?;
     for (index, (exception_id, version)) in exception_rows.iter().enumerate() {
+        if index == 0 {
+            continue;
+        }
         let resolution = resolve_exception_with_evidence(
             workspace_id,
             &user,
@@ -5526,6 +5754,7 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
         .expect("projected exact exception")
         .clone();
     assert_eq!(projected["batch_id"], json!(root_batch_id));
+    assert_eq!(projected["root_batch_id"], json!(root_batch_id));
     assert_eq!(projected["verification_report_id"], json!(report_id));
     assert_eq!(projected["verification_report_sha256"], json!("9".repeat(64)));
     assert_eq!(projected["version"], json!(1));

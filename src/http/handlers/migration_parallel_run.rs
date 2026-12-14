@@ -213,6 +213,7 @@ struct ParallelComparisonListRow {
     currency_code: String,
     financial_account_id: Option<Uuid>,
     comparison_epoch: i64,
+    comparison_sequence: i64,
     parallel_run_write_policy: String,
     drift_classification: String,
     journal_count_delta: Option<i64>,
@@ -264,7 +265,7 @@ pub async fn index_comparisons(
         db::query!(
             "SELECT comparisons.id, delta_batches.id AS delta_batch_id, delta_batches.operation_scope_key,
                     comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.currency_code,
-                    comparisons.financial_account_id, comparisons.comparison_epoch, comparisons.parallel_run_write_policy,
+                    comparisons.financial_account_id, comparisons.comparison_epoch, comparisons.comparison_sequence, comparisons.parallel_run_write_policy,
                     comparisons.drift_classification, comparisons.journal_count_delta,
                     comparisons.bank_transaction_count_delta, comparisons.canonical_comparison_sha256,
                     comparisons.canonical_deltas_json->'coverage_completeness' AS coverage_completeness,
@@ -306,6 +307,7 @@ pub async fn index_comparisons(
                 "currency_code": row.currency_code,
                 "financial_account_id": row.financial_account_id,
                 "comparison_epoch": row.comparison_epoch,
+                "comparison_sequence": row.comparison_sequence,
                 "parallel_run_write_policy": row.parallel_run_write_policy,
                 "drift_classification": row.drift_classification,
                 "journal_count_delta": row.journal_count_delta,
@@ -334,16 +336,42 @@ pub async fn show_comparison(
     let workspace_id = current.workspace.id;
     let role = current.role;
     let comparison_id = params.comparison_id;
-    let row = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
+
+    #[derive(db::FromRow)]
+    struct ParallelComparisonDetailRow {
+        canonical_deltas_json: Value,
+        canonical_comparison_sha256: String,
+        comparison_sequence: i64,
+        comparison_period_start: Date,
+        comparison_period_end: Date,
+        currency_code: String,
+        financial_account_id: Option<Uuid>,
+        drift_classification: String,
+        root_batch_id: Uuid,
+        delta_batch_id: Uuid,
+        operation_scope_key: String,
+    }
+
+    let comparison = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
         db::query!(
-            "SELECT canonical_deltas_json FROM migration_parallel_run_comparisons
-             WHERE workspace_id = {workspace_id} AND id = {comparison_id}"
+            "SELECT comparisons.canonical_deltas_json, comparisons.canonical_comparison_sha256,
+                    comparisons.comparison_sequence, comparisons.comparison_period_start, comparisons.comparison_period_end,
+                    comparisons.currency_code, comparisons.financial_account_id, comparisons.drift_classification,
+                    comparisons.root_batch_id, delta_batches.id AS delta_batch_id, delta_batches.operation_scope_key
+             FROM migration_parallel_run_comparisons comparisons
+             JOIN migration_source_artifacts quickbooks_artifacts
+               ON quickbooks_artifacts.workspace_id = comparisons.workspace_id
+              AND quickbooks_artifacts.id = comparisons.quickbooks_snapshot_artifact_id
+             JOIN migration_batches delta_batches
+               ON delta_batches.workspace_id = comparisons.workspace_id
+              AND delta_batches.id = quickbooks_artifacts.batch_id
+             WHERE comparisons.workspace_id = {workspace_id} AND comparisons.id = {comparison_id}"
         )
-        .scalar::<Value>()
+        .select_one_as::<ParallelComparisonDetailRow>()
         .await
     })
     .await?;
-    let Some(canonical) = row else {
+    let Some(comparison) = comparison else {
         laravel::abort!(404, "parallel comparison not found");
     };
 
@@ -351,6 +379,12 @@ pub async fn show_comparison(
     struct ParallelExceptionRow {
         id: Uuid,
         batch_id: Uuid,
+        root_batch_id: Uuid,
+        verification_report_id: Option<Uuid>,
+        verification_report_sha256: Option<String>,
+        version: i64,
+        resolution_evidence_json: Option<Value>,
+        linked_parallel_comparisons: Value,
         severity: String,
         reason_code: String,
         status: String,
@@ -363,7 +397,11 @@ pub async fn show_comparison(
 
     let exception_rows = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
         db::query!(
-            "SELECT exceptions.id, exceptions.batch_id, exceptions.severity, exceptions.reason_code,
+            "SELECT exceptions.id, exceptions.batch_id, batches.root_batch_id,
+                    exceptions.verification_report_id, reports.report_sha256 AS verification_report_sha256,
+                    exceptions.version, exceptions.resolution_evidence_json,
+                    COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
+                    exceptions.severity, exceptions.reason_code,
                     exceptions.status, exceptions.owner_explanation, exceptions.object_identity_id,
                     exceptions.migration_object_id, exceptions.created_at::text AS created_at,
                     EXTRACT(EPOCH FROM now() - exceptions.created_at)::bigint AS age_seconds
@@ -371,6 +409,32 @@ pub async fn show_comparison(
              JOIN migration_exceptions exceptions
                ON exceptions.workspace_id = links.workspace_id
               AND exceptions.id = links.migration_exception_id
+             JOIN migration_batches batches
+               ON batches.workspace_id = exceptions.workspace_id
+              AND batches.id = exceptions.batch_id
+             LEFT JOIN migration_verification_reports reports
+               ON reports.workspace_id = exceptions.workspace_id
+              AND reports.id = exceptions.verification_report_id
+             LEFT JOIN LATERAL (
+                 SELECT jsonb_agg(
+                     jsonb_build_object(
+                         'comparison_id', comparisons.id,
+                         'canonical_comparison_sha256', comparisons.canonical_comparison_sha256,
+                         'comparison_sequence', comparisons.comparison_sequence,
+                         'comparison_period_start', comparisons.comparison_period_start,
+                         'comparison_period_end', comparisons.comparison_period_end,
+                         'currency_code', comparisons.currency_code,
+                         'financial_account_id', comparisons.financial_account_id,
+                         'drift_classification', comparisons.drift_classification
+                     ) ORDER BY comparisons.comparison_sequence ASC, comparisons.id ASC
+                 ) AS parallel_comparisons
+                 FROM migration_parallel_comparison_exceptions evidence_links
+                 JOIN migration_parallel_run_comparisons comparisons
+                   ON comparisons.workspace_id = evidence_links.workspace_id
+                  AND comparisons.id = evidence_links.comparison_id
+                 WHERE evidence_links.workspace_id = exceptions.workspace_id
+                   AND evidence_links.migration_exception_id = exceptions.id
+             ) linked ON TRUE
              WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {comparison_id}
              ORDER BY exceptions.created_at ASC, exceptions.id ASC"
         )
@@ -381,9 +445,27 @@ pub async fn show_comparison(
     let exceptions = exception_rows
         .into_iter()
         .map(|row| {
+            let verification_report_sha256 = row.verification_report_sha256.clone();
+            let verification_report = match (row.verification_report_id, row.verification_report_sha256) {
+                (Some(report_id), Some(report_sha256)) => json!({
+                    "verification_report_id": report_id,
+                    "report_sha256": report_sha256,
+                }),
+                _ => Value::Null,
+            };
+            let linked_exact_evidence = json!({
+                "parallel_comparisons": row.linked_parallel_comparisons,
+                "verification_report": verification_report,
+            });
             json!({
                 "id": row.id,
                 "batch_id": row.batch_id,
+                "root_batch_id": row.root_batch_id,
+                "verification_report_id": row.verification_report_id,
+                "verification_report_sha256": verification_report_sha256,
+                "version": row.version,
+                "resolution_evidence": row.resolution_evidence_json,
+                "linked_exact_evidence": linked_exact_evidence,
                 "severity": row.severity,
                 "reason_code": row.reason_code,
                 "status": row.status,
@@ -399,7 +481,17 @@ pub async fn show_comparison(
     Ok(Json(json!({
         "parallel_comparison": {
             "id": comparison_id,
-            "canonical_deltas_json": canonical,
+            "root_batch_id": comparison.root_batch_id,
+            "delta_batch_id": comparison.delta_batch_id,
+            "operation_scope_key": comparison.operation_scope_key,
+            "comparison_period_start": comparison.comparison_period_start.to_string(),
+            "comparison_period_end": comparison.comparison_period_end.to_string(),
+            "currency_code": comparison.currency_code,
+            "financial_account_id": comparison.financial_account_id,
+            "comparison_sequence": comparison.comparison_sequence,
+            "drift_classification": comparison.drift_classification,
+            "canonical_comparison_sha256": comparison.canonical_comparison_sha256,
+            "canonical_deltas_json": comparison.canonical_deltas_json,
             "exceptions": exceptions,
             "authoritative_system": "quickbooks_online",
             "books_system_role": "shadow",

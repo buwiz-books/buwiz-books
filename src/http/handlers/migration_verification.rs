@@ -282,6 +282,7 @@ struct ControlTotalRow {
 struct VerificationExceptionRow {
     id: Uuid,
     batch_id: Uuid,
+    root_batch_id: Uuid,
     verification_report_id: Uuid,
     verification_report_sha256: String,
     version: i64,
@@ -357,7 +358,7 @@ pub async fn show(
         .select_as()
         .await?;
         let exceptions: Vec<VerificationExceptionRow> = db::query!(
-            "SELECT exceptions.id, exceptions.batch_id, exceptions.verification_report_id,
+            "SELECT exceptions.id, exceptions.batch_id, batches.root_batch_id, exceptions.verification_report_id,
                     reports.report_sha256 AS verification_report_sha256,
                     exceptions.version, exceptions.resolution_evidence_json,
                     COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
@@ -371,6 +372,9 @@ pub async fn show(
              JOIN migration_verification_reports reports
                ON reports.workspace_id = exceptions.workspace_id
               AND reports.id = exceptions.verification_report_id
+             JOIN migration_batches batches
+               ON batches.workspace_id = exceptions.workspace_id
+              AND batches.id = exceptions.batch_id
              LEFT JOIN migration_object_identities identities
                ON identities.workspace_id = exceptions.workspace_id
               AND identities.id = exceptions.object_identity_id
@@ -385,7 +389,7 @@ pub async fn show(
                          'currency_code', comparisons.currency_code,
                          'financial_account_id', comparisons.financial_account_id,
                          'drift_classification', comparisons.drift_classification
-                     ) ORDER BY comparisons.created_at ASC, comparisons.id ASC
+                     ) ORDER BY comparisons.comparison_sequence ASC, comparisons.id ASC
                  ) AS parallel_comparisons
                  FROM migration_parallel_comparison_exceptions links
                  JOIN migration_parallel_run_comparisons comparisons
@@ -454,6 +458,7 @@ pub async fn show(
                 json!({
                 "id": row.id,
                 "batch_id": row.batch_id,
+                "root_batch_id": row.root_batch_id,
                 "verification_report_id": row.verification_report_id,
                 "verification_report_sha256": row.verification_report_sha256,
                 "version": row.version,
