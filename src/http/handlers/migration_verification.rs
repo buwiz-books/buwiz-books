@@ -383,18 +383,28 @@ pub async fn show(
                      jsonb_build_object(
                          'comparison_id', comparisons.id,
                          'canonical_comparison_sha256', comparisons.canonical_comparison_sha256,
-                         'comparison_sequence', comparisons.comparison_sequence,
+                         'root_chain_sequence', comparison_ordinals.root_chain_sequence,
                          'comparison_period_start', comparisons.comparison_period_start,
                          'comparison_period_end', comparisons.comparison_period_end,
                          'currency_code', comparisons.currency_code,
                          'financial_account_id', comparisons.financial_account_id,
                          'drift_classification', comparisons.drift_classification
-                     ) ORDER BY comparisons.comparison_sequence ASC, comparisons.id ASC
+                     ) ORDER BY comparison_ordinals.root_chain_sequence ASC, comparisons.id ASC
                  ) AS parallel_comparisons
                  FROM migration_parallel_comparison_exceptions links
                  JOIN migration_parallel_run_comparisons comparisons
                    ON comparisons.workspace_id = links.workspace_id
                   AND comparisons.id = links.comparison_id
+                 JOIN (
+                     SELECT workspace_id, id,
+                            row_number() OVER (
+                                PARTITION BY workspace_id, root_batch_id
+                                ORDER BY comparison_sequence ASC, id ASC
+                            ) AS root_chain_sequence
+                     FROM migration_parallel_run_comparisons
+                 ) comparison_ordinals
+                   ON comparison_ordinals.workspace_id = comparisons.workspace_id
+                  AND comparison_ordinals.id = comparisons.id
                  WHERE links.workspace_id = exceptions.workspace_id
                    AND links.migration_exception_id = exceptions.id
              ) linked ON TRUE

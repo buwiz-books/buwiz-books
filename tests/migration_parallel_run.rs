@@ -3467,7 +3467,7 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     assert_eq!(detail_comparison["delta_batch_id"], json!(monthly.batch_id));
     assert_eq!(detail_comparison["canonical_comparison_sha256"], json!(drift_hash));
     assert!(
-        detail_comparison["comparison_sequence"]
+        detail_comparison["root_chain_sequence"]
             .as_i64()
             .is_some_and(|sequence| sequence > 0)
     );
@@ -3493,7 +3493,7 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     assert!(linked_comparisons.iter().any(|comparison| {
         comparison["comparison_id"] == json!(drift_comparison.comparison_id)
             && comparison["canonical_comparison_sha256"] == json!(drift_hash)
-            && comparison["comparison_sequence"]
+            && comparison["root_chain_sequence"]
                 .as_i64()
                 .is_some_and(|sequence| sequence > 0)
     }));
@@ -3755,15 +3755,21 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
         .clone();
     assert!(root_comparisons.iter().any(|comparison| {
         comparison["id"] == json!(drift_comparison.comparison_id)
-            && comparison["comparison_sequence"]
+            && comparison["root_chain_sequence"]
                 .as_i64()
                 .is_some_and(|sequence| sequence > 0)
     }));
-    assert!(
-        root_comparisons
-            .iter()
-            .any(|comparison| comparison["id"] == json!(clean_comparison.comparison_id))
-    );
+    let drift_root_chain_sequence = root_comparisons
+        .iter()
+        .find(|comparison| comparison["id"] == json!(drift_comparison.comparison_id))
+        .and_then(|comparison| comparison["root_chain_sequence"].as_i64())
+        .expect("drift comparison root-chain sequence");
+    let clean_root_chain_sequence = root_comparisons
+        .iter()
+        .find(|comparison| comparison["id"] == json!(clean_comparison.comparison_id))
+        .and_then(|comparison| comparison["root_chain_sequence"].as_i64())
+        .expect("clean comparison root-chain sequence");
+    assert!(clean_root_chain_sequence > drift_root_chain_sequence);
     let delta_index = app
         .get(format!(
             "/w/pr31-drift-resolve/migration/delta-refresh-batches/{}/parallel-comparisons",

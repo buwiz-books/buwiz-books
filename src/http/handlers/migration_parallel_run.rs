@@ -213,7 +213,7 @@ struct ParallelComparisonListRow {
     currency_code: String,
     financial_account_id: Option<Uuid>,
     comparison_epoch: i64,
-    comparison_sequence: i64,
+    root_chain_sequence: i64,
     parallel_run_write_policy: String,
     drift_classification: String,
     journal_count_delta: Option<i64>,
@@ -265,7 +265,7 @@ pub async fn index_comparisons(
         db::query!(
             "SELECT comparisons.id, delta_batches.id AS delta_batch_id, delta_batches.operation_scope_key,
                     comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.currency_code,
-                    comparisons.financial_account_id, comparisons.comparison_epoch, comparisons.comparison_sequence, comparisons.parallel_run_write_policy,
+                    comparisons.financial_account_id, comparisons.comparison_epoch, comparison_ordinals.root_chain_sequence, comparisons.parallel_run_write_policy,
                     comparisons.drift_classification, comparisons.journal_count_delta,
                     comparisons.bank_transaction_count_delta, comparisons.canonical_comparison_sha256,
                     comparisons.canonical_deltas_json->'coverage_completeness' AS coverage_completeness,
@@ -273,6 +273,16 @@ pub async fn index_comparisons(
                       WHERE exception_links.workspace_id = comparisons.workspace_id
                         AND exception_links.comparison_id = comparisons.id) AS exception_count
              FROM migration_parallel_run_comparisons comparisons
+             JOIN (
+                 SELECT workspace_id, id,
+                        row_number() OVER (
+                            PARTITION BY workspace_id, root_batch_id
+                            ORDER BY comparison_sequence ASC, id ASC
+                        ) AS root_chain_sequence
+                 FROM migration_parallel_run_comparisons
+             ) comparison_ordinals
+               ON comparison_ordinals.workspace_id = comparisons.workspace_id
+              AND comparison_ordinals.id = comparisons.id
              JOIN migration_source_artifacts quickbooks_artifacts
                ON quickbooks_artifacts.workspace_id = comparisons.workspace_id
               AND quickbooks_artifacts.id = comparisons.quickbooks_snapshot_artifact_id
@@ -307,7 +317,7 @@ pub async fn index_comparisons(
                 "currency_code": row.currency_code,
                 "financial_account_id": row.financial_account_id,
                 "comparison_epoch": row.comparison_epoch,
-                "comparison_sequence": row.comparison_sequence,
+                "root_chain_sequence": row.root_chain_sequence,
                 "parallel_run_write_policy": row.parallel_run_write_policy,
                 "drift_classification": row.drift_classification,
                 "journal_count_delta": row.journal_count_delta,
@@ -341,7 +351,7 @@ pub async fn show_comparison(
     struct ParallelComparisonDetailRow {
         canonical_deltas_json: Value,
         canonical_comparison_sha256: String,
-        comparison_sequence: i64,
+        root_chain_sequence: i64,
         comparison_period_start: Date,
         comparison_period_end: Date,
         currency_code: String,
@@ -355,10 +365,20 @@ pub async fn show_comparison(
     let comparison = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
         db::query!(
             "SELECT comparisons.canonical_deltas_json, comparisons.canonical_comparison_sha256,
-                    comparisons.comparison_sequence, comparisons.comparison_period_start, comparisons.comparison_period_end,
+                    comparison_ordinals.root_chain_sequence, comparisons.comparison_period_start, comparisons.comparison_period_end,
                     comparisons.currency_code, comparisons.financial_account_id, comparisons.drift_classification,
                     comparisons.root_batch_id, delta_batches.id AS delta_batch_id, delta_batches.operation_scope_key
              FROM migration_parallel_run_comparisons comparisons
+             JOIN (
+                 SELECT workspace_id, id,
+                        row_number() OVER (
+                            PARTITION BY workspace_id, root_batch_id
+                            ORDER BY comparison_sequence ASC, id ASC
+                        ) AS root_chain_sequence
+                 FROM migration_parallel_run_comparisons
+             ) comparison_ordinals
+               ON comparison_ordinals.workspace_id = comparisons.workspace_id
+              AND comparison_ordinals.id = comparisons.id
              JOIN migration_source_artifacts quickbooks_artifacts
                ON quickbooks_artifacts.workspace_id = comparisons.workspace_id
               AND quickbooks_artifacts.id = comparisons.quickbooks_snapshot_artifact_id
@@ -420,18 +440,28 @@ pub async fn show_comparison(
                      jsonb_build_object(
                          'comparison_id', comparisons.id,
                          'canonical_comparison_sha256', comparisons.canonical_comparison_sha256,
-                         'comparison_sequence', comparisons.comparison_sequence,
+                         'root_chain_sequence', comparison_ordinals.root_chain_sequence,
                          'comparison_period_start', comparisons.comparison_period_start,
                          'comparison_period_end', comparisons.comparison_period_end,
                          'currency_code', comparisons.currency_code,
                          'financial_account_id', comparisons.financial_account_id,
                          'drift_classification', comparisons.drift_classification
-                     ) ORDER BY comparisons.comparison_sequence ASC, comparisons.id ASC
+                     ) ORDER BY comparison_ordinals.root_chain_sequence ASC, comparisons.id ASC
                  ) AS parallel_comparisons
                  FROM migration_parallel_comparison_exceptions evidence_links
                  JOIN migration_parallel_run_comparisons comparisons
                    ON comparisons.workspace_id = evidence_links.workspace_id
                   AND comparisons.id = evidence_links.comparison_id
+                 JOIN (
+                     SELECT workspace_id, id,
+                            row_number() OVER (
+                                PARTITION BY workspace_id, root_batch_id
+                                ORDER BY comparison_sequence ASC, id ASC
+                            ) AS root_chain_sequence
+                     FROM migration_parallel_run_comparisons
+                 ) comparison_ordinals
+                   ON comparison_ordinals.workspace_id = comparisons.workspace_id
+                  AND comparison_ordinals.id = comparisons.id
                  WHERE evidence_links.workspace_id = exceptions.workspace_id
                    AND evidence_links.migration_exception_id = exceptions.id
              ) linked ON TRUE
@@ -488,7 +518,7 @@ pub async fn show_comparison(
             "comparison_period_end": comparison.comparison_period_end.to_string(),
             "currency_code": comparison.currency_code,
             "financial_account_id": comparison.financial_account_id,
-            "comparison_sequence": comparison.comparison_sequence,
+            "root_chain_sequence": comparison.root_chain_sequence,
             "drift_classification": comparison.drift_classification,
             "canonical_comparison_sha256": comparison.canonical_comparison_sha256,
             "canonical_deltas_json": comparison.canonical_deltas_json,
