@@ -1,7 +1,7 @@
 import { parseReply, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
-import { changed, snapshot, type ContextItem, type Snapshot } from './api';
+import { changed, editableField, snapshot, type ContextItem, type Snapshot } from './api';
 
 export const questionLimit = 4000;
 
@@ -39,9 +39,13 @@ export function newThread(id: number): Thread {
     return { id, draft: '', items: [], images: [], queue: [], messages: [], unread: false };
 }
 
-export function enqueue(thread: Thread, available: Map<string, ContextItem>, revision?: symbol): Thread {
+export function enqueue(thread: Thread, available: Map<string, ContextItem>): Thread {
     const question = thread.draft.trim();
     if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
+    const fields = thread.items.filter(editableField);
+    const revision = fields.every((item) => !item.keep && item.revision === fields[0].revision)
+        ? fields[0]?.revision
+        : undefined;
     const turn = { revision, question, context: thread.items.map(snapshot), images: thread.images };
     return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
 }

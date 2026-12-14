@@ -57,6 +57,26 @@ describe('Books catalog', () => {
 });
 
 describe('Human review', () => {
+    it('never grants approval from an identical field attached to an earlier draft', () => {
+        const item = {
+            id: 'tx-reference',
+            kind: 'Draft field',
+            label: 'Reference',
+            data: { status: 'unsaved draft', value: 'Rent' },
+            revision: Symbol(),
+        };
+        const latest = { ...item, revision: Symbol() };
+        const available = new Map([[latest.id, latest]]);
+        const thread = { ...newThread(1), draft: 'Update reference', items: [item] };
+        expect(enqueue(thread, available)).toBe(thread);
+        const kept = enqueue({ ...thread, items: [{ ...item, keep: true }] }, available).queue[0];
+        const editor = { revision: latest.revision, Reference: 'Rent', Description: '', apply: vi.fn() };
+        const card = { type: 'Approval', field: 'Reference', value: 'RENT-2026' } as const;
+        expect(draftApproval(card, kept.context, kept.revision, editor)).toBeUndefined();
+        const refreshed = enqueue({ ...thread, items: [latest] }, available).queue[0];
+        expect(draftApproval(card, refreshed.context, refreshed.revision, editor)).toBeDefined();
+        expect(refreshed.context[0]).not.toHaveProperty('revision');
+    });
     it('binds a proposed change to one attached field and draft revision', () => {
         const revision = Symbol();
         const editor = { revision, Reference: 'Old', Description: '', apply: vi.fn() };

@@ -34,7 +34,14 @@ import {
 import { useSidebar } from '@/components/SidebarContext';
 import { BooksCard } from './Cards';
 import { draftApproval } from './catalog';
-import { changed, type AssistantCommand, type DraftEditor, type AssistantSource, type ContextItem } from './api';
+import {
+    changed,
+    editableField,
+    type AssistantCommand,
+    type DraftEditor,
+    type AssistantSource,
+    type ContextItem,
+} from './api';
 import { decide, ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
 import { HoverAttach } from './HoverAttach';
@@ -189,10 +196,15 @@ interface Props {
 
 export function Assistant({ sources, slug, slot }: Props) {
     const { collapsed } = useSidebar();
-    const available = useMemo(
-        () => new Map(sources.flatMap((s) => (s.items ?? []).map((item) => [item.id, item] as const))),
-        [sources],
-    );
+    const available = useMemo(() => {
+        const items = new Map<string, ContextItem>();
+        for (const { items: entries, editor } of sources) {
+            for (const item of entries ?? []) {
+                items.set(item.id, editableField(item) ? { ...item, revision: editor?.revision } : item);
+            }
+        }
+        return items;
+    }, [sources]);
     const [threads, setThreads] = useState(() => [newThread(1)]);
     const next = useRef(2);
     const [selected, select] = useState(1);
@@ -310,7 +322,7 @@ export function Assistant({ sources, slug, slot }: Props) {
             return;
         }
         if (!canSend(thread.draft) || uploading) return;
-        update(selected, (t) => enqueue(t, available, editor?.revision));
+        update(selected, (t) => enqueue(t, available));
         if (!expanded) setReading('expanded');
         open(null);
         focus();
@@ -644,9 +656,11 @@ export function Assistant({ sources, slug, slot }: Props) {
                             </dl>
                             {changed(picked, latest) && (
                                 <p>
-                                    {latest
-                                        ? 'Values changed. Choose which to send.'
-                                        : 'Not on this page. Keep this snapshot or remove it.'}
+                                    {!latest
+                                        ? 'Not on this page. Keep this snapshot or remove it.'
+                                        : picked.revision !== latest.revision
+                                          ? 'Draft changed. Use latest to allow edits, or keep this snapshot for reference only.'
+                                          : 'Values changed. Choose which to send.'}
                                 </p>
                             )}
                             <div className="flex flex-wrap gap-3 font-semibold">

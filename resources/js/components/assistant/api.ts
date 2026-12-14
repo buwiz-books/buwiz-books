@@ -8,6 +8,7 @@ export interface Snapshot {
 
 export interface ContextItem extends Snapshot {
     id: string;
+    revision?: symbol;
     hint?: string;
     keep?: boolean;
 }
@@ -45,6 +46,15 @@ export function snapshot({ kind, label, data }: ContextItem): Snapshot {
     return { kind, label, data: { ...data } };
 }
 
+export function editableField(item: ContextItem) {
+    return item.kind === 'Draft field' && (item.label === 'Description' || item.label === 'Reference');
+}
+
 export function changed(item: ContextItem, latest?: ContextItem) {
-    return !item.keep && (!latest || JSON.stringify(snapshot(item)) !== JSON.stringify(snapshot(latest)));
+    return (
+        !item.keep &&
+        (!latest ||
+            item.revision !== latest.revision ||
+            JSON.stringify(snapshot(item)) !== JSON.stringify(snapshot(latest)))
+    );
 }
