@@ -41,6 +41,7 @@ import {
     targetVersion,
     testForVersion,
     conditionText,
+    listText,
     button,
     primary,
 } from '@/components/rules/presentation';
@@ -127,9 +128,7 @@ function effectSummary(
         return `Would assign party ${party?.name ?? id ?? 'unknown party'}`;
     }
     if (family === 'add_tag') {
-        return `Would add tags ${arrayValue(effect?.tags)
-            .map((tag) => scalarText(tag))
-            .join(', ')}`;
+        return `Would add tags ${listText(arrayValue(effect?.tags).map(scalarText))}`;
     }
     if (family === 'route_review') {
         return `Would route review to ${stateLabel(stringValue(effect?.target_review_state))}`;

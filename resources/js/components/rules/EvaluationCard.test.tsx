@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { EvaluationCard } from '@/pages/Rules/Index';
 import type { JsonValue } from '@/types/books';
 
-function renderEvidence(output: JsonValue) {
+function renderEvidence(output: JsonValue, outcome = 'no_match') {
     return renderToStaticMarkup(
         <EvaluationCard
             accounts={[]}
@@ -13,7 +13,7 @@ function renderEvidence(output: JsonValue) {
                 id: 'evaluation',
                 rule_version_id: 'version',
                 ingestion_item_id: 'item',
-                outcome: 'no_match',
+                outcome,
                 output_json: output,
                 version_number: 1,
                 canonical_sha256: 'hash',
@@ -32,6 +32,13 @@ function renderEvidence(output: JsonValue) {
 }
 
 describe('Saved simulation evidence', () => {
+    it('distinguishes a comma inside a saved tag from a separator between tags', () => {
+        const renderTags = (tags: string[]) =>
+            renderEvidence({ effects: [{ action_family: 'add_tag', tags }] }, 'match');
+        expect(renderTags(['fuel, diesel', 'oil'])).toContain('Would add tags &quot;fuel, diesel&quot;, oil');
+        expect(renderTags(['fuel', 'diesel', 'oil'])).toContain('Would add tags fuel, diesel, oil');
+    });
+
     it('names each missing input instead of reporting an ordinary condition mismatch', () => {
         const html = renderEvidence({ missing_inputs: ['prior_category', 'prior_party'] });
         expect(html).toContain('Missing inputs: prior category, prior party');
