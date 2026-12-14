@@ -351,3 +351,100 @@
     padding: 5px 9px;
     border-bottom: 1px solid var(--rule);
 }
+.ba-card {
+    min-width: 0;
+    width: min(100%, 32rem);
+    border: 1px solid var(--rule);
+    border-radius: 14px;
+    padding: 14px 16px;
+    font-size: 14px;
+}
+.ba-panel .ba-card {
+    margin: 4px auto;
+}
+.ba-card h3,
+.ba-card label,
+.ba-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.ba-card h3 {
+    font-weight: 650;
+}
+.ba-card h3 svg {
+    color: var(--accent);
+}
+.ba-note {
+    margin: 3px 0 8px;
+    color: var(--muted);
+    font-size: 13px;
+}
+.ba-card dl > div {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 10px;
+    border-top: 1px solid var(--rule);
+    padding-block: 6px;
+}
+.ba-card dt {
+    color: var(--muted);
+}
+.ba-card dt::first-letter {
+    text-transform: uppercase;
+}
+.ba-card dd {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    font-weight: 550;
+    white-space: pre-wrap;
+}
+.ba-card label {
+    cursor: pointer;
+    min-height: 38px;
+    border-radius: 8px;
+    padding: 5px 8px;
+}
+.ba-card label:hover,
+.ba-card label:has(:checked) {
+    background: var(--soft);
+}
+.ba-card input {
+    accent-color: var(--accent);
+    flex-shrink: 0;
+}
+.ba-card input[type='text'] {
+    margin-top: 6px;
+    border: 1px solid var(--rule);
+    padding: 8px 10px;
+    border-radius: 8px;
+    width: 100%;
+    font-size: 16px;
+}
+.ba-card input:focus-visible {
+    outline: 2px solid var(--accent);
+}
+.ba-actions {
+    justify-content: flex-end;
+    margin-top: 12px;
+    flex-wrap: wrap;
+}
+.ba-actions button {
+    min-height: 38px;
+    padding: 6px 12px;
+    color: var(--muted);
+    border-radius: 9px;
+    font-weight: 600;
+}
+.ba-actions button + button {
+    background: var(--accent);
+    color: var(--paper);
+}
+.ba-actions button:hover:not(:disabled) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.ba-actions button:focus-visible {
+    outline-color: currentColor;
+    outline-offset: -4px;
+}

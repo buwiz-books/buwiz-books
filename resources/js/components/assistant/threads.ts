@@ -1,3 +1,4 @@
+import { parseReply, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 import { changed, snapshot, type ContextItem, type Snapshot } from './api';
@@ -12,10 +13,14 @@ interface Turn {
     question: string;
     context: Snapshot[];
     images: string[];
+    revision?: symbol;
 }
 
 interface Reply {
     answer?: string;
+    text?: string;
+    card?: Card;
+    decision?: string;
     model?: string;
     error?: string;
 }
@@ -34,22 +39,38 @@ export function newThread(id: number): Thread {
     return { id, draft: '', items: [], images: [], queue: [], messages: [], unread: false };
 }
 
-export function enqueue(thread: Thread, available: Map<string, ContextItem>): Thread {
+export function enqueue(thread: Thread, available: Map<string, ContextItem>, revision?: symbol): Thread {
     const question = thread.draft.trim();
     if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
-    const turn = { question, context: thread.items.map(snapshot), images: thread.images };
+    const turn = { revision, question, context: thread.items.map(snapshot), images: thread.images };
     return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
 }
 
 export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     if (thread.queue[0] !== turn) return thread;
-    const message = { ...result, question: turn.question, context: turn.context, imageCount: turn.images.length };
+    const message = {
+        ...result,
+        ...(result.answer ? parseReply(result.answer, turn.context) : {}),
+        revision: turn.revision,
+        question: turn.question,
+        context: turn.context,
+        imageCount: turn.images.length,
+    };
     return {
         ...thread,
         messages: [...thread.messages, message],
         queue: thread.queue.slice(1),
         unread: true,
     };
+}
+
+export function decide(thread: Thread, index: number, decision: string, answer?: string): Thread {
+    const message = thread.messages[index];
+    if (!message?.card || message.decision) return thread;
+    const messages = thread.messages.map((m, i) => (i === index ? { ...m, decision } : m));
+    if (!answer || message.card.type !== 'Choice') return { ...thread, messages };
+    const turn = { question: `${message.card.question} ${answer}`, context: [], images: [] };
+    return { ...thread, messages, queue: [...thread.queue, turn] };
 }
 
 export function stop(thread: Thread): Thread {
@@ -76,11 +97,12 @@ export function history(thread: Thread) {
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
+    const { question, context, images } = thread.queue[0];
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',
         signal,
         headers: getJsonHeaders(),
-        body: JSON.stringify({ ...thread.queue[0], history: history(thread) }),
+        body: JSON.stringify({ question, context, images, history: history(thread) }),
     });
     if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
     if (response.status === 422) return { error: 'Check the question and attachment sizes, then try again.' };

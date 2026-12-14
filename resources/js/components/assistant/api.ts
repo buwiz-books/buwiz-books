@@ -12,14 +12,22 @@ export interface ContextItem extends Snapshot {
     keep?: boolean;
 }
 
-export interface AssistantCommand {
-    label: string;
-    run: () => void;
+export type AssistantCommand = { label: string; run: () => void } & (
+    | { access: 'read' }
+    | { access: 'mutation' | 'elevated'; detail: string }
+);
+
+export interface DraftEditor {
+    revision: symbol;
+    Description: string;
+    Reference: string;
+    apply: (field: 'Description' | 'Reference', value: string) => void;
 }
 
 export interface AssistantSource {
     scope: 'global' | 'page';
     commands?: AssistantCommand[];
+    editor?: DraftEditor;
     items?: ContextItem[];
 }
 

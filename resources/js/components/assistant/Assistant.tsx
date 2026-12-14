@@ -33,13 +33,15 @@ import {
     X,
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
-import { changed, type AssistantSource, type ContextItem } from './api';
-import { ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
+import { BooksCard } from './Cards';
+import { draftApproval } from './catalog';
+import { changed, type AssistantCommand, type DraftEditor, type AssistantSource, type ContextItem } from './api';
+import { decide, ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
 import { Markdown } from './Markdown';
 import './assistant.css';
 
-type Panel = 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
+type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
 function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
@@ -98,7 +100,19 @@ function title(t: Thread) {
     return t.messages[0]?.question ?? t.queue[0]?.question ?? `New thread`;
 }
 
-function Conversation({ thread, slug, navigate }: { thread: Thread; slug: string; navigate: () => void }) {
+function Conversation({
+    thread,
+    slug,
+    navigate,
+    update,
+    editor,
+}: {
+    thread: Thread;
+    slug: string;
+    navigate: () => void;
+    update: Update;
+    editor?: DraftEditor;
+}) {
     const scroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -109,7 +123,7 @@ function Conversation({ thread, slug, navigate }: { thread: Thread; slug: string
                 <div className="m-auto max-w-sm py-8 text-center">
                     <Sparkles className="mx-auto mb-3 text-violet-500" />
                     <h2 className="mb-1 text-lg font-semibold">What would you like to check?</h2>
-                    <p>Use @ to choose what to share. Books can explain entries, but can’t edit or post them.</p>
+                    <p>Use @ to choose what to share. Books asks before changing a draft and can’t post entries.</p>
                 </div>
             )}
             {thread.messages.map((message, index) => (
@@ -127,10 +141,31 @@ function Conversation({ thread, slug, navigate }: { thread: Thread; slug: string
                         <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
                     ) : (
                         <div className="space-y-2">
-                            {message.answer && <Markdown text={message.answer} slug={slug} navigate={navigate} />}
+                            {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
+                            {message.decision ? (
+                                <p className="ba-note" role="status">
+                                    {message.decision}
+                                </p>
+                            ) : (
+                                message.card && (
+                                    <BooksCard
+                                        card={message.card}
+                                        snapshots={message.context}
+                                        approval={draftApproval(
+                                            message.card,
+                                            message.context,
+                                            message.revision,
+                                            editor,
+                                        )}
+                                        decide={(result, answer) =>
+                                            update(thread.id, (t) => decide(t, index, result, answer))
+                                        }
+                                    />
+                                )
+                            )}
                             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                                 {message.model}
-                                {message.answer && <ReadAloud text={message.answer} />}
+                                {message.text && <ReadAloud text={message.text} />}
                             </div>
                         </div>
                     )}
@@ -166,6 +201,8 @@ export function Assistant({ sources, slug, preference }: Props) {
         (id, change) => setThreads((all) => all.map((t) => (t.id === id ? change(t) : t))),
         [],
     );
+    const editor = sources.find((s) => s.editor)?.editor;
+    const [pending, setPending] = useState<AssistantCommand>();
     const [hidden, setHidden] = useState(false);
     const [palette, setPalette] = useState(false);
     const [reading, setReading] = useState<'mini' | 'expanded' | 'full'>('mini');
@@ -216,6 +253,7 @@ export function Assistant({ sources, slug, preference }: Props) {
     }
 
     function open(value: Panel) {
+        if (value !== 'approval') setPending(undefined);
         setPanel(value);
         setFilter('');
         setCursor(0);
@@ -287,7 +325,7 @@ export function Assistant({ sources, slug, preference }: Props) {
             return;
         }
         if (!canSend(thread.draft) || uploading) return;
-        update(selected, (t) => enqueue(t, available));
+        update(selected, (t) => enqueue(t, available, editor?.revision));
         open(null);
         focus();
     }
@@ -388,8 +426,18 @@ export function Assistant({ sources, slug, preference }: Props) {
                   ...sources.flatMap((source) =>
                       (source.commands ?? []).map((command) => ({
                           label: command.label,
-                          hint: source.scope === 'page' ? 'This page' : 'Workspace',
+                          hint:
+                              command.access === 'read'
+                                  ? source.scope === 'page'
+                                      ? 'This page'
+                                      : 'Workspace'
+                                  : 'Approval required',
                           run: () => {
+                              if (command.access !== 'read') {
+                                  setPending(command);
+                                  open('approval');
+                                  return;
+                              }
                               close();
                               requestAnimationFrame(() => command.run());
                           },
@@ -476,9 +524,32 @@ export function Assistant({ sources, slug, preference }: Props) {
                     </Tool>
                 )}
             </header>
-            {expanded && <Conversation key={thread.id} thread={thread} slug={slug} navigate={close} />}
+            {expanded && (
+                <Conversation
+                    key={thread.id}
+                    thread={thread}
+                    slug={slug}
+                    navigate={close}
+                    update={update}
+                    editor={editor}
+                />
+            )}
             {panel && (
                 <div className="ba-panel">
+                    {panel === 'approval' &&
+                        pending &&
+                        pending.access !== 'read' &&
+                        (sources.some((source) => source.commands?.includes(pending)) ? (
+                            <BooksCard
+                                card={{ type: 'Approval' }}
+                                approval={{ title: pending.label + '?', detail: pending.detail, run: pending.run }}
+                                decide={close}
+                            />
+                        ) : (
+                            <button className="ba-row" onClick={close}>
+                                Command unavailable. Close
+                            </button>
+                        ))}
                     {(panel === 'commands' || panel === 'context') && (
                         <>
                             <div className="flex items-center gap-2 px-2">
@@ -749,7 +820,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                                   (thread.items.length
                                       ? `${thread.items.length} attached · tap to inspect`
                                       : expanded
-                                        ? 'Read only · last 4 answers shared in this thread'
+                                        ? 'Draft changes require approval · Last 4 answers shared'
                                         : '⌘/Ctrl-click to attach · @ to browse'))}
                 </span>
                 {threads.length > 1 && (

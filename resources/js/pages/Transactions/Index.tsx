@@ -721,8 +721,8 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
             () => ({
                 scope: 'page',
                 commands: [
-                    { label: 'Search ledger', run: () => searchInputRef.current?.focus() },
-                    { label: 'Filter ledger', run: () => setFiltersOpen(true) },
+                    { access: 'read', label: 'Search ledger', run: () => searchInputRef.current?.focus() },
+                    { access: 'read', label: 'Filter ledger', run: () => setFiltersOpen(true) },
                 ],
                 items:
                     pageMode === 'edit'

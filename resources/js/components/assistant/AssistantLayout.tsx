@@ -1,6 +1,12 @@
 import { router, usePage } from '@inertiajs/react';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { canDraftJournals, workspacePath, type SharedProps, type WorkspaceSummary } from '@/types/books';
+import {
+    canManageWorkspace,
+    canDraftJournals,
+    workspacePath,
+    type SharedProps,
+    type WorkspaceSummary,
+} from '@/types/books';
 import { AppErrorBoundary } from '@/components/error/AppErrorBoundary';
 import { Registry, type AssistantSource, type Register } from './api';
 import { Assistant } from './Assistant';
@@ -42,11 +48,26 @@ function Session({
                 },
             ],
             commands: [
-                { label: 'Open Ledger', run: () => router.visit(workspacePath(workspace.slug, '/transactions')) },
                 {
+                    access: 'read',
+                    label: 'Open Ledger',
+                    run: () => router.visit(workspacePath(workspace.slug, '/transactions')),
+                },
+                {
+                    access: 'read',
                     label: 'New transaction',
                     run: () => router.visit(workspacePath(workspace.slug, '/transactions/create')),
                 },
+                ...(canManageWorkspace(workspace.role)
+                    ? [
+                          {
+                              access: 'elevated' as const,
+                              label: 'Open AI settings',
+                              detail: `Owner or admin access · View provider and budget settings for ${workspace.name}. No settings will change.`,
+                              run: () => router.visit(workspacePath(workspace.slug, '/settings?tab=ai')),
+                          },
+                      ]
+                    : []),
             ],
         }),
         [workspace],

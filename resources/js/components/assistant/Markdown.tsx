@@ -7,7 +7,7 @@ import { workspacePath } from '@/types/books';
 const pages = new Set([
     '/',
     '/transactions',
-    '/transactions/new',
+    '/transactions/create',
     '/accounts',
     '/review',
     '/review/transactions',
