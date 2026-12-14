@@ -389,7 +389,7 @@ export function resolutionCandidateBlockingText(candidate: ExceptionResolutionCa
     return humanizeBlockingReasons(candidate.blocking_reasons);
 }
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
     if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
     if (value && typeof value === 'object') {
         const entries = Object.entries(value as Record<string, unknown>)
@@ -413,7 +413,7 @@ function fallbackHash(value: string): string {
     return `${makeHash(0x811c9dc5)}${makeHash(0x01000193)}${makeHash(0x9e3779b9)}${makeHash(0x85ebca6b)}`;
 }
 
-async function sha256Hex(value: string): Promise<string> {
+export async function sha256Hex(value: string): Promise<string> {
     if (globalThis.crypto?.subtle) {
         const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
         return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');

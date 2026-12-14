@@ -2,20 +2,28 @@ import { describe, expect, it } from 'vitest';
 import {
     CUTOVER_CONFIRMATION_TEXT,
     archiveFileSupported,
-    attestationSigned,
     chainBatches,
     checklistRows,
     archiveMemberCompleteness,
     commitEligibility,
+    currentArchiveAttestation,
+    cutoverAttestationIdempotencyKey,
     cutoverBatchActorRole,
     latestFinalVerification,
     readyReportIdFromEvents,
     idempotencyKey,
+    staleArchiveAttestations,
     terminalArchiveRecoveryConfirmationMatches,
+    terminalArchiveRecoveryEvidence,
     terminalArchiveReplacementKeyScope,
     typedConfirmationMatches,
+    type CutoverAttestation,
 } from '@/components/migration/cutover';
-import type { VerificationReportDetail, VerificationReportSummary } from '@/components/migration/migrationVerification';
+import type {
+    VerificationException,
+    VerificationReportDetail,
+    VerificationReportSummary,
+} from '@/components/migration/migrationVerification';
 
 const batch = (id: string, root: string, kind: string, status = 'verified') => ({
     id,
@@ -36,6 +44,65 @@ const report = (id: string, type = 'final_cutover_verification', result = 'passe
     critical_count: 0,
     blocking_count: 0,
     report_sha256: `${id}-hash`,
+});
+
+const exception = (id: string, status = 'open'): VerificationException =>
+    ({
+        id,
+        batch_id: 'batch',
+        root_batch_id: 'root',
+        verification_report_id: 'report',
+        verification_report_sha256: 'report-hash',
+        version: 1,
+        resolution_evidence: null,
+        closure_valid: false,
+        linked_exact_evidence: { parallel_comparisons: [], verification_report: null },
+        object_identity_id: null,
+        migration_object_id: null,
+        severity: 'critical',
+        reason_code: 'final_archive_hash_set_mismatch',
+        status,
+        owner_explanation: 'terminal proof failed',
+        control_total_id: null,
+        object_source_type: null,
+        object_source_identity_key: null,
+        object_identity_basis: null,
+        object_journal_group_key: null,
+    }) as VerificationException;
+
+const reportDetail = (id: string, exceptions: VerificationException[] = []): VerificationReportDetail => ({
+    report: {
+        ...report(id),
+        input_snapshot_id: null,
+        verifier_version: 'v',
+        rules_version: 'r',
+        summary: {},
+    },
+    control_totals: [],
+    exceptions,
+    acceptances: [],
+});
+
+const attestation = (overrides: Partial<CutoverAttestation>): CutoverAttestation => ({
+    id: 'attestation',
+    attestation_type: 'tax_bir_currency_signoff',
+    bound_artifact_id: 'artifact-a',
+    bound_verification_report_id: null,
+    exact_evidence_sha256: 'hash-a',
+    statement: 'signed',
+    evidence_json: { archive_payload_sha256: 'payload-a', final_archive_verification_report_id: 'report-a' },
+    signer_capability: 'owner',
+    created_at: '2026-12-14',
+    ...overrides,
+});
+
+const attestationDetail = (attestations: CutoverAttestation[]) => ({
+    cutover_evidence: {
+        final_archive_members: [],
+        attestations,
+        exception_resolutions: [],
+        final_archive_supersessions: [],
+    },
 });
 
 describe('cutover chain helpers', () => {
@@ -103,29 +170,108 @@ describe('cutover chain helpers', () => {
 });
 
 describe('cutover evidence helpers', () => {
-    it('detects signed attestations by exact type', () => {
-        const detail = {
-            cutover_evidence: {
-                final_archive_members: [],
-                attestations: [
-                    {
-                        id: 'attestation',
-                        attestation_type: 'tax_bir_currency_signoff',
-                        bound_artifact_id: null,
-                        bound_verification_report_id: null,
-                        exact_evidence_sha256: 'hash',
-                        statement: 'signed',
-                        evidence_json: {},
-                        signer_capability: 'owner',
-                        created_at: '2026-12-14',
-                    },
-                ],
-                exception_resolutions: [],
-                final_archive_supersessions: [],
+    it('uses the newest failed report that still owns active critical terminal exceptions', () => {
+        const first = report('first-failed', 'final_cutover_verification', 'failed');
+        const second = report('second-failed', 'final_cutover_verification', 'failed');
+        const selection = terminalArchiveRecoveryEvidence([first, second], {
+            [first.id]: reportDetail(first.id, [exception('terminal-exception')]),
+            [second.id]: reportDetail(second.id, []),
+        });
+        expect(selection?.report.id).toBe(first.id);
+        expect(selection?.activeCriticalExceptions.map((row) => row.id)).toEqual(['terminal-exception']);
+    });
+
+    it('does not offer terminal recovery when repeated failure evidence has no active critical exception', () => {
+        const failed = report('failed', 'final_cutover_verification', 'failed');
+        expect(
+            terminalArchiveRecoveryEvidence([failed], {
+                [failed.id]: reportDetail(failed.id, [exception('closed-exception', 'resolved')]),
+            }),
+        ).toBeNull();
+    });
+
+    it('matches cutover signoffs only to the current artifact and applicable passed report evidence', () => {
+        const stale = attestation({ id: 'stale', bound_artifact_id: 'artifact-a' });
+        const current = attestation({
+            id: 'current',
+            bound_artifact_id: 'artifact-b',
+            bound_verification_report_id: 'report-b',
+            evidence_json: { archive_payload_sha256: 'payload-b', final_archive_verification_report_id: 'report-b' },
+        });
+        const detail = attestationDetail([stale, current]);
+        expect(
+            currentArchiveAttestation(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-b'])?.id,
+        ).toBe('current');
+        expect(
+            currentArchiveAttestation(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-a']),
+        ).toBeNull();
+        expect(
+            currentArchiveAttestation(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-a', ['report-b']),
+        ).toBeNull();
+        expect(
+            currentArchiveAttestation(
+                attestationDetail([{ ...current, bound_verification_report_id: null }]),
+                'tax_bir_currency_signoff',
+                'artifact-b',
+                'payload-b',
+                ['report-b'],
+            ),
+        ).toBeNull();
+        expect(
+            staleArchiveAttestations(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-b']).map(
+                (row) => row.id,
+            ),
+        ).toEqual(['stale']);
+    });
+
+    it('requires cutoff signoffs to bind both the current artifact and exact passed report', () => {
+        const current = attestation({
+            attestation_type: 'cutoff_no_quickbooks_writes',
+            bound_artifact_id: 'artifact-b',
+            bound_verification_report_id: 'report-b',
+            evidence_json: { archive_payload_sha256: 'payload-b', final_archive_verification_report_id: 'report-b' },
+        });
+        const detail = attestationDetail([current]);
+        expect(
+            currentArchiveAttestation(detail, 'cutoff_no_quickbooks_writes', 'artifact-b', 'payload-b', ['report-b'])
+                ?.id,
+        ).toBe('attestation');
+        expect(
+            currentArchiveAttestation(detail, 'cutoff_no_quickbooks_writes', 'artifact-b', 'payload-b', ['report-a']),
+        ).toBeNull();
+    });
+
+    it('builds exact deterministic attestation idempotency keys without truncating report bindings', async () => {
+        const input = {
+            batchId: 'batch-current',
+            attestationType: 'bank_reconciliation_report_only_signoff',
+            statement: 'I reviewed the exact replacement evidence.',
+            evidenceJson: {
+                archive_payload_sha256: 'payload-current',
+                final_archive_verification_report_id: 'd72239cb-ad02-4a8e-a114-cdfb8f3f55dc',
+                reconciliation_evidence_basis: 'report_only_or_not_applicable_no_fabricated_matches',
             },
+            boundArtifactId: 'artifact-current',
+            boundReportId: 'd72239cb-ad02-4a8e-a114-cdfb8f3f55dc',
         };
-        expect(attestationSigned(detail, 'tax_bir_currency_signoff')).toBe(true);
-        expect(attestationSigned(detail, 'cutoff_no_quickbooks_writes')).toBe(false);
+        const key = await cutoverAttestationIdempotencyKey(input);
+        expect(key).toBe(await cutoverAttestationIdempotencyKey(input));
+        expect(key).toContain('artifact-current');
+        expect(key.length).toBeLessThanOrEqual(256);
+        expect(key).not.toContain('d72239cb-ad02-4a8e-a114-cdfb-19404d21-ff82-4606-b851-dd675f63cd9a');
+        await expect(
+            cutoverAttestationIdempotencyKey({
+                ...input,
+                boundReportId: 'd72239cb-ad02-4a8e-a114-cdfb99999999',
+                evidenceJson: {
+                    ...input.evidenceJson,
+                    final_archive_verification_report_id: 'd72239cb-ad02-4a8e-a114-cdfb99999999',
+                },
+            }),
+        ).resolves.not.toBe(key);
+        await expect(cutoverAttestationIdempotencyKey({ ...input, statement: 'changed intent' })).resolves.not.toBe(
+            key,
+        );
     });
 
     it('maps backend control rows into checklist rows without inventing readiness', () => {
@@ -233,6 +379,7 @@ describe('commit eligibility', () => {
         evidenceLoading: false,
         evidenceError: null,
         archiveMemberCount: 3,
+        missingCurrentAttestations: [],
         isPostFlip: false,
     };
 
@@ -251,6 +398,7 @@ describe('commit eligibility', () => {
         [{ canManage: false }, 'migration management access'],
         [{ ownerOrAccountant: false }, 'Only an owner or accountant'],
         [{ archiveMemberCount: 0 }, 'member names, hashes, and completeness evidence'],
+        [{ missingCurrentAttestations: ['tax/BIR/currency signoff'] }, 'requires fresh tax/BIR/currency signoff'],
     ])('blocks unsafe commit state %#', (patch, message) => {
         const result = commitEligibility({ ...base, ...patch });
         expect(result.eligible).toBe(false);

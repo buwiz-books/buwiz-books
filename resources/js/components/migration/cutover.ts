@@ -1,6 +1,8 @@
+import { canonicalJson, sha256Hex } from '@/components/migration/migrationVerification';
 import type {
     MigrationBatchEvent,
     VerificationControlTotal,
+    VerificationException,
     VerificationReportDetail,
     VerificationReportSummary,
 } from '@/components/migration/migrationVerification';
@@ -62,6 +64,18 @@ export interface FinalArchiveSupersession {
     created_at: string;
 }
 
+export interface CutoverAttestation {
+    id: string;
+    attestation_type: string;
+    bound_artifact_id: string | null;
+    bound_verification_report_id: string | null;
+    exact_evidence_sha256: string;
+    statement: string;
+    evidence_json: Record<string, unknown>;
+    signer_capability: string;
+    created_at: string;
+}
+
 export interface CutoverBatchDetail {
     batch: CutoverBatchSummary & {
         parent_batch_id: string | null;
@@ -78,17 +92,7 @@ export interface CutoverBatchDetail {
     workspace_authority: CutoverWorkspaceAuthority | null;
     cutover_evidence: {
         final_archive_members: FinalArchiveMember[];
-        attestations: Array<{
-            id: string;
-            attestation_type: string;
-            bound_artifact_id: string | null;
-            bound_verification_report_id: string | null;
-            exact_evidence_sha256: string;
-            statement: string;
-            evidence_json: Record<string, unknown>;
-            signer_capability: string;
-            created_at: string;
-        }>;
+        attestations: CutoverAttestation[];
         exception_resolutions: Array<Record<string, unknown>>;
         final_archive_supersessions: FinalArchiveSupersession[];
     } | null;
@@ -140,6 +144,31 @@ export function latestFinalVerification(reports: VerificationReportSummary[]): V
     return finals.at(-1) ?? null;
 }
 
+export interface TerminalArchiveRecoveryEvidenceSelection {
+    report: VerificationReportSummary;
+    detail: VerificationReportDetail;
+    activeCriticalExceptions: VerificationException[];
+}
+
+export function terminalArchiveRecoveryEvidence(
+    reports: VerificationReportSummary[],
+    reportDetails: Record<string, VerificationReportDetail | undefined>,
+): TerminalArchiveRecoveryEvidenceSelection | null {
+    const finals = reports.filter((report) => report.verification_type === 'final_cutover_verification');
+    for (const report of [...finals].reverse()) {
+        if (!['failed', 'unresolved'].includes(report.overall_result)) continue;
+        const detail = reportDetails[report.id];
+        if (!detail) continue;
+        const activeCriticalExceptions = detail.exceptions.filter(
+            (exception) => exception.severity === 'critical' && ['open', 'acknowledged'].includes(exception.status),
+        );
+        if (activeCriticalExceptions.length > 0) {
+            return { report, detail, activeCriticalExceptions };
+        }
+    }
+    return null;
+}
+
 export function readyReportIdFromEvents(events: MigrationBatchEvent[]): string | null {
     const event = events.find(
         (row) => row.next_status === 'cutover_ready' && typeof row.verification_report_id === 'string',
@@ -147,24 +176,73 @@ export function readyReportIdFromEvents(events: MigrationBatchEvent[]): string |
     return event?.verification_report_id ?? null;
 }
 
-export function attestationSigned(
+export function attestationEvidenceReportId(attestation: CutoverAttestation): string | null {
+    const value = attestation.evidence_json.final_archive_verification_report_id;
+    return typeof value === 'string' ? value : null;
+}
+
+export function attestationMatchesCurrentArchive(
+    attestation: CutoverAttestation,
+    attestationType: string,
+    currentArtifactId: string | null,
+    currentPayloadSha256: string | null,
+    applicableReportIds: readonly string[],
+): boolean {
+    if (attestation.attestation_type !== attestationType || !currentArtifactId || !currentPayloadSha256) return false;
+    if (attestation.bound_artifact_id !== currentArtifactId) return false;
+    if (attestation.evidence_json.archive_payload_sha256 !== currentPayloadSha256) return false;
+    if (attestationType === 'terminal_inventory_owner' || attestationType === 'archive_restore_runbook') return true;
+    if (applicableReportIds.length === 0) return false;
+    if (
+        typeof attestation.bound_verification_report_id !== 'string' ||
+        !applicableReportIds.includes(attestation.bound_verification_report_id)
+    ) {
+        return false;
+    }
+    const evidenceReportId = attestationEvidenceReportId(attestation);
+    return evidenceReportId !== null && applicableReportIds.includes(evidenceReportId);
+}
+
+export function currentArchiveAttestation(
     detail: Pick<CutoverBatchDetail, 'cutover_evidence'> | null | undefined,
     attestationType: string,
-): boolean {
+    currentArtifactId: string | null,
+    currentPayloadSha256: string | null,
+    applicableReportIds: readonly string[],
+): CutoverAttestation | null {
+    const attestations = detail?.cutover_evidence?.attestations ?? [];
     return (
-        detail?.cutover_evidence?.attestations.some(
-            (attestation) => attestation.attestation_type === attestationType,
-        ) ?? false
+        [...attestations]
+            .reverse()
+            .find((attestation) =>
+                attestationMatchesCurrentArchive(
+                    attestation,
+                    attestationType,
+                    currentArtifactId,
+                    currentPayloadSha256,
+                    applicableReportIds,
+                ),
+            ) ?? null
     );
 }
 
-export function attestationEvidenceHash(
+export function staleArchiveAttestations(
     detail: Pick<CutoverBatchDetail, 'cutover_evidence'> | null | undefined,
     attestationType: string,
-): string | null {
-    return (
-        detail?.cutover_evidence?.attestations.find((attestation) => attestation.attestation_type === attestationType)
-            ?.exact_evidence_sha256 ?? null
+    currentArtifactId: string | null,
+    currentPayloadSha256: string | null,
+    applicableReportIds: readonly string[],
+): CutoverAttestation[] {
+    return (detail?.cutover_evidence?.attestations ?? []).filter(
+        (attestation) =>
+            attestation.attestation_type === attestationType &&
+            !attestationMatchesCurrentArchive(
+                attestation,
+                attestationType,
+                currentArtifactId,
+                currentPayloadSha256,
+                applicableReportIds,
+            ),
     );
 }
 
@@ -220,6 +298,27 @@ export function terminalArchiveReplacementKeyScope(input: {
     ].join('-');
 }
 
+export async function cutoverAttestationIdempotencyKey(input: {
+    batchId: string;
+    attestationType: string;
+    statement: string;
+    evidenceJson: Record<string, unknown>;
+    boundArtifactId: string | null;
+    boundReportId: string | null;
+}): Promise<string> {
+    const digest = await sha256Hex(
+        canonicalJson({
+            attestation_type: input.attestationType,
+            batch_id: input.batchId,
+            bound_artifact_id: input.boundArtifactId,
+            bound_verification_report_id: input.boundReportId,
+            evidence_json: input.evidenceJson,
+            statement: input.statement,
+        }),
+    );
+    return `cutover-attestation-${input.attestationType}-${input.boundArtifactId ?? 'unbound'}-${digest}`.slice(0, 256);
+}
+
 export interface CommitEligibilityInput {
     canManage: boolean;
     ownerOrAccountant: boolean;
@@ -231,6 +330,7 @@ export interface CommitEligibilityInput {
     evidenceLoading: boolean;
     evidenceError: string | null;
     archiveMemberCount: number;
+    missingCurrentAttestations: string[];
     isPostFlip: boolean;
 }
 
@@ -265,6 +365,12 @@ export function commitEligibility(input: CommitEligibilityInput): { eligible: bo
     }
     if (input.report.overall_result !== 'passed') {
         return { eligible: false, reason: 'The exact ready report did not pass final cutover verification.' };
+    }
+    if (input.missingCurrentAttestations.length > 0) {
+        return {
+            eligible: false,
+            reason: `Current terminal archive requires fresh ${input.missingCurrentAttestations.join(', ')} evidence bound to the exact artifact and passed verification report.`,
+        };
     }
     return { eligible: true, reason: 'Exact backend evidence is loaded and the batch is ready for explicit signoff.' };
 }

@@ -14,20 +14,23 @@ import {
     TERMINAL_ARCHIVE_RECOVERY_CONFIRMATION_TEXT,
     archiveFileSupported,
     archiveMemberCompleteness,
-    attestationEvidenceHash,
-    attestationSigned,
     chainBatches,
     checklistRows,
     commitEligibility,
+    currentArchiveAttestation,
+    cutoverAttestationIdempotencyKey,
     cutoverBatchActorRole,
     finalArchiveBatches,
     idempotencyKey,
     latestFinalVerification,
     readyReportIdFromEvents,
     shortId,
+    staleArchiveAttestations,
     terminalArchiveRecoveryConfirmationMatches,
+    terminalArchiveRecoveryEvidence,
     terminalArchiveReplacementKeyScope,
     typedConfirmationMatches,
+    type CutoverAttestation,
     type CutoverBatchDetail,
     type CutoverBatchSummary,
     type FinalArchiveMember,
@@ -447,6 +450,14 @@ export function CutoverPanel({
             ? latestFinalVerification(reportLists[detail.batch.id] ?? [])
             : null;
     const passedArchiveReport = archiveReport?.overall_result === 'passed' ? archiveReport : null;
+    const currentArchivePassedReportIds = chain.finalArchive?.id
+        ? (reportLists[chain.finalArchive.id] ?? [])
+              .filter(
+                  (report) =>
+                      report.verification_type === 'final_cutover_verification' && report.overall_result === 'passed',
+              )
+              .map((report) => report.id)
+        : [];
     const cutoverLatestReport = chain.cutover?.id ? latestFinalVerification(reportLists[chain.cutover.id] ?? []) : null;
     const cutoverReadyReport =
         cutoverReadyReportId && chain.cutover?.id
@@ -457,6 +468,10 @@ export function CutoverPanel({
     const selectedArchiveReportDetail = selectedArchiveReport
         ? (reportDetails[selectedArchiveReport.id] ?? null)
         : null;
+    const selectedArchiveRecovery = terminalArchiveRecoveryEvidence(
+        detail.batch.batch_kind === 'final_archive' ? (reportLists[detail.batch.id] ?? []) : [],
+        reportDetails,
+    );
     const supersessionRows = useMemo(() => {
         const rows = new Map<string, FinalArchiveSupersession>();
         for (const batchDetail of [detail, ...Object.values(chainDetails)]) {
@@ -471,16 +486,8 @@ export function CutoverPanel({
     const selectedArchiveIsSuperseded =
         detail.batch.batch_kind === 'final_archive' &&
         supersessionRows.some((row) => row.superseded_final_archive_batch_id === detail.batch.id);
-    const activeCriticalTerminalExceptions = (selectedArchiveReportDetail?.exceptions ?? []).filter(
-        (exception) => exception.severity === 'critical' && ['open', 'acknowledged'].includes(exception.status),
-    );
-    const terminalRecoveryRequired = Boolean(
-        selectedArchiveIsCurrent &&
-        selectedArchiveReport &&
-        ['failed', 'unresolved'].includes(selectedArchiveReport.overall_result) &&
-        activeCriticalTerminalExceptions.length > 0 &&
-        !isPostFlip,
-    );
+    const activeCriticalTerminalExceptions = selectedArchiveRecovery?.activeCriticalExceptions ?? [];
+    const terminalRecoveryRequired = Boolean(selectedArchiveIsCurrent && selectedArchiveRecovery && !isPostFlip);
     const reportDetailLoading = evidenceLoading;
     const reportDetailError = evidenceError;
 
@@ -530,6 +537,11 @@ export function CutoverPanel({
                 const latest = latestFinalVerification(reports);
                 if (readyId) reportIds.add(readyId);
                 if (latest) reportIds.add(latest.id);
+                if (archiveBatches.some((batch) => batch.id === batchId)) {
+                    for (const report of reports) {
+                        if (report.verification_type === 'final_cutover_verification') reportIds.add(report.id);
+                    }
+                }
             }
             const nextReportDetails: Record<string, VerificationReportDetail> = {};
             for (const reportId of reportIds) {
@@ -636,17 +648,15 @@ export function CutoverPanel({
     };
 
     const replacementScopeFor = useCallback(
-        (file: File) => {
-            if (!chain.root) return null;
-            return terminalArchiveReplacementKeyScope({
-                rootBatchId: chain.root.id,
+        (file: File) =>
+            terminalArchiveReplacementKeyScope({
+                rootBatchId: detail.batch.root_batch_id,
                 supersededBatchId: detail.batch.id,
                 filename: file.name,
                 size: file.size,
                 lastModified: file.lastModified,
-            });
-        },
-        [chain.root, detail.batch.id],
+            }),
+        [detail.batch.id, detail.batch.root_batch_id],
     );
 
     const openReplacement = () => {
@@ -659,7 +669,7 @@ export function CutoverPanel({
     };
 
     const importArchiveSupersession = async () => {
-        if (!replacementFile || !chain.root || !terminalRecoveryRequired || !canManage || !ownerOrAccountant) return;
+        if (!replacementFile || !terminalRecoveryRequired || !canManage || !ownerOrAccountant) return;
         if (!archiveFileSupported(replacementFile.name)) {
             setActionError('Replacement terminal archive must be a QuickBooks ZIP or XLSX export.');
             return;
@@ -683,7 +693,7 @@ export function CutoverPanel({
                     };
                 }>(
                     slug,
-                    `/migration/batches/${chain.root!.id}/final-archive-supersession`,
+                    `/migration/batches/${detail.batch.root_batch_id}/final-archive-supersession`,
                     {
                         filename: replacementFile.name,
                         content_type: replacementFile.type || null,
@@ -737,7 +747,14 @@ export function CutoverPanel({
         boundReportId?: string | null,
     ) => {
         const statement = (statementValues[attestationType] ?? '').trim();
-        const scope = `attestation-${batchId}-${attestationType}`;
+        const stableKey = await cutoverAttestationIdempotencyKey({
+            batchId,
+            attestationType,
+            statement,
+            evidenceJson: evidence,
+            boundArtifactId: boundArtifactId ?? null,
+            boundReportId: boundReportId ?? null,
+        });
         await runAction(
             `attest-${attestationType}`,
             () =>
@@ -750,7 +767,7 @@ export function CutoverPanel({
                         evidence_json: evidence,
                         bound_artifact_id: boundArtifactId ?? null,
                         bound_verification_report_id: boundReportId ?? null,
-                        idempotency_key: keyFor(scope),
+                        idempotency_key: stableKey,
                     },
                     'Cutover attestation failed',
                 ),
@@ -761,6 +778,27 @@ export function CutoverPanel({
             (body) => body.attestation.idempotent_replay,
         );
     };
+
+    const requiredCurrentAttestations = [
+        ['cutoff_no_quickbooks_writes', 'cutoff acknowledgment'],
+        ['tax_bir_currency_signoff', 'tax/BIR/currency signoff'],
+        ['bank_reconciliation_report_only_signoff', 'bank/reconciliation report-only signoff'],
+    ] as const;
+    const currentArchiveArtifactId = archiveDetail?.artifact?.id ?? null;
+    const currentArchivePayloadSha256 = archiveDetail?.artifact?.payload_sha256 ?? null;
+    const missingCurrentAttestations = requiredCurrentAttestations
+        .filter(
+            ([type]) =>
+                !cutoverDetail ||
+                !currentArchiveAttestation(
+                    cutoverDetail,
+                    type,
+                    currentArchiveArtifactId,
+                    currentArchivePayloadSha256,
+                    currentArchivePassedReportIds,
+                ),
+        )
+        .map(([, label]) => label);
 
     const eligibility = commitEligibility({
         canManage,
@@ -773,6 +811,7 @@ export function CutoverPanel({
         evidenceLoading,
         evidenceError,
         archiveMemberCount: archiveDetail?.cutover_evidence?.final_archive_members.length ?? 0,
+        missingCurrentAttestations,
         isPostFlip,
     });
     const rows = checklistRows(checklistDetail);
@@ -877,18 +916,44 @@ export function CutoverPanel({
         </div>
     );
 
-    const signedAttestation = (batchDetail: CutoverBatchDetail | null, type: string, label: string) => {
-        const hash = attestationEvidenceHash(batchDetail, type);
-        if (!hash) return null;
-        return (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
-                <div className="flex items-start gap-2">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                    <div>
-                        <strong>{label} recorded.</strong>
-                        <span className="block break-all font-mono text-xs">Exact evidence SHA-256: {hash}</span>
-                    </div>
+    const signedAttestation = (attestation: CutoverAttestation, label: string) => (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+            <div className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0">
+                    <strong>{label} recorded against the exact current archive evidence.</strong>
+                    <span className="block break-all font-mono text-xs">
+                        Exact evidence SHA-256: {attestation.exact_evidence_sha256}
+                    </span>
+                    <span className="block break-all font-mono text-xs">
+                        Artifact {attestation.bound_artifact_id ?? 'unbound'} · report{' '}
+                        {attestation.bound_verification_report_id ??
+                            (typeof attestation.evidence_json.final_archive_verification_report_id === 'string'
+                                ? attestation.evidence_json.final_archive_verification_report_id
+                                : 'unbound')}
+                    </span>
                 </div>
+            </div>
+        </div>
+    );
+
+    const staleAttestationHistory = (rows: CutoverAttestation[]) => {
+        if (rows.length === 0) return null;
+        return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                <strong>Prior immutable attestation history is not current replacement evidence.</strong>
+                <ul className="mt-2 space-y-2">
+                    {rows.map((attestation) => (
+                        <li key={attestation.id} className="break-all font-mono">
+                            {attestation.exact_evidence_sha256} · artifact {attestation.bound_artifact_id ?? 'unbound'}{' '}
+                            · report{' '}
+                            {attestation.bound_verification_report_id ??
+                                (typeof attestation.evidence_json.final_archive_verification_report_id === 'string'
+                                    ? attestation.evidence_json.final_archive_verification_report_id
+                                    : 'unbound')}
+                        </li>
+                    ))}
+                </ul>
             </div>
         );
     };
@@ -900,12 +965,37 @@ export function CutoverPanel({
         description: string,
         ownerOnly = false,
     ) => {
-        if (attestationSigned(batchDetail, type)) return signedAttestation(batchDetail, type, label);
         const evidenceArtifact = archiveDetail?.artifact ?? null;
         const archiveHash = evidenceArtifact?.payload_sha256 ?? null;
         const archiveMembers = archiveDetail?.cutover_evidence?.final_archive_members ?? [];
         const isRunbook = type === 'archive_restore_runbook';
         const isCutoff = type === 'cutoff_no_quickbooks_writes';
+        const isArchiveScoped = type === 'terminal_inventory_owner' || isRunbook;
+        const applicableReportIds = isArchiveScoped ? [] : currentArchivePassedReportIds;
+        const currentAttestation = currentArchiveAttestation(
+            batchDetail,
+            type,
+            evidenceArtifact?.id ?? null,
+            archiveHash,
+            applicableReportIds,
+        );
+        const historicalAttestations = staleArchiveAttestations(
+            batchDetail,
+            type,
+            evidenceArtifact?.id ?? null,
+            archiveHash,
+            applicableReportIds,
+        );
+        const history = staleAttestationHistory(historicalAttestations);
+        if (currentAttestation) {
+            return (
+                <div className="space-y-3">
+                    {signedAttestation(currentAttestation, label)}
+                    {history}
+                </div>
+            );
+        }
+        const requiresPassedReport = !isArchiveScoped;
         const disabled =
             !canManage ||
             !ownerOrAccountant ||
@@ -922,11 +1012,18 @@ export function CutoverPanel({
                     !restoreSteps.trim() ||
                     !verificationChecklist.trim() ||
                     !archiveHash)) ||
-            (isCutoff && !passedArchiveReport);
+            (requiresPassedReport && !passedArchiveReport);
         return (
             <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
                 <h4 className="text-sm font-semibold text-slate-950 dark:text-slate-50">{label}</h4>
                 <p className="mt-1 text-xs leading-5 text-slate-600">{description}</p>
+                {history}
+                {requiresPassedReport && !passedArchiveReport && (
+                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs leading-5 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                        A passed verification report for the exact current terminal archive is required before this
+                        signoff can be recorded.
+                    </p>
+                )}
                 {evidenceArtifact && (
                     <p className="mt-2 break-all rounded-lg bg-slate-50 p-2 font-mono text-[11px] text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
                         Bound terminal archive artifact: {evidenceArtifact?.id ?? 'Unavailable'} · SHA-256 {archiveHash}
@@ -950,6 +1047,12 @@ export function CutoverPanel({
                             <span className="break-all font-mono">{passedArchiveReport?.id ?? 'Unavailable'}</span>
                         </div>
                     </div>
+                )}
+                {!isArchiveScoped && !isCutoff && passedArchiveReport && (
+                    <p className="mt-2 break-all rounded-lg bg-slate-50 p-2 font-mono text-[11px] text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
+                        Bound final-archive report: {passedArchiveReport.id} · SHA-256{' '}
+                        {passedArchiveReport.report_sha256}
+                    </p>
                 )}
                 {isRunbook && (
                     <div className="mt-3 grid gap-3 md:grid-cols-2">
@@ -1050,7 +1153,7 @@ export function CutoverPanel({
                             type,
                             evidence,
                             evidenceArtifact?.id ?? null,
-                            isCutoff ? passedArchiveReport?.id : null,
+                            isArchiveScoped ? null : (passedArchiveReport?.id ?? null),
                         );
                     }}
                 >
@@ -1317,12 +1420,12 @@ export function CutoverPanel({
                                             />
                                             <EvidenceLine
                                                 label="Failure report"
-                                                value={selectedArchiveReport?.id ?? 'Unavailable'}
+                                                value={selectedArchiveRecovery?.report.id ?? 'Unavailable'}
                                                 mono
                                             />
                                             <EvidenceLine
                                                 label="Failure report hash"
-                                                value={selectedArchiveReport?.report_sha256 ?? 'Unavailable'}
+                                                value={selectedArchiveRecovery?.report.report_sha256 ?? 'Unavailable'}
                                                 mono
                                             />
                                         </dl>
@@ -1621,10 +1724,14 @@ export function CutoverPanel({
                             value={detail.artifact?.payload_sha256 ?? 'Unavailable'}
                             mono
                         />
-                        <EvidenceLine label="Failure report" value={selectedArchiveReport?.id ?? 'Unavailable'} mono />
+                        <EvidenceLine
+                            label="Failure report"
+                            value={selectedArchiveRecovery?.report.id ?? 'Unavailable'}
+                            mono
+                        />
                         <EvidenceLine
                             label="Failure report hash"
-                            value={selectedArchiveReport?.report_sha256 ?? 'Unavailable'}
+                            value={selectedArchiveRecovery?.report.report_sha256 ?? 'Unavailable'}
                             mono
                         />
                         <EvidenceLine label="Replacement file" value={replacementFile?.name ?? 'Unavailable'} />
@@ -1643,7 +1750,7 @@ export function CutoverPanel({
                         />
                         <EvidenceLine
                             label="Exact supersession target"
-                            value={`Root ${chain.root?.id ?? 'Unavailable'} replacing ${detail.batch.id}`}
+                            value={`Root ${detail.batch.root_batch_id} replacing ${detail.batch.id}`}
                             mono
                         />
                     </dl>
