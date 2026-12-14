@@ -31,6 +31,19 @@ describe('ledger column visibility', () => {
         });
     });
 
+    it('falls back safely when storage throws', () => {
+        const throwingStorage = {
+            getItem: () => {
+                throw new Error('storage blocked');
+            },
+            setItem: () => {
+                throw new Error('storage blocked');
+            },
+        };
+        expect(loadLedgerColumnVisibility(throwingStorage)).toEqual(DEFAULT_LEDGER_COLUMN_VISIBILITY);
+        expect(() => saveLedgerColumnVisibility(DEFAULT_LEDGER_COLUMN_VISIBILITY, throwingStorage)).not.toThrow();
+    });
+
     it('round-trips visibility through storage', () => {
         const data = new Map<string, string>();
         const storage = {

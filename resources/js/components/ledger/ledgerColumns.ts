@@ -54,17 +54,25 @@ export function parseLedgerColumnVisibility(serialized: string | null): LedgerCo
 }
 
 export function loadLedgerColumnVisibility(storage?: Pick<Storage, 'getItem'>): LedgerColumnVisibility {
-    const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-    if (!target) return { ...DEFAULT_LEDGER_COLUMN_VISIBILITY };
-    return parseLedgerColumnVisibility(target.getItem(LEDGER_COLUMN_STORAGE_KEY));
+    try {
+        const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+        if (!target) return { ...DEFAULT_LEDGER_COLUMN_VISIBILITY };
+        return parseLedgerColumnVisibility(target.getItem(LEDGER_COLUMN_STORAGE_KEY));
+    } catch {
+        return { ...DEFAULT_LEDGER_COLUMN_VISIBILITY };
+    }
 }
 
 export function saveLedgerColumnVisibility(
     visibility: LedgerColumnVisibility,
     storage?: Pick<Storage, 'setItem'>,
 ): void {
-    const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-    target?.setItem(LEDGER_COLUMN_STORAGE_KEY, JSON.stringify(normalizeLedgerColumnVisibility(visibility)));
+    try {
+        const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+        target?.setItem(LEDGER_COLUMN_STORAGE_KEY, JSON.stringify(normalizeLedgerColumnVisibility(visibility)));
+    } catch {
+        // Column visibility is a preference; unavailable storage must not block the Ledger.
+    }
 }
 
 interface GridSpec {
