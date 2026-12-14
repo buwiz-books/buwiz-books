@@ -1,4 +1,5 @@
 import { ChevronRight, Lock } from 'lucide-react';
+import { ledgerKey } from '@/components/transactions/assistant';
 import { Combobox, type ComboboxOption } from '@/components/ui/Combobox';
 import {
     computeLedgerGrid,
@@ -33,6 +34,7 @@ export interface LedgerInlinePickerOptions {
 }
 
 interface LedgerRowProps {
+    accountId: string;
     row: LedgerRowData;
     currency: string;
     isSelected?: boolean;
@@ -191,6 +193,7 @@ export function LedgerColumnHeader({
 }
 
 export default function LedgerRow({
+    accountId,
     row,
     currency,
     isSelected = false,
@@ -227,6 +230,7 @@ export default function LedgerRow({
     if (mobile) {
         return (
             <div
+                data-assistant={editMode ? undefined : ledgerKey(accountId, row)}
                 data-testid={`ledger-row-${row.id}`}
                 className={`flex w-full items-start gap-2 border-b border-slate-100 px-3 py-2.5 transition-colors dark:border-slate-800 ${
                     isChecked || isSelected
@@ -359,6 +363,7 @@ export default function LedgerRow({
 
     return (
         <div
+            data-assistant={editMode ? undefined : ledgerKey(accountId, row)}
             role={editMode ? undefined : 'button'}
             tabIndex={editMode ? undefined : 0}
             onClick={editMode ? undefined : onClick}

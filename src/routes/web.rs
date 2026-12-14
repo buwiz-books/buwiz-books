@@ -90,6 +90,7 @@ pub fn routes(route: &mut Router) {
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
             route.get("/ai", ai_settings::show);
+            route.post("/assistant/messages", crate::http::handlers::assistant::store);
             route.patch("/ai", ai_settings::update);
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);

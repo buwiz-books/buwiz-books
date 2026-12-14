@@ -1,6 +1,7 @@
 import '../css/app.css';
 import '../css/auth.css';
 import { createInertiaApp, router } from '@inertiajs/react';
+import { AssistantLayout } from '@/components/assistant/AssistantLayout';
 import { AppErrorBoundary } from '@/components/error/AppErrorBoundary';
 import { SidebarProvider } from '@/components/SidebarContext';
 import { ThemeProvider } from '@/components/ThemeContext';
@@ -10,6 +11,7 @@ import { initWorkspaceEcho } from '@/lib/realtime';
 initWorkspaceEcho();
 
 void createInertiaApp({
+    layout: () => AssistantLayout,
     serverHead: true,
     progress: {
         color: '#2a9d8f',

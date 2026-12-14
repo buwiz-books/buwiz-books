@@ -1,0 +1,791 @@
+import {
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from 'react';
+import {
+    ArrowUp,
+    AtSign,
+    AudioLines,
+    Check,
+    ChevronDown,
+    ChevronsUpDown,
+    Command,
+    EyeOff,
+    Layers,
+    LoaderCircle,
+    Maximize2,
+    Mic,
+    Minimize2,
+    MousePointer2,
+    Paperclip,
+    Pin,
+    Plus,
+    Search,
+    Sparkles,
+    Square,
+    Trash2,
+    X,
+} from 'lucide-react';
+import { useSidebar } from '@/components/SidebarContext';
+import { changed, type AssistantSource, type ContextItem } from './api';
+import { ask, enqueue, finish, newThread, stop, type Thread } from './threads';
+import { prepareImage, ReadAloud, Voice } from './Media';
+import './assistant.css';
+
+type Panel = 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
+type Update = (id: number, change: (thread: Thread) => Thread) => void;
+
+function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
+    const turn = thread.queue[0];
+    const run = useEffectEvent(async (signal: AbortSignal) => {
+        const result = await ask(slug, thread, signal).catch(() => ({ error: 'Connection lost. Try again.' }));
+        if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
+    });
+    useEffect(() => {
+        if (!turn) return;
+        const controller = new AbortController();
+        void run(controller.signal);
+        return () => controller.abort();
+    }, [turn]);
+    return null;
+}
+
+function Elapsed() {
+    const [seconds, setSeconds] = useState(0);
+    useEffect(() => {
+        const start = Date.now();
+        const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    return <span className="tabular-nums">{seconds}s</span>;
+}
+
+function Tool({
+    name,
+    children,
+    onClick,
+    disabled,
+    className = '',
+}: {
+    name: string;
+    children: ReactNode;
+    onClick: () => void;
+    disabled?: boolean;
+    className?: string;
+}) {
+    return (
+        <button
+            type="button"
+            title={name}
+            aria-label={name}
+            disabled={disabled}
+            onClick={onClick}
+            className={`ba-tool ${className}`}
+        >
+            {children}
+        </button>
+    );
+}
+
+function title(t: Thread) {
+    return t.messages[0]?.question ?? t.queue[0]?.question ?? `New thread`;
+}
+
+function Conversation({ thread }: { thread: Thread }) {
+    const scroll = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    }, [thread.id, thread.messages, thread.queue]);
+    return (
+        <div ref={scroll} className="ba-history" role="log" aria-label="Conversation">
+            {!thread.messages.length && !thread.queue.length && (
+                <div className="m-auto max-w-sm py-8 text-center">
+                    <Sparkles className="mx-auto mb-3 text-violet-500" />
+                    <h2 className="mb-1 text-lg font-semibold">What would you like to check?</h2>
+                    <p>Use @ to choose what to share. Books can explain entries, but can’t edit or post them.</p>
+                </div>
+            )}
+            {thread.messages.map((message, index) => (
+                <div key={index}>
+                    <div className="ba-question">
+                        {message.question}
+                        <small className="block">
+                            {[
+                                ...message.context.map((c) => c.label),
+                                ...(message.imageCount ? [`${message.imageCount} image(s)`] : []),
+                            ].join(' · ')}
+                        </small>
+                    </div>
+                    {message.error ? (
+                        <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
+                    ) : (
+                        <div className="space-y-2">
+                            <p className="whitespace-pre-wrap">{message.answer}</p>
+                            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                                {message.model}
+                                {message.answer && <ReadAloud text={message.answer} />}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            ))}
+            {thread.queue.map((turn, index) => (
+                <div key={index} className="ba-question">
+                    {turn.question}
+                    <small className="block">{index ? 'Queued' : 'Working…'}</small>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+interface Props {
+    sources: AssistantSource[];
+    slug: string;
+    preference: string;
+}
+
+export function Assistant({ sources, slug, preference }: Props) {
+    const { collapsed } = useSidebar();
+    const available = useMemo(
+        () => new Map(sources.flatMap((s) => (s.items ?? []).map((item) => [item.id, item] as const))),
+        [sources],
+    );
+    const [threads, setThreads] = useState(() => [newThread(1)]);
+    const next = useRef(2);
+    const [selected, select] = useState(1);
+    const thread = threads.find((t) => t.id === selected)!;
+    const update = useCallback<Update>(
+        (id, change) => setThreads((all) => all.map((t) => (t.id === id ? change(t) : t))),
+        [],
+    );
+    const [hidden, setHidden] = useState(false);
+    const [palette, setPalette] = useState(false);
+    const [reading, setReading] = useState<'mini' | 'expanded' | 'full'>('mini');
+    const [panel, setPanel] = useState<Panel>(null);
+    const [inspected, inspect] = useState('');
+    const [filter, setFilter] = useState('');
+    const [cursor, setCursor] = useState(0);
+    const [picking, setPicking] = useState(false);
+    const [error, setError] = useState('');
+    const [uploading, setUploading] = useState(false);
+    const input = useRef<HTMLTextAreaElement>(null);
+    const file = useRef<HTMLInputElement>(null);
+    const search = useRef<HTMLInputElement>(null);
+    const dialog = useRef<HTMLDialogElement>(null);
+    const box = useRef<HTMLElement>(null);
+    const full = reading === 'full';
+    const visible = !hidden || palette || full;
+    const modal = palette || full;
+    const expanded = reading !== 'mini';
+    const running = threads.filter((t) => t.queue.length).length;
+    const ready = threads.filter((t) => t.unread).length;
+    const busy = thread.queue.length > 0;
+    const stale = thread.items.find((item) => changed(item, available.get(item.id)));
+    const picked = thread.items.find((item) => item.id === inspected);
+    const latest = available.get(inspected);
+    const lastError = thread.messages.at(-1)?.error;
+
+    useEffect(() => {
+        try {
+            setHidden(localStorage.getItem(preference) === 'hidden');
+        } catch {
+            /* Optional preference */
+        }
+    }, [preference]);
+
+    function pin(show: boolean) {
+        setHidden(!show);
+        try {
+            localStorage.setItem(preference, show ? 'visible' : 'hidden');
+        } catch {
+            /* Optional preference */
+        }
+        close();
+    }
+
+    function open(value: Panel) {
+        setPanel(value);
+        setFilter('');
+        setCursor(0);
+        setError('');
+        setPicking(false);
+    }
+
+    function close() {
+        setPalette(false);
+        setReading('mini');
+        open(null);
+    }
+
+    function commands() {
+        setPalette(true);
+        setReading('mini');
+        open('commands');
+    }
+
+    function focus() {
+        requestAnimationFrame(() => input.current?.focus());
+    }
+
+    function activate(id: number) {
+        select(id);
+        open(null);
+        focus();
+    }
+
+    function addThread() {
+        const id = next.current++;
+        setThreads((all) => [...all, newThread(id)]);
+        activate(id);
+    }
+
+    function removeThread(id: number) {
+        const others = threads.filter((t) => t.id !== id);
+        if (!others.length) others.push(newThread(next.current++));
+        setThreads(others);
+        if (id === selected) activate(others[0].id);
+    }
+
+    function attach(item: ContextItem) {
+        if (hidden) setPalette(true);
+        open(null);
+        if (thread.items.some((entry) => entry.id === item.id)) {
+            inspect(item.id);
+            open('inspect');
+        } else if (thread.items.length >= 12) {
+            setError('Attach up to 12 items at a time.');
+        } else {
+            update(selected, (t) => ({ ...t, items: [...t.items, { ...item, data: { ...item.data } }] }));
+            focus();
+        }
+    }
+
+    function replace(id: string, item?: ContextItem) {
+        update(selected, (t) => ({
+            ...t,
+            items: t.items.flatMap((entry) => (entry.id !== id ? [entry] : item ? [item] : [])),
+        }));
+        open(null);
+    }
+
+    function send() {
+        if (stale) {
+            inspect(stale.id);
+            open('inspect');
+            return;
+        }
+        if (!thread.draft.trim() || uploading) return;
+        update(selected, (t) => enqueue(t, available));
+        open(null);
+        focus();
+    }
+
+    async function upload(files: File[]) {
+        if (!files.length || uploading) return;
+        open(null);
+        if (files.length + thread.images.length > 4) return setError('Attach up to four images.');
+        setUploading(true);
+        try {
+            const images = await Promise.all(files.map(prepareImage));
+            if ([...thread.images, ...images].join('').length > 1_500_000)
+                return setError('Images too large. Try fewer or smaller images.');
+            update(selected, (t) => ({ ...t, images: [...t.images, ...images] }));
+        } catch {
+            setError('Choose a readable PNG or JPEG up to 12 MB.');
+        } finally {
+            setUploading(false);
+        }
+    }
+
+    useEffect(() => {
+        if (visible && expanded && thread.unread) update(selected, (t) => ({ ...t, unread: false }));
+    }, [visible, expanded, thread.unread, selected, update]);
+
+    useLayoutEffect(() => {
+        if (modal) dialog.current?.showModal();
+        if (panel === 'context' || panel === 'commands') search.current?.focus();
+    }, [modal, panel, palette]);
+
+    useLayoutEffect(() => {
+        const root = document.documentElement;
+        if (!visible || modal || !box.current) return;
+        const resize = new ResizeObserver(([entry]) => {
+            root.style.setProperty('--assistant-space', `${Math.min(255, entry.contentRect.height + 50)}px`);
+        });
+        resize.observe(box.current);
+        return () => {
+            resize.disconnect();
+            root.style.removeProperty('--assistant-space');
+        };
+    }, [visible, modal]);
+
+    const keyDown = useEffectEvent((event: KeyboardEvent) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (palette) close();
+            else commands();
+        } else if (event.key === 'Escape' && (modal || picking || box.current?.contains(event.target as Node))) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (panel && !(palette && panel === 'commands')) open(null);
+            else close();
+        }
+    });
+    const pick = useEffectEvent((event: MouseEvent) => {
+        if (modal || !(event.target instanceof Element)) return;
+        const target = event.target.closest<HTMLElement>('[data-assistant]');
+        const item = available.get(target?.dataset.assistant ?? '');
+        if (item && (event.metaKey || event.ctrlKey || picking)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.type === 'click') attach(item);
+        }
+    });
+    useEffect(() => {
+        const key = (event: KeyboardEvent) => keyDown(event);
+        const click = (event: MouseEvent) => pick(event);
+        window.addEventListener('keydown', key, true);
+        window.addEventListener('mousedown', click, true);
+        window.addEventListener('click', click, true);
+        return () => {
+            window.removeEventListener('keydown', key, true);
+            window.removeEventListener('mousedown', click, true);
+            window.removeEventListener('click', click, true);
+        };
+    }, []);
+    useEffect(() => {
+        document.body.classList.toggle('ba-picking', picking);
+        return () => document.body.classList.remove('ba-picking');
+    }, [picking]);
+
+    const options = (
+        panel === 'context'
+            ? Array.from(available.values(), (item) => ({
+                  label: item.label,
+                  hint: `${item.kind} · ${item.hint ?? Object.values(item.data).join(' · ')}`,
+                  run: () => attach(item),
+              }))
+            : [
+                  ...sources.flatMap((source) =>
+                      (source.commands ?? []).map((command) => ({
+                          label: command.label,
+                          hint: source.scope === 'page' ? 'This page' : 'Workspace',
+                          run: () => {
+                              close();
+                              requestAnimationFrame(() => command.run());
+                          },
+                      })),
+                  ),
+                  { label: 'Attach context', hint: '@', run: () => open('context') },
+                  { label: 'New thread', hint: 'Assistant', run: addThread },
+                  { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },
+                  { label: hidden ? 'Show Island' : 'Hide Island', hint: 'Preference', run: () => pin(hidden) },
+                  { label: 'Dictate a message', hint: 'Voice', run: () => open('dictate') },
+                  { label: 'Live voice', hint: 'Voice', run: () => open('live') },
+              ]
+    ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
+    const position = Math.min(cursor, Math.max(0, options.length - 1));
+    const status = busy ? (
+        <>
+            <LoaderCircle className="motion-safe:animate-spin" size={14} />
+            Working <Elapsed key={thread.messages.length} />
+            {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
+        </>
+    ) : thread.unread && !lastError ? (
+        'Reply ready'
+    ) : (
+        lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
+    );
+
+    const content = (
+        <section
+            ref={box}
+            className={`ba-box ${full ? 'ba-full' : ''}`}
+            aria-label="Books assistant"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+                e.preventDefault();
+                void upload(Array.from(e.dataTransfer.files));
+            }}
+        >
+            <header className="flex items-center gap-0.5">
+                <button
+                    className="ba-title"
+                    onClick={() => open(panel === 'threads' ? null : 'threads')}
+                    title="Threads"
+                >
+                    <Layers size={15} />
+                    <span className="truncate">{title(thread)}</span>
+                    <ChevronDown size={13} />
+                </button>
+                <Tool name="New thread" onClick={addThread}>
+                    <Plus />
+                </Tool>
+                <div className="ml-auto" />
+                {busy && (
+                    <Tool name="Stop this thread and its queue" onClick={() => update(selected, stop)}>
+                        <Square fill="currentColor" />
+                    </Tool>
+                )}
+                {!full && (
+                    <button
+                        className="ba-expand"
+                        onClick={() => {
+                            open(null);
+                            setReading(expanded ? 'mini' : 'expanded');
+                        }}
+                    >
+                        <ChevronsUpDown size={15} />
+                        {expanded ? 'Collapse' : thread.unread && !lastError ? 'Reply ready' : 'Expand'}
+                    </button>
+                )}
+                {expanded && (
+                    <Tool
+                        name={full ? 'Exit full screen' : 'Full screen'}
+                        onClick={() => setReading(full ? 'expanded' : 'full')}
+                    >
+                        {full ? <Minimize2 /> : <Maximize2 />}
+                    </Tool>
+                )}
+                {modal ? (
+                    <Tool name="Close assistant" onClick={close}>
+                        <X />
+                    </Tool>
+                ) : (
+                    <Tool name="Hide Island · reopen with ⌘/Ctrl K" onClick={() => pin(false)}>
+                        <EyeOff />
+                    </Tool>
+                )}
+            </header>
+            {expanded && <Conversation thread={thread} />}
+            {panel && (
+                <div className="ba-panel">
+                    {(panel === 'commands' || panel === 'context') && (
+                        <>
+                            <div className="flex items-center gap-2 px-2">
+                                <Search size={16} />
+                                <input
+                                    ref={search}
+                                    className="min-w-0 flex-1 py-2 outline-none"
+                                    aria-label={panel === 'commands' ? 'Find a command' : 'Find context'}
+                                    placeholder={panel === 'commands' ? 'Find a command' : 'Find context to attach'}
+                                    value={filter}
+                                    onChange={(e) => {
+                                        setFilter(e.target.value);
+                                        setCursor(0);
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.nativeEvent.isComposing) return;
+                                        if (e.key === 'Enter') options[position]?.run();
+                                        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                                            e.preventDefault();
+                                            const next =
+                                                (position + (e.key === 'ArrowDown' ? 1 : -1) + options.length) %
+                                                (options.length || 1);
+                                            setCursor(next);
+                                            document
+                                                .getElementById(`ba-option-${next}`)
+                                                ?.scrollIntoView({ block: 'nearest' });
+                                        }
+                                    }}
+                                />
+                                <Tool
+                                    name="Close list"
+                                    onClick={() => {
+                                        open(null);
+                                        focus();
+                                    }}
+                                >
+                                    <X />
+                                </Tool>
+                            </div>
+                            {panel === 'context' && sources.some((s) => s.scope === 'page' && s.items?.length) && (
+                                <button
+                                    className="ba-row"
+                                    onClick={() => {
+                                        close();
+                                        setPicking(true);
+                                    }}
+                                >
+                                    <MousePointer2 size={15} />
+                                    Select context on page
+                                </button>
+                            )}
+                            <div className="max-h-[29dvh] overflow-auto">
+                                {options.map((option, i) => (
+                                    <button
+                                        className={`ba-row ${position === i ? 'ba-current' : ''}`}
+                                        key={i}
+                                        id={`ba-option-${i}`}
+                                        onClick={option.run}
+                                    >
+                                        <span className="truncate">{option.label}</span>
+                                        <small className="ml-auto max-w-[50%] truncate">{option.hint}</small>
+                                    </button>
+                                ))}
+                                {!options.length && <p className="p-2">No matches</p>}
+                            </div>
+                        </>
+                    )}
+                    {panel === 'threads' &&
+                        threads.map((t) => (
+                            <div key={t.id} className="flex items-center">
+                                <button className="ba-row min-w-0 flex-1" onClick={() => activate(t.id)}>
+                                    {selected === t.id && <Check size={14} />}
+                                    <span className="truncate">{title(t)}</span>
+                                    <small className="ml-auto shrink-0">
+                                        {t.queue.length
+                                            ? 'Working'
+                                            : t.messages.at(-1)?.error
+                                              ? 'Stopped or failed'
+                                              : t.unread
+                                                ? 'Reply ready'
+                                                : `#${t.id}`}
+                                    </small>
+                                </button>
+                                {t.queue.length ? (
+                                    <Tool name={`Stop thread ${t.id}`} onClick={() => update(t.id, stop)}>
+                                        <Square />
+                                    </Tool>
+                                ) : (
+                                    <Tool name={`Delete thread ${t.id}`} onClick={() => removeThread(t.id)}>
+                                        <Trash2 />
+                                    </Tool>
+                                )}
+                            </div>
+                        ))}
+                    {panel === 'inspect' && picked && (
+                        <div className="space-y-2 p-2">
+                            <div className="flex items-center justify-between gap-2">
+                                <strong>{picked.label}</strong>
+                                <Tool name="Close snapshot" onClick={() => open(null)}>
+                                    <X />
+                                </Tool>
+                            </div>
+                            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                                {Object.entries(picked.data).map(([key, value]) => (
+                                    <div className="contents" key={key}>
+                                        <dt className="capitalize opacity-70">{key.replaceAll('_', ' ')}</dt>
+                                        <dd>
+                                            {value || 'Blank'}
+                                            {latest && latest.data[key] !== value && (
+                                                <b> → {latest.data[key] || 'Blank'}</b>
+                                            )}
+                                        </dd>
+                                    </div>
+                                ))}
+                            </dl>
+                            {changed(picked, latest) && (
+                                <p>
+                                    {latest
+                                        ? 'Values changed. Choose which to send.'
+                                        : 'Not on this page. Keep this snapshot or remove it.'}
+                                </p>
+                            )}
+                            <div className="flex flex-wrap gap-3 font-semibold">
+                                {!picked.keep && (
+                                    <button onClick={() => replace(picked.id, { ...picked, keep: true })}>
+                                        Keep snapshot
+                                    </button>
+                                )}
+                                {latest && <button onClick={() => replace(picked.id, latest)}>Use latest</button>}
+                                <button onClick={() => replace(picked.id)}>Remove</button>
+                            </div>
+                        </div>
+                    )}
+                    {(panel === 'dictate' || panel === 'live') && (
+                        <Voice
+                            key={panel}
+                            live={panel === 'live'}
+                            close={() => open(null)}
+                            accept={(words) => {
+                                update(selected, (t) => ({ ...t, draft: `${t.draft} ${words}`.trim() }));
+                                open(null);
+                                focus();
+                            }}
+                        />
+                    )}
+                </div>
+            )}
+            {(!!thread.items.length || !!thread.images.length) && (
+                <div className="ba-chips">
+                    {thread.items.map((item) => (
+                        <div key={item.id} className="ba-chip">
+                            <button
+                                className="min-w-0 text-left"
+                                onClick={() => {
+                                    inspect(item.id);
+                                    open('inspect');
+                                }}
+                            >
+                                <small className="block">
+                                    {changed(item, available.get(item.id))
+                                        ? 'Review change'
+                                        : item.keep
+                                          ? 'Snapshot'
+                                          : item.kind}
+                                </small>
+                                <span className="block truncate font-semibold">{item.label}</span>
+                            </button>
+                            <Tool name={`Remove ${item.label}`} onClick={() => replace(item.id)}>
+                                <X />
+                            </Tool>
+                        </div>
+                    ))}
+                    {thread.images.map((src, i) => (
+                        <div key={i} className="ba-chip">
+                            <img src={src} className="size-10 rounded object-contain" alt={`Attachment ${i + 1}`} />
+                            <Tool
+                                name={`Remove image ${i + 1}`}
+                                onClick={() =>
+                                    update(selected, (t) => ({ ...t, images: t.images.filter((_, n) => n !== i) }))
+                                }
+                            >
+                                <X />
+                            </Tool>
+                        </div>
+                    ))}
+                </div>
+            )}
+            {picking && (
+                <button className="ba-row" onClick={() => setPicking(false)}>
+                    Select a highlighted item · Cancel <X size={14} />
+                </button>
+            )}
+            <div className="ba-compose">
+                <Tool name="Attach context" onClick={() => open(panel === 'context' ? null : 'context')}>
+                    <AtSign />
+                </Tool>
+                <Tool name="Attach images" disabled={uploading} onClick={() => file.current?.click()}>
+                    <Paperclip />
+                </Tool>
+                <input
+                    type="file"
+                    ref={file}
+                    hidden
+                    multiple
+                    accept="image/jpeg,image/png"
+                    onChange={(e) => {
+                        void upload(Array.from(e.target.files ?? []));
+                        e.target.value = '';
+                    }}
+                />
+                <textarea
+                    ref={input}
+                    rows={1}
+                    maxLength={4000}
+                    aria-label="Ask Books"
+                    placeholder={busy ? 'Queue a follow-up…' : 'Ask Books…'}
+                    value={thread.draft}
+                    onChange={(e) => {
+                        const draft = e.target.value;
+                        update(selected, (t) => ({ ...t, draft }));
+                        if (panel) open(null);
+                    }}
+                    onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            send();
+                        }
+                        if (e.key === '@' && !thread.draft) {
+                            e.preventDefault();
+                            open('context');
+                        }
+                    }}
+                />
+                <Tool name="Command palette · ⌘/Ctrl K" onClick={commands}>
+                    <Command />
+                </Tool>
+                <Tool name="Dictate a message" className="ba-speech" onClick={() => open('dictate')}>
+                    <Mic />
+                </Tool>
+                <Tool name="Live voice" className="ba-speech ba-voice" onClick={() => open('live')}>
+                    <AudioLines />
+                </Tool>
+                <Tool
+                    name={stale ? 'Review changed context' : busy ? 'Queue question' : 'Send question'}
+                    className="ba-send"
+                    disabled={!thread.draft.trim() || uploading || thread.draft.length > 4000}
+                    onClick={send}
+                >
+                    <ArrowUp />
+                </Tool>
+            </div>
+            <footer className="flex items-center justify-between gap-2" role="status">
+                <span className="flex flex-wrap items-center gap-1">
+                    {error ||
+                        (thread.draft.length > 4000
+                            ? 'Shorten your question to 4,000 characters.'
+                            : uploading
+                              ? 'Preparing images…'
+                              : stale
+                                ? 'Review changed context before sending'
+                                : status ||
+                                  (thread.items.length
+                                      ? `${thread.items.length} attached · tap to inspect`
+                                      : expanded
+                                        ? 'Read only · last 4 answers shared in this thread'
+                                        : '⌘/Ctrl-click to attach · @ to browse'))}
+                </span>
+                {threads.length > 1 && (
+                    <button className="shrink-0" onClick={() => open('threads')}>
+                        {running} running · {ready} ready
+                    </button>
+                )}
+                {threads.length === 1 && (
+                    <button className="shrink-0" onClick={commands}>
+                        ⌘/Ctrl K
+                    </button>
+                )}
+            </footer>
+        </section>
+    );
+
+    return (
+        <>
+            {threads.map((t) => (
+                <Worker key={t.id} thread={t} slug={slug} update={update} />
+            ))}
+            {modal ? (
+                <dialog
+                    ref={dialog}
+                    className={`ba-dialog ${full ? 'ba-screen' : ''}`}
+                    aria-label="Books assistant"
+                    onCancel={(e) => {
+                        e.preventDefault();
+                        close();
+                    }}
+                    onClick={(e) => {
+                        if (e.target === e.currentTarget) close();
+                    }}
+                >
+                    {content}
+                </dialog>
+            ) : visible ? (
+                <div className={`ba-island ${collapsed ? 'ba-narrow' : ''}`}>{content}</div>
+            ) : (
+                <div className="ba-hidden">
+                    <Tool name="Show Island" onClick={() => pin(true)}>
+                        <Pin />
+                    </Tool>
+                    <button
+                        onClick={commands}
+                        className="flex items-center gap-1 p-1"
+                        aria-label="Open command palette"
+                    >
+                        <Command size={14} />K {running ? `· ${running} running` : ready ? `· ${ready} ready` : ''}
+                    </button>
+                </div>
+            )}
+        </>
+    );
+}

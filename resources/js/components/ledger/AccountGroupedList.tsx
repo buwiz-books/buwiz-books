@@ -226,6 +226,7 @@ export default function AccountGroupedList({
                                     return (
                                         <LedgerRow
                                             key={row.line_id ?? `${group.account_id}-${row.id}`}
+                                            accountId={group.account_id}
                                             row={row}
                                             currency={currency}
                                             isSelected={selectedRowId === row.id}

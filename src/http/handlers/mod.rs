@@ -6,6 +6,7 @@ pub mod ai_defaults;
 pub mod ai_model_verifications;
 pub mod ai_models;
 pub mod ai_settings;
+pub mod assistant;
 pub mod auth;
 pub mod business_rules;
 pub mod ingestion;

@@ -1,6 +1,8 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import { ArrowLeft, Lock, Save, Send } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
+import { draftItems } from '@/components/transactions/assistant';
 import { inputClass, labelClass, TRANSACTION_TABS, TYPE_LABELS } from '@/components/transactions/constants';
 import {
     arePayloadLinesFunctionalBalanced,
@@ -184,6 +186,57 @@ export default function TransactionsCreate({
     const [fromAccountId, setFromAccountId] = useState('');
     const [toAccountId, setToAccountId] = useState('');
     const [transferAmount, setTransferAmount] = useState('');
+    useAssistantSource(
+        useMemo<AssistantSource>(
+            () => ({
+                scope: 'page',
+                commands: [
+                    { label: 'Focus transaction memo', run: () => document.getElementById('tx-description')?.focus() },
+                    { label: 'Focus reference', run: () => document.getElementById('tx-reference')?.focus() },
+                ],
+                items: draftItems({
+                    activeTab,
+                    entryDate,
+                    reference,
+                    description,
+                    currencyCode,
+                    functionalCurrency,
+                    exchangeRate,
+                    journalLines,
+                    paySplits,
+                    bankAccountId,
+                    payPartyId,
+                    transferAmount,
+                    fromAccountId,
+                    toAccountId,
+                    accounts,
+                    parties,
+                    dimensions,
+                    taxCodes,
+                }),
+            }),
+            [
+                activeTab,
+                entryDate,
+                reference,
+                description,
+                currencyCode,
+                functionalCurrency,
+                exchangeRate,
+                journalLines,
+                paySplits,
+                bankAccountId,
+                payPartyId,
+                transferAmount,
+                fromAccountId,
+                toAccountId,
+                accounts,
+                parties,
+                dimensions,
+                taxCodes,
+            ],
+        ),
+    );
 
     const periodLocked = isInClosedPeriod(entryDate, workspace?.closed_through);
     const journalBalance = useMemo(
@@ -411,7 +464,7 @@ export default function TransactionsCreate({
         <AppLayout>
             <Head title={`New ${TYPE_LABELS[activeTab]}`} />
             <div className="min-h-dvh bg-[linear-gradient(135deg,var(--color-app-bg-start)_0%,var(--color-app-bg-mid)_50%,var(--color-app-bg-end)_100%)] p-4 sm:p-6">
-                <div className="mx-auto max-w-6xl">
+                <div className="mx-auto max-w-6xl pb-[var(--assistant-space,0px)]">
                     <div className="mb-4 flex items-center justify-between">
                         <Link
                             href={workspacePath(slug, '/transactions')}
@@ -486,6 +539,7 @@ export default function TransactionsCreate({
                                         </label>
                                         <input
                                             id="tx-date"
+                                            data-assistant="tx-date"
                                             type="date"
                                             value={entryDate}
                                             onChange={(e) => setEntryDate(e.target.value)}
@@ -499,6 +553,7 @@ export default function TransactionsCreate({
                                         </label>
                                         <input
                                             id="tx-reference"
+                                            data-assistant="tx-reference"
                                             type="text"
                                             value={reference}
                                             onChange={(e) => setReference(e.target.value)}
@@ -512,6 +567,7 @@ export default function TransactionsCreate({
                                         </label>
                                         <select
                                             id="tx-currency"
+                                            data-assistant="tx-currency"
                                             value={currencyCode}
                                             onChange={(e) => {
                                                 const next = e.target.value;
@@ -538,6 +594,7 @@ export default function TransactionsCreate({
                                             </label>
                                             <input
                                                 id="tx-fx-rate"
+                                                data-assistant="tx-fx-rate"
                                                 type="text"
                                                 inputMode="decimal"
                                                 value={exchangeRate}
@@ -555,6 +612,7 @@ export default function TransactionsCreate({
                                     </label>
                                     <input
                                         id="tx-description"
+                                        data-assistant="tx-description"
                                         type="text"
                                         value={description}
                                         onChange={(e) => setDescription(e.target.value)}
