@@ -6,6 +6,7 @@ import {
     controlsByFamily,
     correctiveDecisionMatches,
     exceptionMatches,
+    exceptionResolutionEligibility,
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
@@ -14,6 +15,7 @@ import {
     type MigrationCorrectiveChild,
     type MigrationOperationEvidence,
     type MigrationTargetLinkEvidence,
+    type ExceptionResolutionAction,
     type VerificationControlTotal,
     type VerificationException,
     type VerificationInventoryObject,
@@ -199,6 +201,10 @@ export function MigrationVerificationPanel({
     const [creatingRemediation, setCreatingRemediation] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [terminalOpen, setTerminalOpen] = useState(false);
+    const [resolutionRequest, setResolutionRequest] = useState<{
+        exceptionId: string;
+        action: ExceptionResolutionAction;
+    } | null>(null);
     const reportsRequest = useRef(0);
     const detailRequest = useRef(0);
 
@@ -324,6 +330,14 @@ export function MigrationVerificationPanel({
         exceptionMatches(exception, severityFilter, statusFilter, query),
     );
     const openRows = openExceptions(exceptions);
+    const resolutionException = resolutionRequest
+        ? (exceptions.find((exception) => exception.id === resolutionRequest.exceptionId) ?? null)
+        : null;
+    const refreshReportEvidence = useCallback(async () => {
+        await onBatchChanged();
+        await loadReports();
+        if (selectedReportId) await loadDetail(selectedReportId);
+    }, [loadDetail, loadReports, onBatchChanged, selectedReportId]);
     const canAccept = Boolean(
         report &&
         report.overall_result === 'documented_difference' &&
@@ -726,6 +740,11 @@ export function MigrationVerificationPanel({
                                 setQuery={setQuery}
                                 expanded={expandedExceptions}
                                 toggle={(id) => toggleSet(setExpandedExceptions, id)}
+                                canManage={canManage}
+                                ownerOrAccountant={role === 'owner' || role === 'accountant'}
+                                onResolutionAction={(exception, action) =>
+                                    setResolutionRequest({ exceptionId: exception.id, action })
+                                }
                             />
 
                             <AcceptanceHistory detail={detail} />
@@ -915,6 +934,21 @@ export function MigrationVerificationPanel({
                     }}
                 />
             )}
+            {resolutionRequest && resolutionException && (
+                <ExceptionResolutionModal
+                    slug={slug}
+                    exception={resolutionException}
+                    action={resolutionRequest.action}
+                    canManage={canManage}
+                    ownerOrAccountant={role === 'owner' || role === 'accountant'}
+                    onClose={() => setResolutionRequest(null)}
+                    onRefreshEvidence={refreshReportEvidence}
+                    onComplete={async () => {
+                        setResolutionRequest(null);
+                        await refreshReportEvidence();
+                    }}
+                />
+            )}
             {terminalOpen && report && (
                 <TerminalRejectionModal
                     report={report}
@@ -1094,6 +1128,9 @@ function ExceptionBrowser({
     setQuery,
     expanded,
     toggle,
+    canManage,
+    ownerOrAccountant,
+    onResolutionAction,
 }: {
     exceptions: VerificationException[];
     allCount: number;
@@ -1107,6 +1144,9 @@ function ExceptionBrowser({
     setQuery: (value: string) => void;
     expanded: Set<string>;
     toggle: (id: string) => void;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onResolutionAction: (exception: VerificationException, action: ExceptionResolutionAction) => void;
 }) {
     return (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800">
@@ -1226,6 +1266,9 @@ function ExceptionBrowser({
                                                     severity: exception.severity,
                                                     reason_code: exception.reason_code,
                                                     status: exception.status,
+                                                    exact_version: exception.version,
+                                                    verification_report_id: exception.verification_report_id,
+                                                    verification_report_sha256: exception.verification_report_sha256,
                                                 }}
                                                 caption="Exception immutable identifiers"
                                             />
@@ -1264,6 +1307,12 @@ function ExceptionBrowser({
                                                 </p>
                                             )}
                                         </div>
+                                        <ExceptionRecoveryEvidence
+                                            exception={exception}
+                                            canManage={canManage}
+                                            ownerOrAccountant={ownerOrAccountant}
+                                            onResolutionAction={onResolutionAction}
+                                        />
                                     </div>
                                 )}
                             </li>
@@ -1275,13 +1324,439 @@ function ExceptionBrowser({
     );
 }
 
+type ParallelComparisonCandidate = {
+    id: string;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    comparison_epoch: number;
+    drift_classification: string;
+    canonical_comparison_sha256: string;
+    exception_count: number;
+};
+
+function ExceptionRecoveryEvidence({
+    exception,
+    canManage,
+    ownerOrAccountant,
+    onResolutionAction,
+}: {
+    exception: VerificationException;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onResolutionAction: (exception: VerificationException, action: ExceptionResolutionAction) => void;
+}) {
+    const linked = exception.linked_exact_evidence;
+    const actions: Array<{ action: ExceptionResolutionAction; label: string }> = [
+        { action: 'acknowledged', label: 'Acknowledge' },
+        { action: 'resolved', label: 'Resolve' },
+        { action: 'accepted', label: 'Accept' },
+    ];
+    return (
+        <div className="lg:col-span-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                <div className="min-w-0 flex-1">
+                    <h4 className="font-semibold">Exact recovery evidence</h4>
+                    <p className="mt-1 text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+                        Backend-projected exception version {exception.version}; acknowledgments are visible review
+                        markers only and are not closure. Resolved/accepted transitions use the exact version and
+                        backend-validated immutable evidence.
+                    </p>
+                    <div className="mt-2 grid gap-2 text-[11px] md:grid-cols-2">
+                        <div className="rounded bg-slate-50 p-2 dark:bg-slate-950/50">
+                            <div className="font-semibold">Verification report</div>
+                            <div className="mt-1 break-all font-mono">
+                                {linked.verification_report?.verification_report_id ?? 'Unavailable'}
+                            </div>
+                            <div className="break-all font-mono text-slate-500">
+                                SHA-256 {linked.verification_report?.report_sha256 ?? 'Unavailable'}
+                            </div>
+                        </div>
+                        <div className="rounded bg-slate-50 p-2 dark:bg-slate-950/50">
+                            <div className="font-semibold">
+                                Linked parallel comparisons ({linked.parallel_comparisons.length})
+                            </div>
+                            {linked.parallel_comparisons.length === 0 ? (
+                                <div className="mt-1 text-slate-500">No linked comparison evidence.</div>
+                            ) : (
+                                linked.parallel_comparisons.map((comparison) => (
+                                    <div key={comparison.comparison_id} className="mt-1 break-all font-mono">
+                                        {comparison.comparison_id} · seq {comparison.comparison_sequence}
+                                        <div className="text-slate-500">
+                                            SHA-256 {comparison.canonical_comparison_sha256}
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    </div>
+                    {exception.resolution_evidence && (
+                        <div className="mt-2 rounded border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+                            <div className="font-semibold">Immutable exception recovery evidence</div>
+                            <div className="mt-1">
+                                Exact submitted version:{' '}
+                                {typeof exception.resolution_evidence.exact_exception_version === 'number'
+                                    ? exception.resolution_evidence.exact_exception_version
+                                    : 'Unavailable'}
+                            </div>
+                            <div className="mt-1 break-words">
+                                Signed reason:{' '}
+                                {typeof exception.resolution_evidence.reason === 'string'
+                                    ? exception.resolution_evidence.reason
+                                    : 'Unavailable'}
+                            </div>
+                            {typeof exception.resolution_evidence.validated_resolution_evidence === 'object' &&
+                                exception.resolution_evidence.validated_resolution_evidence !== null && (
+                                    <div className="mt-1 break-all font-mono">
+                                        Validated resolution evidence:{' '}
+                                        {JSON.stringify(exception.resolution_evidence.validated_resolution_evidence)}
+                                    </div>
+                                )}
+                        </div>
+                    )}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-3 lg:w-[24rem] lg:grid-cols-1">
+                    {actions.map(({ action, label }) => {
+                        const eligibility = exceptionResolutionEligibility(
+                            exception,
+                            action,
+                            canManage,
+                            ownerOrAccountant,
+                        );
+                        return (
+                            <div key={action}>
+                                <button
+                                    type="button"
+                                    disabled={!eligibility.eligible}
+                                    onClick={() => onResolutionAction(exception, action)}
+                                    className={cx(buttonSecondary, 'min-h-9 w-full px-3 py-1.5 text-xs')}
+                                >
+                                    {label}
+                                </button>
+                                {!eligibility.eligible && (
+                                    <p className="mt-1 text-[10px] leading-4 text-slate-500 dark:text-slate-400">
+                                        {eligibility.reason}
+                                    </p>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function ExceptionResolutionModal({
+    slug,
+    exception,
+    action,
+    canManage,
+    ownerOrAccountant,
+    onClose,
+    onRefreshEvidence,
+    onComplete,
+}: {
+    slug: string;
+    exception: VerificationException;
+    action: ExceptionResolutionAction;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onClose: () => void;
+    onRefreshEvidence: () => Promise<void>;
+    onComplete: () => Promise<void>;
+}) {
+    const { showToast } = useToast();
+    const [reason, setReason] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [comparisons, setComparisons] = useState<ParallelComparisonCandidate[]>([]);
+    const [comparisonId, setComparisonId] = useState('');
+    const [comparisonsLoading, setComparisonsLoading] = useState(false);
+    const [comparisonsError, setComparisonsError] = useState<string | null>(null);
+    const eligibility = exceptionResolutionEligibility(exception, action, canManage, ownerOrAccountant);
+    const originalComparisonIds = useMemo(
+        () => new Set(exception.linked_exact_evidence.parallel_comparisons.map((row) => row.comparison_id)),
+        [exception],
+    );
+    const selectableComparisons = comparisons.filter((comparison) => !originalComparisonIds.has(comparison.id));
+    const selectedComparison = comparisons.find((comparison) => comparison.id === comparisonId) ?? null;
+
+    useEffect(() => {
+        setReason('');
+        setError(null);
+        setComparisonId('');
+    }, [action, exception.id]);
+
+    useEffect(() => {
+        if (action !== 'resolved') return;
+        let cancelled = false;
+        setComparisonsLoading(true);
+        setComparisonsError(null);
+        fetch(workspacePath(slug, `/migration/batches/${exception.batch_id}/parallel-comparisons`), {
+            credentials: 'same-origin',
+            headers: getJsonHeaders(),
+        })
+            .then(async (response) => {
+                if (!response.ok)
+                    throw new Error(await parseError(response, 'Could not load exact comparison evidence'));
+                return (await response.json()) as { parallel_comparisons: ParallelComparisonCandidate[] };
+            })
+            .then((body) => {
+                if (!cancelled) setComparisons(body.parallel_comparisons ?? []);
+            })
+            .catch((loadError) => {
+                if (!cancelled) {
+                    setComparisons([]);
+                    setComparisonsError(
+                        loadError instanceof Error ? loadError.message : 'Could not load exact comparison evidence',
+                    );
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setComparisonsLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [action, exception.batch_id, slug]);
+
+    const actionTitle =
+        action === 'acknowledged'
+            ? 'Acknowledge exception'
+            : action === 'resolved'
+              ? 'Resolve exception'
+              : 'Accept exact difference';
+    const submitDisabled =
+        submitting ||
+        !eligibility.eligible ||
+        reason.trim().length === 0 ||
+        (action === 'resolved' && (!selectedComparison || comparisonsLoading || Boolean(comparisonsError)));
+
+    const submit = async () => {
+        if (submitDisabled) return;
+        setSubmitting(true);
+        setError(null);
+        const evidenceJson =
+            action === 'resolved' && selectedComparison
+                ? {
+                      resolution_evidence: {
+                          parallel_comparison_id: selectedComparison.id,
+                          canonical_comparison_sha256: selectedComparison.canonical_comparison_sha256,
+                      },
+                  }
+                : {};
+        const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}`;
+        try {
+            const response = await fetch(workspacePath(slug, `/migration/exceptions/${exception.id}/resolutions`), {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: getJsonHeaders(),
+                body: JSON.stringify({
+                    action,
+                    exact_exception_version: exception.version,
+                    reason: reason.trim(),
+                    evidence_json: evidenceJson,
+                    idempotency_key: `exception-resolution-${exception.id}-${action}-${random}`.slice(0, 256),
+                }),
+            });
+            if (!response.ok) {
+                const message = await parseError(response, 'Exception recovery failed');
+                if (response.status === 409) {
+                    setError(`${message} Exact evidence was refreshed; review the current version before retrying.`);
+                    await onRefreshEvidence();
+                } else {
+                    setError(message);
+                }
+                return;
+            }
+            const payload = await response.json();
+            const result = payload?.exception_resolution;
+            if (
+                result?.migration_exception_id !== exception.id ||
+                result?.next_status !== action ||
+                result?.exact_exception_version !== exception.version
+            ) {
+                setError('Backend response did not match the exact exception recovery request; no success is claimed.');
+                await onRefreshEvidence();
+                return;
+            }
+            showToast(
+                result.idempotent_replay
+                    ? 'Exact exception recovery replay loaded; no duplicate evidence was created.'
+                    : `Exception ${action} with backend-validated exact evidence.`,
+                { icon: 'success' },
+            );
+            await onComplete();
+        } catch (submitError) {
+            setError(submitError instanceof Error ? submitError.message : 'Exception recovery failed');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    return (
+        <Modal
+            open
+            onClose={onClose}
+            title={actionTitle}
+            size="xl"
+            mobile="fullscreen"
+            footer={
+                <>
+                    <button type="button" className={buttonSecondary} onClick={onClose} disabled={submitting}>
+                        Cancel
+                    </button>
+                    <button type="button" className={buttonPrimary} onClick={submit} disabled={submitDisabled}>
+                        {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                        Record {action}
+                    </button>
+                </>
+            }
+        >
+            <div className="space-y-4">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                    {action === 'acknowledged'
+                        ? 'Acknowledgment only marks the exception as visibly reviewed. It is not closure and does not satisfy cutover by itself.'
+                        : action === 'resolved'
+                          ? 'Resolution must bind a later exact parallel comparison covering the original drift window. The backend revalidates exact scope, hash, completeness, and deterministic ordering.'
+                          : 'Acceptance is a signed exact-difference decision limited by the backend to genuine drift evidence. It is immutable once recorded.'}
+                </div>
+                {!eligibility.eligible && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                        {eligibility.reason}
+                    </div>
+                )}
+                {error && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                        {error}
+                    </div>
+                )}
+                <dl className="grid gap-3 text-xs md:grid-cols-2">
+                    <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/40">
+                        <dt className="font-semibold text-slate-500">Exception / exact version</dt>
+                        <dd className="mt-1 break-all font-mono text-slate-900 dark:text-slate-100">
+                            {exception.id} · v{exception.version}
+                        </dd>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/40">
+                        <dt className="font-semibold text-slate-500">Verification report / hash</dt>
+                        <dd className="mt-1 break-all font-mono text-slate-900 dark:text-slate-100">
+                            {exception.verification_report_id}
+                            <br />
+                            {exception.verification_report_sha256}
+                        </dd>
+                    </div>
+                </dl>
+                <div>
+                    <h4 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
+                        Linked exact immutable evidence
+                    </h4>
+                    {exception.linked_exact_evidence.parallel_comparisons.length === 0 ? (
+                        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                            No parallel-comparison evidence is linked. The exact verification report above remains
+                            immutable evidence.
+                        </p>
+                    ) : (
+                        <ul className="mt-2 space-y-2">
+                            {exception.linked_exact_evidence.parallel_comparisons.map((comparison) => (
+                                <li
+                                    key={comparison.comparison_id}
+                                    className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                                >
+                                    <div className="break-all font-mono font-semibold">{comparison.comparison_id}</div>
+                                    <div className="mt-1 break-all font-mono text-slate-500">
+                                        SHA-256 {comparison.canonical_comparison_sha256}
+                                    </div>
+                                    <div className="mt-1 text-slate-600 dark:text-slate-300">
+                                        Sequence {comparison.comparison_sequence} · {comparison.comparison_period_start}{' '}
+                                        to {comparison.comparison_period_end} · {comparison.currency_code} ·{' '}
+                                        {titleize(comparison.drift_classification)}
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </div>
+                {action === 'resolved' && (
+                    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                        <label htmlFor="resolution-comparison" className={labelClass}>
+                            Later exact comparison evidence
+                        </label>
+                        {comparisonsLoading ? (
+                            <p className="mt-2 flex items-center gap-2 text-sm text-slate-500">
+                                <Loader2 className="h-4 w-4 animate-spin" /> Loading exact comparison evidence…
+                            </p>
+                        ) : comparisonsError ? (
+                            <p className="mt-2 text-sm text-red-700 dark:text-red-300">{comparisonsError}</p>
+                        ) : (
+                            <>
+                                <select
+                                    id="resolution-comparison"
+                                    className={inputClass}
+                                    value={comparisonId}
+                                    onChange={(event) => setComparisonId(event.target.value)}
+                                >
+                                    <option value="">Select a later comparison</option>
+                                    {selectableComparisons.map((comparison) => (
+                                        <option key={comparison.id} value={comparison.id}>
+                                            {comparison.comparison_period_start} to {comparison.comparison_period_end} ·
+                                            epoch {comparison.comparison_epoch} · {comparison.id}
+                                        </option>
+                                    ))}
+                                </select>
+                                <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                                    Original drift comparisons are excluded. The backend still verifies that the
+                                    selected evidence is later, exact-scope, complete, and evaluable; it is not inferred
+                                    client-side.
+                                </p>
+                                {!comparisonsLoading && selectableComparisons.length === 0 && (
+                                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                                        No non-original comparison evidence is available for this batch. Manual
+                                        resolution stays disabled rather than inventing evidence.
+                                    </p>
+                                )}
+                                {selectedComparison && (
+                                    <div className="mt-2 rounded-lg bg-slate-50 p-2 font-mono text-[11px] break-all dark:bg-slate-950/40">
+                                        {selectedComparison.id}
+                                        <br />
+                                        SHA-256 {selectedComparison.canonical_comparison_sha256}
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </div>
+                )}
+                <div>
+                    <label htmlFor="exception-resolution-reason" className={labelClass}>
+                        Exact signed reason
+                    </label>
+                    <textarea
+                        id="exception-resolution-reason"
+                        className={cx(inputClass, 'min-h-28')}
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        maxLength={4096}
+                        placeholder="State the exact operational/accounting reason for this recovery decision."
+                    />
+                </div>
+            </div>
+        </Modal>
+    );
+}
+
 function AcceptanceHistory({ detail }: { detail: VerificationReportDetail }) {
     return (
         <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-            <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">Immutable acceptance evidence</h3>
+            <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
+                Immutable report-level acceptance evidence
+            </h3>
             {detail.acceptances.length === 0 ? (
                 <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-                    No documented-difference acceptance has been recorded for this exact report.
+                    No report-level documented-difference acceptance has been recorded for this exact report.
+                    Exception-level accepted/resolved recovery evidence remains visible in each exception drill-down and
+                    does not create a report-level acceptance row.
                 </p>
             ) : (
                 <div className="mt-3 space-y-3">

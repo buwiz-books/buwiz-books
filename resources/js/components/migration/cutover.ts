@@ -24,6 +24,21 @@ export interface CutoverWorkspaceAuthority {
     comparison_epoch: number;
 }
 
+export interface FinalArchiveMember {
+    member_ordinal: number;
+    member_name: string;
+    sheet_name: string | null;
+    byte_size: number;
+    content_sha256: string;
+    row_count: number;
+    canonical_headers_sha256: string | null;
+    schema_status: string;
+    inferred_object_type: string;
+    object_type_basis: string;
+    evidence_json: Record<string, unknown>;
+    created_at: string;
+}
+
 export interface CutoverBatchDetail {
     batch: CutoverBatchSummary & {
         parent_batch_id: string | null;
@@ -39,7 +54,7 @@ export interface CutoverBatchDetail {
     batch_events: MigrationBatchEvent[];
     workspace_authority: CutoverWorkspaceAuthority | null;
     cutover_evidence: {
-        final_archive_members: Array<Record<string, unknown>>;
+        final_archive_members: FinalArchiveMember[];
         attestations: Array<{
             id: string;
             attestation_type: string;
@@ -142,6 +157,8 @@ export function typedConfirmationMatches(value: string): boolean {
 }
 
 export interface CommitEligibilityInput {
+    canManage: boolean;
+    ownerOrAccountant: boolean;
     batchStatus: string;
     readyReportId: string | null;
     report: VerificationReportSummary | null;
@@ -149,16 +166,32 @@ export interface CommitEligibilityInput {
     reportDetailError: string | null;
     evidenceLoading: boolean;
     evidenceError: string | null;
+    archiveMemberCount: number;
     isPostFlip: boolean;
 }
 
 export function commitEligibility(input: CommitEligibilityInput): { eligible: boolean; reason: string } {
     if (input.isPostFlip) return { eligible: false, reason: 'Cutover is already committed; Books is authoritative.' };
+    if (!input.canManage) {
+        return { eligible: false, reason: 'You do not have migration management access for final cutover signoff.' };
+    }
+    if (!input.ownerOrAccountant) {
+        return {
+            eligible: false,
+            reason: 'Only an owner or accountant can open and submit the irreversible final cutover signoff.',
+        };
+    }
     if (input.evidenceLoading || input.reportDetailLoading) {
         return { eligible: false, reason: 'Exact evidence is still loading; signing is disabled.' };
     }
     if (input.evidenceError || input.reportDetailError) {
         return { eligible: false, reason: 'Exact evidence is unavailable; refresh before signing.' };
+    }
+    if (input.archiveMemberCount < 1) {
+        return {
+            eligible: false,
+            reason: 'Terminal archive member names, hashes, and completeness evidence are unavailable; signing is disabled.',
+        };
     }
     if (input.batchStatus !== 'cutover_ready') {
         return { eligible: false, reason: 'The cutover batch is not in exact cutover_ready state.' };
@@ -170,6 +203,30 @@ export function commitEligibility(input: CommitEligibilityInput): { eligible: bo
         return { eligible: false, reason: 'The exact ready report did not pass final cutover verification.' };
     }
     return { eligible: true, reason: 'Exact backend evidence is loaded and the batch is ready for explicit signoff.' };
+}
+
+export interface ArchiveMemberCompleteness {
+    validationDetail: string | null;
+    matchedRequiredFamilies: string[];
+    missingRequiredFamilies: string[];
+    canonicalHeadersPreview: string[];
+}
+
+function stringArray(value: unknown): string[] {
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+export function archiveMemberCompleteness(member: FinalArchiveMember): ArchiveMemberCompleteness {
+    const validation =
+        typeof member.evidence_json.schema_validation === 'object' && member.evidence_json.schema_validation !== null
+            ? (member.evidence_json.schema_validation as Record<string, unknown>)
+            : {};
+    return {
+        validationDetail: typeof validation.validation_detail === 'string' ? validation.validation_detail : null,
+        matchedRequiredFamilies: stringArray(validation.matched_required_families),
+        missingRequiredFamilies: stringArray(validation.missing_required_families),
+        canonicalHeadersPreview: stringArray(validation.canonical_headers_preview),
+    };
 }
 
 export function archiveFileSupported(filename: string): boolean {

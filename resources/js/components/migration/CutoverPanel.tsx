@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     CUTOVER_CONFIRMATION_TEXT,
     archiveFileSupported,
+    archiveMemberCompleteness,
     attestationEvidenceHash,
     attestationSigned,
     chainBatches,
@@ -25,6 +26,7 @@ import {
     typedConfirmationMatches,
     type CutoverBatchDetail,
     type CutoverBatchSummary,
+    type FinalArchiveMember,
 } from '@/components/migration/cutover';
 import type { VerificationReportDetail, VerificationReportSummary } from '@/components/migration/migrationVerification';
 import { verificationResultLabel } from '@/components/migration/migrationVerification';
@@ -143,6 +145,84 @@ interface CutoverPanelProps {
     batches: CutoverBatchSummary[];
     onSelectBatch: (batchId: string) => void;
     onBatchChanged: () => Promise<void>;
+}
+
+function TerminalArchiveMemberEvidence({ members }: { members: FinalArchiveMember[] }) {
+    if (members.length === 0) {
+        return (
+            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                Terminal archive member evidence is unavailable. Signing remains disabled until exact member evidence
+                loads.
+            </div>
+        );
+    }
+    return (
+        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/40">
+            <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Terminal archive member evidence ({members.length})
+            </h5>
+            <ul className="mt-2 space-y-2">
+                {members.map((member) => {
+                    const completeness = archiveMemberCompleteness(member);
+                    return (
+                        <li
+                            key={`${member.member_ordinal}-${member.member_name}-${member.sheet_name ?? ''}`}
+                            className="rounded-lg border border-slate-200 bg-white p-2 text-[11px] dark:border-slate-800 dark:bg-slate-900"
+                        >
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                    {member.member_ordinal}. {member.member_name}
+                                    {member.sheet_name ? ` · ${member.sheet_name}` : ''}
+                                </span>
+                                <span className="rounded-full border border-slate-300 px-1.5 py-0.5 text-[10px] dark:border-slate-700">
+                                    {member.inferred_object_type.replaceAll('_', ' ')} ·{' '}
+                                    {member.schema_status.replaceAll('_', ' ')}
+                                </span>
+                            </div>
+                            <dl className="mt-2 grid gap-x-3 gap-y-1 sm:grid-cols-2">
+                                <div>
+                                    <dt className="font-medium text-slate-500">Rows / bytes / basis</dt>
+                                    <dd>
+                                        {member.row_count} rows · {member.byte_size} bytes ·{' '}
+                                        {member.object_type_basis.replaceAll('_', ' ')}
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt className="font-medium text-slate-500">Schema completeness</dt>
+                                    <dd>
+                                        {completeness.validationDetail ?? member.schema_status.replaceAll('_', ' ')}
+                                    </dd>
+                                </div>
+                            </dl>
+                            <div className="mt-2 space-y-1 break-all font-mono text-slate-600 dark:text-slate-300">
+                                <div>content SHA-256 {member.content_sha256}</div>
+                                <div>headers SHA-256 {member.canonical_headers_sha256 ?? 'Unavailable'}</div>
+                            </div>
+                            <div className="mt-2 grid gap-1 text-slate-600 dark:text-slate-300">
+                                <div>
+                                    Matched required families:{' '}
+                                    {completeness.matchedRequiredFamilies.length > 0
+                                        ? completeness.matchedRequiredFamilies.join(', ')
+                                        : 'None required'}
+                                </div>
+                                <div>
+                                    Missing required families:{' '}
+                                    {completeness.missingRequiredFamilies.length > 0
+                                        ? completeness.missingRequiredFamilies.join(', ')
+                                        : 'None'}
+                                </div>
+                                {completeness.canonicalHeadersPreview.length > 0 && (
+                                    <div>
+                                        Canonical headers preview: {completeness.canonicalHeadersPreview.join(', ')}
+                                    </div>
+                                )}
+                            </div>
+                        </li>
+                    );
+                })}
+            </ul>
+        </div>
+    );
 }
 
 export function CutoverPanel({
@@ -429,6 +509,8 @@ export function CutoverPanel({
     };
 
     const eligibility = commitEligibility({
+        canManage,
+        ownerOrAccountant,
         batchStatus: cutoverDetail?.batch.status ?? chain.cutover?.status ?? '',
         readyReportId: cutoverReadyReportId,
         report: cutoverReadyReport,
@@ -436,6 +518,7 @@ export function CutoverPanel({
         reportDetailError,
         evidenceLoading,
         evidenceError,
+        archiveMemberCount: archiveDetail?.cutover_evidence?.final_archive_members.length ?? 0,
         isPostFlip,
     });
     const rows = checklistRows(checklistDetail);
@@ -553,6 +636,7 @@ export function CutoverPanel({
         if (attestationSigned(batchDetail, type)) return signedAttestation(batchDetail, type, label);
         const evidenceArtifact = archiveDetail?.artifact ?? null;
         const archiveHash = evidenceArtifact?.payload_sha256 ?? null;
+        const archiveMembers = archiveDetail?.cutover_evidence?.final_archive_members ?? [];
         const isRunbook = type === 'archive_restore_runbook';
         const isCutoff = type === 'cutoff_no_quickbooks_writes';
         const disabled =
@@ -564,6 +648,7 @@ export function CutoverPanel({
             actionRunning !== null ||
             !(statementValues[type] ?? '').trim() ||
             !evidenceArtifact ||
+            archiveMembers.length === 0 ||
             (isRunbook &&
                 (!restoreOwner.trim() ||
                     !rollbackAuthority.trim() ||
@@ -580,6 +665,7 @@ export function CutoverPanel({
                         Bound terminal archive artifact: {evidenceArtifact?.id ?? 'Unavailable'} · SHA-256 {archiveHash}
                     </p>
                 )}
+                <TerminalArchiveMemberEvidence members={archiveMembers} />
                 {isCutoff && (
                     <div className="mt-3 grid gap-3 sm:grid-cols-2">
                         <div>
@@ -1150,6 +1236,9 @@ export function CutoverPanel({
                             value={`${authority?.current_authoritative_system ?? 'unknown'} / ${authority?.migration_interaction_mode ?? 'unknown'}`}
                         />
                     </dl>
+                    <TerminalArchiveMemberEvidence
+                        members={archiveDetail?.cutover_evidence?.final_archive_members ?? []}
+                    />
                     <div>
                         <label htmlFor="cutover-confirmation" className={labelClass}>
                             Type <span className="font-mono">{CUTOVER_CONFIRMATION_TEXT}</span> exactly

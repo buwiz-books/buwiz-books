@@ -5,6 +5,7 @@ import {
     attestationSigned,
     chainBatches,
     checklistRows,
+    archiveMemberCompleteness,
     commitEligibility,
     cutoverBatchActorRole,
     latestFinalVerification,
@@ -188,6 +189,8 @@ describe('typed irreversible confirmation', () => {
 
 describe('commit eligibility', () => {
     const base = {
+        canManage: true,
+        ownerOrAccountant: true,
         batchStatus: 'cutover_ready',
         readyReportId: 'ready-report',
         report: report('ready-report'),
@@ -195,6 +198,7 @@ describe('commit eligibility', () => {
         reportDetailError: null,
         evidenceLoading: false,
         evidenceError: null,
+        archiveMemberCount: 3,
         isPostFlip: false,
     };
 
@@ -210,9 +214,42 @@ describe('commit eligibility', () => {
         [{ evidenceLoading: true }, 'still loading'],
         [{ evidenceError: 'missing' }, 'unavailable'],
         [{ isPostFlip: true }, 'already committed'],
+        [{ canManage: false }, 'migration management access'],
+        [{ ownerOrAccountant: false }, 'Only an owner or accountant'],
+        [{ archiveMemberCount: 0 }, 'member names, hashes, and completeness evidence'],
     ])('blocks unsafe commit state %#', (patch, message) => {
         const result = commitEligibility({ ...base, ...patch });
         expect(result.eligible).toBe(false);
         expect(result.reason).toContain(message);
+    });
+
+    it('extracts terminal archive schema completeness evidence without synthesis', () => {
+        const member = {
+            member_ordinal: 1,
+            member_name: 'Journal.csv',
+            sheet_name: null,
+            byte_size: 264,
+            content_sha256: 'content-hash',
+            row_count: 2,
+            canonical_headers_sha256: 'headers-hash',
+            schema_status: 'valid',
+            inferred_object_type: 'journal_entry',
+            object_type_basis: 'member_context',
+            created_at: '2026-12-14',
+            evidence_json: {
+                schema_validation: {
+                    validation_detail: 'core schema valid',
+                    matched_required_families: ['date', 'account'],
+                    missing_required_families: [],
+                    canonical_headers_preview: ['date', 'transaction_type'],
+                },
+            },
+        };
+        expect(archiveMemberCompleteness(member)).toEqual({
+            validationDetail: 'core schema valid',
+            matchedRequiredFamilies: ['date', 'account'],
+            missingRequiredFamilies: [],
+            canonicalHeadersPreview: ['date', 'transaction_type'],
+        });
     });
 });

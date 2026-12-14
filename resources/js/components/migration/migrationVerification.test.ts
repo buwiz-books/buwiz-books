@@ -5,6 +5,7 @@ import {
     controlsByFamily,
     correctiveDecisionMatches,
     exceptionMatches,
+    exceptionResolutionEligibility,
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
@@ -233,6 +234,48 @@ describe('migration verification helpers', () => {
         expect(correctiveDecisionMatches(diff, 'other', 'report')).toBe(false);
         expect(correctiveDecisionMatches({}, 'parent', 'report')).toBe(false);
     });
+
+    it('gates exception recovery on exact projected version, role, status, and evidence class', () => {
+        const base = { ...exception('recoverable', null), reason_code: 'journal_sum_mismatch' };
+        expect(exceptionResolutionEligibility(base, 'accepted', true, true).eligible).toBe(true);
+        expect(exceptionResolutionEligibility(base, 'accepted', true, false).eligible).toBe(false);
+        expect(exceptionResolutionEligibility({ ...base, status: 'accepted' }, 'accepted', true, true).eligible).toBe(
+            false,
+        );
+        expect(exceptionResolutionEligibility({ ...base, version: 0 }, 'accepted', true, true).eligible).toBe(false);
+        expect(
+            exceptionResolutionEligibility({ ...base, reason_code: 'source_object_unresolved' }, 'accepted', true, true)
+                .eligible,
+        ).toBe(false);
+    });
+
+    it('requires linked parallel evidence for manual resolution but never treats acknowledgment as closure', () => {
+        const base = exception('parallel', null);
+        expect(exceptionResolutionEligibility(base, 'resolved', true, true).eligible).toBe(false);
+        const parallel = {
+            ...base,
+            linked_exact_evidence: {
+                ...base.linked_exact_evidence,
+                parallel_comparisons: [
+                    {
+                        comparison_id: 'comparison',
+                        canonical_comparison_sha256: 'hash',
+                        comparison_sequence: 1,
+                        comparison_period_start: '2026-11-01',
+                        comparison_period_end: '2026-11-07',
+                        currency_code: 'PHP',
+                        financial_account_id: null,
+                        drift_classification: 'source_change',
+                    },
+                ],
+            },
+        };
+        expect(exceptionResolutionEligibility(parallel, 'resolved', true, true).eligible).toBe(true);
+        expect(
+            exceptionResolutionEligibility({ ...parallel, status: 'acknowledged' }, 'acknowledged', true, true)
+                .eligible,
+        ).toBe(false);
+    });
 });
 
 function operation(id: string, operation_type: string) {
@@ -305,6 +348,18 @@ function control(id: string, report_kind: string, overrides: Record<string, unkn
 function exception(id: string, objectIdentityId: string | null) {
     return {
         id,
+        batch_id: 'batch',
+        verification_report_id: 'report',
+        verification_report_sha256: 'report-hash',
+        version: 1,
+        resolution_evidence: null,
+        linked_exact_evidence: {
+            parallel_comparisons: [],
+            verification_report: {
+                verification_report_id: 'report',
+                report_sha256: 'report-hash',
+            },
+        },
         control_total_id: null,
         object_identity_id: objectIdentityId,
         migration_object_id: objectIdentityId === null ? null : `${objectIdentityId}-version`,

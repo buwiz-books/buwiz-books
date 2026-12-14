@@ -53,8 +53,33 @@ export interface VerificationControlTotal {
     result: string;
 }
 
+export interface VerificationLinkedComparison {
+    comparison_id: string;
+    canonical_comparison_sha256: string;
+    comparison_sequence: number;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    drift_classification: string;
+}
+
+export interface VerificationLinkedExactEvidence {
+    parallel_comparisons: VerificationLinkedComparison[];
+    verification_report: {
+        verification_report_id: string;
+        report_sha256: string;
+    } | null;
+}
+
 export interface VerificationException {
     id: string;
+    batch_id: string;
+    verification_report_id: string;
+    verification_report_sha256: string;
+    version: number;
+    resolution_evidence: Record<string, unknown> | null;
+    linked_exact_evidence: VerificationLinkedExactEvidence;
     control_total_id: string | null;
     object_identity_id: string | null;
     migration_object_id: string | null;
@@ -179,6 +204,82 @@ export function controlsByFamily(controls: VerificationControlTotal[]): Array<[s
         grouped.set(control.report_kind, rows);
     }
     return [...grouped.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
+export type ExceptionResolutionAction = 'acknowledged' | 'resolved' | 'accepted';
+
+const acceptanceEligibleExceptionReasons = new Set([
+    'parallel_hash_rows_missing',
+    'parallel_hash_rows_new',
+    'parallel_target_correction_drift',
+    'parallel_control_total_drift',
+    'journal_count_mismatch',
+    'journal_sum_mismatch',
+    'journal_exchange_rate_mismatch',
+    'trial_balance_account_mismatch',
+    'trial_balance_account_currency_mismatch',
+    'statement_total_mismatch',
+    'bank_transaction_count_mismatch',
+    'bank_transaction_amount_mismatch',
+    'cash_bank_closing_balance_mismatch',
+    'cash_bank_opening_balance_mismatch',
+    'tax_summary_mismatch',
+    'final_archive_hash_set_mismatch',
+]);
+
+export function exceptionHasLinkedExactEvidence(exception: VerificationException): boolean {
+    return (
+        exception.linked_exact_evidence.parallel_comparisons.length > 0 ||
+        exception.linked_exact_evidence.verification_report !== null
+    );
+}
+
+export function exceptionResolutionEligibility(
+    exception: VerificationException,
+    action: ExceptionResolutionAction,
+    canManage: boolean,
+    ownerOrAccountant: boolean,
+): { eligible: boolean; reason: string } {
+    if (!canManage || !ownerOrAccountant) {
+        return {
+            eligible: false,
+            reason: 'Only an owner or accountant with migration management access can record exception recovery.',
+        };
+    }
+    if (exception.status !== 'open' && exception.status !== 'acknowledged') {
+        return {
+            eligible: false,
+            reason: `This exception is already ${exception.status}; recorded recovery evidence is immutable.`,
+        };
+    }
+    if (action === 'acknowledged' && exception.status !== 'open') {
+        return { eligible: false, reason: 'Acknowledgment is only the first open-to-visible step and is not closure.' };
+    }
+    if (!Number.isInteger(exception.version) || exception.version < 1) {
+        return {
+            eligible: false,
+            reason: 'Exact exception version evidence is unavailable; refresh before recording recovery.',
+        };
+    }
+    if (action === 'resolved' && exception.linked_exact_evidence.parallel_comparisons.length === 0) {
+        return {
+            eligible: false,
+            reason: 'Manual resolution requires exact linked parallel-comparison evidence; use backend-validated acceptance or the verification lifecycle instead.',
+        };
+    }
+    if (action === 'accepted' && !exceptionHasLinkedExactEvidence(exception)) {
+        return {
+            eligible: false,
+            reason: 'Acceptance requires exact immutable comparison or verification-report evidence.',
+        };
+    }
+    if (action === 'accepted' && !acceptanceEligibleExceptionReasons.has(exception.reason_code)) {
+        return {
+            eligible: false,
+            reason: 'This exception class is not acceptance-eligible; corrected immutable evidence or the verification lifecycle is required.',
+        };
+    }
+    return { eligible: true, reason: 'Exact backend-projected version and immutable evidence are available.' };
 }
 
 export function openExceptions(exceptions: VerificationException[]): VerificationException[] {
