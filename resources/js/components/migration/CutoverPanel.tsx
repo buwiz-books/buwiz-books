@@ -344,7 +344,7 @@ export function CutoverPanel({
     const importArchive = async () => {
         if (!archiveFile || !chain.root) return;
         if (!archiveFileSupported(archiveFile.name)) {
-            setActionError('Terminal archive must be a QuickBooks ZIP, CSV, or XLSX export.');
+            setActionError('Terminal archive must be a QuickBooks ZIP or XLSX export.');
             return;
         }
         const contentBase64 = await fileToBase64(archiveFile);
@@ -846,7 +846,7 @@ export function CutoverPanel({
                             <input
                                 aria-label="Terminal QuickBooks archive file"
                                 type="file"
-                                accept=".zip,.csv,.xlsx"
+                                accept=".zip,.xlsx"
                                 className="mt-3 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-800 dark:file:bg-teal-950 dark:file:text-teal-100"
                                 onChange={(event) => setArchiveFile(event.target.files?.[0] ?? null)}
                             />

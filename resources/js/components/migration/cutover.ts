@@ -166,7 +166,7 @@ export function commitEligibility(input: CommitEligibilityInput): { eligible: bo
 }
 
 export function archiveFileSupported(filename: string): boolean {
-    return /\.(zip|csv|xlsx)$/i.test(filename);
+    return /\.(zip|xlsx)$/i.test(filename);
 }
 
 export function idempotencyKey(prefix: string): string {

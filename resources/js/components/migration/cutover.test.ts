@@ -159,7 +159,7 @@ describe('typed irreversible confirmation', () => {
     it('supports only QuickBooks archive file extensions', () => {
         expect(archiveFileSupported('export.zip')).toBe(true);
         expect(archiveFileSupported('export.XLSX')).toBe(true);
-        expect(archiveFileSupported('export.csv')).toBe(true);
+        expect(archiveFileSupported('export.csv')).toBe(false);
         expect(archiveFileSupported('export.exe')).toBe(false);
     });
 });
