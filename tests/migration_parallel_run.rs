@@ -2405,6 +2405,7 @@ async fn import_final_archive(
         content_type: Some("application/zip".to_string()),
         bytes,
         idempotency_key: key.to_string(),
+        supersedes_final_archive_batch_id: None,
     };
     with_workspace_context(
         workspace_id,
@@ -2412,6 +2413,31 @@ async fn import_final_archive(
         WorkspaceRole::Owner,
         async move |_ctx| MigrationCutoverService::import_final_archive(input).await,
     )
+    .await
+}
+
+async fn supersede_final_archive(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    superseded_batch_id: Uuid,
+    user: &User,
+    role: WorkspaceRole,
+    key: &str,
+    bytes: Vec<u8>,
+) -> laravel::Result<app::migration::cutover::FinalArchiveImportResult> {
+    let input = FinalArchiveImportInput {
+        workspace_id,
+        root_batch_id,
+        actor_user_id: user.id as i64,
+        filename: "replacement-terminal-archive.zip".to_string(),
+        content_type: Some("application/zip".to_string()),
+        bytes,
+        idempotency_key: key.to_string(),
+        supersedes_final_archive_batch_id: Some(superseded_batch_id),
+    };
+    with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
+        MigrationCutoverService::import_final_archive(input).await
+    })
     .await
 }
 
@@ -3260,6 +3286,7 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     assert_eq!(resolution.next_status, "acknowledged");
     let retry = verify_final(workspace_id, archive.batch_id, &user, "pr31-mismatch-verify-retry").await?;
     assert_eq!(retry.overall_result, "failed");
+    assert_eq!(retry.exception_count, 0);
     assert_ne!(retry.batch_status, "verified");
     let open_exceptions: Vec<(Uuid, i64)> = db::query!(
         "SELECT id, version FROM migration_exceptions
@@ -3270,7 +3297,7 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     )
     .select_as()
     .await?;
-    assert!(open_exceptions.len() >= 2);
+    assert_eq!(open_exceptions.len(), 1);
     for (index, (open_exception_id, current_version)) in open_exceptions.iter().enumerate() {
         let accepted = resolve_exception(
             workspace_id,
@@ -3307,6 +3334,353 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     assert_eq!(accepted_retry.overall_result, "passed");
     assert_eq!(accepted_retry.batch_status, "verified");
     assert!(cutover.cutover_batch_id != archive.batch_id);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app: Application) -> laravel::Result<()> {
+    let slug = "pr32-archive-recovery";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr32-recovery-start").await?;
+
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-wrong-terminal-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let failed = verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-wrong-verify").await?;
+    assert_eq!(failed.overall_result, "failed");
+    assert!(failed.exception_count > 0);
+    let first_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let repeated = verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-wrong-verify-repeat").await?;
+    assert_eq!(repeated.overall_result, "failed");
+    assert_eq!(repeated.exception_count, 0);
+    let repeated_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(repeated_exception_count, first_exception_count);
+
+    let wrong_artifact_rows: Vec<(Uuid, String)> = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let wrong_report_rows: Vec<(Uuid, String, String)> = db::query!(
+        "SELECT id, report_sha256, overall_result FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let wrong_exception_rows: Vec<(Uuid, String, i64)> = db::query!(
+        "SELECT id, status, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let wrong_member_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_members
+         WHERE workspace_id = {workspace_id} AND final_archive_batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+
+    let admin = create_user("pr32-archive-admin@example.com").await;
+    let admin_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({admin_member_id}, {workspace_id}, {admin.id}, 'admin')"
+    )
+    .insert()
+    .await?;
+    let replacement_bytes = full_fixture_zip();
+    let admin_response = app
+        .post(format!(
+            "/w/{slug}/migration/batches/{root_batch_id}/final-archive-supersession"
+        ))
+        .acting_as(&admin)
+        .json(json!({
+            "filename": "replacement-terminal-archive.zip",
+            "content_type": "application/zip",
+            "content_base64": BASE64.encode(&replacement_bytes),
+            "superseded_final_archive_batch_id": wrong_archive.batch_id,
+            "idempotency_key": "pr32-admin-supersession-denied",
+        }))
+        .await;
+    admin_response.assert_status(403);
+    let admin_direct = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &admin,
+        WorkspaceRole::Admin,
+        "pr32-admin-direct-supersession-denied",
+        replacement_bytes.clone(),
+    )
+    .await;
+    assert!(admin_direct.is_err());
+    assert_eq!(admin_direct.unwrap_err().status(), laravel::http::StatusCode::FORBIDDEN);
+
+    let accountant = create_user("pr32-archive-accountant@example.com").await;
+    let accountant_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({accountant_member_id}, {workspace_id}, {accountant.id}, 'accountant')"
+    )
+    .insert()
+    .await?;
+    let replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &accountant,
+        WorkspaceRole::Accountant,
+        "pr32-accountant-supersession",
+        replacement_bytes.clone(),
+    )
+    .await?;
+    assert_ne!(replacement.batch_id, wrong_archive.batch_id);
+    assert_eq!(replacement.status, "verifying");
+    assert_eq!(
+        replacement.superseded_final_archive_batch_id,
+        Some(wrong_archive.batch_id)
+    );
+    let supersession_id = replacement.supersession_id.expect("supersession id");
+    let supersession_event_id = replacement.supersession_event_id.expect("supersession event id");
+
+    let current_archive: Option<Uuid> =
+        db::query!("SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?;
+    assert_eq!(current_archive, Some(replacement.batch_id));
+
+    #[derive(db::FromRow)]
+    struct SupersessionAuditRow {
+        root_batch_id: Uuid,
+        superseded_final_archive_batch_id: Uuid,
+        replacement_final_archive_batch_id: Uuid,
+        superseded_artifact_id: Uuid,
+        replacement_artifact_id: Uuid,
+        superseded_payload_sha256: String,
+        replacement_payload_sha256: String,
+        failure_verification_report_id: Uuid,
+        workspace_state_event_id: Uuid,
+        actor_capability: String,
+    }
+    let audit: SupersessionAuditRow = db::query!(
+        "SELECT root_batch_id, superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+                superseded_artifact_id, replacement_artifact_id,
+                superseded_payload_sha256, replacement_payload_sha256,
+                failure_verification_report_id, workspace_state_event_id, actor_capability
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id} AND id = {supersession_id}"
+    )
+    .select_one_as()
+    .await?
+    .expect("supersession audit row");
+    assert_eq!(audit.root_batch_id, root_batch_id);
+    assert_eq!(audit.superseded_final_archive_batch_id, wrong_archive.batch_id);
+    assert_eq!(audit.replacement_final_archive_batch_id, replacement.batch_id);
+    assert_eq!(audit.superseded_artifact_id, wrong_archive.artifact_id);
+    assert_eq!(audit.replacement_artifact_id, replacement.artifact_id);
+    assert_eq!(audit.superseded_payload_sha256, wrong_archive.payload_sha256);
+    assert_eq!(audit.replacement_payload_sha256, replacement.payload_sha256);
+    assert_eq!(audit.failure_verification_report_id, failed.verification_report_id);
+    assert_eq!(audit.workspace_state_event_id, supersession_event_id);
+    assert_eq!(audit.actor_capability, "accountant");
+
+    #[derive(db::FromRow)]
+    struct WorkspaceEventRow {
+        event_type: String,
+        previous_final_archive_batch_id: Option<Uuid>,
+        next_final_archive_batch_id: Option<Uuid>,
+        metadata: Value,
+    }
+    let event: WorkspaceEventRow = db::query!(
+        "SELECT event_type, previous_final_archive_batch_id, next_final_archive_batch_id, metadata
+         FROM workspace_migration_state_events
+         WHERE workspace_id = {workspace_id} AND id = {supersession_event_id}"
+    )
+    .select_one_as()
+    .await?
+    .expect("supersession workspace event");
+    assert_eq!(event.event_type, "terminal_archive_superseded");
+    assert_eq!(event.previous_final_archive_batch_id, Some(wrong_archive.batch_id));
+    assert_eq!(event.next_final_archive_batch_id, Some(replacement.batch_id));
+    assert_eq!(event.metadata["supersession_id"], json!(supersession_id));
+    assert_eq!(event.metadata["actor_capability"], json!("accountant"));
+    assert_eq!(
+        event.metadata["superseded_payload_sha256"],
+        json!(wrong_archive.payload_sha256)
+    );
+    assert_eq!(
+        event.metadata["replacement_payload_sha256"],
+        json!(replacement.payload_sha256)
+    );
+
+    let wrong_detail_response = app
+        .get(format!("/w/{slug}/migration/batches/{}", wrong_archive.batch_id))
+        .acting_as(&user)
+        .await;
+    wrong_detail_response.assert_status(200);
+    let wrong_detail = wrong_detail_response.json();
+    let wrong_supersessions = wrong_detail["cutover_evidence"]["final_archive_supersessions"]
+        .as_array()
+        .expect("wrong archive supersession projection");
+    assert_eq!(wrong_supersessions.len(), 1);
+    assert_eq!(wrong_supersessions[0]["id"], json!(supersession_id));
+    assert_eq!(wrong_supersessions[0]["actor_capability"], json!("accountant"));
+    assert_eq!(
+        wrong_supersessions[0]["replacement_final_archive_batch_id"],
+        json!(replacement.batch_id)
+    );
+    assert_eq!(
+        wrong_detail["workspace_authority"]["final_archive_batch_id"],
+        json!(replacement.batch_id)
+    );
+    let replacement_detail_response = app
+        .get(format!("/w/{slug}/migration/batches/{}", replacement.batch_id))
+        .acting_as(&user)
+        .await;
+    replacement_detail_response.assert_status(200);
+    let replacement_detail = replacement_detail_response.json();
+    assert_eq!(
+        replacement_detail["cutover_evidence"]["final_archive_supersessions"][0]["superseded_final_archive_batch_id"],
+        json!(wrong_archive.batch_id)
+    );
+    assert_eq!(
+        replacement_detail["workspace_authority"]["final_archive_batch_id"],
+        json!(replacement.batch_id)
+    );
+
+    let replay_response = app
+        .post(format!(
+            "/w/{slug}/migration/batches/{root_batch_id}/final-archive-supersession"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "filename": "replacement-terminal-archive.zip",
+            "content_type": "application/zip",
+            "content_base64": BASE64.encode(&replacement_bytes),
+            "superseded_final_archive_batch_id": wrong_archive.batch_id,
+            "idempotency_key": "pr32-accountant-supersession",
+        }))
+        .await;
+    replay_response.assert_status(200);
+    let replay = replay_response.json();
+    let replay = &replay["final_archive_supersession"];
+    assert_eq!(replay["idempotent_replay"], json!(true));
+    assert_eq!(replay["batch_id"], json!(replacement.batch_id));
+    assert_eq!(replay["supersession_id"], json!(supersession_id));
+    assert_eq!(
+        replay["superseded_final_archive_batch_id"],
+        json!(wrong_archive.batch_id)
+    );
+
+    let conflicting_replay = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-accountant-supersession",
+        parallel_fixture_zip("125.00000000", "conflicting replacement"),
+    )
+    .await;
+    assert!(conflicting_replay.is_err());
+    assert_eq!(
+        conflicting_replay.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let stale_supersession = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-stale-supersession",
+        replacement_bytes.clone(),
+    )
+    .await;
+    assert!(stale_supersession.is_err());
+    assert_eq!(
+        stale_supersession.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let preserved_artifact_rows: Vec<(Uuid, String)> = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let preserved_report_rows: Vec<(Uuid, String, String)> = db::query!(
+        "SELECT id, report_sha256, overall_result FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let preserved_exception_rows: Vec<(Uuid, String, i64)> = db::query!(
+        "SELECT id, status, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let preserved_member_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_members
+         WHERE workspace_id = {workspace_id} AND final_archive_batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(preserved_artifact_rows, wrong_artifact_rows);
+    assert_eq!(preserved_report_rows, wrong_report_rows);
+    assert_eq!(preserved_exception_rows, wrong_exception_rows);
+    assert_eq!(preserved_member_count, wrong_member_count);
+
+    let replacement_verification =
+        verify_final(workspace_id, replacement.batch_id, &user, "pr32-replacement-verify").await?;
+    assert_eq!(replacement_verification.overall_result, "passed");
+    assert_eq!(replacement_verification.batch_status, "verified");
+    assert_eq!(replacement_verification.exception_count, 0);
+
+    let verified_replacement_attempt = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        replacement.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-verified-supersession-denied",
+        replacement_bytes,
+    )
+    .await;
+    assert!(verified_replacement_attempt.is_err());
+    assert_eq!(
+        verified_replacement_attempt.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
     Ok(())
 }
 
