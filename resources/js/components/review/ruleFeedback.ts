@@ -1,3 +1,4 @@
+import { listText } from '@/components/rules/presentation';
 import type {
     IngestionEnvelope,
     IngestionItem,
@@ -148,7 +149,7 @@ export function feedbackValueLabel(
         const tags = Array.isArray(value.tags)
             ? value.tags.filter((tag): tag is string => typeof tag === 'string')
             : [];
-        return tags.length > 0 ? `Exact tag set: ${tags.join(', ')}` : 'Exact tag set: no tags';
+        return tags.length > 0 ? `Exact tag set: ${listText(tags)}` : 'Exact tag set: no tags';
     }
     return `Unsupported value kind ${kind}`;
 }
@@ -161,7 +162,7 @@ export function rejectedFeedbackValueLabel(
         const tags = Array.isArray(value.tags)
             ? value.tags.filter((tag): tag is string => typeof tag === 'string')
             : [];
-        return tags.length > 0 ? `Tags: ${tags.join(', ')}` : 'Tags: no tags';
+        return tags.length > 0 ? `Tags: ${listText(tags)}` : 'Tags: no tags';
     }
     return feedbackValueLabel(value, labels);
 }
@@ -175,7 +176,7 @@ export function proposalEffectValueLabel(
         const tags = Array.isArray(value.tags)
             ? value.tags.filter((tag): tag is string => typeof tag === 'string')
             : [];
-        return tags.length > 0 ? `Tags to add (additive): ${tags.join(', ')}` : 'Tags to add (additive): no tags';
+        return tags.length > 0 ? `Tags to add (additive): ${listText(tags)}` : 'Tags to add (additive): no tags';
     }
     return feedbackValueLabel(value, labels);
 }

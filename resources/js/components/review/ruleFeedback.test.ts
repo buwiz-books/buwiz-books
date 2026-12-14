@@ -77,6 +77,9 @@ describe('assignment and proposal feedback values', () => {
     it('labels values truthfully including empty exact tag sets', () => {
         expect(feedbackValueLabel({ kind: 'none' })).toBe('No assignment');
         expect(feedbackValueLabel({ kind: 'tags', tags: [] })).toBe('Exact tag set: no tags');
+        expect(feedbackValueLabel({ kind: 'tags', tags: ['fuel, diesel', 'oil'] })).toBe(
+            'Exact tag set: "fuel, diesel", oil',
+        );
         expect(feedbackValueLabel({ kind: 'account', id: 'a' }, { account: () => 'Supplies' })).toBe(
             'Category: Supplies',
         );
