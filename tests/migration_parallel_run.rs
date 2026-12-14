@@ -89,6 +89,26 @@ fn zip_files(files: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
     cursor.into_inner()
 }
 
+fn assert_no_raw_parallel_comparison_sequences(value: &Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, nested) in object {
+                assert!(
+                    key != "comparison_sequence" && !key.ends_with("_comparison_sequence"),
+                    "client projection exposed internal comparison ordering key {key}"
+                );
+                assert_no_raw_parallel_comparison_sequences(nested);
+            }
+        }
+        Value::Array(values) => {
+            for nested in values {
+                assert_no_raw_parallel_comparison_sequences(nested);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn accounts_csv() -> &'static str {
     concat!(
         "QuickBooks Accounts Export\n",
@@ -3749,7 +3769,9 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
         .acting_as(&user)
         .await;
     root_index.assert_status(200);
-    let root_comparisons = root_index.json()["parallel_comparisons"]
+    let root_index_json = root_index.json();
+    assert_no_raw_parallel_comparison_sequences(&root_index_json);
+    let root_comparisons = root_index_json["parallel_comparisons"]
         .as_array()
         .expect("root-chain comparison list")
         .clone();
@@ -3844,6 +3866,61 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
     assert_eq!(
         resolved.json()["exception_resolution"]["next_status"],
         json!("resolved")
+    );
+
+    let stored_resolution_evidence: Option<Value> = db::query!(
+        "SELECT resolution_evidence_json FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND id = {first_exception_id}"
+    )
+    .scalar()
+    .await?;
+    let stored_resolution_evidence = stored_resolution_evidence.expect("stored resolution evidence");
+    assert!(
+        stored_resolution_evidence["validated_resolution_evidence"]["comparison_sequence"].is_number(),
+        "immutable stored evidence retains the internal global ordering counter"
+    );
+    assert!(
+        stored_resolution_evidence["validated_resolution_evidence"]["superseded_drift_comparison_sequence"].is_number(),
+        "immutable stored evidence retains the superseded global ordering counter"
+    );
+
+    let post_resolution_detail = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/parallel-comparisons/{}",
+            drift_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    post_resolution_detail.assert_status(200);
+    let post_resolution_json = post_resolution_detail.json();
+    assert_no_raw_parallel_comparison_sequences(&post_resolution_json);
+    let resolved_projection = post_resolution_json["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("post-resolution comparison exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(first_exception_id))
+        .expect("post-resolution original exception projection");
+    let validated_evidence = &resolved_projection["resolution_evidence"]["validated_resolution_evidence"];
+    assert_eq!(validated_evidence["kind"], json!("parallel_comparison"));
+    assert_eq!(
+        validated_evidence["parallel_comparison_id"],
+        json!(clean_comparison.comparison_id)
+    );
+    assert_eq!(validated_evidence["canonical_comparison_sha256"], json!(clean_hash));
+    assert!(validated_evidence.get("comparison_sequence").is_none());
+    assert!(validated_evidence.get("superseded_drift_comparison_sequence").is_none());
+    assert!(
+        resolved_projection["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("post-resolution linked exact evidence")
+            .iter()
+            .any(|comparison| {
+                comparison["comparison_id"] == json!(drift_comparison.comparison_id)
+                    && comparison["canonical_comparison_sha256"].as_str().is_some()
+                    && comparison["root_chain_sequence"]
+                        .as_i64()
+                        .is_some_and(|sequence| sequence > 0)
+            })
     );
 
     let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-resolve-start").await?;
@@ -5783,7 +5860,12 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
             "action": "accepted",
             "exact_exception_version": exact_exception_version,
             "reason": "acceptance uses the exact projected exception version",
-            "evidence_json": {},
+            "evidence_json": {
+                "comparison_sequence": 12345,
+                "nested": {
+                    "superseded_drift_comparison_sequence": 12344
+                }
+            },
             "idempotency_key": "feasible-acceptance-resolution"
         }))
         .await;
@@ -5792,6 +5874,105 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
         resolution.json()["exception_resolution"]["next_status"],
         json!("accepted")
     );
+
+    let post_resolution_detail = app
+        .get(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/verification-reports/{report_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    post_resolution_detail.assert_status(200);
+    let post_resolution_json = post_resolution_detail.json();
+    assert_no_raw_parallel_comparison_sequences(&post_resolution_json);
+    let resolved_projection = post_resolution_json["exceptions"]
+        .as_array()
+        .expect("post-resolution verification exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("post-resolution verification exception projection");
+    assert_eq!(
+        resolved_projection["resolution_evidence"]["linked_exact_evidence"]["verification_report"]["verification_report_id"],
+        json!(report_id)
+    );
+    assert_eq!(
+        resolved_projection["resolution_evidence"]["linked_exact_evidence"]["verification_report"]["report_sha256"],
+        json!("9".repeat(64))
+    );
+    assert!(resolved_projection["resolution_evidence"]["user_evidence"].is_object());
+
+    let cutover_report_id = insert_verification_report_fixture(
+        workspace_id,
+        freeze.cutover_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "8".repeat(64),
+    )
+    .await?;
+    let cutover_control_total_id = insert_verification_control_fixture(
+        workspace_id,
+        freeze.cutover_batch_id,
+        cutover_report_id,
+        "documented_difference",
+    )
+    .await?;
+    let cutover_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        freeze.cutover_batch_id,
+        cutover_report_id,
+        Some(cutover_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "cutover-batch exact documented journal mismatch",
+    )
+    .await?;
+    let cutover_resolution = app
+        .post(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/exceptions/{cutover_exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "accepted",
+            "exact_exception_version": 1,
+            "reason": "acceptance evidence is projected through cutover batch detail",
+            "evidence_json": {
+                "nested": {
+                    "comparison_sequence": 12345,
+                    "superseded_drift_comparison_sequence": 12344
+                }
+            },
+            "idempotency_key": "feasible-acceptance-cutover-resolution"
+        }))
+        .await;
+    cutover_resolution.assert_status(201);
+
+    let cutover_batch_detail = app
+        .get(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/batches/{}",
+            freeze.cutover_batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    cutover_batch_detail.assert_status(200);
+    let cutover_batch_json = cutover_batch_detail.json();
+    let exception_resolutions = &cutover_batch_json["cutover_evidence"]["exception_resolutions"];
+    assert_no_raw_parallel_comparison_sequences(exception_resolutions);
+    let projected_cutover_resolution = exception_resolutions
+        .as_array()
+        .expect("cutover exception resolutions")
+        .iter()
+        .find(|resolution| resolution["migration_exception_id"] == json!(cutover_exception_id))
+        .expect("projected cutover exception resolution");
+    assert_eq!(
+        projected_cutover_resolution["evidence_json"]["linked_exact_evidence"]["verification_report"]["verification_report_id"],
+        json!(cutover_report_id)
+    );
+    assert_eq!(
+        projected_cutover_resolution["evidence_json"]["linked_exact_evidence"]["verification_report"]["report_sha256"],
+        json!("8".repeat(64))
+    );
+    assert!(projected_cutover_resolution["evidence_json"]["user_evidence"]["nested"].is_object());
+
     assert!(exception_closure_valid(workspace_id, exception_id).await?);
     Ok(())
 }

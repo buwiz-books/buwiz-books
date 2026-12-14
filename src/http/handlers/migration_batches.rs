@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::migration::mapping_review::load_reference_target_snapshot_for_read;
+use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -429,7 +430,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
                 "next_status": row.next_status,
                 "exact_exception_version": row.exact_exception_version,
                 "reason": row.reason,
-                "evidence_json": row.evidence_json,
+                "evidence_json": redact_internal_parallel_comparison_sequences(&row.evidence_json),
                 "actor_type": row.actor_type,
                 "actor_user_id": row.actor_user_id,
                 "signer_capability": row.signer_capability,

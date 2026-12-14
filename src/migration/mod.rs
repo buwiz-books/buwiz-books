@@ -329,6 +329,40 @@ pub fn terminal_batch_blocks_chain(status: MigrationBatchStatus, terminal_effect
     matches!(terminal_effect, None | Some(TerminalChainEffect::BlockingUnresolved))
 }
 
+/// Removes database-wide comparison ordering counters from client projections while preserving
+/// the immutable stored evidence and its exact comparison identifiers, hashes, and scoped ordinals.
+pub(crate) fn redact_internal_parallel_comparison_sequences(value: &Value) -> Value {
+    fn redact(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                let internal_keys = object
+                    .keys()
+                    .filter(|key| {
+                        key.as_str() == "comparison_sequence" || key.as_str().ends_with("_comparison_sequence")
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for key in internal_keys {
+                    object.remove(&key);
+                }
+                for nested in object.values_mut() {
+                    redact(nested);
+                }
+            }
+            Value::Array(values) => {
+                for nested in values {
+                    redact(nested);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut redacted = value.clone();
+    redact(&mut redacted);
+    redacted
+}
+
 fn canonical_json_string(value: &Value) -> String {
     match value {
         Value::Object(object) => {

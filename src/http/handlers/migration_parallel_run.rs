@@ -14,6 +14,7 @@ use crate::http::json::parse_json;
 use crate::migration::parallel_run::{
     DeltaRefreshImportInput, MigrationParallelRunService, ParallelComparisonInput, ShadowParallelActivationInput,
 };
+use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -494,7 +495,10 @@ pub async fn show_comparison(
                 "verification_report_id": row.verification_report_id,
                 "verification_report_sha256": verification_report_sha256,
                 "version": row.version,
-                "resolution_evidence": row.resolution_evidence_json,
+                "resolution_evidence": row
+                    .resolution_evidence_json
+                    .as_ref()
+                    .map(redact_internal_parallel_comparison_sequences),
                 "linked_exact_evidence": linked_exact_evidence,
                 "severity": row.severity,
                 "reason_code": row.reason_code,

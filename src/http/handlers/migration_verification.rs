@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::http::handlers::workspaces::current_workspace;
 use crate::http::json::parse_json;
 use crate::migration::cutover::MigrationCutoverService;
+use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::migration::verification::{
     MigrationVerificationService, VerificationAcceptanceInput, VerificationRunResult,
 };
@@ -472,7 +473,10 @@ pub async fn show(
                 "verification_report_id": row.verification_report_id,
                 "verification_report_sha256": row.verification_report_sha256,
                 "version": row.version,
-                "resolution_evidence": row.resolution_evidence_json,
+                "resolution_evidence": row
+                    .resolution_evidence_json
+                    .as_ref()
+                    .map(redact_internal_parallel_comparison_sequences),
                 "linked_exact_evidence": linked_exact_evidence,
                 "control_total_id": row.control_total_id,
                 "object_identity_id": row.object_identity_id,
