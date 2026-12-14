@@ -34,9 +34,9 @@ export const groups = [
     { title: 'Superseded', states: ['superseded'] },
 ];
 
-export function inQueue(rule: BusinessRule, status: string) {
+export function inQueue(rule: Pick<BusinessRule, 'status' | 'revision_status'>, status: string) {
     if (!status) return true;
-    if (status === 'enabled') return rule.status === 'enabled';
+    if (status === 'enabled' || status === 'disabled') return rule.status === status;
     return (rule.revision_status ?? rule.status) === status;
 }
 
