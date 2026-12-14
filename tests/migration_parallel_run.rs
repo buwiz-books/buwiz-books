@@ -3684,6 +3684,135 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     Ok(())
 }
 
+#[laravel::test]
+async fn pr32_failed_replacement_terminal_archive_can_be_superseded_again(app: Application) -> laravel::Result<()> {
+    let slug = "pr32-archive-recovery-chain";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr32-chain-start").await?;
+
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-chain-wrong-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let wrong_verification =
+        verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-chain-wrong-verify").await?;
+    assert_eq!(wrong_verification.overall_result, "failed");
+
+    let accountant = create_user("pr32-chain-accountant@example.com").await;
+    let accountant_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({accountant_member_id}, {workspace_id}, {accountant.id}, 'accountant')"
+    )
+    .insert()
+    .await?;
+    let altered_journal = journal_csv().replacen("Opening", "Incorrect opening", 1);
+    let wrong_replacement_bytes = zip_files(vec![
+        ("Journal.csv", altered_journal.as_bytes().to_vec()),
+        ("Accounts.csv", accounts_csv().as_bytes().to_vec()),
+    ]);
+    let wrong_replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &accountant,
+        WorkspaceRole::Accountant,
+        "pr32-chain-first-supersession",
+        wrong_replacement_bytes,
+    )
+    .await?;
+    let wrong_replacement_verification = verify_final(
+        workspace_id,
+        wrong_replacement.batch_id,
+        &user,
+        "pr32-chain-wrong-replacement-verify",
+    )
+    .await?;
+    assert_eq!(wrong_replacement_verification.overall_result, "failed");
+    assert!(wrong_replacement_verification.exception_count > 0);
+
+    let correct_replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_replacement.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-chain-second-supersession",
+        full_fixture_zip(),
+    )
+    .await?;
+    assert_eq!(
+        correct_replacement.superseded_final_archive_batch_id,
+        Some(wrong_replacement.batch_id)
+    );
+    let current_archive: Option<Uuid> =
+        db::query!("SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?;
+    assert_eq!(current_archive, Some(correct_replacement.batch_id));
+
+    let chain_rows: Vec<(Uuid, Uuid, String)> = db::query!(
+        "SELECT superseded_final_archive_batch_id, replacement_final_archive_batch_id, actor_capability
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id}
+         ORDER BY created_at ASC, id ASC"
+    )
+    .select_as()
+    .await?;
+    let mut actual_chain_rows = chain_rows;
+    actual_chain_rows.sort();
+    let mut expected_chain_rows = vec![
+        (
+            wrong_archive.batch_id,
+            wrong_replacement.batch_id,
+            "accountant".to_string(),
+        ),
+        (
+            wrong_replacement.batch_id,
+            correct_replacement.batch_id,
+            "owner".to_string(),
+        ),
+    ];
+    expected_chain_rows.sort();
+    assert_eq!(actual_chain_rows, expected_chain_rows);
+
+    let middle_detail_response = app
+        .get(format!("/w/{slug}/migration/batches/{}", wrong_replacement.batch_id))
+        .acting_as(&user)
+        .await;
+    middle_detail_response.assert_status(200);
+    let middle_detail = middle_detail_response.json();
+    let projected_chain = middle_detail["cutover_evidence"]["final_archive_supersessions"]
+        .as_array()
+        .expect("middle archive supersession chain projection");
+    assert_eq!(projected_chain.len(), 2);
+    assert!(projected_chain.iter().any(|row| {
+        row["superseded_final_archive_batch_id"] == json!(wrong_archive.batch_id)
+            && row["replacement_final_archive_batch_id"] == json!(wrong_replacement.batch_id)
+    }));
+    assert!(projected_chain.iter().any(|row| {
+        row["superseded_final_archive_batch_id"] == json!(wrong_replacement.batch_id)
+            && row["replacement_final_archive_batch_id"] == json!(correct_replacement.batch_id)
+    }));
+
+    let correct_verification = verify_final(
+        workspace_id,
+        correct_replacement.batch_id,
+        &user,
+        "pr32-chain-correct-verify",
+    )
+    .await?;
+    assert_eq!(correct_verification.overall_result, "passed");
+    assert_eq!(correct_verification.batch_status, "verified");
+    Ok(())
+}
+
 async fn resolve_exception(
     workspace_id: Uuid,
     exception_id: Uuid,
