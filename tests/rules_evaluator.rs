@@ -7,6 +7,34 @@ use serde_json::Value;
 use serde_json::json;
 
 #[test]
+fn negation_preserves_v1_absent_and_cross_currency_matches_but_not_unknown_source_data() {
+    let mut row = fixture()["rows"]["base"].clone();
+    row["reference_normalized"] = Value::Null;
+    let row = RuleRowInput::from_json(&row).unwrap();
+    let ctx = EvaluationContext::new("Asia/Manila").unwrap();
+    let rule = |predicate: Value| {
+        let ast = json!({"schema_version":1,"evaluator_version":1,"normalizer_version":1,
+            "condition":{"all":[{"not":predicate}]}, "actions":[{"family":"add_tag","tags":["check"]}]});
+        parse_rule(&ast, RuleOrigin::Workspace, 0).unwrap()
+    };
+    let legacy = rule(json!({"field":"reference_normalized","op":"eq","value":"paid"}));
+    let currency = rule(json!({"field":"amount","op":"eq","value":"-125.50","currency":"USD"}));
+    let source = rule(json!({"field":"content_type","op":"eq","value":"application/pdf"}));
+    let batch = evaluate_rules(&[legacy.clone(), currency.clone(), source.clone()], &[row], &ctx).unwrap();
+    let result = &batch.rows[0];
+    assert_eq!(result.matched_rule_version_hashes.len(), 2);
+    for matched in [legacy, currency] {
+        assert!(
+            result
+                .matched_rule_version_hashes
+                .iter()
+                .any(|h| h == matched.canonical_sha256())
+        );
+    }
+    assert!(result.missing_inputs.contains_key(source.canonical_sha256()));
+}
+
+#[test]
 fn staged_results_are_order_independent_and_conflicts_withhold_inputs() {
     let ctx = EvaluationContext::new("Asia/Manila").unwrap();
     let mut row = fixture()["rows"]["base"].clone();

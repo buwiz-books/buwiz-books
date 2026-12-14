@@ -2037,13 +2037,12 @@ fn evaluate_condition(
         Condition::Predicate(p) => {
             let value = if let Some(family) = p.field.prior_family() {
                 prior.matches(family, p)
-            } else if !matches!(p.op, RuleOperator::IsNull | RuleOperator::IsNotNull)
-                && ((p.field.nullable() || matches!(p.field, RuleField::ContentType | RuleField::SourceConnectionId))
-                    && row_value(p.field, row).is_none()
-                    || p.field == RuleField::Amount && p.currency.as_ref() != Some(&row.currency_code))
+            } else if matches!(p.field, RuleField::ContentType | RuleField::SourceConnectionId)
+                && row_value(p.field, row).is_none()
             {
                 None
             } else {
+                // V1 negation relies on absent legacy fields and currency mismatches being false.
                 Some(evaluate_predicate(p, row))
             };
             if value.is_none() {
