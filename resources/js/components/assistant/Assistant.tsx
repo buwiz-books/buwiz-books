@@ -315,9 +315,15 @@ export function Assistant({ sources, slug, preference }: Props) {
 
     useLayoutEffect(() => {
         const root = document.documentElement;
-        if (!visible || modal || !box.current) return;
+        if (modal) return;
+        if (!visible || !box.current) {
+            root.style.setProperty('--assistant-space', '60px');
+            return () => {
+                root.style.removeProperty('--assistant-space');
+            };
+        }
         const resize = new ResizeObserver(([entry]) => {
-            root.style.setProperty('--assistant-space', `${Math.min(255, entry.contentRect.height + 50)}px`);
+            root.style.setProperty('--assistant-space', `${entry.contentRect.height + 50}px`);
         });
         resize.observe(box.current);
         return () => {

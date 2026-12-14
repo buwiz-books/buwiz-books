@@ -1845,7 +1845,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
 export default function TransactionsIndex(props: LedgerIndexPageProps) {
     return (
-        <AppLayout>
+        <AppLayout internalScroll>
             <LedgerWorkspace {...props} />
         </AppLayout>
     );

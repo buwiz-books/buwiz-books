@@ -464,7 +464,7 @@ export default function TransactionsCreate({
         <AppLayout>
             <Head title={`New ${TYPE_LABELS[activeTab]}`} />
             <div className="min-h-dvh bg-[linear-gradient(135deg,var(--color-app-bg-start)_0%,var(--color-app-bg-mid)_50%,var(--color-app-bg-end)_100%)] p-4 sm:p-6">
-                <div className="mx-auto max-w-6xl pb-[var(--assistant-space,0px)]">
+                <div className="mx-auto max-w-6xl">
                     <div className="mb-4 flex items-center justify-between">
                         <Link
                             href={workspacePath(slug, '/transactions')}
