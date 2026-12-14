@@ -13,6 +13,8 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CutoverPanel } from '@/components/migration/CutoverPanel';
+import type { CutoverBatchDetail } from '@/components/migration/cutover';
 import { ParallelRunPanel } from '@/components/migration/ParallelRunPanel';
 import {
     collisionCandidates,
@@ -107,6 +109,7 @@ interface MigrationBatchDetail {
         parallel_run_write_policy: string | null;
         comparison_epoch: number;
     } | null;
+    cutover_evidence: CutoverBatchDetail['cutover_evidence'];
     inventory: {
         object_count: number;
         quarantined_count: number;
@@ -501,6 +504,22 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                         You can review migration evidence, but only owner, admin, or accountant members can create
                         batches or sign off mappings. Tax/BIR and currency decisions additionally require owner or
                         accountant authority.
+                    </div>
+                )}
+
+                {detail && (
+                    <div className="mb-5">
+                        <CutoverPanel
+                            slug={slug}
+                            role={role}
+                            canManage={can_manage_migration}
+                            detail={detail}
+                            batches={batches}
+                            onSelectBatch={selectBatch}
+                            onBatchChanged={async () => {
+                                await Promise.all([loadBatchDetail(detail.batch.id), loadBatches()]);
+                            }}
+                        />
                     </div>
                 )}
 
