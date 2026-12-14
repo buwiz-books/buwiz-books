@@ -281,6 +281,12 @@ struct ControlTotalRow {
 #[derive(db::FromRow)]
 struct VerificationExceptionRow {
     id: Uuid,
+    batch_id: Uuid,
+    verification_report_id: Uuid,
+    verification_report_sha256: String,
+    version: i64,
+    resolution_evidence_json: Option<Value>,
+    linked_parallel_comparisons: Value,
     control_total_id: Option<Uuid>,
     object_identity_id: Option<Uuid>,
     migration_object_id: Option<Uuid>,
@@ -297,6 +303,8 @@ struct VerificationExceptionRow {
 #[derive(db::FromRow)]
 struct AcceptanceRow {
     id: Uuid,
+    verification_report_id: Uuid,
+    report_sha256: String,
     acceptance_scope_json: Value,
     reason: String,
     corrective_fallback_expectation: Option<String>,
@@ -349,23 +357,50 @@ pub async fn show(
         .select_as()
         .await?;
         let exceptions: Vec<VerificationExceptionRow> = db::query!(
-            "SELECT exceptions.id, exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
+            "SELECT exceptions.id, exceptions.batch_id, exceptions.verification_report_id,
+                    reports.report_sha256 AS verification_report_sha256,
+                    exceptions.version, exceptions.resolution_evidence_json,
+                    COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
+                    exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
                     exceptions.severity, exceptions.reason_code, exceptions.status, exceptions.owner_explanation,
                     exceptions.object_journal_group_key,
                     identities.source_object_type AS object_source_type,
                     identities.source_object_identity_key AS object_source_identity_key,
                     identities.identity_basis AS object_identity_basis
              FROM migration_exceptions exceptions
+             JOIN migration_verification_reports reports
+               ON reports.workspace_id = exceptions.workspace_id
+              AND reports.id = exceptions.verification_report_id
              LEFT JOIN migration_object_identities identities
                ON identities.workspace_id = exceptions.workspace_id
               AND identities.id = exceptions.object_identity_id
+             LEFT JOIN LATERAL (
+                 SELECT jsonb_agg(
+                     jsonb_build_object(
+                         'comparison_id', comparisons.id,
+                         'canonical_comparison_sha256', comparisons.canonical_comparison_sha256,
+                         'comparison_sequence', comparisons.comparison_sequence,
+                         'comparison_period_start', comparisons.comparison_period_start,
+                         'comparison_period_end', comparisons.comparison_period_end,
+                         'currency_code', comparisons.currency_code,
+                         'financial_account_id', comparisons.financial_account_id,
+                         'drift_classification', comparisons.drift_classification
+                     ) ORDER BY comparisons.created_at ASC, comparisons.id ASC
+                 ) AS parallel_comparisons
+                 FROM migration_parallel_comparison_exceptions links
+                 JOIN migration_parallel_run_comparisons comparisons
+                   ON comparisons.workspace_id = links.workspace_id
+                  AND comparisons.id = links.comparison_id
+                 WHERE links.workspace_id = exceptions.workspace_id
+                   AND links.migration_exception_id = exceptions.id
+             ) linked ON TRUE
              WHERE exceptions.workspace_id = {workspace_id} AND exceptions.verification_report_id = {report_id}
              ORDER BY exceptions.severity ASC, exceptions.reason_code ASC, exceptions.id ASC"
         )
         .select_as()
         .await?;
         let acceptances: Vec<AcceptanceRow> = db::query!(
-            "SELECT id, acceptance_scope_json, reason, corrective_fallback_expectation,
+            "SELECT id, verification_report_id, report_sha256, acceptance_scope_json, reason, corrective_fallback_expectation,
                     signer_user_id, signer_capability
              FROM migration_verification_acceptances
              WHERE workspace_id = {workspace_id} AND verification_report_id = {report_id}
@@ -409,8 +444,21 @@ pub async fn show(
                 "result": row.result,
             })).collect::<Vec<_>>(),
             "exceptions": exceptions.into_iter().map(|row| {
+                let linked_exact_evidence = json!({
+                    "parallel_comparisons": row.linked_parallel_comparisons,
+                    "verification_report": {
+                        "verification_report_id": row.verification_report_id,
+                        "report_sha256": row.verification_report_sha256.clone(),
+                    },
+                });
                 json!({
                 "id": row.id,
+                "batch_id": row.batch_id,
+                "verification_report_id": row.verification_report_id,
+                "verification_report_sha256": row.verification_report_sha256,
+                "version": row.version,
+                "resolution_evidence": row.resolution_evidence_json,
+                "linked_exact_evidence": linked_exact_evidence,
                 "control_total_id": row.control_total_id,
                 "object_identity_id": row.object_identity_id,
                 "migration_object_id": row.migration_object_id,
@@ -426,6 +474,8 @@ pub async fn show(
             }).collect::<Vec<_>>(),
             "acceptances": acceptances.into_iter().map(|row| json!({
                 "id": row.id,
+                "verification_report_id": row.verification_report_id,
+                "report_sha256": row.report_sha256,
                 "acceptance_scope": row.acceptance_scope_json,
                 "reason": row.reason,
                 "corrective_fallback_expectation": row.corrective_fallback_expectation,

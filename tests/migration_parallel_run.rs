@@ -5509,16 +5509,54 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
 
     let freeze = start_cutover(workspace_id, root_batch_id, &user, "feasible-acceptance-start").await?;
     assert_eq!(freeze.migration_interaction_mode, "cutover_frozen");
-    let accepted = resolve_exception(
-        workspace_id,
-        exception_id,
-        &user,
-        "accepted",
-        1,
-        "feasible-acceptance-resolution",
-    )
-    .await?;
-    assert_eq!(accepted.next_status, "accepted");
+
+    let detail = app
+        .get(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/verification-reports/{report_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let projected = detail_json["exceptions"]
+        .as_array()
+        .expect("verification detail exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("projected exact exception")
+        .clone();
+    assert_eq!(projected["batch_id"], json!(root_batch_id));
+    assert_eq!(projected["verification_report_id"], json!(report_id));
+    assert_eq!(projected["verification_report_sha256"], json!("9".repeat(64)));
+    assert_eq!(projected["version"], json!(1));
+    assert!(projected["resolution_evidence"].is_null());
+    assert_eq!(
+        projected["linked_exact_evidence"]["verification_report"]["report_sha256"],
+        json!("9".repeat(64))
+    );
+    assert_eq!(projected["linked_exact_evidence"]["parallel_comparisons"], json!([]));
+    let exact_exception_version = projected["version"]
+        .as_i64()
+        .expect("projected exact exception version");
+
+    let resolution = app
+        .post(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/exceptions/{exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "accepted",
+            "exact_exception_version": exact_exception_version,
+            "reason": "acceptance uses the exact projected exception version",
+            "evidence_json": {},
+            "idempotency_key": "feasible-acceptance-resolution"
+        }))
+        .await;
+    resolution.assert_status(201);
+    assert_eq!(
+        resolution.json()["exception_resolution"]["next_status"],
+        json!("accepted")
+    );
     assert!(exception_closure_valid(workspace_id, exception_id).await?);
     Ok(())
 }
