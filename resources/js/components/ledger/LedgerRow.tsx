@@ -258,7 +258,7 @@ export default function LedgerRow({
                         )
                     ))}
                 {!editMode && (
-                    <span data-assistant-slot className="relative hidden size-6 shrink-0 pointer-fine:block" />
+                    <span data-assistant-slot className="relative hidden size-6 shrink-0 any-pointer-fine:block" />
                 )}
                 <button
                     type="button"
