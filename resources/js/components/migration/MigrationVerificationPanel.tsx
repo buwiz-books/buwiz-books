@@ -264,7 +264,7 @@ export function MigrationVerificationPanel({
         setSelectedBankIds(new Set());
         setSelectedDecisionIds(new Set());
         void loadReports();
-    }, [loadReports]);
+    }, [loadReports, batchStatus, batchEventCount]);
 
     useEffect(() => {
         if (!selectedReportId) {
