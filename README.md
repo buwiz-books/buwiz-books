@@ -19,6 +19,15 @@ Multi-workspace double-entry accounting built with **Laravel for Rust**, **Inert
 
 ## Getting Started (Development)
 
+### One-command setup (Ubuntu)
+
+```bash
+scripts/setup.sh          # PostgreSQL 18, Poppler, npm deps, .env, key, migrations, demo data
+scripts/setup.sh --start  # same, then start the dev stack and Reverb
+```
+
+Safe to re-run. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`). Manual steps follow.
+
 ### Prerequisites
 
 - **Rust** `1.99+` (edition 2024)
