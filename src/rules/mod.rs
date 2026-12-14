@@ -232,6 +232,11 @@ impl ReviewRoute {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RuleField {
+    PriorCategory,
+    PriorParty,
+    PriorTag,
+    ContentType,
+    SourceConnectionId,
     Direction,
     Amount,
     CurrencyCode,
@@ -247,6 +252,11 @@ enum RuleField {
 impl RuleField {
     fn parse(raw: &str, path: &str) -> RuleResult<Self> {
         match raw {
+            "prior_category" => Ok(Self::PriorCategory),
+            "prior_party" => Ok(Self::PriorParty),
+            "prior_tag" => Ok(Self::PriorTag),
+            "content_type" => Ok(Self::ContentType),
+            "source_connection_id" => Ok(Self::SourceConnectionId),
             "direction" => Ok(Self::Direction),
             "amount" => Ok(Self::Amount),
             "currency_code" => Ok(Self::CurrencyCode),
@@ -263,6 +273,11 @@ impl RuleField {
 
     fn as_str(self) -> &'static str {
         match self {
+            Self::PriorCategory => "prior_category",
+            Self::PriorParty => "prior_party",
+            Self::PriorTag => "prior_tag",
+            Self::ContentType => "content_type",
+            Self::SourceConnectionId => "source_connection_id",
             Self::Direction => "direction",
             Self::Amount => "amount",
             Self::CurrencyCode => "currency_code",
@@ -286,7 +301,7 @@ impl RuleField {
     fn text_like(self) -> bool {
         matches!(
             self,
-            Self::DescriptionNormalized | Self::ReferenceNormalized | Self::StrongReference
+            Self::DescriptionNormalized | Self::ReferenceNormalized | Self::StrongReference | Self::ContentType
         )
     }
 }
@@ -387,6 +402,7 @@ enum PredicateValue {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Predicate {
+    producer: Option<String>,
     field: RuleField,
     op: RuleOperator,
     value: Option<PredicateValue>,
@@ -402,6 +418,30 @@ enum Condition {
 }
 
 impl Condition {
+    fn dependencies<'a>(&'a self, result: &mut BTreeSet<(&'a str, RuleActionFamily)>) {
+        match self {
+            Self::All(nodes) | Self::Any(nodes) => {
+                for node in nodes {
+                    node.dependencies(result);
+                }
+            }
+            Self::Not(node) => node.dependencies(result),
+            Self::Predicate(p) => {
+                if let (Some(hash), Some(family)) = (&p.producer, p.field.prior_family()) {
+                    result.insert((hash, family));
+                }
+            }
+        }
+    }
+
+    fn reads_prior(&self) -> bool {
+        match self {
+            Self::All(nodes) | Self::Any(nodes) => nodes.iter().any(Self::reads_prior),
+            Self::Not(node) => node.reads_prior(),
+            Self::Predicate(p) => p.field.prior_family().is_some(),
+        }
+    }
+
     fn node_count(&self) -> usize {
         match self {
             Self::All(children) | Self::Any(children) => 1 + children.iter().map(Self::node_count).sum::<usize>(),
@@ -473,6 +513,7 @@ impl RuleAction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleVersion {
+    stage: RuleStage,
     canonical_ast_json: String,
     canonical_sha256: String,
     origin: RuleOrigin,
@@ -482,7 +523,50 @@ pub struct RuleVersion {
     specificity: Specificity,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum RuleStage {
+    Classify,
+    Enrich,
+    Review,
+}
+
+impl RuleStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Classify => "classify",
+            Self::Enrich => "enrich",
+            Self::Review => "review",
+        }
+    }
+}
+
 impl RuleVersion {
+    pub fn dependencies(&self) -> BTreeSet<(&str, RuleActionFamily)> {
+        let mut result = BTreeSet::new();
+        self.condition.dependencies(&mut result);
+        result
+    }
+
+    pub fn supplies(&self, consumer: &Self, family: RuleActionFamily) -> bool {
+        self.stage < consumer.stage
+            && self.actions.iter().any(|action| {
+                matches!(
+                    (action, family),
+                    (RuleAction::AssignCategory { .. }, RuleActionFamily::AssignCategory)
+                        | (RuleAction::AssignParty { .. }, RuleActionFamily::AssignParty)
+                        | (RuleAction::AddTag { .. }, RuleActionFamily::AddTag)
+                )
+            })
+    }
+
+    pub fn stage(&self) -> RuleStage {
+        self.stage
+    }
+
+    pub fn reads_prior(&self) -> bool {
+        self.condition.reads_prior()
+    }
+
     pub fn canonical_ast_json(&self) -> &str {
         &self.canonical_ast_json
     }
@@ -501,7 +585,14 @@ impl RuleVersion {
 
     pub fn from_json(ast: &Value, origin: RuleOrigin, priority: i64) -> RuleResult<Self> {
         let object = as_object(ast, "$")?;
-        require_keys(
+        let stage = match object.get("stage") {
+            None => RuleStage::Classify,
+            Some(Value::String(s)) if s == "classify" => RuleStage::Classify,
+            Some(Value::String(s)) if s == "enrich" => RuleStage::Enrich,
+            Some(Value::String(s)) if s == "review" => RuleStage::Review,
+            _ => return error("schema.invalid_stage", "$.stage", "expected classify, enrich or review"),
+        };
+        require_keys_with_optional(
             object,
             &[
                 "actions",
@@ -510,6 +601,7 @@ impl RuleVersion {
                 "normalizer_version",
                 "schema_version",
             ],
+            &["stage"],
             "$",
         )?;
         validate_version(object.get("schema_version"), RULE_SCHEMA_VERSION, "$.schema_version")?;
@@ -551,22 +643,48 @@ impl RuleVersion {
             );
         }
         let actions = parse_actions(actions_value)?;
+        if stage == RuleStage::Classify && condition.reads_prior() {
+            return error(
+                "schema.invalid_dependency",
+                "$.condition",
+                "Classify cannot read earlier results",
+            );
+        }
+        for action in &actions {
+            let allowed = match stage {
+                RuleStage::Classify => true,
+                RuleStage::Enrich => matches!(action, RuleAction::AddTag { .. } | RuleAction::RouteReview { .. }),
+                RuleStage::Review => matches!(action, RuleAction::RouteReview { .. }),
+            };
+            if !allowed {
+                return error(
+                    "schema.invalid_stage_action",
+                    "$.actions",
+                    "Enrich can tag or route; Review can only route",
+                );
+            }
+        }
         let mut action_json = actions.iter().map(RuleAction::canonical_json).collect::<Vec<_>>();
         action_json.sort_by_key(canonical_value_key);
         action_json.dedup_by_key(|value| canonical_value_key(value));
 
-        let canonical_ast = json!({
+        let mut canonical_ast = json!({
             "actions": action_json,
             "condition": condition_json,
             "evaluator_version": RULE_EVALUATOR_VERSION,
             "normalizer_version": RULE_NORMALIZER_VERSION,
             "schema_version": RULE_SCHEMA_VERSION,
         });
+        // A legacy rule is a first-stage rule. Preserve its canonical bytes and identity.
+        if stage != RuleStage::Classify {
+            canonical_ast["stage"] = json!(stage.as_str());
+        }
         let canonical_ast_json = canonical_json(&canonical_ast)
             .map_err(|err| RuleError::new("schema.non_canonical_json", "$", err.to_string()))?;
         let canonical_sha256 = canonical_rule_hash(&canonical_ast_json);
         let specificity = Specificity::extract(&condition, origin);
         Ok(Self {
+            stage,
             canonical_ast_json,
             canonical_sha256,
             origin,
@@ -691,7 +809,7 @@ fn parse_condition(value: &Value, path: &str, depth: usize, nodes: &mut usize) -
 
 fn parse_predicate(object: &Map<String, Value>, path: &str) -> RuleResult<(Predicate, Value)> {
     for key in object.keys() {
-        if !matches!(key.as_str(), "field" | "op" | "value" | "currency") {
+        if !matches!(key.as_str(), "field" | "op" | "value" | "currency" | "producer") {
             return error(
                 "schema.unknown_field",
                 format!("{path}.{key}"),
@@ -701,6 +819,19 @@ fn parse_predicate(object: &Map<String, Value>, path: &str) -> RuleResult<(Predi
     }
     let field_raw = required_str(object, "field", path)?;
     let field = RuleField::parse(field_raw, &format!("{path}.field"))?;
+    let producer = if object.contains_key("producer") {
+        let hash = required_str(object, "producer", path)?;
+        if field.prior_family().is_none() || hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return error(
+                "schema.invalid_dependency",
+                path,
+                "Only a previous result can name a rule hash",
+            );
+        }
+        Some(hash.to_ascii_lowercase())
+    } else {
+        None
+    };
     let op_raw = required_str(object, "op", path)?;
     let op = RuleOperator::parse(op_raw, &format!("{path}.op"))?;
 
@@ -720,6 +851,7 @@ fn parse_predicate(object: &Map<String, Value>, path: &str) -> RuleResult<(Predi
             );
         }
         let predicate = Predicate {
+            producer: None,
             field,
             op,
             value: None,
@@ -790,12 +922,16 @@ fn parse_predicate(object: &Map<String, Value>, path: &str) -> RuleResult<(Predi
     };
 
     let predicate = Predicate {
+        producer: producer.clone(),
         field,
         op,
         value: Some(parsed_value.clone()),
         currency: currency.clone(),
     };
     let mut canonical = Map::new();
+    if let Some(hash) = producer {
+        canonical.insert("producer".to_string(), json!(hash));
+    }
     canonical.insert("field".to_string(), json!(field.as_str()));
     canonical.insert("op".to_string(), json!(op.as_str()));
     if let Some(currency) = currency {
@@ -980,7 +1116,11 @@ fn parse_scalar(field: RuleField, value: &Value, path: &str, op: RuleOperator) -
             Ok(ScalarValue::Currency(parse_currency(raw, path)?))
         }
         RuleField::TransactionDate => Ok(ScalarValue::Date(parse_date_value(value, path)?)),
-        RuleField::DescriptionNormalized | RuleField::ReferenceNormalized | RuleField::StrongReference => {
+        RuleField::DescriptionNormalized
+        | RuleField::ReferenceNormalized
+        | RuleField::StrongReference
+        | RuleField::ContentType
+        | RuleField::PriorTag => {
             let raw = scalar_string(value, path)?;
             validate_text_length(raw, path)?;
             let normalized = if op == RuleOperator::ContainsToken {
@@ -1013,7 +1153,10 @@ fn parse_scalar(field: RuleField, value: &Value, path: &str, op: RuleOperator) -
             let raw = scalar_string(value, path)?;
             Ok(ScalarValue::TargetKind(TargetKind::parse(raw)?))
         }
-        RuleField::FinancialAccountId => Ok(ScalarValue::Uuid(parse_uuid_value(value, path)?)),
+        RuleField::FinancialAccountId
+        | RuleField::PriorCategory
+        | RuleField::PriorParty
+        | RuleField::SourceConnectionId => Ok(ScalarValue::Uuid(parse_uuid_value(value, path)?)),
     }
 }
 
@@ -1225,13 +1368,22 @@ fn as_object<'a>(value: &'a Value, path: &str) -> RuleResult<&'a Map<String, Val
 }
 
 fn require_keys(object: &Map<String, Value>, expected: &[&str], path: &str) -> RuleResult<()> {
+    require_keys_with_optional(object, expected, &[], path)
+}
+
+fn require_keys_with_optional(
+    object: &Map<String, Value>,
+    expected: &[&str],
+    optional: &[&str],
+    path: &str,
+) -> RuleResult<()> {
     for key in expected {
         if !object.contains_key(*key) {
             return error("schema.invalid_shape", path, format!("missing required key '{key}'"));
         }
     }
     for key in object.keys() {
-        if !expected.contains(&key.as_str()) {
+        if !expected.contains(&key.as_str()) && !optional.contains(&key.as_str()) {
             return error(
                 "schema.unknown_field",
                 format!("{path}.{key}"),
@@ -1277,6 +1429,8 @@ impl EvaluationContext {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleRowInput {
+    content_type: Option<String>,
+    source_connection_id: Option<Uuid>,
     direction: RuleDirection,
     amount: Decimal,
     currency_code: String,
@@ -1292,7 +1446,7 @@ pub struct RuleRowInput {
 impl RuleRowInput {
     pub fn from_json(value: &Value) -> RuleResult<Self> {
         let object = as_object(value, "row")?;
-        require_keys(
+        require_keys_with_optional(
             object,
             &[
                 "amount",
@@ -1306,6 +1460,7 @@ impl RuleRowInput {
                 "target_kind",
                 "transaction_date",
             ],
+            &["content_type", "source_connection_id"],
             "row",
         )?;
         let direction_raw = required_str(object, "direction", "row")?;
@@ -1353,6 +1508,12 @@ impl RuleRowInput {
             None => None,
         };
         Ok(Self {
+            content_type: nullable_text(object.get("content_type"), "row.content_type")?,
+            source_connection_id: object
+                .get("source_connection_id")
+                .filter(|v| !v.is_null())
+                .map(|v| parse_uuid_value(v, "row.source_connection_id"))
+                .transpose()?,
             direction,
             amount,
             currency_code,
@@ -1415,6 +1576,7 @@ pub struct AssignmentConflict {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowEvaluation {
+    pub missing_inputs: BTreeMap<String, BTreeSet<&'static str>>,
     pub row_index: usize,
     pub matched_rule_version_hashes: Vec<String>,
     pub action_candidates: Vec<ActionCandidate>,
@@ -1431,6 +1593,27 @@ pub fn evaluate_rules(
     rules: &[RuleVersion],
     rows: &[RuleRowInput],
     context: &EvaluationContext,
+) -> RuleResult<EvaluationBatch> {
+    evaluate_with_inputs(rules, rows, context, None)
+}
+
+// A candidate test can consume earlier results, but must never produce
+// evaluation records or combined effects for those enabled rules.
+pub(crate) fn evaluate_candidate(
+    subject: &RuleVersion,
+    earlier: &[RuleVersion],
+    rows: &[RuleRowInput],
+    context: &EvaluationContext,
+) -> RuleResult<EvaluationBatch> {
+    let inputs = evaluate_rules(earlier, rows, context)?;
+    evaluate_with_inputs(std::slice::from_ref(subject), rows, context, Some(&inputs))
+}
+
+fn evaluate_with_inputs(
+    rules: &[RuleVersion],
+    rows: &[RuleRowInput],
+    context: &EvaluationContext,
+    inputs: Option<&EvaluationBatch>,
 ) -> RuleResult<EvaluationBatch> {
     let _ = &context.workspace_timezone;
     if rows.len() > MAX_INPUT_ROWS {
@@ -1474,7 +1657,8 @@ pub fn evaluate_rules(
             })
             .or_insert_with(|| rule.clone());
     }
-    let ordered_rules = canonical_rules.into_values().collect::<Vec<_>>();
+    let mut ordered_rules = canonical_rules.into_values().collect::<Vec<_>>();
+    ordered_rules.sort_by_key(RuleVersion::stage);
 
     let rules_by_hash = ordered_rules
         .iter()
@@ -1484,18 +1668,40 @@ pub fn evaluate_rules(
     for (row_index, row) in rows.iter().enumerate() {
         let mut candidates = Vec::new();
         let mut matched_hashes = BTreeSet::new();
-        for rule in &ordered_rules {
-            let mut steps = 0usize;
-            if evaluate_condition(&rule.condition, row, &mut steps)? {
-                matched_hashes.insert(rule.canonical_sha256.clone());
-                for action in &rule.actions {
-                    candidates.push(action_candidate(action, &rule.canonical_sha256));
+        let mut missing_inputs = BTreeMap::new();
+        let mut prior = inputs
+            .map(|batch| {
+                let source = &batch.rows[row_index];
+                PriorResults::from_outputs(&source.effects, &source.action_candidates)
+            })
+            .unwrap_or_default();
+        for stage in ordered_rules.chunk_by(|a, b| a.stage == b.stage) {
+            for rule in stage {
+                let mut steps = 0usize;
+                let mut missing = BTreeSet::new();
+                let outcome = evaluate_condition(&rule.condition, row, &prior, &mut steps, &mut missing)?;
+                if outcome.is_none() {
+                    missing_inputs.insert(rule.canonical_sha256.clone(), missing);
                 }
+                if outcome == Some(true) {
+                    matched_hashes.insert(rule.canonical_sha256.clone());
+                    for action in &rule.actions {
+                        candidates.push(action_candidate(action, &rule.canonical_sha256));
+                    }
+                }
+            }
+            if stage
+                .last()
+                .is_some_and(|r| ordered_rules.last().is_some_and(|last| last.stage != r.stage))
+            {
+                let (effects, _) = compose_candidates(&candidates, &rules_by_hash);
+                prior = PriorResults::from_outputs(&effects, &candidates);
             }
         }
         candidates.sort_by_key(candidate_key);
         let (effects, conflicts) = compose_candidates(&candidates, &rules_by_hash);
         evaluations.push(RowEvaluation {
+            missing_inputs,
             row_index,
             matched_rule_version_hashes: matched_hashes.into_iter().collect(),
             action_candidates: candidates,
@@ -1740,7 +1946,72 @@ fn compare_rule_specificity(left: Option<&RuleVersion>, right: Option<&RuleVersi
     }
 }
 
-fn evaluate_condition(condition: &Condition, row: &RuleRowInput, steps: &mut usize) -> RuleResult<bool> {
+impl RuleField {
+    fn prior_family(self) -> Option<RuleActionFamily> {
+        match self {
+            Self::PriorCategory => Some(RuleActionFamily::AssignCategory),
+            Self::PriorParty => Some(RuleActionFamily::AssignParty),
+            Self::PriorTag => Some(RuleActionFamily::AddTag),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct PriorResults {
+    values: BTreeMap<(RuleActionFamily, Option<String>), BTreeSet<String>>,
+}
+
+impl PriorResults {
+    fn from_outputs(effects: &[OutputEffect], candidates: &[ActionCandidate]) -> Self {
+        let mut result = Self::default();
+        for effect in effects {
+            let family = effect.action_family;
+            if family == RuleActionFamily::RouteReview {
+                continue;
+            }
+            for hash in &effect.rule_version_hashes {
+                let values = if family == RuleActionFamily::AddTag {
+                    candidates
+                        .iter()
+                        .find(|c| c.action_family == family && c.rule_version_hash == *hash)
+                        .map(|c| c.tags.clone())
+                        .unwrap_or_default()
+                } else {
+                    vec![effect.canonical_target_key.clone()]
+                };
+                result
+                    .values
+                    .entry((family, None))
+                    .or_default()
+                    .extend(values.iter().cloned());
+                result
+                    .values
+                    .insert((family, Some(hash.clone())), values.into_iter().collect());
+            }
+        }
+        result
+    }
+
+    fn matches(&self, family: RuleActionFamily, p: &Predicate) -> Option<bool> {
+        let values = self.values.get(&(family, p.producer.clone()))?;
+        let contains = |v: &ScalarValue| v.canonical_json().as_str().is_some_and(|s| values.contains(s));
+        let matched = match p.value.as_ref()? {
+            PredicateValue::Scalar(v) => contains(v),
+            PredicateValue::List(list) => list.iter().any(contains),
+            _ => return None,
+        };
+        Some(if p.op == RuleOperator::Ne { !matched } else { matched })
+    }
+}
+
+fn evaluate_condition(
+    condition: &Condition,
+    row: &RuleRowInput,
+    prior: &PriorResults,
+    steps: &mut usize,
+    missing: &mut BTreeSet<&'static str>,
+) -> RuleResult<Option<bool>> {
     *steps += 1;
     if *steps > MAX_EVALUATION_STEPS {
         return error(
@@ -1750,28 +2021,35 @@ fn evaluate_condition(condition: &Condition, row: &RuleRowInput, steps: &mut usi
         );
     }
     Ok(match condition {
-        Condition::All(children) => {
-            let mut result = true;
+        Condition::All(children) | Condition::Any(children) => {
+            let all = matches!(condition, Condition::All(_));
+            let mut result = Some(all);
             for child in children {
-                if !evaluate_condition(child, row, steps)? {
-                    result = false;
-                    break;
+                match evaluate_condition(child, row, prior, steps, missing)? {
+                    Some(value) if value != all => return Ok(Some(value)),
+                    None => result = None,
+                    _ => {}
                 }
             }
             result
         }
-        Condition::Any(children) => {
-            let mut result = false;
-            for child in children {
-                if evaluate_condition(child, row, steps)? {
-                    result = true;
-                    break;
-                }
+        Condition::Not(child) => evaluate_condition(child, row, prior, steps, missing)?.map(|v| !v),
+        Condition::Predicate(p) => {
+            let value = if let Some(family) = p.field.prior_family() {
+                prior.matches(family, p)
+            } else if matches!(p.field, RuleField::ContentType | RuleField::SourceConnectionId)
+                && row_value(p.field, row).is_none()
+            {
+                None
+            } else {
+                // V1 negation relies on absent legacy fields and currency mismatches being false.
+                Some(evaluate_predicate(p, row))
+            };
+            if value.is_none() {
+                missing.insert(p.field.as_str());
             }
-            result
+            value
         }
-        Condition::Not(child) => !evaluate_condition(child, row, steps)?,
-        Condition::Predicate(predicate) => evaluate_predicate(predicate, row),
     })
 }
 
@@ -1842,6 +2120,9 @@ fn evaluate_predicate(predicate: &Predicate, row: &RuleRowInput) -> bool {
 
 fn row_value(field: RuleField, row: &RuleRowInput) -> Option<ScalarValue> {
     match field {
+        RuleField::PriorCategory | RuleField::PriorParty | RuleField::PriorTag => None,
+        RuleField::SourceConnectionId => row.source_connection_id.map(ScalarValue::Uuid),
+        RuleField::ContentType => row.content_type.clone().map(ScalarValue::Text),
         RuleField::Direction => Some(ScalarValue::Direction(row.direction)),
         RuleField::Amount => Some(ScalarValue::Decimal(row.amount.clone())),
         RuleField::CurrencyCode => Some(ScalarValue::Currency(row.currency_code.clone())),

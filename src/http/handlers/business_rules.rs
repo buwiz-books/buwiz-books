@@ -72,6 +72,7 @@ pub struct CreateRuleSimulationPayload {
 #[derive(Serialize, db::FromRow)]
 struct RuleSimulationSummaryRow {
     rule_id: Uuid,
+    rule_version_id: Uuid,
     simulation_id: Uuid,
     snapshot_sha256: String,
     inert_preview: bool,
@@ -137,6 +138,55 @@ struct RuleFeedbackProvenanceRow {
     created_at: Timestamp,
 }
 
+pub async fn create(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Response> {
+    editor(auth, inertia, request, None).await
+}
+
+pub async fn edit(
+    auth: Auth<User>,
+    inertia: Inertia,
+    Params(WorkspaceRuleParam { id, .. }): Params<WorkspaceRuleParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    editor(auth, inertia, request, Some(id)).await
+}
+
+async fn editor(
+    auth: Auth<User>,
+    inertia: Inertia,
+    request: Request,
+    rule_id: Option<Uuid>,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
+        .await?;
+    let ws = current.workspace.id;
+    if let Some(id) = rule_id {
+        let exists: bool = with_workspace_context(ws, Some(user.id as i64), current.role, async move |_ctx| {
+            Ok(
+                db::query!("SELECT EXISTS(SELECT 1 FROM business_rules WHERE workspace_id={ws} AND id={id})")
+                    .scalar()
+                    .await?
+                    .unwrap_or(false),
+            )
+        })
+        .await?;
+        if !exists {
+            laravel::abort!(404, "Business rule not found");
+        }
+    }
+    let (workspace, realtime) = shared_workspace_props(&current);
+    Ok(inertia
+        .render(
+            "Rules/Editor",
+            props! { workspace => workspace, realtime => realtime, rule_id => rule_id },
+        )
+        .into_response())
+}
+
 pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
@@ -164,7 +214,7 @@ pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> lara
     let role = current.role;
     let (rules, versions, simulation_summaries, accounts, parties, financial_accounts) =
         with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
-            load_rule_index_data(ws_id, 100).await
+            load_rule_index_data(ws_id, 500).await
         })
         .await?;
 
@@ -456,8 +506,8 @@ async fn load_rule_index_data(
              ORDER BY updated_at DESC, id DESC
              LIMIT {limit}
          ), latest_simulations AS (
-             SELECT DISTINCT ON (rv.rule_id)
-                    rv.rule_id, rs.id AS simulation_id, rs.snapshot_sha256, rs.inert_preview, rs.expires_at, rs.created_at
+             SELECT DISTINCT ON (rv.id)
+                    rv.rule_id, rv.id AS rule_version_id, rs.id AS simulation_id, rs.snapshot_sha256, rs.inert_preview, rs.expires_at, rs.created_at
              FROM business_rule_versions rv
              JOIN visible_rules vr ON vr.id = rv.rule_id
              JOIN rule_evaluations re
@@ -467,9 +517,9 @@ async fn load_rule_index_data(
                ON rs.workspace_id = re.workspace_id
               AND rs.id = re.simulation_id
              WHERE rv.workspace_id = {ws_id}
-             ORDER BY rv.rule_id, rs.created_at DESC, rs.id DESC
+             ORDER BY rv.id, rs.created_at DESC, rs.id DESC
          )
-         SELECT ls.rule_id, ls.simulation_id, ls.snapshot_sha256, ls.inert_preview, ls.expires_at, ls.created_at,
+         SELECT ls.rule_id, ls.rule_version_id, ls.simulation_id, ls.snapshot_sha256, ls.inert_preview, ls.expires_at, ls.created_at,
                 COUNT(re.id) AS evaluation_count,
                 COUNT(re.id) FILTER (WHERE re.outcome = 'match') AS match_count,
                 COUNT(re.id) FILTER (WHERE re.outcome = 'no_match') AS no_match_count,
@@ -478,11 +528,8 @@ async fn load_rule_index_data(
          JOIN rule_evaluations re
            ON re.workspace_id = {ws_id}
           AND re.simulation_id = ls.simulation_id
-         JOIN business_rule_versions rv
-           ON rv.workspace_id = re.workspace_id
-          AND rv.id = re.rule_version_id
-          AND rv.rule_id = ls.rule_id
-         GROUP BY ls.rule_id, ls.simulation_id, ls.snapshot_sha256, ls.inert_preview, ls.expires_at, ls.created_at"
+          AND re.rule_version_id = ls.rule_version_id
+         GROUP BY ls.rule_id, ls.rule_version_id, ls.simulation_id, ls.snapshot_sha256, ls.inert_preview, ls.expires_at, ls.created_at"
     )
     .select_as()
     .await?;
@@ -668,7 +715,7 @@ fn simulation_freshness_str(freshness: SimulationFreshness) -> &'static str {
     }
 }
 
-fn business_rule_error_response(err: laravel::Error) -> laravel::Result<Response> {
+pub(super) fn business_rule_error_response(err: laravel::Error) -> laravel::Result<Response> {
     let message = err.to_string();
     let mapped = if message.contains("forbidden") {
         Some((StatusCode::FORBIDDEN, "business_rule_forbidden"))

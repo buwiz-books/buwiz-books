@@ -1,34 +1,23 @@
-import { Head, usePage } from '@inertiajs/react';
+import { Head, Link, usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
-    CheckCircle2,
     Clock3,
     FileDiff,
     FlaskConical,
     Fingerprint,
     History,
     Info,
-    ListFilter,
+    ScanLine,
+    X,
     Loader2,
     Plus,
     RefreshCw,
-    ShieldAlert,
-    Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchWorkspaceJson, postWorkspaceJson } from '@/components/review/api';
 import { ErrorPanel, Field, JsonDetails, shortHash, stateLabel } from '@/components/review/ingestionUi';
-import {
-    FIELD_CONFIGS,
-    OPERATOR_LABELS,
-    blankRuleDraft,
-    buildAst,
-    diffJson,
-    formatDiffValue,
-    parseAstDraft,
-    predicateOperators,
-} from '@/components/rules/ast';
-import type { JsonObject, PredicateDraft, RuleEditorDraft } from '@/components/rules/ast';
+import { diffJson, formatDiffValue, parseAstDraft } from '@/components/rules/ast';
+import type { JsonObject } from '@/components/rules/ast';
 import { RuleFeedbackProvenancePanel } from '@/components/rules/RuleFeedbackProvenancePanel';
 import type {
     BusinessRule,
@@ -44,6 +33,20 @@ import type {
 import { AppLayout } from '@/layouts/AppLayout';
 import { formatMoney } from '@/lib/money';
 import type { IngestionItem, JsonValue, SharedProps } from '@/types/books';
+
+import { workspacePath } from '@/types/books';
+import {
+    astOf as parseCanonicalAst,
+    nameOf as ruleName,
+    targetVersion,
+    testForVersion,
+    conditionText,
+    listText,
+    button,
+    primary,
+} from '@/components/rules/presentation';
+import { Queue } from '@/components/rules/Queue';
+import { Scan } from '@/components/rules/Scan';
 
 interface RulesPageProps {
     can_draft?: boolean;
@@ -79,60 +82,7 @@ function stringValue(value: JsonValue | undefined): string | null {
     return typeof value === 'string' ? value : null;
 }
 
-function ruleName(rule: BusinessRule | null | undefined): string {
-    const provenance = objectValue(rule?.provenance_summary);
-    return stringValue(provenance?.name) ?? `Rule ${rule?.id.slice(0, 8) ?? ''}`;
-}
-
-function parseCanonicalAst(version: BusinessRuleVersion | null | undefined): JsonValue | null {
-    if (!version) return null;
-    try {
-        return JSON.parse(version.canonical_ast_json) as JsonValue;
-    } catch {
-        return null;
-    }
-}
-
-function statusClasses(status: string): string {
-    if (status === 'enabled' || status === 'approved') {
-        return 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200';
-    }
-    if (status === 'rejected' || status === 'superseded') {
-        return 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200';
-    }
-    if (status === 'pending_approval' || status === 'disabled' || status === 'suggested' || status === 'learned') {
-        return 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200';
-    }
-    return 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/40 dark:text-sky-200';
-}
-
-function StatusBadge({ status }: { status: string }) {
-    return (
-        <span
-            className={`inline-flex max-w-full rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusClasses(status)}`}
-        >
-            {stateLabel(status)}
-        </span>
-    );
-}
-
-function InertBadge({ status }: { status: string }) {
-    if (status === 'enabled') return null;
-    const triage = status === 'learned' || status === 'suggested';
-    return (
-        <span
-            className={`inline-flex max-w-full rounded-md border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
-                triage
-                    ? 'border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-900/70 dark:bg-violet-950/35 dark:text-violet-200'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
-            }`}
-            title="This rule does not evaluate in production while it is not enabled."
-        >
-            {triage ? 'inert · untriaged' : 'not evaluating'}
-        </span>
-    );
-}
-
+import { StatusBadge, actionSummary } from '@/components/rules/summary';
 function outcomeClasses(outcome: string): string {
     if (outcome === 'conflict') {
         return 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200';
@@ -160,38 +110,6 @@ function formatDateTime(value: string | null | undefined): string {
     return date.toLocaleString();
 }
 
-function actionSummary(
-    version: BusinessRuleVersion | undefined,
-    accounts: RuleIndexResponse['accounts'],
-    parties: RuleIndexResponse['parties'],
-): string {
-    const ast = objectValue(parseCanonicalAst(version));
-    const actions = arrayValue(ast?.actions);
-    if (actions.length === 0) return 'No actions disclosed';
-    return actions
-        .map((raw) => {
-            const action = objectValue(raw);
-            const family = stringValue(action?.family) ?? 'unknown';
-            if (family === 'assign_category') {
-                const id = stringValue(action?.target_account_id);
-                const account = accounts.find((candidate) => candidate.id === id);
-                return `category ${account ? `${account.account_number} ${account.name}` : shortHash(id, 8)}`;
-            }
-            if (family === 'assign_party') {
-                const id = stringValue(action?.target_party_id);
-                const party = parties.find((candidate) => candidate.id === id);
-                return `party ${party?.name ?? shortHash(id, 8)}`;
-            }
-            if (family === 'add_tag')
-                return `tags ${arrayValue(action?.tags)
-                    .map((tag) => scalarText(tag))
-                    .join(', ')}`;
-            if (family === 'route_review') return `route ${stateLabel(stringValue(action?.target_review_state))}`;
-            return stateLabel(family);
-        })
-        .join(' · ');
-}
-
 function effectSummary(
     effectValue: JsonValue,
     accounts: RuleIndexResponse['accounts'],
@@ -210,9 +128,7 @@ function effectSummary(
         return `Would assign party ${party?.name ?? id ?? 'unknown party'}`;
     }
     if (family === 'add_tag') {
-        return `Would add tags ${arrayValue(effect?.tags)
-            .map((tag) => scalarText(tag))
-            .join(', ')}`;
+        return `Would add tags ${listText(arrayValue(effect?.tags).map(scalarText))}`;
     }
     if (family === 'route_review') {
         return `Would route review to ${stateLabel(stringValue(effect?.target_review_state))}`;
@@ -249,511 +165,31 @@ function isCurrentEnabledVersion(rule: BusinessRule | null | undefined, version:
     return rule?.status === 'enabled' && rule.current_enabled_version_id === version.id;
 }
 
-function targetVersion(rule: BusinessRule | null, versions: BusinessRuleVersion[]): BusinessRuleVersion | undefined {
-    if (!rule) return undefined;
-    return (
-        versions.find((version) => version.id === rule.revision_version_id) ??
-        versions.find((version) => version.id === rule.approved_version_id) ??
-        versions.find((version) => version.id === rule.current_enabled_version_id) ??
-        versions[0]
-    );
-}
-
 function primaryButton(): string {
-    return `inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md bg-[#2a9d8f] px-3 py-2 text-sm font-bold text-white hover:bg-[#23867a] focus:ring-2 focus:ring-[#2a9d8f] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55`;
+    return `inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-800 px-3 py-2 text-sm font-bold text-white hover:bg-emerald-900 focus:ring-2 focus:ring-[#2a9d8f] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55`;
 }
 
 function secondaryButton(): string {
     return 'inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus:ring-2 focus:ring-[#2a9d8f] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800';
 }
 
-function inputClass(): string {
-    return 'min-h-10 w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
-}
-
-function EditorPanel({
-    draft,
-    setDraft,
-    mode,
-    error,
-    saving,
-    idempotencyKey,
-    onRegenerateKey,
-    onCancel,
-    onSave,
-    accounts,
-    parties,
-    financialAccounts,
-}: {
-    draft: RuleEditorDraft;
-    setDraft: (updater: (current: RuleEditorDraft) => RuleEditorDraft) => void;
-    mode: 'create' | 'edit';
-    error: string | null;
-    saving: boolean;
-    idempotencyKey: string;
-    onRegenerateKey: () => void;
-    onCancel: () => void;
-    onSave: () => void;
-    accounts: RuleIndexResponse['accounts'];
-    parties: RuleIndexResponse['parties'];
-    financialAccounts: RuleIndexResponse['financial_accounts'];
-}) {
-    const updatePredicate = (id: string, patch: Partial<PredicateDraft>) => {
-        setDraft((current) => ({
-            ...current,
-            predicates: current.predicates.map((predicate) => {
-                if (predicate.id !== id) return predicate;
-                const next = { ...predicate, ...patch };
-                if (patch.field && patch.field !== predicate.field) {
-                    const operators = predicateOperators(patch.field);
-                    next.op = operators[0];
-                    next.value = FIELD_CONFIGS[patch.field].options?.[0] ?? '';
-                    next.valueEnd = '';
-                }
-                return next;
-            }),
-        }));
-    };
-
-    return (
-        <section
-            className="rounded-xl border border-[#2a9d8f]/35 bg-white p-4 dark:border-[#2a9d8f]/40 dark:bg-slate-900"
-            aria-labelledby="rule-editor-heading"
-        >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <h2 id="rule-editor-heading" className="text-base font-bold text-slate-950 dark:text-white">
-                        {mode === 'create' ? 'Create structured rule draft' : 'Create immutable revision'}
-                    </h2>
-                    <p className="mt-1 max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-                        Conditions are structured all-of predicates. Actions are limited to existing category/party
-                        assignment, tags, and review routing. Rules never execute SQL, regex, JavaScript, proposals,
-                        journals, or automatic application.
-                    </p>
-                </div>
-                <button type="button" onClick={onCancel} className={secondaryButton()}>
-                    Cancel
-                </button>
-            </div>
-
-            {error && (
-                <div className="mt-3">
-                    <ErrorPanel title="Rule draft needs attention" message={error} />
-                </div>
-            )}
-
-            <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px]">
-                <label className="block min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    Rule name
-                    <input
-                        value={draft.name}
-                        onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
-                        className={`${inputClass()} mt-1`}
-                        maxLength={160}
-                        placeholder="Fuel purchases to vehicle expense"
-                    />
-                </label>
-                <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    Priority
-                    <input
-                        value={draft.priority}
-                        onChange={(event) => setDraft((current) => ({ ...current, priority: event.target.value }))}
-                        className={`${inputClass()} mt-1`}
-                        inputMode="numeric"
-                        type="number"
-                        min={-1000000}
-                        max={1000000}
-                    />
-                </label>
-            </div>
-
-            <div className="mt-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        Match when all conditions are true
-                    </h3>
-                    <button
-                        type="button"
-                        onClick={() =>
-                            setDraft((current) => ({
-                                ...current,
-                                predicates: [
-                                    ...current.predicates,
-                                    { ...blankRuleDraft().predicates[0], id: crypto.randomUUID() },
-                                ],
-                            }))
-                        }
-                        className={secondaryButton()}
-                    >
-                        <Plus className="h-4 w-4" /> Add condition
-                    </button>
-                </div>
-                <div className="mt-3 space-y-3">
-                    {draft.predicates.map((predicate, index) => {
-                        const config = FIELD_CONFIGS[predicate.field];
-                        const operators = predicateOperators(predicate.field);
-                        const needsValue = predicate.op !== 'is_null' && predicate.op !== 'is_not_null';
-                        return (
-                            <div
-                                key={predicate.id}
-                                className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50"
-                            >
-                                <div className="grid min-w-0 gap-2 lg:grid-cols-[minmax(150px,0.9fr)_minmax(150px,0.9fr)_minmax(180px,1.2fr)_auto] lg:items-end">
-                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                        Field
-                                        <select
-                                            aria-label={`Condition ${index + 1} field`}
-                                            value={predicate.field}
-                                            onChange={(event) =>
-                                                updatePredicate(predicate.id, { field: event.target.value })
-                                            }
-                                            className={`${inputClass()} mt-1`}
-                                        >
-                                            {Object.entries(FIELD_CONFIGS).map(([field, fieldConfig]) => (
-                                                <option key={field} value={field}>
-                                                    {fieldConfig.label}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
-                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                        Operator
-                                        <select
-                                            aria-label={`Condition ${index + 1} operator`}
-                                            value={predicate.op}
-                                            onChange={(event) =>
-                                                updatePredicate(predicate.id, { op: event.target.value })
-                                            }
-                                            className={`${inputClass()} mt-1`}
-                                        >
-                                            {operators.map((operator) => (
-                                                <option key={operator} value={operator}>
-                                                    {OPERATOR_LABELS[operator] ?? operator}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
-                                    {needsValue ? (
-                                        <div className="min-w-0">
-                                            {predicate.op === 'date_between' ? (
-                                                <div className="grid grid-cols-2 gap-2">
-                                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                        Start
-                                                        <input
-                                                            aria-label={`Condition ${index + 1} start date`}
-                                                            type="date"
-                                                            value={predicate.value}
-                                                            onChange={(event) =>
-                                                                updatePredicate(predicate.id, {
-                                                                    value: event.target.value,
-                                                                })
-                                                            }
-                                                            className={`${inputClass()} mt-1`}
-                                                        />
-                                                    </label>
-                                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                        End
-                                                        <input
-                                                            aria-label={`Condition ${index + 1} end date`}
-                                                            type="date"
-                                                            value={predicate.valueEnd}
-                                                            onChange={(event) =>
-                                                                updatePredicate(predicate.id, {
-                                                                    valueEnd: event.target.value,
-                                                                })
-                                                            }
-                                                            className={`${inputClass()} mt-1`}
-                                                        />
-                                                    </label>
-                                                </div>
-                                            ) : config?.type === 'enum' && predicate.op !== 'in' ? (
-                                                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                    Value
-                                                    <select
-                                                        aria-label={`Condition ${index + 1} value`}
-                                                        value={predicate.value}
-                                                        onChange={(event) =>
-                                                            updatePredicate(predicate.id, { value: event.target.value })
-                                                        }
-                                                        className={`${inputClass()} mt-1`}
-                                                    >
-                                                        {(config.options ?? []).map((option) => (
-                                                            <option key={option} value={option}>
-                                                                {stateLabel(option)}
-                                                            </option>
-                                                        ))}
-                                                    </select>
-                                                </label>
-                                            ) : predicate.field === 'financial_account_id' && predicate.op !== 'in' ? (
-                                                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                    Financial account
-                                                    <select
-                                                        aria-label={`Condition ${index + 1} financial account`}
-                                                        value={predicate.value}
-                                                        onChange={(event) =>
-                                                            updatePredicate(predicate.id, { value: event.target.value })
-                                                        }
-                                                        className={`${inputClass()} mt-1`}
-                                                    >
-                                                        <option value="">Choose account</option>
-                                                        {financialAccounts
-                                                            .filter((account) => account.is_active)
-                                                            .map((account) => (
-                                                                <option key={account.id} value={account.id}>
-                                                                    {account.name} · {account.currency_code}
-                                                                </option>
-                                                            ))}
-                                                    </select>
-                                                </label>
-                                            ) : (
-                                                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                    {predicate.op === 'in' ? 'Comma-separated values' : 'Value'}
-                                                    <input
-                                                        aria-label={`Condition ${index + 1} value`}
-                                                        value={predicate.value}
-                                                        onChange={(event) =>
-                                                            updatePredicate(predicate.id, { value: event.target.value })
-                                                        }
-                                                        className={`${inputClass()} mt-1`}
-                                                        type={config?.type === 'date' ? 'date' : 'text'}
-                                                        inputMode={config?.type === 'amount' ? 'decimal' : undefined}
-                                                        placeholder={
-                                                            predicate.op === 'in' ? 'value one, value two' : undefined
-                                                        }
-                                                    />
-                                                </label>
-                                            )}
-                                            {predicate.field === 'amount' && needsValue && (
-                                                <label className="mt-2 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                    Currency
-                                                    <input
-                                                        aria-label={`Condition ${index + 1} amount currency`}
-                                                        value={predicate.currency}
-                                                        onChange={(event) =>
-                                                            updatePredicate(predicate.id, {
-                                                                currency: event.target.value.toUpperCase(),
-                                                            })
-                                                        }
-                                                        className={`${inputClass()} mt-1 uppercase`}
-                                                        maxLength={3}
-                                                    />
-                                                </label>
-                                            )}
-                                        </div>
-                                    ) : (
-                                        <p className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                                            No value is used for this null check.
-                                        </p>
-                                    )}
-                                    <button
-                                        type="button"
-                                        aria-label={`Remove condition ${index + 1}`}
-                                        onClick={() =>
-                                            setDraft((current) => ({
-                                                ...current,
-                                                predicates:
-                                                    current.predicates.length === 1
-                                                        ? current.predicates
-                                                        : current.predicates.filter(
-                                                              (candidate) => candidate.id !== predicate.id,
-                                                          ),
-                                            }))
-                                        }
-                                        disabled={draft.predicates.length === 1}
-                                        className={secondaryButton()}
-                                    >
-                                        <Trash2 className="h-4 w-4" />
-                                    </button>
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-            </div>
-
-            <div className="mt-5 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    When matched, produce only these explanatory actions
-                </h3>
-                <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                    <label className="flex min-w-0 items-start gap-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950/50">
-                        <input
-                            type="checkbox"
-                            checked={draft.actions.assignCategory}
-                            onChange={(event) =>
-                                setDraft((current) => ({
-                                    ...current,
-                                    actions: { ...current.actions, assignCategory: event.target.checked },
-                                }))
-                            }
-                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
-                        />
-                        <span className="min-w-0 flex-1">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">
-                                Assign existing category
-                            </span>
-                            <select
-                                aria-label="Category target"
-                                value={draft.actions.categoryAccountId}
-                                onChange={(event) =>
-                                    setDraft((current) => ({
-                                        ...current,
-                                        actions: { ...current.actions, categoryAccountId: event.target.value },
-                                    }))
-                                }
-                                disabled={!draft.actions.assignCategory}
-                                className={`${inputClass()} mt-2`}
-                            >
-                                <option value="">Choose active category</option>
-                                {accounts
-                                    .filter((account) => account.is_active)
-                                    .map((account) => (
-                                        <option key={account.id} value={account.id}>
-                                            {account.account_number} · {account.name} ·{' '}
-                                            {stateLabel(account.account_type)}
-                                        </option>
-                                    ))}
-                            </select>
-                        </span>
-                    </label>
-                    <label className="flex min-w-0 items-start gap-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950/50">
-                        <input
-                            type="checkbox"
-                            checked={draft.actions.assignParty}
-                            onChange={(event) =>
-                                setDraft((current) => ({
-                                    ...current,
-                                    actions: { ...current.actions, assignParty: event.target.checked },
-                                }))
-                            }
-                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
-                        />
-                        <span className="min-w-0 flex-1">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">
-                                Assign existing party
-                            </span>
-                            <select
-                                aria-label="Party target"
-                                value={draft.actions.partyId}
-                                onChange={(event) =>
-                                    setDraft((current) => ({
-                                        ...current,
-                                        actions: { ...current.actions, partyId: event.target.value },
-                                    }))
-                                }
-                                disabled={!draft.actions.assignParty}
-                                className={`${inputClass()} mt-2`}
-                            >
-                                <option value="">Choose active party</option>
-                                {parties
-                                    .filter((party) => party.is_active)
-                                    .map((party) => (
-                                        <option key={party.id} value={party.id}>
-                                            {party.name} · {stateLabel(party.party_type)}
-                                        </option>
-                                    ))}
-                            </select>
-                        </span>
-                    </label>
-                    <label className="flex min-w-0 items-start gap-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950/50">
-                        <input
-                            type="checkbox"
-                            checked={draft.actions.addTag}
-                            onChange={(event) =>
-                                setDraft((current) => ({
-                                    ...current,
-                                    actions: { ...current.actions, addTag: event.target.checked },
-                                }))
-                            }
-                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
-                        />
-                        <span className="min-w-0 flex-1">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">Add tags</span>
-                            <input
-                                aria-label="Tags"
-                                value={draft.actions.tagsText}
-                                onChange={(event) =>
-                                    setDraft((current) => ({
-                                        ...current,
-                                        actions: { ...current.actions, tagsText: event.target.value },
-                                    }))
-                                }
-                                disabled={!draft.actions.addTag}
-                                className={`${inputClass()} mt-2`}
-                                placeholder="fuel, vehicle"
-                            />
-                        </span>
-                    </label>
-                    <label className="flex min-w-0 items-start gap-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950/50">
-                        <input
-                            type="checkbox"
-                            checked={draft.actions.routeReview}
-                            onChange={(event) =>
-                                setDraft((current) => ({
-                                    ...current,
-                                    actions: { ...current.actions, routeReview: event.target.checked },
-                                }))
-                            }
-                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
-                        />
-                        <span className="min-w-0 flex-1">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">Route review state</span>
-                            <select
-                                aria-label="Review route"
-                                value={draft.actions.reviewRoute}
-                                onChange={(event) =>
-                                    setDraft((current) => ({
-                                        ...current,
-                                        actions: { ...current.actions, reviewRoute: event.target.value },
-                                    }))
-                                }
-                                disabled={!draft.actions.routeReview}
-                                className={`${inputClass()} mt-2`}
-                            >
-                                <option value="unreviewed">Unreviewed</option>
-                                <option value="needs_review">Needs review</option>
-                                <option value="ready">Ready</option>
-                            </select>
-                        </span>
-                    </label>
-                </div>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
-                    <span className="font-semibold">Idempotency key</span>{' '}
-                    <span className="font-mono wrap-anywhere">{idempotencyKey}</span>
-                    <button
-                        type="button"
-                        onClick={onRegenerateKey}
-                        className="ml-2 font-semibold text-[#2a9d8f] underline underline-offset-2"
-                    >
-                        regenerate
-                    </button>
-                </div>
-                <button type="button" onClick={onSave} disabled={saving} className={primaryButton()}>
-                    {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {mode === 'create' ? 'Create draft rule' : 'Save immutable revision'}
-                </button>
-            </div>
-        </section>
-    );
-}
-
-function EvaluationCard({
+export function EvaluationCard({
     evaluation,
     simulation,
     accounts,
     parties,
 }: {
     evaluation: RuleEvaluationDetail;
-    simulation: RuleSimulation;
+    simulation: Pick<RuleSimulation, 'input_rows_json'>;
     accounts: RuleIndexResponse['accounts'];
     parties: RuleIndexResponse['parties'];
 }) {
     const output = objectValue(evaluation.output_json);
     const effects = arrayValue(output?.effects);
     const conflicts = arrayValue(output?.conflicts);
+    const missing = arrayValue(output?.missing_inputs).filter(
+        (field): field is string => typeof field === 'string' && field.trim() !== '',
+    );
     const inputRows = arrayValue(simulation.input_rows_json);
     const snapshotEnvelope = inputRows
         .map((row) => objectValue(row))
@@ -863,10 +299,17 @@ function EvaluationCard({
                     })}
                 </div>
             )}
-            {evaluation.outcome === 'no_match' && (
-                <p className="mt-3 rounded-md bg-slate-50 px-2.5 py-2 text-sm text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
-                    No match: this rule version’s structured conditions did not match the immutable row snapshot.
+            {missing.length > 0 ? (
+                <p className="mt-3 rounded-md bg-amber-50 px-2.5 py-2 text-sm wrap-anywhere text-amber-900 dark:bg-amber-950/35 dark:text-amber-100">
+                    Missing inputs: {missing.join(', ').replaceAll('_', ' ')}. This rule could not be evaluated for this
+                    row.
                 </p>
+            ) : (
+                evaluation.outcome === 'no_match' && (
+                    <p className="mt-3 rounded-md bg-slate-50 px-2.5 py-2 text-sm text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
+                        No match: this rule version’s structured conditions did not match the immutable row snapshot.
+                    </p>
+                )
             )}
         </article>
     );
@@ -886,15 +329,8 @@ export default function RulesIndex() {
     const [detail, setDetail] = useState<RuleDetailResponse | null>(null);
     const [detailError, setDetailError] = useState<string | null>(null);
     const [loadingDetail, setLoadingDetail] = useState(false);
-    const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null);
-    const [draft, setDraftState] = useState<RuleEditorDraft>(() =>
-        blankRuleDraft(workspace?.functional_currency ?? 'PHP'),
-    );
-    const [editorError, setEditorError] = useState<string | null>(null);
     const [mutationMessage, setMutationMessage] = useState<string | null>(null);
-    const [saving, setSaving] = useState(false);
     const [transitioning, setTransitioning] = useState<string | null>(null);
-    const [editorKey, setEditorKey] = useState(() => `rule-editor-${crypto.randomUUID()}`);
     const [items, setItems] = useState<IngestionItem[]>([]);
     const [itemsError, setItemsError] = useState<string | null>(null);
     const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
@@ -904,10 +340,6 @@ export default function RulesIndex() {
     const [simulationError, setSimulationError] = useState<string | null>(null);
     const [simulationDetail, setSimulationDetail] = useState<RuleSimulationDetailResponse | null>(null);
 
-    const setDraft = useCallback((updater: (current: RuleEditorDraft) => RuleEditorDraft) => {
-        setDraftState((current) => updater(current));
-    }, []);
-
     const loadIndex = useCallback(async () => {
         if (!slug) return;
         setLoadingIndex(true);
@@ -915,7 +347,7 @@ export default function RulesIndex() {
         try {
             const response = await fetchWorkspaceJson<RuleIndexResponse>(slug, '/rules');
             setIndexData(response);
-            setSelectedRuleId((current) => current ?? response.rules[0]?.id ?? null);
+            return response;
         } catch (error) {
             setIndexError(errorMessage(error));
         } finally {
@@ -930,6 +362,7 @@ export default function RulesIndex() {
         async (ruleId: string) => {
             if (!slug) return;
             const requestId = (detailRequestRef.current += 1);
+            simulationRequestRef.current++;
             setLoadingDetail(true);
             setDetail(null);
             setDetailError(null);
@@ -994,7 +427,7 @@ export default function RulesIndex() {
     }, [indexData, page.url, requestedRuleId]);
 
     useEffect(() => {
-        if (!slug) return;
+        if (!slug || !selectedRuleId || !canDraft) return;
         fetchWorkspaceJson<IngestionItemsResponse>(slug, '/ingestion/items?limit=20')
             .then((response) => {
                 const normalized = response.items.filter((item) => item.ingestion_state === 'normalized');
@@ -1002,7 +435,7 @@ export default function RulesIndex() {
                 setSelectedItemIds(normalized.slice(0, 5).map((item) => item.id));
             })
             .catch((error) => setItemsError(errorMessage(error)));
-    }, [slug]);
+    }, [slug, selectedRuleId, canDraft]);
 
     useEffect(() => {
         if (selectedRuleId) void loadDetail(selectedRuleId);
@@ -1019,11 +452,19 @@ export default function RulesIndex() {
         setSelectedSimulationVersionIds([subjectVersion.id]);
     }, [subjectVersion]);
 
+    const subjectTest = testForVersion(indexData?.simulation_summaries ?? [], subjectVersion?.id);
     useEffect(() => {
-        const latest = detail?.simulations[0];
-        if (latest) void loadSimulation(latest.id);
+        if (!detail || !subjectVersion) return;
+        const simulationId =
+            subjectTest?.simulation_id ??
+            detail.simulations.find((simulation) =>
+                arrayValue(simulation.rule_snapshots_json).some(
+                    (snapshot) => objectValue(snapshot)?.rule_version_id === subjectVersion.id,
+                ),
+            )?.id;
+        if (simulationId) void loadSimulation(simulationId);
         else setSimulationDetail(null);
-    }, [detail?.simulations, loadSimulation]);
+    }, [detail, subjectVersion, subjectTest?.simulation_id, loadSimulation]);
 
     useEffect(() => {
         setSimulationKey(`rule-simulation-${crypto.randomUUID()}`);
@@ -1045,12 +486,6 @@ export default function RulesIndex() {
         }
         return map;
     }, [versionsByRule]);
-
-    const simulationSummaries = useMemo(() => {
-        const map = new Map<string, RuleIndexResponse['simulation_summaries'][number]>();
-        for (const summary of indexData?.simulation_summaries ?? []) map.set(summary.rule_id, summary);
-        return map;
-    }, [indexData]);
 
     const simulationRulesById = useMemo(() => {
         const map = new Map((indexData?.rules ?? []).map((rule) => [rule.id, rule]));
@@ -1159,74 +594,9 @@ export default function RulesIndex() {
         return diffJson(before, after).slice(0, 80);
     }, [previousVersion, subjectVersion]);
 
-    const startCreate = () => {
-        setEditorMode('create');
-        setDraftState(blankRuleDraft(workspace?.functional_currency ?? 'PHP'));
-        setEditorError(null);
-        setMutationMessage(null);
-        setEditorKey(`rule-editor-${crypto.randomUUID()}`);
-    };
-
-    const startEdit = () => {
-        if (!subjectVersion || !editableAst || !selectedRule) return;
-        setEditorMode('edit');
-        setDraftState({
-            ...editableAst,
-            name: ruleName(selectedRule),
-            priority: String(subjectVersion.priority),
-        });
-        setEditorError(null);
-        setMutationMessage(null);
-        setEditorKey(`rule-editor-${crypto.randomUUID()}`);
-    };
-
-    const saveRule = async () => {
-        if (!slug || !editorMode) return;
-        const name = draft.name.trim();
-        if (!name) {
-            setEditorError('Rule name is required.');
-            return;
-        }
-        const priority = Number.parseInt(draft.priority, 10);
-        if (!Number.isFinite(priority) || priority < -1_000_000 || priority > 1_000_000) {
-            setEditorError('Priority must be a whole number between -1000000 and 1000000.');
-            return;
-        }
-        const built = buildAst(draft);
-        if (!built.ast) {
-            setEditorError(built.error ?? 'Rule AST is invalid.');
-            return;
-        }
-        setSaving(true);
-        setEditorError(null);
-        setMutationMessage(null);
-        try {
-            const payload = { name, priority, ast: built.ast, idempotency_key: editorKey };
-            const outcome =
-                editorMode === 'create'
-                    ? await postWorkspaceJson<RuleMutationOutcome>(slug, '/rules', payload, forbiddenMessage)
-                    : await postWorkspaceJson<RuleMutationOutcome>(
-                          slug,
-                          `/rules/${encodeURIComponent(selectedRuleId ?? '')}/revisions`,
-                          payload,
-                          forbiddenMessage,
-                      );
-            setMutationMessage(
-                `${outcome.idempotent_replay ? 'Replayed stored result' : editorMode === 'create' ? 'Created draft rule' : 'Created immutable revision'} v${outcome.version_number} with hash ${shortHash(outcome.canonical_sha256, 12)}.`,
-            );
-            setEditorMode(null);
-            await loadIndex();
-            setSelectedRuleId(outcome.rule_id);
-            await loadDetail(outcome.rule_id);
-        } catch (error) {
-            setEditorError(errorMessage(error));
-        } finally {
-            setSaving(false);
-        }
-    };
-
     const transition = async (targetStatus: string) => {
         if (!slug || !selectedRule) return;
+        const requestId = detailRequestRef.current;
         setTransitioning(targetStatus);
         setDetailError(null);
         setMutationMessage(null);
@@ -1241,13 +611,14 @@ export default function RulesIndex() {
                 },
                 forbiddenMessage,
             );
+            await loadIndex();
+            if (requestId !== detailRequestRef.current) return;
             setMutationMessage(
                 `${stateLabel(outcome.status)} transition recorded for rule version ${outcome.version_number}.`,
             );
-            await loadIndex();
             await loadDetail(selectedRule.id);
         } catch (error) {
-            setDetailError(errorMessage(error));
+            if (requestId === detailRequestRef.current) setDetailError(errorMessage(error));
         } finally {
             setTransitioning(null);
         }
@@ -1255,6 +626,7 @@ export default function RulesIndex() {
 
     const runSimulation = async () => {
         if (!slug || selectedSimulationVersionIds.length === 0 || selectedItemIds.length === 0) return;
+        const requestId = detailRequestRef.current;
         setRunningSimulation(true);
         setSimulationError(null);
         setMutationMessage(null);
@@ -1270,15 +642,20 @@ export default function RulesIndex() {
                 },
                 forbiddenMessage,
             );
+            const refreshed = await loadIndex();
+            if (requestId !== detailRequestRef.current) return;
             setMutationMessage(
                 `${outcome.idempotent_replay ? 'Replayed stored simulation' : 'Created simulation'} with ${outcome.evaluation_count} exact evaluations; no effects were applied.`,
             );
             setSimulationKey(`rule-simulation-${crypto.randomUUID()}`);
-            await loadSimulation(outcome.simulation_id);
-            await loadIndex();
-            if (selectedRuleId) await loadDetail(selectedRuleId);
+            const nextTest = testForVersion(refreshed?.simulation_summaries ?? [], subjectVersion?.id);
+            if (
+                nextTest?.simulation_id !== outcome.simulation_id ||
+                subjectTest?.simulation_id === outcome.simulation_id
+            )
+                await loadSimulation(outcome.simulation_id);
         } catch (error) {
-            setSimulationError(errorMessage(error));
+            if (requestId === detailRequestRef.current) setSimulationError(errorMessage(error));
         } finally {
             setRunningSimulation(false);
         }
@@ -1291,900 +668,953 @@ export default function RulesIndex() {
     const effectiveLifecycleStatus = selectedRule?.revision_status ?? selectedRule?.status ?? '';
     const approvalBlocked = !approvalEvidence.usable;
 
+    const [scan, setScan] = useState(false);
+    const [tab, setTab] = useState('Review');
+    const dialog = useRef<HTMLDialogElement>(null);
+    const base = workspacePath(slug, '/rules');
+    useEffect(() => {
+        const panel = dialog.current;
+        if (!panel) return;
+        if (selectedRuleId || scan) panel.showModal();
+        else panel.close();
+    }, [selectedRuleId, scan]);
+    const close = () => {
+        detailRequestRef.current++;
+        simulationRequestRef.current++;
+        setSelectedRuleId(null);
+        setDetail(null);
+        setDetailError(null);
+        setSimulationError(null);
+        setScan(false);
+        setTab('Review');
+        setMutationMessage(null);
+        lastDefaultSimulationVersionId.current = null;
+    };
     return (
         <AppLayout>
             <Head title="Rules" />
-            <div className="mx-auto w-full max-w-[1500px] px-3 py-4 sm:px-5 lg:px-6">
-                <header className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                            <ListFilter className="h-5 w-5 text-[#2a9d8f]" />
-                            <h1 className="text-xl font-bold tracking-tight text-slate-950 dark:text-white">Rules</h1>
-                        </div>
-                        <p className="mt-1 max-w-4xl text-sm text-slate-600 dark:text-slate-300">
-                            Structured matching rules are immutable, approval-gated, and explanatory. Simulation shows
-                            what would match; it never applies effects, posts journals, mutates
-                            statements/reconciliation, or generates proposals.
-                        </p>
-                    </div>
+            <div className="mx-auto w-full max-w-[1500px] p-3 text-slate-950 sm:p-6 xl:p-8 dark:text-slate-100">
+                <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                    <h1 className="mr-auto text-2xl font-bold tracking-tight">Rules</h1>
                     <div className="flex flex-wrap gap-2">
                         <button
-                            type="button"
-                            onClick={() => {
-                                void (async () => {
-                                    await loadIndex();
-                                    if (selectedRuleId) await loadDetail(selectedRuleId);
-                                })();
-                            }}
-                            className={secondaryButton()}
+                            className={button}
+                            aria-label="Refresh rules"
+                            disabled={loadingIndex}
+                            onClick={() => void loadIndex()}
                         >
-                            <RefreshCw className="h-4 w-4" /> Refresh
+                            <RefreshCw size={16} className={loadingIndex ? 'animate-spin' : ''} />
                         </button>
                         {canDraft && (
-                            <button type="button" onClick={startCreate} className={primaryButton()}>
-                                <Plus className="h-4 w-4" /> New rule
-                            </button>
+                            <>
+                                <button className={button} disabled={!indexData} onClick={() => setScan(true)}>
+                                    <ScanLine size={17} /> AI scan
+                                </button>
+                                <Link className={primary} href={`${base}/new`}>
+                                    <Plus size={17} />
+                                    New rule
+                                </Link>
+                            </>
                         )}
                     </div>
                 </header>
-
-                <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50 px-3 py-3 text-sm text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/35 dark:text-sky-100">
-                    <div className="flex items-start gap-2">
-                        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                        <p>
-                            Rules stay inert until explicitly approved and enabled. Agent or learned provenance, when
-                            present, does not make a rule authoritative; conflicts produce no assignment and route the
-                            row to review rather than guessing.
-                        </p>
-                    </div>
-                </div>
-
-                {mutationMessage && (
-                    <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-900 dark:border-emerald-900/70 dark:bg-emerald-950/35 dark:text-emerald-100">
-                        <div className="flex items-start gap-2">
-                            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                            <p>{mutationMessage}</p>
-                        </div>
-                    </div>
+                {indexError && <ErrorPanel title="Could not load rules" message={indexError} />}
+                {!indexData && loadingIndex && <p role="status">Loading rules…</p>}
+                {indexData && (
+                    <Queue
+                        data={indexData}
+                        canDraft={canDraft}
+                        canPost={canPost}
+                        open={(id, view) => {
+                            setSelectedRuleId(id);
+                            setTab(view);
+                        }}
+                    />
                 )}
-                {indexError && (
-                    <div className="mt-4">
-                        <ErrorPanel title="Rules could not be loaded" message={indexError} />
-                    </div>
-                )}
-
-                <div className="mt-4 grid min-w-0 gap-4 xl:grid-cols-[minmax(280px,0.72fr)_minmax(0,1.8fr)]">
-                    <aside className="min-w-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                        <div className="border-b border-slate-200 px-3 py-3 dark:border-slate-800">
-                            <h2 className="text-sm font-bold text-slate-950 dark:text-white">Workspace rules</h2>
-                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                Newest 100 rules; versions remain immutable.
-                            </p>
-                        </div>
-                        <div className="max-h-[760px] overflow-y-auto p-2">
-                            {loadingIndex ? (
-                                <div className="space-y-2 p-2" aria-label="Loading rules">
-                                    {Array.from({ length: 4 }, (_, index) => (
-                                        <div
-                                            key={index}
-                                            className="h-24 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800"
-                                        />
+                <dialog
+                    ref={dialog}
+                    aria-label={scan ? 'AI scan' : 'Rule details'}
+                    className="fixed inset-y-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-hidden bg-slate-50 text-slate-950 shadow-xl backdrop:bg-slate-950/30 dark:bg-slate-950 dark:text-white"
+                    onCancel={(e) => {
+                        e.preventDefault();
+                        close();
+                    }}
+                    onClick={(e) => {
+                        if (e.target === dialog.current) close();
+                    }}
+                >
+                    <div className="flex h-full flex-col">
+                        <div className="flex items-center gap-2 border-b border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+                            {scan ? (
+                                <h2 className="pl-2 font-bold">AI scan</h2>
+                            ) : (
+                                <div className="flex min-w-0 flex-wrap gap-1">
+                                    {['Review', 'Test', 'Versions', 'History'].map((view) => (
+                                        <button
+                                            key={view}
+                                            aria-pressed={tab === view}
+                                            className="cursor-pointer rounded-lg px-2 py-2 text-sm font-medium hover:underline aria-pressed:bg-emerald-100 aria-pressed:text-emerald-900"
+                                            onClick={() => setTab(view)}
+                                        >
+                                            {view}
+                                        </button>
                                     ))}
                                 </div>
-                            ) : (indexData?.rules.length ?? 0) === 0 ? (
-                                <div className="px-3 py-8 text-center">
-                                    <ListFilter className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-600" />
-                                    <p className="mt-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
-                                        No rules yet
-                                    </p>
-                                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                                        Create a structured draft, simulate it, then submit it for explicit approval.
-                                    </p>
-                                </div>
-                            ) : (
-                                <div className="space-y-2">
-                                    {(indexData?.rules ?? []).map((rule) => {
-                                        const version = latestVersionByRule.get(rule.id);
-                                        const summary = simulationSummaries.get(rule.id);
-                                        const selected = rule.id === selectedRuleId;
-                                        return (
-                                            <button
-                                                type="button"
-                                                key={rule.id}
-                                                onClick={() => setSelectedRuleId(rule.id)}
-                                                aria-pressed={selected}
-                                                className={`block w-full min-w-0 rounded-lg border p-3 text-left focus:ring-2 focus:ring-[#2a9d8f] focus:outline-none ${
-                                                    selected
-                                                        ? 'border-[#2a9d8f] bg-[#2a9d8f]/5 dark:bg-[#2a9d8f]/10'
-                                                        : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/70'
-                                                }`}
-                                            >
-                                                <div className="flex min-w-0 items-start justify-between gap-2">
-                                                    <p className="min-w-0 text-sm font-bold wrap-anywhere text-slate-950 dark:text-white">
-                                                        {ruleName(rule)}
-                                                    </p>
-                                                    <div className="flex shrink-0 flex-col items-end gap-1">
-                                                        <StatusBadge status={rule.status} />
-                                                        <InertBadge status={rule.status} />
-                                                    </div>
-                                                </div>
-                                                <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
-                                                    {actionSummary(
-                                                        version,
-                                                        indexData?.accounts ?? [],
-                                                        indexData?.parties ?? [],
-                                                    )}
-                                                </p>
-                                                <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
-                                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">
-                                                        {stateLabel(rule.rule_origin)} origin
-                                                    </span>
-                                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">
-                                                        priority {rule.priority}
-                                                    </span>
-                                                    {version && (
-                                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">
-                                                            v{version.version_number}{' '}
-                                                            {shortHash(version.canonical_sha256, 7)}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                                                    {summary
-                                                        ? `Last simulation ${formatDateTime(summary.created_at)} · ${summary.match_count} match · ${summary.conflict_count} conflict`
-                                                        : 'No simulation recorded'}
-                                                </p>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
                             )}
+                            <button aria-label="Close" className={`${button} ml-auto`} onClick={close}>
+                                <X size={17} />
+                            </button>
                         </div>
-                    </aside>
-
-                    <main className="min-w-0 space-y-4">
-                        {editorMode && indexData && (
-                            <EditorPanel
-                                draft={draft}
-                                setDraft={setDraft}
-                                mode={editorMode}
-                                error={editorError}
-                                saving={saving}
-                                idempotencyKey={editorKey}
-                                onRegenerateKey={() => setEditorKey(`rule-editor-${crypto.randomUUID()}`)}
-                                onCancel={() => setEditorMode(null)}
-                                onSave={() => void saveRule()}
-                                accounts={indexData.accounts}
-                                parties={indexData.parties}
-                                financialAccounts={indexData.financial_accounts}
-                            />
-                        )}
-
-                        {detailError && <ErrorPanel title="Rule action or detail failed" message={detailError} />}
-                        {loadingDetail ? (
-                            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                <Loader2 className="h-5 w-5 animate-spin text-[#2a9d8f]" />
-                            </div>
-                        ) : !selectedRule || !detail ? (
-                            <div className="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center dark:border-slate-800 dark:bg-slate-900">
-                                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                                    Select or create a rule
+                        <div key={tab} className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-5">
+                            {mutationMessage && (
+                                <p role="status" className="text-sm font-medium">
+                                    {mutationMessage}
                                 </p>
-                                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                                    Lifecycle, immutable versions, and simulations appear here.
-                                </p>
-                            </div>
-                        ) : (
-                            <>
-                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                    <div className="flex flex-wrap items-start justify-between gap-3">
-                                        <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <h2 className="text-lg font-bold wrap-anywhere text-slate-950 dark:text-white">
-                                                    {ruleName(selectedRule)}
-                                                </h2>
-                                                <StatusBadge status={selectedRule.status} />
-                                                <InertBadge status={selectedRule.status} />
-                                                {selectedRule.revision_status && (
-                                                    <StatusBadge status={`${selectedRule.revision_status}_revision`} />
-                                                )}
-                                            </div>
-                                            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                                                {subjectVersion
-                                                    ? actionSummary(
-                                                          subjectVersion,
-                                                          indexData?.accounts ?? [],
-                                                          indexData?.parties ?? [],
-                                                      )
-                                                    : 'No version disclosed'}
-                                            </p>
-                                        </div>
-                                        <div className="flex flex-wrap gap-2">
-                                            {canDraft && effectiveLifecycleStatus === 'learned' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('suggested')}
-                                                    className={primaryButton()}
-                                                >
-                                                    {transitioning === 'suggested' && (
-                                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                                    )}
-                                                    Mark suggested
-                                                </button>
-                                            )}
-                                            {canDraft && effectiveLifecycleStatus === 'suggested' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('draft')}
-                                                    className={primaryButton()}
-                                                >
-                                                    {transitioning === 'draft' && (
-                                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                                    )}
-                                                    Move to draft
-                                                </button>
-                                            )}
-                                            {canDraft && effectiveLifecycleStatus === 'rejected' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('draft')}
-                                                    className={secondaryButton()}
-                                                >
-                                                    Return to draft
-                                                </button>
-                                            )}
-                                            {canPost &&
-                                                ['learned', 'suggested', 'draft'].includes(
-                                                    effectiveLifecycleStatus,
-                                                ) && (
-                                                    <button
-                                                        type="button"
-                                                        disabled={transitioning !== null}
-                                                        onClick={() => void transition('rejected')}
-                                                        className={secondaryButton()}
-                                                        title="Rejection requires approval/post capability even for untriaged learned candidates."
-                                                    >
-                                                        Reject candidate
-                                                    </button>
-                                                )}
-                                            {canDraft && canEditCurrent && (
-                                                <button type="button" onClick={startEdit} className={secondaryButton()}>
-                                                    <FileDiff className="h-4 w-4" /> Edit as immutable revision
-                                                </button>
-                                            )}
-                                            {canPost && effectiveLifecycleStatus === 'draft' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('pending_approval')}
-                                                    className={primaryButton()}
-                                                >
-                                                    {transitioning === 'pending_approval' && (
-                                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                                    )}{' '}
-                                                    Submit for approval
-                                                </button>
-                                            )}
-                                            {canPost && effectiveLifecycleStatus === 'pending_approval' && (
-                                                <>
-                                                    <button
-                                                        type="button"
-                                                        disabled={transitioning !== null || approvalBlocked}
-                                                        onClick={() => void transition('approved')}
-                                                        className={primaryButton()}
-                                                        title={approvalEvidence.reason}
-                                                    >
-                                                        {transitioning === 'approved' && (
-                                                            <Loader2 className="h-4 w-4 animate-spin" />
-                                                        )}{' '}
-                                                        Approve rule
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={transitioning !== null}
-                                                        onClick={() => void transition('rejected')}
-                                                        className={secondaryButton()}
-                                                    >
-                                                        Reject
-                                                    </button>
-                                                </>
-                                            )}
-                                            {canPost && effectiveLifecycleStatus === 'approved' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('enabled')}
-                                                    className={primaryButton()}
-                                                >
-                                                    {transitioning === 'enabled' && (
-                                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                                    )}{' '}
-                                                    Enable rule
-                                                </button>
-                                            )}
-                                            {canPost && effectiveLifecycleStatus === 'enabled' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('disabled')}
-                                                    className={secondaryButton()}
-                                                >
-                                                    Disable rule
-                                                </button>
-                                            )}
-                                            {canPost && effectiveLifecycleStatus === 'disabled' && (
-                                                <button
-                                                    type="button"
-                                                    disabled={transitioning !== null}
-                                                    onClick={() => void transition('enabled')}
-                                                    className={primaryButton()}
-                                                >
-                                                    Enable rule
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                                        <Field label="Origin / provenance">
-                                            {stateLabel(selectedRule.rule_origin)} · {selectedRule.creation_actor_type}
-                                            {selectedRule.agent_provenance
-                                                ? ' · agent-generated'
-                                                : ' · manual workspace rule'}
-                                        </Field>
-                                        <Field label="Lifecycle version">{selectedRule.lifecycle_version}</Field>
-                                        <Field label="Priority">{selectedRule.priority}</Field>
-                                        <Field label="Updated">{formatDateTime(selectedRule.updated_at)}</Field>
-                                    </div>
-                                    <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100">
-                                        <div className="flex items-start gap-2">
-                                            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-                                            <p>
-                                                Approval action: {approvalEvidence.reason} Approval enables lifecycle
-                                                progression only; it does not apply effects or write accounting records.
-                                            </p>
-                                        </div>
-                                    </div>
-                                </section>
-
-                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                    <div className="flex flex-wrap items-start justify-between gap-3">
-                                        <div>
-                                            <h3 className="text-base font-bold text-slate-950 dark:text-white">
-                                                Immutable version and exact diff
-                                            </h3>
-                                            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                                                Edits create new immutable versions. Canonical hashes identify the exact
-                                                evaluated AST; priority and origin are version metadata included in the
-                                                diff below.
-                                            </p>
-                                        </div>
-                                        {subjectVersion && (
-                                            <StatusBadge status={versionStatus(subjectVersion, selectedRule)} />
-                                        )}
-                                    </div>
-                                    {subjectVersion && (
-                                        <div className="mt-4 grid gap-3 lg:grid-cols-2">
-                                            <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
-                                                <Field
-                                                    label={`Current subject version v${subjectVersion.version_number}`}
-                                                    mono
-                                                >
-                                                    {subjectVersion.canonical_sha256}
-                                                </Field>
-                                                <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                                                    <Field label="Schema">{subjectVersion.schema_version}</Field>
-                                                    <Field label="Evaluator">{subjectVersion.evaluator_version}</Field>
-                                                    <Field label="Normalizer">
-                                                        {subjectVersion.normalizer_version}
-                                                    </Field>
-                                                </div>
-                                            </div>
-                                            <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
-                                                <Field label="Previous immutable version" mono>
-                                                    {previousVersion
-                                                        ? `v${previousVersion.version_number} · ${shortHash(previousVersion.canonical_sha256, 18)}`
-                                                        : 'No previous version'}
-                                                </Field>
-                                                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-                                                    {versionDiff.length > 0
-                                                        ? `${versionDiff.length} exact JSON differences from previous version.`
-                                                        : 'No AST or version-metadata differences, or no previous version to compare.'}
-                                                </p>
-                                            </div>
-                                        </div>
+                            )}
+                            {scan && indexData && <Scan slug={slug} data={indexData} />}
+                            {selectedRuleId && (
+                                <>
+                                    {detailError && (
+                                        <ErrorPanel title="Rule action or detail failed" message={detailError} />
                                     )}
-                                    {versionDiff.length > 0 && (
-                                        <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
-                                            <div className="max-h-72 overflow-auto">
-                                                <table className="w-full min-w-[620px] border-collapse text-left text-xs">
-                                                    <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-                                                        <tr>
-                                                            <th className="px-2 py-2 font-semibold">JSON path</th>
-                                                            <th className="px-2 py-2 font-semibold">Before</th>
-                                                            <th className="px-2 py-2 font-semibold">After</th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                                        {versionDiff.map((entry) => (
-                                                            <tr key={entry.path}>
-                                                                <td className="px-2 py-2 font-mono wrap-anywhere text-slate-700 dark:text-slate-200">
-                                                                    {entry.path}
-                                                                </td>
-                                                                <td className="px-2 py-2 font-mono wrap-anywhere text-rose-700 dark:text-rose-300">
-                                                                    {formatDiffValue(entry.before)}
-                                                                </td>
-                                                                <td className="px-2 py-2 font-mono wrap-anywhere text-emerald-700 dark:text-emerald-300">
-                                                                    {formatDiffValue(entry.after)}
-                                                                </td>
-                                                            </tr>
-                                                        ))}
-                                                    </tbody>
-                                                </table>
-                                            </div>
+                                    {loadingDetail ? (
+                                        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                            <Loader2 className="h-5 w-5 animate-spin text-[#2a9d8f]" />
                                         </div>
-                                    )}
-                                    {astForSubject && (
-                                        <div className="mt-3">
-                                            <JsonDetails
-                                                label="Canonical AST (read-only audit view)"
-                                                value={astForSubject}
-                                            />
-                                        </div>
-                                    )}
-                                    {!editableAst && subjectVersion && (
-                                        <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100">
-                                            This immutable AST uses nested logic outside the flat structured editor. It
-                                            remains readable here, but this UI will not silently rewrite it.
-                                        </p>
-                                    )}
-                                </section>
-
-                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                    <div className="flex flex-wrap items-start justify-between gap-3">
-                                        <div>
-                                            <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
-                                                <FlaskConical className="h-4 w-4 text-[#2a9d8f]" /> Draft simulation
-                                                before approval
-                                            </h3>
-                                            <p className="mt-1 max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-                                                Choose exact immutable row snapshots and rule versions. Output explains
-                                                match, no-match, effects, and conflicts in an isolated preview; it never
-                                                applies them, writes production state, or generates proposals.
-                                            </p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => void runSimulation()}
-                                            disabled={
-                                                !canDraft ||
-                                                runningSimulation ||
-                                                selectedItemIds.length === 0 ||
-                                                selectedSimulationVersionIds.length === 0
-                                            }
-                                            className={primaryButton()}
-                                        >
-                                            {runningSimulation && <Loader2 className="h-4 w-4 animate-spin" />} Run
-                                            exact simulation
-                                        </button>
-                                    </div>
-                                    {simulationError && (
-                                        <div className="mt-3">
-                                            <ErrorPanel title="Simulation failed" message={simulationError} />
-                                        </div>
-                                    )}
-                                    {itemsError && (
-                                        <div className="mt-3">
-                                            <ErrorPanel title="Review rows could not be loaded" message={itemsError} />
-                                        </div>
-                                    )}
-
-                                    <div className="mt-4 grid gap-4 xl:grid-cols-2">
-                                        <div className="min-w-0 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                                            <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                                                Rule versions to evaluate
-                                            </h4>
-                                            <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
-                                                {subjectVersion && (
-                                                    <label className="flex items-start gap-2 rounded-md bg-slate-50 p-2 text-sm dark:bg-slate-950/50">
-                                                        <input
-                                                            type="checkbox"
-                                                            checked={selectedSimulationVersionIds.includes(
-                                                                subjectVersion.id,
+                                    ) : !selectedRule || !detail ? null : (
+                                        <>
+                                            {tab === 'Review' && (
+                                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                                    <div className="flex flex-wrap items-start justify-between gap-3">
+                                                        <div className="min-w-0">
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <h2 className="text-lg font-bold wrap-anywhere text-slate-950 dark:text-white">
+                                                                    {ruleName(selectedRule)}
+                                                                </h2>
+                                                                <StatusBadge status={selectedRule.status} />
+                                                                {selectedRule.revision_status && (
+                                                                    <StatusBadge
+                                                                        status={`${selectedRule.revision_status}_revision`}
+                                                                    />
+                                                                )}
+                                                                {indexData && astForSubject && (
+                                                                    <p className="mt-3 text-sm wrap-anywhere">
+                                                                        <strong className="capitalize">
+                                                                            {stringValue(astForSubject.stage) ??
+                                                                                'classify'}
+                                                                        </strong>{' '}
+                                                                        ·{' '}
+                                                                        {conditionText(
+                                                                            astForSubject.condition,
+                                                                            indexData,
+                                                                        )}
+                                                                    </p>
+                                                                )}{' '}
+                                                            </div>
+                                                            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                                                                {subjectVersion
+                                                                    ? actionSummary(
+                                                                          subjectVersion,
+                                                                          indexData?.accounts ?? [],
+                                                                          indexData?.parties ?? [],
+                                                                      )
+                                                                    : 'No version disclosed'}
+                                                            </p>
+                                                        </div>
+                                                        <div className="flex flex-wrap gap-2">
+                                                            {canDraft && effectiveLifecycleStatus === 'learned' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('suggested')}
+                                                                    className={primaryButton()}
+                                                                >
+                                                                    {transitioning === 'suggested' && (
+                                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                                    )}
+                                                                    Mark suggested
+                                                                </button>
                                                             )}
-                                                            onChange={(event) =>
-                                                                subjectIsCurrentEnabled
-                                                                    ? toggleCurrentSimulationVersion(
-                                                                          subjectVersion,
-                                                                          event.target.checked,
-                                                                      )
-                                                                    : toggleInertSimulationVersion(
-                                                                          subjectVersion,
-                                                                          event.target.checked,
-                                                                      )
-                                                            }
-                                                            disabled={
-                                                                subjectIsCurrentEnabled && hasIsolatedInertSelection
-                                                            }
-                                                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f] disabled:cursor-not-allowed disabled:opacity-50"
-                                                        />
-                                                        <span className="min-w-0">
-                                                            <span className="font-semibold">
-                                                                This rule v{subjectVersion.version_number}
-                                                            </span>
-                                                            <span
-                                                                className={`mt-1 inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                                                                    subjectIsCurrentEnabled
-                                                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/35 dark:text-emerald-300'
-                                                                        : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-200'
-                                                                }`}
-                                                            >
-                                                                {subjectIsCurrentEnabled
-                                                                    ? 'current enabled production version'
-                                                                    : 'isolated inert preview · not active in production'}
-                                                            </span>
-                                                            <span className="mt-1 block font-mono text-[11px] wrap-anywhere text-slate-500 dark:text-slate-400">
-                                                                {subjectVersion.canonical_sha256}
-                                                            </span>
-                                                        </span>
-                                                    </label>
-                                                )}
-                                                <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-                                                    <div>
-                                                        <p className="text-xs font-bold tracking-wide text-slate-600 uppercase dark:text-slate-300">
-                                                            Current enabled production versions
-                                                        </p>
-                                                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                                            These versions may be combined in one production-rule
-                                                            simulation cohort.
-                                                        </p>
-                                                    </div>
-                                                    {otherSimulationVersions.currentEnabled.length === 0 ? (
-                                                        <p className="rounded-md bg-slate-50 px-2 py-2 text-xs text-slate-500 dark:bg-slate-950/50 dark:text-slate-400">
-                                                            No other current enabled versions are available in the
-                                                            newest-100 index window.
-                                                        </p>
-                                                    ) : (
-                                                        otherSimulationVersions.currentEnabled.map((version) => {
-                                                            const rule = simulationRulesById.get(version.rule_id);
-                                                            return (
-                                                                <label
-                                                                    key={version.id}
-                                                                    className="flex items-start gap-2 rounded-md bg-slate-50 p-2 text-sm dark:bg-slate-950/50"
+                                                            {canDraft && effectiveLifecycleStatus === 'suggested' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('draft')}
+                                                                    className={primaryButton()}
                                                                 >
-                                                                    <input
-                                                                        type="checkbox"
-                                                                        checked={selectedSimulationVersionIds.includes(
-                                                                            version.id,
-                                                                        )}
-                                                                        onChange={(event) =>
-                                                                            toggleCurrentSimulationVersion(
-                                                                                version,
-                                                                                event.target.checked,
-                                                                            )
-                                                                        }
-                                                                        disabled={hasIsolatedInertSelection}
-                                                                        className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f] disabled:cursor-not-allowed disabled:opacity-50"
-                                                                    />
-                                                                    <span className="min-w-0">
-                                                                        <span className="font-semibold">
-                                                                            {ruleName(rule)} v{version.version_number}
-                                                                        </span>
-                                                                        <span className="ml-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/35 dark:text-emerald-300">
-                                                                            current enabled
-                                                                        </span>
-                                                                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                                                                            priority {version.priority} · hash{' '}
-                                                                            {shortHash(version.canonical_sha256, 10)}
-                                                                        </span>
-                                                                    </span>
-                                                                </label>
-                                                            );
-                                                        })
-                                                    )}
-                                                </div>
-
-                                                <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-                                                    <div>
-                                                        <p className="text-xs font-bold tracking-wide text-amber-700 uppercase dark:text-amber-300">
-                                                            Isolated inert previews
-                                                        </p>
-                                                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                                            Candidate or non-current versions are never presented as
-                                                            active production rules. Selecting one replaces every other
-                                                            version and runs as a single-version isolated preview.
-                                                        </p>
-                                                    </div>
-                                                    {otherSimulationVersions.inert.length === 0 ? (
-                                                        <p className="rounded-md bg-amber-50 px-2 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                                                            No candidate or non-current latest versions are available in
-                                                            the newest-100 index window.
-                                                        </p>
-                                                    ) : (
-                                                        otherSimulationVersions.inert.map((version) => {
-                                                            const rule = simulationRulesById.get(version.rule_id);
-                                                            const nonCurrentEnabledRule = rule?.status === 'enabled';
-                                                            return (
-                                                                <label
-                                                                    key={version.id}
-                                                                    className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-sm dark:border-amber-900/60 dark:bg-amber-950/20"
+                                                                    {transitioning === 'draft' && (
+                                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                                    )}
+                                                                    Move to draft
+                                                                </button>
+                                                            )}
+                                                            {canDraft && effectiveLifecycleStatus === 'rejected' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('draft')}
+                                                                    className={secondaryButton()}
                                                                 >
-                                                                    <input
-                                                                        type="checkbox"
-                                                                        checked={selectedSimulationVersionIds.includes(
-                                                                            version.id,
-                                                                        )}
-                                                                        onChange={(event) =>
-                                                                            toggleInertSimulationVersion(
-                                                                                version,
-                                                                                event.target.checked,
-                                                                            )
-                                                                        }
-                                                                        className="mt-1 h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
-                                                                    />
-                                                                    <span className="min-w-0">
-                                                                        <span className="font-semibold">
-                                                                            {ruleName(rule)} v{version.version_number}
-                                                                        </span>
-                                                                        <span className="ml-1 rounded-md border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                                                                            isolated inert preview
-                                                                        </span>
-                                                                        <span className="block text-[11px] text-amber-800 dark:text-amber-200">
-                                                                            {nonCurrentEnabledRule
-                                                                                ? 'non-current immutable version · not active in production'
-                                                                                : `${stateLabel(rule?.status ?? 'unknown')} lifecycle · not active in production`}
-                                                                        </span>
-                                                                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                                                                            priority {version.priority} · hash{' '}
-                                                                            {shortHash(version.canonical_sha256, 10)}
-                                                                        </span>
-                                                                    </span>
-                                                                </label>
-                                                            );
-                                                        })
-                                                    )}
-                                                    {hasIsolatedInertSelection && (
-                                                        <p className="rounded-md border border-amber-300 bg-amber-100 px-2 py-2 text-xs font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-                                                            An isolated inert preview is selected. Current production
-                                                            versions are disabled until that selection is cleared.
-                                                        </p>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div className="min-w-0 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                                            <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                                                Canonical review rows
-                                            </h4>
-                                            <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
-                                                {items.length === 0 ? (
-                                                    <p className="rounded-md bg-slate-50 px-2 py-3 text-sm text-slate-500 dark:bg-slate-950/50 dark:text-slate-400">
-                                                        No normalized review rows are available. Upload a manual CSV in
-                                                        Review first.
-                                                    </p>
-                                                ) : (
-                                                    items.map((item) => (
-                                                        <label
-                                                            key={item.id}
-                                                            className="flex items-start gap-2 rounded-md bg-slate-50 p-2 text-sm dark:bg-slate-950/50"
-                                                        >
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={selectedItemIds.includes(item.id)}
-                                                                onChange={(event) =>
-                                                                    setSelectedItemIds((current) =>
-                                                                        event.target.checked
-                                                                            ? [...new Set([...current, item.id])]
-                                                                            : current.filter((id) => id !== item.id),
-                                                                    )
-                                                                }
-                                                                className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
+                                                                    Return to draft
+                                                                </button>
+                                                            )}
+                                                            {canPost &&
+                                                                ['learned', 'suggested', 'draft'].includes(
+                                                                    effectiveLifecycleStatus,
+                                                                ) && (
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={transitioning !== null}
+                                                                        onClick={() => void transition('rejected')}
+                                                                        className={secondaryButton()}
+                                                                        title="Rejection requires approval/post capability even for untriaged learned candidates."
+                                                                    >
+                                                                        Reject candidate
+                                                                    </button>
+                                                                )}
+                                                            {canDraft && canEditCurrent && (
+                                                                <Link
+                                                                    href={`${base}/${selectedRule.id}/edit`}
+                                                                    className={secondaryButton()}
+                                                                >
+                                                                    <FileDiff size={16} /> Edit rule
+                                                                </Link>
+                                                            )}
+                                                            {canPost && effectiveLifecycleStatus === 'draft' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('pending_approval')}
+                                                                    className={primaryButton()}
+                                                                >
+                                                                    {transitioning === 'pending_approval' && (
+                                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                                    )}{' '}
+                                                                    Submit for approval
+                                                                </button>
+                                                            )}
+                                                            {canPost &&
+                                                                effectiveLifecycleStatus === 'pending_approval' && (
+                                                                    <>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={
+                                                                                transitioning !== null ||
+                                                                                approvalBlocked
+                                                                            }
+                                                                            onClick={() => void transition('approved')}
+                                                                            className={primaryButton()}
+                                                                            title={approvalEvidence.reason}
+                                                                        >
+                                                                            {transitioning === 'approved' && (
+                                                                                <Loader2 className="h-4 w-4 animate-spin" />
+                                                                            )}{' '}
+                                                                            Approve rule
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={transitioning !== null}
+                                                                            onClick={() => void transition('rejected')}
+                                                                            className={secondaryButton()}
+                                                                        >
+                                                                            Reject
+                                                                        </button>
+                                                                    </>
+                                                                )}
+                                                            {canPost && effectiveLifecycleStatus === 'approved' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('enabled')}
+                                                                    className={primaryButton()}
+                                                                >
+                                                                    {transitioning === 'enabled' && (
+                                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                                    )}{' '}
+                                                                    Enable rule
+                                                                </button>
+                                                            )}
+                                                            {canPost && effectiveLifecycleStatus === 'enabled' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('disabled')}
+                                                                    className={secondaryButton()}
+                                                                >
+                                                                    Disable rule
+                                                                </button>
+                                                            )}
+                                                            {canPost && effectiveLifecycleStatus === 'disabled' && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={transitioning !== null}
+                                                                    onClick={() => void transition('enabled')}
+                                                                    className={primaryButton()}
+                                                                >
+                                                                    Enable rule
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                                                        <Field label="Origin / provenance">
+                                                            {stateLabel(selectedRule.rule_origin)} ·{' '}
+                                                            {selectedRule.creation_actor_type}
+                                                            {selectedRule.agent_provenance
+                                                                ? ' · agent-generated'
+                                                                : ' · manual workspace rule'}
+                                                        </Field>
+                                                        <Field label="Lifecycle version">
+                                                            {selectedRule.lifecycle_version}
+                                                        </Field>
+                                                        <Field label="Priority">{selectedRule.priority}</Field>
+                                                        <Field label="Updated">
+                                                            {formatDateTime(selectedRule.updated_at)}
+                                                        </Field>
+                                                    </div>
+                                                    {effectiveLifecycleStatus === 'pending_approval' && (
+                                                        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100">
+                                                            <div className="flex items-start gap-2">
+                                                                <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                                                                <p>
+                                                                    {approvalEvidence.reason} Approval does not enable
+                                                                    this rule.
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                    )}{' '}
+                                                </section>
+                                            )}
+                                            {tab === 'Versions' && (
+                                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                                    <div className="flex flex-wrap items-start justify-between gap-3">
+                                                        <div>
+                                                            <h3 className="text-base font-bold text-slate-950 dark:text-white">
+                                                                Immutable version and exact diff
+                                                            </h3>
+                                                            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                                                                Edits create new immutable versions. Canonical hashes
+                                                                identify the exact evaluated AST; priority and origin
+                                                                are version metadata included in the diff below.
+                                                            </p>
+                                                        </div>
+                                                        {subjectVersion && (
+                                                            <StatusBadge
+                                                                status={versionStatus(subjectVersion, selectedRule)}
                                                             />
-                                                            <span className="min-w-0 flex-1">
-                                                                <span className="block truncate font-semibold text-slate-800 dark:text-slate-100">
-                                                                    {item.description}
-                                                                </span>
-                                                                <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                                                                    {item.transaction_date} ·{' '}
-                                                                    {formatMoney(item.amount, item.currency_code)} · row
-                                                                    v{item.version}
-                                                                </span>
-                                                            </span>
-                                                        </label>
-                                                    ))
-                                                )}
-                                            </div>
-                                            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                                                Latest normalized rows, capped at 20 for this operational picker.
-                                                Idempotency key{' '}
-                                                <span className="font-mono wrap-anywhere">
-                                                    {shortHash(simulationKey, 18)}
-                                                </span>
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    {simulationDetail ? (
-                                        <div className="mt-4 space-y-3">
-                                            <div
-                                                className={`rounded-xl border px-3 py-3 ${freshnessClasses(simulationDetail.freshness)}`}
-                                            >
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <div className="flex flex-wrap items-center gap-2 font-semibold">
-                                                        <Fingerprint className="h-4 w-4" /> Snapshot{' '}
-                                                        {shortHash(simulationDetail.simulation.snapshot_sha256, 16)} ·{' '}
-                                                        {stateLabel(simulationDetail.freshness)}
-                                                        {simulationDetail.simulation.inert_preview && (
-                                                            <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
-                                                                inert_preview
-                                                            </span>
                                                         )}
                                                     </div>
-                                                    <div className="text-xs">
-                                                        expires {formatDateTime(simulationDetail.simulation.expires_at)}{' '}
-                                                        · created{' '}
-                                                        {formatDateTime(simulationDetail.simulation.created_at)}
-                                                    </div>
-                                                </div>
-                                                {simulationDetail.simulation.inert_preview && (
-                                                    <p className="mt-2 rounded-md border border-amber-300 bg-amber-100 px-2.5 py-2 text-sm font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-                                                        Isolated inert preview: this snapshot evaluated a candidate or
-                                                        non-current immutable version by itself. It is non-production
-                                                        evidence and does not represent enabled-rule behavior.
-                                                    </p>
-                                                )}
-                                                <p className="mt-1 text-sm">
-                                                    {simulationDetail.freshness === 'fresh'
-                                                        ? 'The immutable item, target, rule, evaluator, timezone, and currency snapshots still match live state.'
-                                                        : simulationDetail.freshness === 'stale'
-                                                          ? 'Live row or target state diverged from this immutable snapshot. Rerun before relying on or approving from it.'
-                                                          : 'This snapshot expired. Rerun before relying on or approving from it.'}
-                                                </p>
-                                            </div>
-                                            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-                                                <Field label="Snapshot hash" mono>
-                                                    {simulationDetail.simulation.snapshot_sha256}
-                                                </Field>
-                                                <Field label="Schema / evaluator / normalizer">
-                                                    {simulationDetail.simulation.schema_version} /{' '}
-                                                    {simulationDetail.simulation.evaluator_version} /{' '}
-                                                    {simulationDetail.simulation.normalizer_version}
-                                                </Field>
-                                                <Field label="Timezone">
-                                                    {simulationDetail.simulation.workspace_timezone}
-                                                </Field>
-                                                <Field label="Currency">
-                                                    {simulationDetail.simulation.workspace_currency}
-                                                </Field>
-                                                <Field label="Evaluations">{simulationDetail.evaluations.length}</Field>
-                                            </div>
-                                            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-200">
-                                                Conflict resolution: workspace-origin rules outrank imported/template
-                                                origins; more specific account/source/direction/reference and narrower
-                                                amount/date ranges win. Equal specificity uses higher numeric priority.
-                                                If no strict winner exists, assignment is suppressed as a conflict
-                                                instead of guessing.
-                                            </div>
-                                            <div className="grid gap-3">
-                                                {simulationDetail.evaluations.map((evaluation) => (
-                                                    <EvaluationCard
-                                                        key={evaluation.id}
-                                                        evaluation={evaluation}
-                                                        simulation={simulationDetail.simulation}
-                                                        accounts={indexData?.accounts ?? []}
-                                                        parties={indexData?.parties ?? []}
-                                                    />
-                                                ))}
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        <div className="mt-4 rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center dark:border-slate-700">
-                                            <Clock3 className="mx-auto h-7 w-7 text-slate-300 dark:text-slate-600" />
-                                            <p className="mt-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
-                                                No simulation selected
-                                            </p>
-                                            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                                                Run an exact simulation before submitting or approving this rule.
-                                            </p>
-                                        </div>
-                                    )}
-                                </section>
-
-                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                    <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
-                                        <Fingerprint className="h-4 w-4 text-[#2a9d8f]" /> Correction-feedback
-                                        provenance
-                                    </h3>
-                                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                                        Positive correction evidence is immutable audit provenance. It does not make
-                                        this candidate authoritative.
-                                    </p>
-                                    <div className="mt-4">
-                                        <RuleFeedbackProvenancePanel
-                                            slug={slug}
-                                            rows={detail.feedback_provenance}
-                                            provenanceSummary={detail.rule.provenance_summary}
-                                            accounts={indexData?.accounts ?? []}
-                                            parties={indexData?.parties ?? []}
-                                            financialAccounts={indexData?.financial_accounts ?? []}
-                                        />
-                                    </div>
-                                </section>
-
-                                <section className="grid min-w-0 gap-4 xl:grid-cols-2">
-                                    <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                        <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
-                                            <History className="h-4 w-4 text-[#2a9d8f]" /> Version history
-                                        </h3>
-                                        <div className="mt-3 space-y-2">
-                                            {detail.versions.map((version) => (
-                                                <div
-                                                    key={version.id}
-                                                    className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50"
-                                                >
-                                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                                                            Version {version.version_number}
+                                                    {subjectVersion && (
+                                                        <div className="mt-4 grid gap-3 lg:grid-cols-2">
+                                                            <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
+                                                                <Field
+                                                                    label={`Current subject version v${subjectVersion.version_number}`}
+                                                                    mono
+                                                                >
+                                                                    {subjectVersion.canonical_sha256}
+                                                                </Field>
+                                                                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                                                                    <Field label="Schema">
+                                                                        {subjectVersion.schema_version}
+                                                                    </Field>
+                                                                    <Field label="Evaluator">
+                                                                        {subjectVersion.evaluator_version}
+                                                                    </Field>
+                                                                    <Field label="Normalizer">
+                                                                        {subjectVersion.normalizer_version}
+                                                                    </Field>
+                                                                </div>
+                                                            </div>
+                                                            <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
+                                                                <Field label="Previous immutable version" mono>
+                                                                    {previousVersion
+                                                                        ? `v${previousVersion.version_number} · ${shortHash(previousVersion.canonical_sha256, 18)}`
+                                                                        : 'No previous version'}
+                                                                </Field>
+                                                                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                                                                    {versionDiff.length > 0
+                                                                        ? `${versionDiff.length} exact JSON differences from previous version.`
+                                                                        : 'No AST or version-metadata differences, or no previous version to compare.'}
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                    {versionDiff.length > 0 && (
+                                                        <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
+                                                            <div className="max-h-72 overflow-auto">
+                                                                <table className="w-full min-w-[620px] border-collapse text-left text-xs">
+                                                                    <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+                                                                        <tr>
+                                                                            <th className="px-2 py-2 font-semibold">
+                                                                                JSON path
+                                                                            </th>
+                                                                            <th className="px-2 py-2 font-semibold">
+                                                                                Before
+                                                                            </th>
+                                                                            <th className="px-2 py-2 font-semibold">
+                                                                                After
+                                                                            </th>
+                                                                        </tr>
+                                                                    </thead>
+                                                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                                                        {versionDiff.map((entry) => (
+                                                                            <tr key={entry.path}>
+                                                                                <td className="px-2 py-2 font-mono wrap-anywhere text-slate-700 dark:text-slate-200">
+                                                                                    {entry.path}
+                                                                                </td>
+                                                                                <td className="px-2 py-2 font-mono wrap-anywhere text-rose-700 dark:text-rose-300">
+                                                                                    {formatDiffValue(entry.before)}
+                                                                                </td>
+                                                                                <td className="px-2 py-2 font-mono wrap-anywhere text-emerald-700 dark:text-emerald-300">
+                                                                                    {formatDiffValue(entry.after)}
+                                                                                </td>
+                                                                            </tr>
+                                                                        ))}
+                                                                    </tbody>
+                                                                </table>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                    {astForSubject && (
+                                                        <div className="mt-3">
+                                                            <JsonDetails
+                                                                label="Canonical AST (read-only audit view)"
+                                                                value={astForSubject}
+                                                            />
+                                                        </div>
+                                                    )}
+                                                    {!editableAst && subjectVersion && (
+                                                        <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100">
+                                                            This version contains conditions that cannot be edited
+                                                            here.{' '}
                                                         </p>
-                                                        <StatusBadge status={versionStatus(version, detail.rule)} />
+                                                    )}
+                                                </section>
+                                            )}
+                                            {tab === 'Test' && (
+                                                <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                                    <div className="flex flex-wrap items-start justify-between gap-3">
+                                                        <div>
+                                                            <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
+                                                                <FlaskConical className="h-4 w-4 text-[#2a9d8f]" /> Test
+                                                                rule
+                                                            </h3>
+                                                            <p className="mt-1 max-w-3xl text-sm text-slate-600 dark:text-slate-300">
+                                                                Test against selected transactions without changing the
+                                                                books. When testing one chained rule, Books includes
+                                                                enabled earlier stages.
+                                                            </p>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void runSimulation()}
+                                                            disabled={
+                                                                !canDraft ||
+                                                                runningSimulation ||
+                                                                selectedItemIds.length === 0 ||
+                                                                selectedSimulationVersionIds.length === 0
+                                                            }
+                                                            className={primaryButton()}
+                                                        >
+                                                            {runningSimulation && (
+                                                                <Loader2 className="h-4 w-4 animate-spin" />
+                                                            )}{' '}
+                                                            Run test
+                                                        </button>
                                                     </div>
-                                                    <p className="mt-1 font-mono text-[11px] wrap-anywhere text-slate-500 dark:text-slate-400">
-                                                        {version.canonical_sha256}
-                                                    </p>
-                                                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                                                        {formatDateTime(version.created_at)} · actor{' '}
-                                                        {version.actor_type} · priority {version.priority}
-                                                    </p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-                                    <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                                        <h3 className="text-base font-bold text-slate-950 dark:text-white">
-                                            Audit and provenance
-                                        </h3>
-                                        <div className="mt-3 max-h-96 space-y-2 overflow-y-auto pr-1">
-                                            {detail.events.map((event) => (
-                                                <div
-                                                    key={event.id}
-                                                    className="rounded-lg bg-slate-50 p-2.5 text-sm dark:bg-slate-950/50"
-                                                >
-                                                    <p className="font-semibold text-slate-800 dark:text-slate-100">
-                                                        {stateLabel(event.event_type)}
-                                                    </p>
-                                                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                                        {formatDateTime(event.created_at)} · actor {event.actor_type}
-                                                        {event.previous_status || event.next_status
-                                                            ? ` · ${stateLabel(event.previous_status)} → ${stateLabel(event.next_status)}`
-                                                            : ''}
-                                                    </p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                        <div className="mt-3">
-                                            <JsonDetails
-                                                label="Rule provenance metadata"
-                                                value={detail.rule.provenance_summary}
-                                            />
-                                        </div>
-                                        {detail.rule.agent_provenance && (
-                                            <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100">
-                                                <div className="flex items-start gap-2">
-                                                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                                                    Agent provenance is present. This rule remains non-authoritative
-                                                    until explicit human approval and enablement.
-                                                </div>
-                                            </div>
-                                        )}
-                                    </div>
-                                </section>
-                            </>
-                        )}
-                    </main>
-                </div>
+                                                    {simulationError && (
+                                                        <div className="mt-3">
+                                                            <ErrorPanel
+                                                                title="Simulation failed"
+                                                                message={simulationError}
+                                                            />
+                                                        </div>
+                                                    )}
+                                                    {itemsError && (
+                                                        <div className="mt-3">
+                                                            <ErrorPanel
+                                                                title="Review rows could not be loaded"
+                                                                message={itemsError}
+                                                            />
+                                                        </div>
+                                                    )}
+
+                                                    <div className="mt-4 grid gap-4 xl:grid-cols-2">
+                                                        <div className="min-w-0 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                                                            <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                                                Rule versions to evaluate
+                                                            </h4>
+                                                            <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
+                                                                {subjectVersion && (
+                                                                    <label className="flex items-start gap-2 rounded-md bg-slate-50 p-2 text-sm dark:bg-slate-950/50">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={selectedSimulationVersionIds.includes(
+                                                                                subjectVersion.id,
+                                                                            )}
+                                                                            onChange={(event) =>
+                                                                                subjectIsCurrentEnabled
+                                                                                    ? toggleCurrentSimulationVersion(
+                                                                                          subjectVersion,
+                                                                                          event.target.checked,
+                                                                                      )
+                                                                                    : toggleInertSimulationVersion(
+                                                                                          subjectVersion,
+                                                                                          event.target.checked,
+                                                                                      )
+                                                                            }
+                                                                            disabled={
+                                                                                subjectIsCurrentEnabled &&
+                                                                                hasIsolatedInertSelection
+                                                                            }
+                                                                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f] disabled:cursor-not-allowed disabled:opacity-50"
+                                                                        />
+                                                                        <span className="min-w-0">
+                                                                            <span className="font-semibold">
+                                                                                This rule v
+                                                                                {subjectVersion.version_number}
+                                                                            </span>
+                                                                            <span
+                                                                                className={`mt-1 inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
+                                                                                    subjectIsCurrentEnabled
+                                                                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/35 dark:text-emerald-300'
+                                                                                        : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-200'
+                                                                                }`}
+                                                                            >
+                                                                                {subjectIsCurrentEnabled
+                                                                                    ? 'Enabled'
+                                                                                    : 'Preview only'}
+                                                                            </span>
+                                                                        </span>
+                                                                    </label>
+                                                                )}
+                                                                <details>
+                                                                    <summary className="cursor-pointer py-2 text-sm font-medium">
+                                                                        Change test selection (
+                                                                        {selectedSimulationVersionIds.length})
+                                                                    </summary>
+
+                                                                    <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                                                                        <div>
+                                                                            <p className="text-xs font-bold tracking-wide text-slate-600 uppercase dark:text-slate-300">
+                                                                                Enabled rules
+                                                                            </p>
+                                                                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                                                                Choose multiple enabled rules to test
+                                                                                them together.
+                                                                            </p>
+                                                                        </div>
+                                                                        {otherSimulationVersions.currentEnabled
+                                                                            .length === 0 ? (
+                                                                            <p className="rounded-md bg-slate-50 px-2 py-2 text-xs text-slate-500 dark:bg-slate-950/50 dark:text-slate-400">
+                                                                                No other enabled versions.
+                                                                            </p>
+                                                                        ) : (
+                                                                            otherSimulationVersions.currentEnabled.map(
+                                                                                (version) => {
+                                                                                    const rule =
+                                                                                        simulationRulesById.get(
+                                                                                            version.rule_id,
+                                                                                        );
+                                                                                    return (
+                                                                                        <label
+                                                                                            key={version.id}
+                                                                                            className="flex items-start gap-2 rounded-md bg-slate-50 p-2 text-sm dark:bg-slate-950/50"
+                                                                                        >
+                                                                                            <input
+                                                                                                type="checkbox"
+                                                                                                checked={selectedSimulationVersionIds.includes(
+                                                                                                    version.id,
+                                                                                                )}
+                                                                                                onChange={(event) =>
+                                                                                                    toggleCurrentSimulationVersion(
+                                                                                                        version,
+                                                                                                        event.target
+                                                                                                            .checked,
+                                                                                                    )
+                                                                                                }
+                                                                                                disabled={
+                                                                                                    hasIsolatedInertSelection
+                                                                                                }
+                                                                                                className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f] disabled:cursor-not-allowed disabled:opacity-50"
+                                                                                            />
+                                                                                            <span className="min-w-0">
+                                                                                                <span className="font-semibold">
+                                                                                                    {ruleName(rule)} v
+                                                                                                    {
+                                                                                                        version.version_number
+                                                                                                    }
+                                                                                                </span>
+                                                                                                <span className="ml-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/35 dark:text-emerald-300">
+                                                                                                    current enabled
+                                                                                                </span>
+                                                                                                <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                                                                                                    priority{' '}
+                                                                                                    {version.priority} ·
+                                                                                                    hash{' '}
+                                                                                                    {shortHash(
+                                                                                                        version.canonical_sha256,
+                                                                                                        10,
+                                                                                                    )}
+                                                                                                </span>
+                                                                                            </span>
+                                                                                        </label>
+                                                                                    );
+                                                                                },
+                                                                            )
+                                                                        )}
+                                                                    </div>
+
+                                                                    <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                                                                        <div>
+                                                                            <p className="text-xs font-bold tracking-wide text-amber-700 uppercase dark:text-amber-300">
+                                                                                Other previews
+                                                                            </p>
+                                                                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                                                                Choose one candidate instead of the
+                                                                                current selection.
+                                                                            </p>
+                                                                        </div>
+                                                                        {otherSimulationVersions.inert.length === 0 ? (
+                                                                            <p className="rounded-md bg-amber-50 px-2 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                                                                                No other drafts or older versions.
+                                                                            </p>
+                                                                        ) : (
+                                                                            otherSimulationVersions.inert.map(
+                                                                                (version) => {
+                                                                                    const rule =
+                                                                                        simulationRulesById.get(
+                                                                                            version.rule_id,
+                                                                                        );
+                                                                                    const nonCurrentEnabledRule =
+                                                                                        rule?.status === 'enabled';
+                                                                                    return (
+                                                                                        <label
+                                                                                            key={version.id}
+                                                                                            className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-sm dark:border-amber-900/60 dark:bg-amber-950/20"
+                                                                                        >
+                                                                                            <input
+                                                                                                type="checkbox"
+                                                                                                checked={selectedSimulationVersionIds.includes(
+                                                                                                    version.id,
+                                                                                                )}
+                                                                                                onChange={(event) =>
+                                                                                                    toggleInertSimulationVersion(
+                                                                                                        version,
+                                                                                                        event.target
+                                                                                                            .checked,
+                                                                                                    )
+                                                                                                }
+                                                                                                className="mt-1 h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                                                                                            />
+                                                                                            <span className="min-w-0">
+                                                                                                <span className="font-semibold">
+                                                                                                    {ruleName(rule)} v
+                                                                                                    {
+                                                                                                        version.version_number
+                                                                                                    }
+                                                                                                </span>
+                                                                                                <span className="ml-1 rounded-md border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                                                                                                    Preview
+                                                                                                </span>
+                                                                                                <span className="block text-[11px] text-amber-800 dark:text-amber-200">
+                                                                                                    {nonCurrentEnabledRule
+                                                                                                        ? 'Older version'
+                                                                                                        : stateLabel(
+                                                                                                              rule?.status ??
+                                                                                                                  'unknown',
+                                                                                                          )}
+                                                                                                </span>
+                                                                                                <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                                                                                                    priority{' '}
+                                                                                                    {version.priority} ·
+                                                                                                    hash{' '}
+                                                                                                    {shortHash(
+                                                                                                        version.canonical_sha256,
+                                                                                                        10,
+                                                                                                    )}
+                                                                                                </span>
+                                                                                            </span>
+                                                                                        </label>
+                                                                                    );
+                                                                                },
+                                                                            )
+                                                                        )}
+                                                                        {hasIsolatedInertSelection && (
+                                                                            <p className="rounded-md border border-amber-300 bg-amber-100 px-2 py-2 text-xs font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                                                                                Clear the preview selection to combine
+                                                                                enabled versions.
+                                                                            </p>
+                                                                        )}
+                                                                    </div>
+                                                                </details>
+                                                            </div>
+                                                        </div>
+                                                        <div className="min-w-0 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                                                            <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                                                Transactions
+                                                            </h4>
+                                                            <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
+                                                                {items.length === 0 ? (
+                                                                    <p className="rounded-md bg-slate-50 px-2 py-3 text-sm text-slate-500 dark:bg-slate-950/50 dark:text-slate-400">
+                                                                        No normalized review rows are available. Upload
+                                                                        a manual CSV in Review first.
+                                                                    </p>
+                                                                ) : (
+                                                                    items.map((item) => (
+                                                                        <label
+                                                                            key={item.id}
+                                                                            className="flex items-start gap-2 rounded-md bg-slate-50 p-2 text-sm dark:bg-slate-950/50"
+                                                                        >
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                checked={selectedItemIds.includes(
+                                                                                    item.id,
+                                                                                )}
+                                                                                onChange={(event) =>
+                                                                                    setSelectedItemIds((current) =>
+                                                                                        event.target.checked
+                                                                                            ? [
+                                                                                                  ...new Set([
+                                                                                                      ...current,
+                                                                                                      item.id,
+                                                                                                  ]),
+                                                                                              ]
+                                                                                            : current.filter(
+                                                                                                  (id) =>
+                                                                                                      id !== item.id,
+                                                                                              ),
+                                                                                    )
+                                                                                }
+                                                                                className="mt-1 h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
+                                                                            />
+                                                                            <span className="min-w-0 flex-1">
+                                                                                <span className="block truncate font-semibold text-slate-800 dark:text-slate-100">
+                                                                                    {item.description}
+                                                                                </span>
+                                                                                <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                                                                                    {item.transaction_date} ·{' '}
+                                                                                    {formatMoney(
+                                                                                        item.amount,
+                                                                                        item.currency_code,
+                                                                                    )}{' '}
+                                                                                    · row v{item.version}
+                                                                                </span>
+                                                                            </span>
+                                                                        </label>
+                                                                    ))
+                                                                )}
+                                                            </div>
+                                                            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                                                                Up to 20 recent transactions.
+                                                            </p>
+                                                        </div>
+                                                    </div>
+
+                                                    {simulationDetail ? (
+                                                        <div className="mt-4 space-y-3">
+                                                            <div
+                                                                className={`rounded-xl border px-3 py-3 ${freshnessClasses(simulationDetail.freshness)}`}
+                                                            >
+                                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                    <div className="flex flex-wrap items-center gap-2 font-semibold">
+                                                                        <Fingerprint className="h-4 w-4" /> Snapshot{' '}
+                                                                        {shortHash(
+                                                                            simulationDetail.simulation.snapshot_sha256,
+                                                                            16,
+                                                                        )}{' '}
+                                                                        · {stateLabel(simulationDetail.freshness)}
+                                                                        {simulationDetail.simulation.inert_preview && (
+                                                                            <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
+                                                                                Preview
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    <div className="text-xs">
+                                                                        expires{' '}
+                                                                        {formatDateTime(
+                                                                            simulationDetail.simulation.expires_at,
+                                                                        )}{' '}
+                                                                        · created{' '}
+                                                                        {formatDateTime(
+                                                                            simulationDetail.simulation.created_at,
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                                {simulationDetail.simulation.inert_preview && (
+                                                                    <p className="mt-2 rounded-md border border-amber-300 bg-amber-100 px-2.5 py-2 text-sm font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                                                                        Preview only. This version is not active.
+                                                                    </p>
+                                                                )}
+                                                                <p className="mt-1 text-sm">
+                                                                    {simulationDetail.freshness === 'fresh'
+                                                                        ? 'The immutable item, target, rule, evaluator, timezone, and currency snapshots still match live state.'
+                                                                        : simulationDetail.freshness === 'stale'
+                                                                          ? 'Live row or target state diverged from this immutable snapshot. Rerun before relying on or approving from it.'
+                                                                          : 'This snapshot expired. Rerun before relying on or approving from it.'}
+                                                                </p>
+                                                            </div>
+                                                            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+                                                                <Field label="Snapshot hash" mono>
+                                                                    {simulationDetail.simulation.snapshot_sha256}
+                                                                </Field>
+                                                                <Field label="Schema / evaluator / normalizer">
+                                                                    {simulationDetail.simulation.schema_version} /{' '}
+                                                                    {simulationDetail.simulation.evaluator_version} /{' '}
+                                                                    {simulationDetail.simulation.normalizer_version}
+                                                                </Field>
+                                                                <Field label="Timezone">
+                                                                    {simulationDetail.simulation.workspace_timezone}
+                                                                </Field>
+                                                                <Field label="Currency">
+                                                                    {simulationDetail.simulation.workspace_currency}
+                                                                </Field>
+                                                                <Field label="Evaluations">
+                                                                    {simulationDetail.evaluations.length}
+                                                                </Field>
+                                                            </div>
+                                                            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-200">
+                                                                Conflict resolution: workspace-origin rules outrank
+                                                                imported/template origins; more specific
+                                                                account/source/direction/reference and narrower
+                                                                amount/date ranges win. Equal specificity uses higher
+                                                                numeric priority. If no strict winner exists, assignment
+                                                                is suppressed as a conflict instead of guessing.
+                                                            </div>
+                                                            <div className="grid gap-3">
+                                                                {simulationDetail.evaluations.map((evaluation) => (
+                                                                    <EvaluationCard
+                                                                        key={evaluation.id}
+                                                                        evaluation={evaluation}
+                                                                        simulation={simulationDetail.simulation}
+                                                                        accounts={indexData?.accounts ?? []}
+                                                                        parties={indexData?.parties ?? []}
+                                                                    />
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        <div className="mt-4 rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center dark:border-slate-700">
+                                                            <Clock3 className="mx-auto h-7 w-7 text-slate-300 dark:text-slate-600" />
+                                                            <p className="mt-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                                                                No test selected
+                                                            </p>
+                                                            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                                                                Run an exact simulation before submitting or approving
+                                                                this rule.
+                                                            </p>
+                                                        </div>
+                                                    )}
+                                                </section>
+                                            )}
+                                            {tab === 'History' && (
+                                                <>
+                                                    {' '}
+                                                    <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                                        <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
+                                                            <Fingerprint className="h-4 w-4 text-[#2a9d8f]" />{' '}
+                                                            Correction-feedback provenance
+                                                        </h3>
+                                                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                                                            Positive correction evidence is immutable audit provenance.
+                                                            It does not make this candidate authoritative.
+                                                        </p>
+                                                        <div className="mt-4">
+                                                            <RuleFeedbackProvenancePanel
+                                                                slug={slug}
+                                                                rows={detail.feedback_provenance}
+                                                                provenanceSummary={detail.rule.provenance_summary}
+                                                                accounts={indexData?.accounts ?? []}
+                                                                parties={indexData?.parties ?? []}
+                                                                financialAccounts={indexData?.financial_accounts ?? []}
+                                                            />
+                                                        </div>
+                                                    </section>
+                                                    <section className="grid min-w-0 gap-4 xl:grid-cols-2">
+                                                        <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                                            <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
+                                                                <History className="h-4 w-4 text-[#2a9d8f]" /> Version
+                                                                history
+                                                            </h3>
+                                                            <div className="mt-3 space-y-2">
+                                                                {detail.versions.map((version) => (
+                                                                    <div
+                                                                        key={version.id}
+                                                                        className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50"
+                                                                    >
+                                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                            <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                                                                Version {version.version_number}
+                                                                            </p>
+                                                                            <StatusBadge
+                                                                                status={versionStatus(
+                                                                                    version,
+                                                                                    detail.rule,
+                                                                                )}
+                                                                            />
+                                                                        </div>
+                                                                        <p className="mt-1 font-mono text-[11px] wrap-anywhere text-slate-500 dark:text-slate-400">
+                                                                            {version.canonical_sha256}
+                                                                        </p>
+                                                                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                                                            {formatDateTime(version.created_at)} · actor{' '}
+                                                                            {version.actor_type} · priority{' '}
+                                                                            {version.priority}
+                                                                        </p>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                        <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                                                            <h3 className="text-base font-bold text-slate-950 dark:text-white">
+                                                                Audit and provenance
+                                                            </h3>
+                                                            <div className="mt-3 max-h-96 space-y-2 overflow-y-auto pr-1">
+                                                                {detail.events.map((event) => (
+                                                                    <div
+                                                                        key={event.id}
+                                                                        className="rounded-lg bg-slate-50 p-2.5 text-sm dark:bg-slate-950/50"
+                                                                    >
+                                                                        <p className="font-semibold text-slate-800 dark:text-slate-100">
+                                                                            {stateLabel(event.event_type)}
+                                                                        </p>
+                                                                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                                                            {formatDateTime(event.created_at)} · actor{' '}
+                                                                            {event.actor_type}
+                                                                            {event.previous_status || event.next_status
+                                                                                ? ` · ${stateLabel(event.previous_status)} → ${stateLabel(event.next_status)}`
+                                                                                : ''}
+                                                                        </p>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                            <div className="mt-3">
+                                                                <JsonDetails
+                                                                    label="Rule provenance metadata"
+                                                                    value={detail.rule.provenance_summary}
+                                                                />
+                                                            </div>
+                                                            {detail.rule.agent_provenance && (
+                                                                <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100">
+                                                                    <div className="flex items-start gap-2">
+                                                                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                                                                        Agent provenance is present. This rule remains
+                                                                        non-authoritative until explicit human approval
+                                                                        and enablement.
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    </section>
+                                                </>
+                                            )}
+                                        </>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    </div>
+                </dialog>
             </div>
         </AppLayout>
     );

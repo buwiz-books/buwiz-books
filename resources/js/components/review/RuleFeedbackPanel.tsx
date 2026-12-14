@@ -17,6 +17,7 @@ import {
     rejectedFeedbackValueLabel,
 } from '@/components/review/ruleFeedback';
 import { Combobox } from '@/components/ui/Combobox';
+import { ValueList } from '@/components/rules/ValueList';
 import {
     canDraftJournals,
     workspacePath,
@@ -63,13 +64,6 @@ function payloadForValue(family: RuleFeedbackActionFamily, value: RuleFeedbackVa
     return {
         tags: Array.isArray(value.tags) ? value.tags.filter((tag): tag is string => typeof tag === 'string') : [],
     };
-}
-
-function parseTagsInput(raw: string): string[] {
-    return raw
-        .split(',')
-        .map((tag) => tag.trim())
-        .filter(Boolean);
 }
 
 function valueIsExplicit(value: RuleFeedbackValue): boolean {
@@ -215,7 +209,7 @@ export function RuleFeedbackPanel({
     const [feedbackLoading, setFeedbackLoading] = useState(false);
     const [categoryId, setCategoryId] = useState('');
     const [partyId, setPartyId] = useState('');
-    const [tagsText, setTagsText] = useState('');
+    const [tags, setTags] = useState<string[]>([]);
     const [reason, setReason] = useState('');
     const [pending, setPending] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -268,7 +262,7 @@ export function RuleFeedbackPanel({
         initializedRef.current = item.id;
         setCategoryId(assignment?.assigned_account_id ?? '');
         setPartyId(assignment?.assigned_party_id ?? '');
-        setTagsText(assignmentTags(assignment).join(', '));
+        setTags(assignmentTags(assignment));
     }, [assignment, detailForCurrent, item.id]);
 
     useEffect(() => {
@@ -375,7 +369,7 @@ export function RuleFeedbackPanel({
                   ? partyId
                       ? { kind: 'party', id: partyId }
                       : { kind: 'none' }
-                  : { kind: 'tags', tags: parseTagsInput(tagsText) };
+                  : { kind: 'tags', tags: tags.map((tag) => tag.trim()).filter(Boolean) };
         setPending(`correct-${family}`);
         setActionError(null);
         setOutcome(null);
@@ -646,19 +640,11 @@ export function RuleFeedbackPanel({
 
                 <section className="min-w-0 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
                     <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Correct exact tag set</h4>
-                    <label className="mt-2 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        Final comma-separated tags
-                        <input
-                            value={tagsText}
-                            onChange={(event) => setTagsText(event.target.value)}
-                            disabled={correctionDisabled}
-                            className={`${inputClass} mt-1`}
-                            placeholder="vendor-trusted, recurring"
-                            aria-label="Final exact tag set"
-                        />
-                    </label>
+                    <fieldset disabled={correctionDisabled} className="mt-2 min-w-0" aria-label="Final exact tag set">
+                        <ValueList item="tag" values={tags} change={setTags} />
+                    </fieldset>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Empty input means the final set has no tags. Backend normalization may fold case and whitespace.
+                        One tag per row. Clear all rows to remove all tags.
                     </p>
                     <div className="mt-2 flex flex-wrap gap-2">
                         <button
