@@ -11,6 +11,7 @@ import {
     nameOf,
     surface,
     targetVersion,
+    testForVersion,
 } from './presentation';
 import { actionSummary, StatusBadge } from './summary';
 import type { RuleIndexResponse } from './types';
@@ -55,9 +56,7 @@ export function Queue({ data, canDraft, canPost, open }: Props) {
                 data.versions.filter((v) => v.rule_id === rule.id),
             );
             const ast = astOf(version);
-            const summary = data.simulation_summaries.find(
-                (s) => s.rule_id === rule.id && s.rule_version_id === version?.id,
-            );
+            const summary = testForVersion(data.simulation_summaries, version?.id);
             return {
                 rule,
                 version,

@@ -1,5 +1,5 @@
 import { FIELD_CONFIGS, comparison, type JsonObject } from './ast';
-import type { BusinessRule, BusinessRuleVersion, RuleIndexResponse } from './types';
+import type { BusinessRule, BusinessRuleVersion, RuleIndexResponse, RuleSimulationSummary } from './types';
 import type { JsonValue } from '@/types/books';
 
 export const field =
@@ -14,6 +14,13 @@ export function targetVersion(rule: BusinessRule | null, versions: BusinessRuleV
     if (!rule) return undefined;
     const id = rule.revision_version_id ?? rule.approved_version_id ?? rule.current_enabled_version_id;
     return versions.find((v) => v.id === id) ?? versions[0];
+}
+
+export function testForVersion<T extends Pick<RuleSimulationSummary, 'rule_version_id'>>(
+    summaries: T[],
+    versionId?: string,
+) {
+    return summaries.find((summary) => summary.rule_version_id === versionId);
 }
 
 export const groups = [

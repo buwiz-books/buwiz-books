@@ -39,6 +39,7 @@ import {
     astOf as parseCanonicalAst,
     nameOf as ruleName,
     targetVersion,
+    testForVersion,
     conditionText,
     button,
     primary,
@@ -337,6 +338,7 @@ export default function RulesIndex() {
         try {
             const response = await fetchWorkspaceJson<RuleIndexResponse>(slug, '/rules');
             setIndexData(response);
+            return response;
         } catch (error) {
             setIndexError(errorMessage(error));
         } finally {
@@ -351,6 +353,7 @@ export default function RulesIndex() {
         async (ruleId: string) => {
             if (!slug) return;
             const requestId = (detailRequestRef.current += 1);
+            simulationRequestRef.current++;
             setLoadingDetail(true);
             setDetail(null);
             setDetailError(null);
@@ -440,11 +443,19 @@ export default function RulesIndex() {
         setSelectedSimulationVersionIds([subjectVersion.id]);
     }, [subjectVersion]);
 
+    const subjectTest = testForVersion(indexData?.simulation_summaries ?? [], subjectVersion?.id);
     useEffect(() => {
-        const latest = detail?.simulations[0];
-        if (latest) void loadSimulation(latest.id);
+        if (!detail || !subjectVersion) return;
+        const simulationId =
+            subjectTest?.simulation_id ??
+            detail.simulations.find((simulation) =>
+                arrayValue(simulation.rule_snapshots_json).some(
+                    (snapshot) => objectValue(snapshot)?.rule_version_id === subjectVersion.id,
+                ),
+            )?.id;
+        if (simulationId) void loadSimulation(simulationId);
         else setSimulationDetail(null);
-    }, [detail?.simulations, loadSimulation]);
+    }, [detail, subjectVersion, subjectTest?.simulation_id, loadSimulation]);
 
     useEffect(() => {
         setSimulationKey(`rule-simulation-${crypto.randomUUID()}`);
@@ -576,6 +587,7 @@ export default function RulesIndex() {
 
     const transition = async (targetStatus: string) => {
         if (!slug || !selectedRule) return;
+        const requestId = detailRequestRef.current;
         setTransitioning(targetStatus);
         setDetailError(null);
         setMutationMessage(null);
@@ -590,13 +602,14 @@ export default function RulesIndex() {
                 },
                 forbiddenMessage,
             );
+            await loadIndex();
+            if (requestId !== detailRequestRef.current) return;
             setMutationMessage(
                 `${stateLabel(outcome.status)} transition recorded for rule version ${outcome.version_number}.`,
             );
-            await loadIndex();
             await loadDetail(selectedRule.id);
         } catch (error) {
-            setDetailError(errorMessage(error));
+            if (requestId === detailRequestRef.current) setDetailError(errorMessage(error));
         } finally {
             setTransitioning(null);
         }
@@ -604,6 +617,7 @@ export default function RulesIndex() {
 
     const runSimulation = async () => {
         if (!slug || selectedSimulationVersionIds.length === 0 || selectedItemIds.length === 0) return;
+        const requestId = detailRequestRef.current;
         setRunningSimulation(true);
         setSimulationError(null);
         setMutationMessage(null);
@@ -619,15 +633,20 @@ export default function RulesIndex() {
                 },
                 forbiddenMessage,
             );
+            const refreshed = await loadIndex();
+            if (requestId !== detailRequestRef.current) return;
             setMutationMessage(
                 `${outcome.idempotent_replay ? 'Replayed stored simulation' : 'Created simulation'} with ${outcome.evaluation_count} exact evaluations; no effects were applied.`,
             );
             setSimulationKey(`rule-simulation-${crypto.randomUUID()}`);
-            await loadSimulation(outcome.simulation_id);
-            await loadIndex();
-            if (selectedRuleId) await loadDetail(selectedRuleId);
+            const nextTest = testForVersion(refreshed?.simulation_summaries ?? [], subjectVersion?.id);
+            if (
+                nextTest?.simulation_id !== outcome.simulation_id ||
+                subjectTest?.simulation_id === outcome.simulation_id
+            )
+                await loadSimulation(outcome.simulation_id);
         } catch (error) {
-            setSimulationError(errorMessage(error));
+            if (requestId === detailRequestRef.current) setSimulationError(errorMessage(error));
         } finally {
             setRunningSimulation(false);
         }
