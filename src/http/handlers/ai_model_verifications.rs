@@ -232,39 +232,34 @@ pub async fn store(
         laravel::abort!(422, "Unknown provider kind.");
     };
 
+    let api_key = connection.api_key()?;
+    let base_url = connection
+        .base_url
+        .clone()
+        .or_else(|| kind.default_base_url().map(str::to_string))
+        .unwrap_or_default();
+    let target = ProviderTarget {
+        kind,
+        base_url: &base_url,
+        api_key: &api_key,
+        model_id: &model.model_id,
+        supports_json_schema: connection.supports_json_schema,
+        max_http_attempts: 3,
+    };
+
     let task = format!("verify_{capability}");
-    let invocation = |error, tokens_in: Option<i32>, tokens_out: Option<i32>, latency_ms| usage::Invocation {
+    let outcome: Result<bool, AiError> = match usage::reserve(usage::Reservation {
         workspace_id: ws_id,
         user_id: Some(admin.user_id),
         task: &task,
         capability: capability.as_str(),
         connection_id: Some(connection.id),
         model_id: Some(model.id),
-        error,
-        tokens_in,
-        tokens_out,
-        latency_ms,
-    };
-    let outcome: Result<bool, AiError> = match usage::ensure_within_budget(ws_id).await? {
-        Err(error) => {
-            usage::record(invocation(Some(&error), None, None, 0)).await?;
-            Err(error)
-        }
-        Ok(()) => {
-            let api_key = connection.api_key()?;
-            let base_url = connection
-                .base_url
-                .clone()
-                .or_else(|| kind.default_base_url().map(str::to_string))
-                .unwrap_or_default();
-            let target = ProviderTarget {
-                kind,
-                base_url: &base_url,
-                api_key: &api_key,
-                model_id: &model.model_id,
-                supports_json_schema: connection.supports_json_schema,
-                max_http_attempts: 3,
-            };
+    })
+    .await?
+    {
+        usage::ReservationOutcome::Rejected(_) => Err(AiError::Budget),
+        usage::ReservationOutcome::Reserved(invocation_id) => {
             let started = Instant::now();
             if capability == AiCapability::Decision && uses_native_decisions(kind, &model.model_id) {
                 let request = native_decision_check();
@@ -272,14 +267,30 @@ pub async fn store(
                 let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let tokens_in = reply.as_ref().ok().and_then(|reply| reply.tokens_in);
                 let tokens_out = reply.as_ref().ok().and_then(|reply| reply.tokens_out);
-                usage::record(invocation(reply.as_ref().err(), tokens_in, tokens_out, latency)).await?;
+                usage::finalize(usage::Finalization {
+                    invocation_id,
+                    workspace_id: ws_id,
+                    error: reply.as_ref().err(),
+                    tokens_in,
+                    tokens_out,
+                    latency_ms: latency,
+                })
+                .await?;
                 reply.map(|reply| native_decision_passes(&reply.response))
             } else {
                 let reply = providers::complete(&target, &check.request).await;
                 let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let tokens_in = reply.as_ref().ok().and_then(|reply| reply.tokens_in);
                 let tokens_out = reply.as_ref().ok().and_then(|reply| reply.tokens_out);
-                usage::record(invocation(reply.as_ref().err(), tokens_in, tokens_out, latency)).await?;
+                usage::finalize(usage::Finalization {
+                    invocation_id,
+                    workspace_id: ws_id,
+                    error: reply.as_ref().err(),
+                    tokens_in,
+                    tokens_out,
+                    latency_ms: latency,
+                })
+                .await?;
                 reply.map(|reply| (check.passes)(&reply.text))
             }
         }
