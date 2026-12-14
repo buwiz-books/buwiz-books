@@ -171,7 +171,7 @@ export default function DateRangeNavigator({
     return (
         <div
             data-testid="date-range-navigator"
-            className="flex flex-wrap items-center gap-2 border-b border-emerald-700/20 bg-gradient-to-r from-[#165e34] to-[#229954] px-4 py-2 text-white sm:px-5 dark:from-[#104926] dark:to-[#18763e]"
+            className="flex flex-wrap items-center gap-2 border-b border-emerald-700/20 bg-[#1a6b3c] px-4 py-2 text-white sm:px-5 dark:bg-[#145a30]"
         >
             {/* Left: Prev/Next + SmartDateFilter */}
             <div className="flex shrink-0 items-center">
@@ -191,7 +191,7 @@ export default function DateRangeNavigator({
                         type="button"
                         onClick={() => setGranularity(g)}
                         className={`cursor-pointer rounded px-2 py-0.5 font-medium capitalize transition-colors ${
-                            granularity === g ? 'bg-white/20 text-white' : 'text-white/65 hover:text-white'
+                            granularity === g ? 'bg-white/20 text-white' : 'text-white/80 hover:text-white'
                         }`}
                     >
                         {g === 'month' ? 'M' : g === 'quarter' ? 'Q' : 'Y'}
@@ -321,7 +321,7 @@ export default function DateRangeNavigator({
                             aria-label="Export options"
                             aria-expanded={moreMenuOpen}
                             aria-controls="ledger-export-menu"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white"
                         >
                             <MoreVertical className="h-4 w-4" />
                         </button>

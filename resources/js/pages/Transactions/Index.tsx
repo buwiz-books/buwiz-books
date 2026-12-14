@@ -2,7 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AccountGroupedList from '@/components/ledger/AccountGroupedList';
-import AccountSidebar, { buildAccountTree } from '@/components/ledger/AccountSidebar';
+import AccountSidebar, { buildAccountTree, toggleCheckedAccountIds } from '@/components/ledger/AccountSidebar';
 import AccountSummaryCard from '@/components/ledger/AccountSummaryCard';
 import BatchActionBar, { type BatchUpdatePayload } from '@/components/ledger/BatchActionBar';
 import DateRangeNavigator from '@/components/ledger/DateRangeNavigator';
@@ -1229,16 +1229,11 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
     }, []);
 
     const handleToggleCheckAccount = useCallback((_accountId: string, allDescendantIds: string[]) => {
-        setCheckedAccountIds((prev) => {
-            const next = new Set(prev);
-            const allChecked = allDescendantIds.every((id) => next.has(id));
-            if (allChecked) {
-                for (const id of allDescendantIds) next.delete(id);
-            } else {
-                for (const id of allDescendantIds) next.add(id);
-            }
-            return next;
-        });
+        setCheckedAccountIds((prev) => toggleCheckedAccountIds(prev, allDescendantIds));
+    }, []);
+
+    const handleToggleCheckAllAccounts = useCallback((accountIds: string[]) => {
+        setCheckedAccountIds((prev) => toggleCheckedAccountIds(prev, accountIds));
     }, []);
 
     const handleLoadMoreGroup = useCallback(
@@ -1380,7 +1375,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         <>
             <Head title="Ledger" />
 
-            <div className="relative flex h-[calc(100dvh-4.5rem)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs lg:h-[calc(100dvh-1rem)] dark:border-slate-700 dark:bg-slate-900">
+            <div className="relative flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-white lg:h-dvh dark:bg-slate-900">
                 <LedgerHeader
                     mode={pageMode}
                     onModeChange={handleModeChange}
@@ -1512,6 +1507,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                 }}
                                 checkedAccountIds={checkedAccountIds}
                                 onToggleCheckAccount={handleToggleCheckAccount}
+                                onToggleCheckAllAccounts={handleToggleCheckAllAccounts}
                                 totalCount={allAccountsTotalCount}
                             />
                         </div>
@@ -1558,6 +1554,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                         }}
                                         checkedAccountIds={checkedAccountIds}
                                         onToggleCheckAccount={handleToggleCheckAccount}
+                                        onToggleCheckAllAccounts={handleToggleCheckAllAccounts}
                                         totalCount={allAccountsTotalCount}
                                     />
                                 </div>
