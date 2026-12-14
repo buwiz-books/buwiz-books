@@ -181,7 +181,12 @@ export function idempotencyKey(prefix: string): string {
         typeof crypto !== 'undefined' && 'randomUUID' in crypto
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    return `${prefix}-${random}`.slice(0, 256);
+    const key = `${prefix}-${random}`;
+    const bytes = new TextEncoder().encode(key);
+    if (bytes.length <= 256) return key;
+    let end = 256;
+    while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+    return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
 export function shortId(id: string | null | undefined): string {

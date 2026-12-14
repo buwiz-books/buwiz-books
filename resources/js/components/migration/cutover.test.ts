@@ -8,6 +8,7 @@ import {
     commitEligibility,
     latestFinalVerification,
     readyReportIdFromEvents,
+    idempotencyKey,
     typedConfirmationMatches,
 } from '@/components/migration/cutover';
 import type { VerificationReportDetail, VerificationReportSummary } from '@/components/migration/migrationVerification';
@@ -159,6 +160,12 @@ describe('typed irreversible confirmation', () => {
         expect(typedConfirmationMatches(` ${CUTOVER_CONFIRMATION_TEXT} `)).toBe(true);
         expect(typedConfirmationMatches('make books authoritative')).toBe(false);
         expect(typedConfirmationMatches('yes')).toBe(false);
+    });
+
+    it('bounds generated idempotency keys by UTF-8 bytes without splitting Unicode sequences', () => {
+        const key = idempotencyKey(`archive-${'😀'.repeat(200)}`);
+        expect(new TextEncoder().encode(key).length).toBeLessThanOrEqual(256);
+        expect(key).not.toContain('\ufffd');
     });
 
     it('supports only QuickBooks archive file extensions', () => {
