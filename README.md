@@ -26,7 +26,9 @@ scripts/setup.sh          # PostgreSQL 18, Poppler, npm deps, .env, key, migrati
 scripts/setup.sh --start  # same, then start the dev stack and Reverb
 ```
 
-Requires Rust and Node as below. Uses an isolated PostgreSQL cluster (`18/books`, port 55432). Re-run on the same local setup; use the manual steps for a custom environment. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`). Manual steps follow.
+Requires Rust and Node as below. Run as your regular Ubuntu user with sudo access. The isolated PostgreSQL cluster (`18/books`, port 55432) grants that OS user database admin rights via Unix socket peer authentication, with no database password or TCP listener. Use this setup for local development only.
+
+Re-run as the same user; use the manual steps for a custom environment. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`).
 
 ### Prerequisites
 

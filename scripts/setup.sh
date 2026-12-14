@@ -7,10 +7,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 umask 077
-DB_URL=postgres://postgres:password@127.0.0.1:55432/books
+db_user=$(id -un)
+socket_dir=/var/run/postgresql
+DB_URL="postgres://${db_user}@${socket_dir//\//%2F}:55432/books"
 if [[ -n ${DATABASE_URL:-}${ADMIN_DATABASE_URL:-}${APP_ENV:-} ]]; then
     echo 'Existing environment detected. Use the manual setup in README.md.' >&2
     exit 1
+fi
+if [[ -e .env ]]; then
+    for setting in APP_ENV=local DATABASE_URL="$DB_URL" ADMIN_DATABASE_URL="$DB_URL"; do
+        grep -Fxq "$setting" .env || { echo 'Custom environment: use manual setup.' >&2; exit 1; }
+    done
 fi
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -25,13 +32,21 @@ if ! command -v /usr/lib/postgresql/18/bin/postgres >/dev/null 2>&1; then
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
 fi
 if ! pg_lsclusters -h | grep -Eq '^18 +books '; then
-    sudo pg_createcluster 18 books --port 55432 --start
-    sudo -u postgres psql -p 55432 -v ON_ERROR_STOP=1 -c "ALTER USER postgres PASSWORD 'password'"
+    sudo pg_createcluster 18 books --port 55432 -- --auth-local=peer --auth-host=reject
+    sudo pg_conftool 18 books set listen_addresses ''
+    sudo pg_ctlcluster 18 books start
+    # Local migrations and test databases require admin rights, restricted to this OS user.
+    sudo -u postgres createuser -h "$socket_dir" -p 55432 --superuser -- "$db_user"
 else
+    if ! pg_lsclusters -h | grep -Eq '^18 +books +55432 '; then
+        echo 'Existing 18/books cluster uses another port. Use manual setup.' >&2
+        exit 1
+    fi
     sudo pg_ctlcluster 18 books status >/dev/null || sudo pg_ctlcluster 18 books start
 fi
-sudo -u postgres psql -p 55432 -tAc "SELECT 1 FROM pg_database WHERE datname = 'books'" | grep -qx 1 ||
-    sudo -u postgres createdb -p 55432 books
+pg_args=(-h "$socket_dir" -p 55432 -U "$db_user")
+exists=$(psql -X "${pg_args[@]}" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'books'")
+[[ $exists == 1 ]] || createdb "${pg_args[@]}" books
 
 step "Poppler (PDF statement extraction)"
 command -v pdftotext >/dev/null 2>&1 || scripts/ci/install-poppler.sh
@@ -50,14 +65,12 @@ if [[ ! -e .env ]]; then
         -e 's/^REVERB_APP_KEY=$/REVERB_APP_KEY=books-local-key/' \
         -e "s/^REVERB_APP_SECRET=$/REVERB_APP_SECRET=$(openssl rand -hex 32)/" .env.example > .env
 fi
-for setting in APP_ENV=local DATABASE_URL=$DB_URL ADMIN_DATABASE_URL=$DB_URL; do
-    grep -Fxq "$setting" .env || { echo 'Custom environment: use manual setup.' >&2; exit 1; }
-done
 grep -q '^APP_KEY=..*' .env || cargo run -q -- key:generate
 
 step "Migrations and demo data"
 cargo run -q -- migrate
-if [ "$(sudo -u postgres psql -p 55432 -d books -tAc "SELECT count(*) FROM users WHERE email = 'demo@books.local'")" = 0 ]; then
+demo_count=$(psql -X "${pg_args[@]}" -d books -tAc "SELECT count(*) FROM users WHERE email = 'demo@books.local'")
+if [[ $demo_count == 0 ]]; then
     DEMO_SEED_PASSWORD="${DEMO_SEED_PASSWORD:-password}" cargo run -q -- db:seed
 fi
 
