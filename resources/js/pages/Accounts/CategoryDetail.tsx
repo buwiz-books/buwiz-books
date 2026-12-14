@@ -12,6 +12,7 @@ import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { type EntityDetailBack, EntityDetailLayout, EntityDetailNotFound } from '@/layouts/EntityDetailLayout';
 import { buildCategoryDetailDateQuery } from '@/pages/Accounts/categoryDetailQuery';
+import { shouldShowCategoryDetailTabBar } from '@/pages/Accounts/categoryDetailTabs';
 import { formatMoney, getCurrencyMeta, minorUnitsToMoney, moneyToMinorUnits } from '@/lib/money';
 import {
     type CategoryDetailPageProps,
@@ -69,6 +70,7 @@ export default function CategoryDetailPage({
 
     const dateFrom = date_range?.from ?? '';
     const dateTo = date_range?.to ?? '';
+    const showBottomTabBar = shouldShowCategoryDetailTabBar(childTree.length);
     // Reset tab when navigating to a category without subcategories
     useEffect(() => {
         if (activeTab === 'subcategories' && childTree.length === 0) {
@@ -425,39 +427,41 @@ export default function CategoryDetailPage({
                     </div>
 
                     {/* Bottom Tab Bar */}
-                    <div className="flex shrink-0 items-center border-t border-[#e2e8f0] bg-white px-4 py-2.5 dark:border-slate-700 dark:bg-[#1e293b]">
-                        <div className="flex flex-1 items-center justify-evenly">
-                            <button
-                                type="button"
-                                data-detail-tab="transactions"
-                                onClick={() => setActiveTab('transactions')}
-                                className={`flex cursor-pointer items-center gap-2 rounded-full px-6 py-2 text-sm font-semibold capitalize transition-all ${
-                                    activeTab === 'transactions'
-                                        ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400'
-                                        : 'text-[#94a3b8] hover:text-[#475569] dark:hover:text-slate-300'
-                                }`}
-                            >
-                                <DollarSign className="h-4 w-4" />
-                                Transactions
-                            </button>
-
-                            {childTree.length > 0 && (
+                    {showBottomTabBar && (
+                        <div className="flex shrink-0 items-center border-t border-[#e2e8f0] bg-white px-4 py-2.5 dark:border-slate-700 dark:bg-[#1e293b]">
+                            <div className="flex flex-1 items-center justify-evenly">
                                 <button
                                     type="button"
-                                    data-detail-tab="subcategories"
-                                    onClick={() => setActiveTab('subcategories')}
-                                    className={`flex cursor-pointer items-center gap-2 rounded-full px-6 py-2 text-sm font-semibold transition-all ${
-                                        activeTab === 'subcategories'
+                                    data-detail-tab="transactions"
+                                    onClick={() => setActiveTab('transactions')}
+                                    className={`flex cursor-pointer items-center gap-2 rounded-full px-6 py-2 text-sm font-semibold capitalize transition-all ${
+                                        activeTab === 'transactions'
                                             ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400'
                                             : 'text-[#94a3b8] hover:text-[#475569] dark:hover:text-slate-300'
                                     }`}
                                 >
-                                    <LayoutGrid className="h-4 w-4" />
-                                    Sub-categories
+                                    <DollarSign className="h-4 w-4" />
+                                    Transactions
                                 </button>
-                            )}
+
+                                {childTree.length > 0 && (
+                                    <button
+                                        type="button"
+                                        data-detail-tab="subcategories"
+                                        onClick={() => setActiveTab('subcategories')}
+                                        className={`flex cursor-pointer items-center gap-2 rounded-full px-6 py-2 text-sm font-semibold transition-all ${
+                                            activeTab === 'subcategories'
+                                                ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400'
+                                                : 'text-[#94a3b8] hover:text-[#475569] dark:hover:text-slate-300'
+                                        }`}
+                                    >
+                                        <LayoutGrid className="h-4 w-4" />
+                                        Sub-categories
+                                    </button>
+                                )}
+                            </div>
                         </div>
-                    </div>
+                    )}
                 </EntityDetailLayout>
             </div>
         </AppLayout>
