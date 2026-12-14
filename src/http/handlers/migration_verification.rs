@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::http::handlers::workspaces::current_workspace;
 use crate::http::json::parse_json;
 use crate::migration::cutover::MigrationCutoverService;
+use crate::migration::recovery_projection::load_exception_recovery_projection;
 use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::migration::verification::{
     MigrationVerificationService, VerificationAcceptanceInput, VerificationRunResult,
@@ -286,6 +287,7 @@ struct VerificationExceptionRow {
     root_batch_id: Uuid,
     verification_report_id: Uuid,
     verification_report_sha256: String,
+    verification_report_overall_result: String,
     version: i64,
     resolution_evidence_json: Option<Value>,
     linked_parallel_comparisons: Value,
@@ -361,6 +363,7 @@ pub async fn show(
         let exceptions: Vec<VerificationExceptionRow> = db::query!(
             "SELECT exceptions.id, exceptions.batch_id, batches.root_batch_id, exceptions.verification_report_id,
                     reports.report_sha256 AS verification_report_sha256,
+                    reports.overall_result AS verification_report_overall_result,
                     exceptions.version, exceptions.resolution_evidence_json,
                     COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
                     exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
@@ -389,7 +392,14 @@ pub async fn show(
                          'comparison_period_end', comparisons.comparison_period_end,
                          'currency_code', comparisons.currency_code,
                          'financial_account_id', comparisons.financial_account_id,
-                         'drift_classification', comparisons.drift_classification
+                         'drift_classification', comparisons.drift_classification,
+                         'coverage_object_families_complete', COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE),
+                         'coverage_watermark_complete', COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE),
+                         'acceptance_evidence_eligible', (
+                             comparisons.drift_classification IN ('source_change', 'target_correction')
+                             AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE)
+                             AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE)
+                         )
                      ) ORDER BY comparison_ordinals.root_chain_sequence ASC, comparisons.id ASC
                  ) AS parallel_comparisons
                  FROM migration_parallel_comparison_exceptions links
@@ -423,6 +433,19 @@ pub async fn show(
         )
         .select_as()
         .await?;
+        let mut exception_projections = Vec::with_capacity(exceptions.len());
+        for row in exceptions {
+            let linked_exact_evidence = json!({
+                "parallel_comparisons": row.linked_parallel_comparisons,
+                "verification_report": {
+                    "verification_report_id": row.verification_report_id,
+                    "report_sha256": row.verification_report_sha256.clone(),
+                    "overall_result": row.verification_report_overall_result.clone(),
+                },
+            });
+            let recovery = load_exception_recovery_projection(workspace_id, row.id, &linked_exact_evidence).await?;
+            exception_projections.push((row, linked_exact_evidence, recovery));
+        }
         Ok::<Value, laravel::Error>(json!({
             "report": {
                 "id": report.id,
@@ -458,14 +481,7 @@ pub async fn show(
                 "tolerance_policy": row.tolerance_policy_json,
                 "result": row.result,
             })).collect::<Vec<_>>(),
-            "exceptions": exceptions.into_iter().map(|row| {
-                let linked_exact_evidence = json!({
-                    "parallel_comparisons": row.linked_parallel_comparisons,
-                    "verification_report": {
-                        "verification_report_id": row.verification_report_id,
-                        "report_sha256": row.verification_report_sha256.clone(),
-                    },
-                });
+            "exceptions": exception_projections.into_iter().map(|(row, linked_exact_evidence, recovery)| {
                 json!({
                 "id": row.id,
                 "batch_id": row.batch_id,
@@ -478,6 +494,8 @@ pub async fn show(
                     .as_ref()
                     .map(redact_internal_parallel_comparison_sequences),
                 "linked_exact_evidence": linked_exact_evidence,
+                "acceptance_eligibility": recovery.acceptance_eligibility,
+                "resolution_candidates": recovery.resolution_candidates,
                 "control_total_id": row.control_total_id,
                 "object_identity_id": row.object_identity_id,
                 "migration_object_id": row.migration_object_id,

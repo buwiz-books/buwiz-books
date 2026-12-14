@@ -14,6 +14,7 @@ use crate::http::json::parse_json;
 use crate::migration::parallel_run::{
     DeltaRefreshImportInput, MigrationParallelRunService, ParallelComparisonInput, ShadowParallelActivationInput,
 };
+use crate::migration::recovery_projection::load_exception_recovery_projection;
 use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
@@ -403,6 +404,7 @@ pub async fn show_comparison(
         root_batch_id: Uuid,
         verification_report_id: Option<Uuid>,
         verification_report_sha256: Option<String>,
+        verification_report_overall_result: Option<String>,
         version: i64,
         resolution_evidence_json: Option<Value>,
         linked_parallel_comparisons: Value,
@@ -417,9 +419,10 @@ pub async fn show_comparison(
     }
 
     let exception_rows = with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
-        db::query!(
+        let rows: Vec<ParallelExceptionRow> = db::query!(
             "SELECT exceptions.id, exceptions.batch_id, batches.root_batch_id,
                     exceptions.verification_report_id, reports.report_sha256 AS verification_report_sha256,
+                    reports.overall_result AS verification_report_overall_result,
                     exceptions.version, exceptions.resolution_evidence_json,
                     COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
                     exceptions.severity, exceptions.reason_code,
@@ -446,7 +449,14 @@ pub async fn show_comparison(
                          'comparison_period_end', comparisons.comparison_period_end,
                          'currency_code', comparisons.currency_code,
                          'financial_account_id', comparisons.financial_account_id,
-                         'drift_classification', comparisons.drift_classification
+                         'drift_classification', comparisons.drift_classification,
+                         'coverage_object_families_complete', COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE),
+                         'coverage_watermark_complete', COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE),
+                         'acceptance_evidence_eligible', (
+                             comparisons.drift_classification IN ('source_change', 'target_correction')
+                             AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE)
+                             AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE)
+                         )
                      ) ORDER BY comparison_ordinals.root_chain_sequence ASC, comparisons.id ASC
                  ) AS parallel_comparisons
                  FROM migration_parallel_comparison_exceptions evidence_links
@@ -470,17 +480,20 @@ pub async fn show_comparison(
              ORDER BY exceptions.created_at ASC, exceptions.id ASC"
         )
         .select_as::<ParallelExceptionRow>()
-        .await
-    })
-    .await?;
-    let exceptions = exception_rows
-        .into_iter()
-        .map(|row| {
-            let verification_report_sha256 = row.verification_report_sha256.clone();
-            let verification_report = match (row.verification_report_id, row.verification_report_sha256) {
-                (Some(report_id), Some(report_sha256)) => json!({
+        .await?;
+
+
+        let mut projected_rows = Vec::with_capacity(rows.len());
+        for row in rows {
+            let verification_report = match (
+                row.verification_report_id,
+                row.verification_report_sha256.clone(),
+                row.verification_report_overall_result.clone(),
+            ) {
+                (Some(report_id), Some(report_sha256), Some(overall_result)) => json!({
                     "verification_report_id": report_id,
                     "report_sha256": report_sha256,
+                    "overall_result": overall_result,
                 }),
                 _ => Value::Null,
             };
@@ -488,6 +501,16 @@ pub async fn show_comparison(
                 "parallel_comparisons": row.linked_parallel_comparisons,
                 "verification_report": verification_report,
             });
+            let recovery = load_exception_recovery_projection(workspace_id, row.id, &linked_exact_evidence).await?;
+            projected_rows.push((row, linked_exact_evidence, recovery));
+        }
+        Ok::<Vec<_>, laravel::Error>(projected_rows)
+    })
+    .await?;
+    let exceptions = exception_rows
+        .into_iter()
+        .map(|(row, linked_exact_evidence, recovery)| {
+            let verification_report_sha256 = row.verification_report_sha256.clone();
             json!({
                 "id": row.id,
                 "batch_id": row.batch_id,
@@ -500,6 +523,8 @@ pub async fn show_comparison(
                     .as_ref()
                     .map(redact_internal_parallel_comparison_sequences),
                 "linked_exact_evidence": linked_exact_evidence,
+                "acceptance_eligibility": recovery.acceptance_eligibility,
+                "resolution_candidates": recovery.resolution_candidates,
                 "severity": row.severity,
                 "reason_code": row.reason_code,
                 "status": row.status,

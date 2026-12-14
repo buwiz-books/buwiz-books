@@ -23,6 +23,7 @@ use app::migration::cutover::{
     CommitCutoverInput, CutoverAttestationInput, ExceptionResolutionInput, FinalArchiveImportInput,
     MigrationCutoverService, StartCutoverInput,
 };
+use app::migration::dependency_input_sha256;
 use app::migration::journal_history::MigrationJournalHistoryService;
 use app::migration::mapping_review::{MappingSignoffInput, MigrationMappingReviewService};
 use app::migration::parallel_run::{
@@ -1773,8 +1774,8 @@ async fn unmapped_delta_oracle_evidence_is_unresolved_not_absorbed(app: Applicat
     );
     let journal = concat!(
         "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of\n",
-        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,\n",
-        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,\n",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,101.12345678,,,,,,posted,\n",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,101.12345678,,,,,posted,\n",
         "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,\n",
         "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,\n"
     );
@@ -1807,6 +1808,50 @@ async fn unmapped_delta_oracle_evidence_is_unresolved_not_absorbed(app: Applicat
     .await?
     .unwrap_or(0);
     assert_eq!(unresolved_exceptions, 1);
+    let row_new_exceptions: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND reason_code = 'parallel_hash_rows_new'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(row_new_exceptions, 1);
+
+    let show = app
+        .get(format!(
+            "/w/parallel-unresolved/migration/parallel-comparisons/{}",
+            comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    show.assert_status(200);
+    let rows_new_exception = show.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions")
+        .iter()
+        .find(|exception| exception["reason_code"] == json!("parallel_hash_rows_new"))
+        .expect("service-generated rows-new exception projection")
+        .clone();
+    assert_eq!(rows_new_exception["acceptance_eligibility"]["eligible"], json!(false));
+    assert!(
+        rows_new_exception["acceptance_eligibility"]["blocking_reasons"]
+            .as_array()
+            .expect("acceptance blocking reasons")
+            .iter()
+            .any(|reason| reason == &json!("linked_parallel_evidence_not_exactly_acceptable"))
+    );
+    assert!(
+        rows_new_exception["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("linked comparison evidence")
+            .iter()
+            .any(|linked| {
+                linked["comparison_id"] == json!(comparison.comparison_id)
+                    && linked["drift_classification"] == json!("unresolved")
+                    && linked["acceptance_evidence_eligible"] == json!(false)
+            })
+    );
     Ok(())
 }
 
@@ -3517,6 +3562,14 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
                 .as_i64()
                 .is_some_and(|sequence| sequence > 0)
     }));
+    assert_eq!(projected_first["acceptance_eligibility"]["eligible"], json!(true));
+    assert_eq!(projected_first["acceptance_eligibility"]["blocking_reasons"], json!([]));
+    assert!(linked_comparisons.iter().any(|comparison| {
+        comparison["comparison_id"] == json!(drift_comparison.comparison_id)
+            && comparison["acceptance_evidence_eligible"] == json!(true)
+            && comparison["coverage_object_families_complete"] == json!(true)
+            && comparison["coverage_watermark_complete"] == json!(true)
+    }));
 
     let projected_ack_version = projected_first["version"]
         .as_i64()
@@ -3697,6 +3750,123 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
 }
 
 #[laravel::test]
+async fn pr32_target_correction_acceptance_evidence_is_projected_eligible(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr32-target-acceptance-projection").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "target-acceptance-weekly-clean",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(7),
+        Some("target-acceptance-weekly"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    assert_eq!(
+        clean_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        json!(true)
+    );
+    assert_eq!(
+        clean_comparison.canonical_deltas_json["coverage_completeness"]["watermark"]["complete"],
+        json!(true)
+    );
+
+    let mut target_canonical = clean_comparison.canonical_deltas_json.clone();
+    target_canonical["controls"]["journal"]["difference_detected"] = json!(true);
+    target_canonical["controls"]["journal"]["count_delta"] = json!(1);
+    target_canonical["controls"]["journal"]["count_result"] = json!("documented_difference");
+    target_canonical["drift"]["classification"] = json!("target_correction");
+    target_canonical["drift"]["control_difference_detected"] = json!(true);
+    target_canonical["drift"]["corrective_remediation_activity_detected"] = json!(true);
+    let target_hash = dependency_input_sha256(&target_canonical);
+    let target_comparison_id = str::uuid();
+    let comparison_correlation_id = str::uuid();
+    db::query!(
+        "INSERT INTO migration_parallel_run_comparisons (
+             id, workspace_id, root_batch_id, comparison_period_start, comparison_period_end,
+             currency_code, financial_account_id, comparison_epoch, parallel_run_write_policy,
+             authority_transition_event_id, quickbooks_snapshot_artifact_id, books_snapshot_artifact_id,
+             quickbooks_snapshot_sha256, books_snapshot_sha256, quickbooks_compared_at, books_compared_at,
+             compared_at, balance_delta, journal_count_delta, bank_transaction_count_delta, tax_amount_delta,
+             reconciliation_match_count_delta, canonical_deltas_json, canonical_comparison_sha256,
+             drift_classification, actor_type, actor_user_id, correlation_id, created_at
+         )
+         SELECT {target_comparison_id}, workspace_id, root_batch_id, comparison_period_start, comparison_period_end,
+                currency_code, financial_account_id, comparison_epoch, parallel_run_write_policy,
+                authority_transition_event_id, quickbooks_snapshot_artifact_id, books_snapshot_artifact_id,
+                quickbooks_snapshot_sha256, books_snapshot_sha256, quickbooks_compared_at, books_compared_at,
+                compared_at, balance_delta, journal_count_delta, bank_transaction_count_delta, tax_amount_delta,
+                reconciliation_match_count_delta, {target_canonical}::jsonb, {target_hash},
+                'target_correction', actor_type, actor_user_id, {comparison_correlation_id}, now()
+         FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .statement()
+    .await?;
+
+    let exception_id = str::uuid();
+    let exception_correlation_id = str::uuid();
+    let actor_user_id = user.id as i64;
+    db::query!(
+        "INSERT INTO migration_exceptions (
+             id, workspace_id, batch_id, severity, reason_code, status, owner_explanation,
+             actor_type, actor_user_id, correlation_id
+         ) VALUES (
+             {exception_id}, {workspace_id}, {import.batch_id}, 'warning', 'parallel_target_correction_drift', 'open',
+             'target-correction projection regression evidence', 'user', {actor_user_id}, {exception_correlation_id}
+         )"
+    )
+    .statement()
+    .await?;
+    let link_id = str::uuid();
+    db::query!(
+        "INSERT INTO migration_parallel_comparison_exceptions (id, workspace_id, comparison_id, migration_exception_id)
+         VALUES ({link_id}, {workspace_id}, {target_comparison_id}, {exception_id})"
+    )
+    .statement()
+    .await?;
+
+    let detail = app
+        .get(format!(
+            "/w/pr32-target-acceptance-projection/migration/parallel-comparisons/{target_comparison_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let projected_exception = detail.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("target-correction comparison exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("target-correction exception projection")
+        .clone();
+    assert_eq!(projected_exception["acceptance_eligibility"]["eligible"], json!(true));
+    assert_eq!(
+        projected_exception["acceptance_eligibility"]["blocking_reasons"],
+        json!([])
+    );
+    assert!(
+        projected_exception["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("linked target-correction evidence")
+            .iter()
+            .any(|comparison| {
+                comparison["comparison_id"] == json!(target_comparison_id)
+                    && comparison["drift_classification"] == json!("target_correction")
+                    && comparison["acceptance_evidence_eligible"] == json!(true)
+                    && comparison["coverage_object_families_complete"] == json!(true)
+                    && comparison["coverage_watermark_complete"] == json!(true)
+            })
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3841,6 +4011,17 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
             .iter()
             .any(|comparison| comparison["comparison_id"] == json!(drift_comparison.comparison_id))
     );
+    let clean_candidate = projected_first["resolution_candidates"]
+        .as_array()
+        .expect("backend-projected resolution candidates")
+        .iter()
+        .find(|candidate| candidate["comparison_id"] == json!(clean_comparison.comparison_id))
+        .expect("later clean comparison must be projected as a resolution candidate");
+    assert_eq!(clean_candidate["eligible"], json!(true));
+    assert_eq!(clean_candidate["blocking_reasons"], json!([]));
+    assert_eq!(clean_candidate["coverage_object_families_complete"], json!(true));
+    assert_eq!(clean_candidate["coverage_watermark_complete"], json!(true));
+    assert_eq!(clean_candidate["non_acceptance_eligible_exception_reasons"], json!([]));
     let projected_version = projected_first["version"]
         .as_i64()
         .expect("projected original exception version");
@@ -4998,6 +5179,47 @@ async fn pr31_ordering_instability_evidence_cannot_resolve_prior_proof_failure(
         ordering_comparison.canonical_deltas_json["row_hash_evidence"]["ordering_instability"],
         Value::Bool(true)
     );
+
+    let detail = app
+        .get(format!(
+            "/w/pr31-ordering-resolution/migration/parallel-comparisons/{}",
+            unresolved_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let projected_exception = detail.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("original unresolved exception projection")
+        .clone();
+    let ordering_candidate = projected_exception["resolution_candidates"]
+        .as_array()
+        .expect("backend-projected resolution candidates")
+        .iter()
+        .find(|candidate| candidate["comparison_id"] == json!(ordering_comparison.comparison_id))
+        .expect("ordering-instability comparison must remain visible as an ineligible candidate");
+    assert_eq!(ordering_candidate["drift_classification"], json!("none"));
+    assert_eq!(ordering_candidate["coverage_object_families_complete"], json!(true));
+    assert_eq!(ordering_candidate["coverage_watermark_complete"], json!(true));
+    assert_eq!(ordering_candidate["eligible"], json!(false));
+    assert!(
+        ordering_candidate["non_acceptance_eligible_exception_reasons"]
+            .as_array()
+            .expect("candidate non-acceptance-eligible reason classes")
+            .iter()
+            .any(|reason| reason == &json!("parallel_hash_ordering_instability"))
+    );
+    assert!(
+        ordering_candidate["blocking_reasons"]
+            .as_array()
+            .expect("candidate blocking reasons")
+            .iter()
+            .any(|reason| reason == &json!("non_acceptance_eligible_exception_present"))
+    );
+
     let resolution = resolve_exception_with_comparison_evidence(
         workspace_id,
         &user,

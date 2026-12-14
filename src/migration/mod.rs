@@ -4,6 +4,7 @@ pub mod file_import;
 pub mod journal_history;
 pub mod mapping_review;
 pub mod parallel_run;
+pub(crate) mod recovery_projection;
 pub mod reference_data;
 pub mod remediation;
 pub mod snapshot_import;
