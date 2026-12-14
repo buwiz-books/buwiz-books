@@ -1,4 +1,4 @@
-use app::ai::{Ai, AiError, AiRequest, AiTask};
+use app::ai::{Ai, AiError, AiRequest, AiTask, usage};
 use app::models::{AiCapability, User, encrypt_api_key, mask_api_key};
 use app::tenancy::with_admin_context;
 use laravel::db;
@@ -63,6 +63,53 @@ async fn workspace(app: &Application, slug: &str) -> laravel::Result<Uuid> {
         .await;
     resp.assert_status(201);
     Ok(resp.json()["workspace"]["id"].as_str().unwrap().parse().unwrap())
+}
+
+async fn external_test_app() -> laravel::Result<Application> {
+    let outside = db::default_connection()?.outside_transaction();
+    let database: String = db::query!(outside, "SELECT current_database()")
+        .scalar()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("current test database missing"))?;
+    let base_url =
+        std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://postgres:password@127.0.0.1:5432/laravel".into());
+    let (prefix, _) = base_url
+        .rsplit_once('/')
+        .ok_or_else(|| laravel::Error::msg("DATABASE_URL does not name a database"))?;
+    let url = format!("{prefix}/{database}");
+    Ok(app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", url.clone()), ("ADMIN_DATABASE_URL", url)])
+        .create())
+}
+
+async fn external_workspace_with_model(app: &Application, slug: &str) -> laravel::Result<(Uuid, Uuid, Uuid, i64)> {
+    let fixture_app = app.clone();
+    let slug = format!("{slug}-{}", str::uuid().simple());
+    app.scope(async move || {
+        let ws_id = workspace(&fixture_app, &slug).await?;
+        let connection_id = connection(ws_id, "openai", None, true).await?;
+        let model_id = model(ws_id, connection_id, "gpt-4.1-mini", json!(["text"])).await?;
+        let email = format!("{slug}@example.com");
+        let user_id: Option<i64> = db::query!("SELECT id FROM users WHERE email = {email}")
+            .scalar()
+            .await?;
+        Ok((ws_id, connection_id, model_id, user_id.expect("external fixture user")))
+    })
+    .await
+}
+
+async fn cleanup_external_fixtures(app: &Application, fixtures: [(Uuid, i64); 2]) -> laravel::Result<()> {
+    app.scope(async move || {
+        for (workspace_id, user_id) in fixtures {
+            db::query!("DELETE FROM workspaces WHERE id = {workspace_id}")
+                .statement()
+                .await?;
+            db::query!("DELETE FROM users WHERE id = {user_id}").statement().await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn connection(
@@ -547,5 +594,265 @@ async fn nothing_is_sent_without_a_model_budget_or_a_safe_url(app: Application) 
     assert_eq!(result.unwrap_err(), AiError::Budget);
 
     http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cross_workspace_interference(
+    _app: Application,
+) -> laravel::Result<()> {
+    let external_app = external_test_app().await?;
+    let (first_ws, first_connection, first_model, first_user) =
+        external_workspace_with_model(&external_app, "ai-cap-first").await?;
+    let (second_ws, second_connection, second_model, second_user) =
+        external_workspace_with_model(&external_app, "ai-cap-second").await?;
+    external_app
+        .scope(async move || {
+            db::query!("UPDATE workspaces SET ai_monthly_request_cap = 1 WHERE id IN ({first_ws}, {second_ws})")
+                .update()
+                .await?;
+            Ok::<(), laravel::Error>(())
+        })
+        .await?;
+
+    // Hold the first workspace row so both of its reservation tasks are queued behind the same
+    // serialization point before either can count usage. The second workspace must proceed freely.
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let lock_app = external_app.clone();
+    let lock_holder = laravel::task::spawn(async move {
+        lock_app
+            .scope(async move || {
+                let conn = db::default_connection()?.outside_transaction();
+                conn.transaction(async move |tx| {
+                    db::query!(tx, "SELECT id FROM workspaces WHERE id = {first_ws} FOR UPDATE")
+                        .statement()
+                        .await?;
+                    let _ = locked_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(())
+                })
+                .await
+            })
+            .await
+    });
+    locked_rx.await.expect("workspace lock acquired");
+
+    let (first_handles, second_handles) = external_app
+        .scope(async move || {
+            let mut first_handles = Vec::new();
+            let mut second_handles = Vec::new();
+            for _ in 0..2 {
+                for (ws_id, connection_id, model_id, first) in [
+                    (first_ws, first_connection, first_model, true),
+                    (second_ws, second_connection, second_model, false),
+                ] {
+                    let handle = laravel::task::spawn(async move {
+                        usage::reserve(usage::Reservation {
+                            workspace_id: ws_id,
+                            user_id: None,
+                            task: "concurrency_boundary",
+                            capability: "text",
+                            connection_id: Some(connection_id),
+                            model_id: Some(model_id),
+                        })
+                        .await
+                    });
+                    if first {
+                        first_handles.push(handle);
+                    } else {
+                        second_handles.push(handle);
+                    }
+                }
+            }
+            (first_handles, second_handles)
+        })
+        .await;
+
+    external_app
+        .scope(async move || {
+            for _ in 0..1000 {
+                let waiting: Option<i64> = db::query!(
+                    "SELECT COUNT(*)::bigint
+                     FROM pg_stat_activity
+                     WHERE datname = current_database()
+                       AND wait_event_type = 'Lock'
+                       AND query LIKE '%FOR UPDATE%'"
+                )
+                .scalar()
+                .await?;
+                if waiting.unwrap_or(0) > 0 {
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Err(laravel::Error::msg("timed out waiting for serialized AI reservation"))
+        })
+        .await?;
+    assert!(first_handles.iter().all(|handle| !handle.is_finished()));
+
+    let mut second_outcomes = Vec::new();
+    for handle in second_handles {
+        second_outcomes.push(handle.await.expect("second-workspace reservation task")?);
+    }
+    assert_eq!(
+        second_outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Reserved(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        second_outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Rejected(_)))
+            .count(),
+        1
+    );
+
+    let _ = release_tx.send(());
+    let mut first_outcomes = Vec::new();
+    for handle in first_handles {
+        first_outcomes.push(handle.await.expect("first-workspace reservation task")?);
+    }
+    lock_holder.await.expect("workspace lock holder")?;
+    cleanup_external_fixtures(&external_app, [(first_ws, first_user), (second_ws, second_user)]).await?;
+    assert_eq!(
+        first_outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Reserved(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        first_outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Rejected(_)))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_truthfully(
+    app: Application,
+) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-reservation-lifecycle").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let model_id = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_monthly_request_cap = 1 WHERE id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+
+    let reserve = || {
+        usage::reserve(usage::Reservation {
+            workspace_id: ws_id,
+            user_id: None,
+            task: "lifecycle",
+            capability: "text",
+            connection_id: Some(conn),
+            model_id: Some(model_id),
+        })
+    };
+    let released_id = match reserve().await? {
+        usage::ReservationOutcome::Reserved(id) => id,
+        usage::ReservationOutcome::Rejected(_) => panic!("first reservation must succeed"),
+    };
+
+    // An interrupted or crashed attempt remains conservatively counted: recovery cannot prove
+    // whether the provider was called, and existing usage semantics count failed provider attempts.
+    assert!(matches!(reserve().await?, usage::ReservationOutcome::Rejected(_)));
+
+    // A preflight error that cannot represent a provider attempt preserves the existing
+    // non-billable `rejected` telemetry semantics and releases the reserved monthly slot.
+    let unconfigured = AiError::Unconfigured("text");
+    let release = usage::Finalization {
+        invocation_id: released_id,
+        workspace_id: ws_id,
+        error: Some(&unconfigured),
+        tokens_in: None,
+        tokens_out: None,
+        latency_ms: 5,
+    };
+    usage::finalize(release).await?;
+    usage::finalize(release).await?;
+
+    let success_id = match reserve().await? {
+        usage::ReservationOutcome::Reserved(id) => id,
+        usage::ReservationOutcome::Rejected(_) => panic!("released reservation must free the monthly slot"),
+    };
+    let success = usage::Finalization {
+        invocation_id: success_id,
+        workspace_id: ws_id,
+        error: None,
+        tokens_in: Some(10),
+        tokens_out: Some(20),
+        latency_ms: 40,
+    };
+    usage::finalize(success).await?;
+    usage::finalize(success).await?;
+
+    let mut different = success;
+    different.latency_ms = 41;
+    assert!(
+        usage::finalize(different)
+            .await
+            .expect_err("conflicting finalization replay must fail")
+            .to_string()
+            .contains("different outcome")
+    );
+
+    let row_count: Option<i64> = with_admin_context(async move || {
+        db::query!("SELECT COUNT(*)::bigint FROM ai_invocations WHERE id = {success_id}")
+            .scalar()
+            .await
+    })
+    .await?;
+    assert_eq!(row_count, Some(1));
+
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_monthly_request_cap = 2 WHERE id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let error_id = match reserve().await? {
+        usage::ReservationOutcome::Reserved(id) => id,
+        usage::ReservationOutcome::Rejected(_) => panic!("raised cap must admit one more reservation"),
+    };
+    usage::finalize(usage::Finalization {
+        invocation_id: error_id,
+        workspace_id: ws_id,
+        error: Some(&AiError::Timeout),
+        tokens_in: None,
+        tokens_out: None,
+        latency_ms: 30,
+    })
+    .await?;
+
+    // Existing billing semantics count provider errors as usage, so a failed attempt is finalized
+    // as `error` rather than released.
+    assert!(matches!(reserve().await?, usage::ReservationOutcome::Rejected(_)));
+
+    let rows = invocations(ws_id).await?;
+    assert_eq!(rows.len(), 5);
+    let mut statuses: Vec<_> = rows.into_iter().map(|row| row.status).collect();
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        vec![
+            "error".to_string(),
+            "ok".to_string(),
+            "rejected".to_string(),
+            "rejected".to_string(),
+            "rejected".to_string(),
+        ]
+    );
     Ok(())
 }

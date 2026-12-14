@@ -146,11 +146,10 @@ impl Ai {
         for candidate in &candidates {
             let mut attempt_request = request.clone();
             for attempt in 0..2 {
-                if let Err(error) = usage::ensure_within_budget(self.workspace_id).await? {
-                    self.record(task, capability, Some(candidate), Some(&error), None, 0)
-                        .await?;
-                    return Ok(Err(error));
-                }
+                let invocation_id = match self.reserve(task, capability, candidate).await? {
+                    usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
+                    usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
+                };
 
                 let started = Instant::now();
                 let reply = self.call(candidate, &attempt_request).await?;
@@ -159,8 +158,7 @@ impl Ai {
 
                 match parsed {
                     Some((Some(value), reply)) => {
-                        let invocation_id = self
-                            .record(task, capability, Some(candidate), None, Some(reply), elapsed)
+                        self.finalize_invocation(invocation_id, None, reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         return Ok(Ok(AiOutcome {
                             value,
@@ -170,8 +168,14 @@ impl Ai {
                     }
                     Some((None, reply)) => {
                         let error = AiError::SchemaInvalid;
-                        self.record(task, capability, Some(candidate), Some(&error), Some(reply), elapsed)
-                            .await?;
+                        self.finalize_invocation(
+                            invocation_id,
+                            Some(&error),
+                            reply.tokens_in,
+                            reply.tokens_out,
+                            elapsed,
+                        )
+                        .await?;
                         last_error = error;
                         if attempt == 0 {
                             attempt_request = repair_request(request, &reply.text);
@@ -179,7 +183,7 @@ impl Ai {
                     }
                     None => {
                         let error = reply.err().unwrap_or(AiError::Unsupported);
-                        self.record(task, capability, Some(candidate), Some(&error), None, elapsed)
+                        self.finalize_invocation(invocation_id, Some(&error), None, None, elapsed)
                             .await?;
                         if error == AiError::Auth {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
@@ -216,11 +220,10 @@ impl Ai {
 
         let mut last_error = AiError::Unconfigured(capability.as_str());
         for candidate in &candidates {
-            if let Err(error) = usage::ensure_within_budget(self.workspace_id).await? {
-                self.record(task, capability, Some(candidate), Some(&error), None, 0)
-                    .await?;
-                return Ok(Err(error));
-            }
+            let invocation_id = match self.reserve(task, capability, candidate).await? {
+                usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
+                usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
+            };
 
             let started = Instant::now();
             let reply = self.call_decision(candidate, request).await?;
@@ -229,13 +232,18 @@ impl Ai {
                 Ok(reply) => {
                     if !providers::decision_answers_match(request, &reply.response) {
                         let error = AiError::SchemaInvalid;
-                        self.record_decision(task, capability, candidate, Some(&error), Some(&reply), elapsed)
-                            .await?;
+                        self.finalize_invocation(
+                            invocation_id,
+                            Some(&error),
+                            reply.tokens_in,
+                            reply.tokens_out,
+                            elapsed,
+                        )
+                        .await?;
                         last_error = error;
                         continue;
                     }
-                    let invocation_id = self
-                        .record_decision(task, capability, candidate, None, Some(&reply), elapsed)
+                    self.finalize_invocation(invocation_id, None, reply.tokens_in, reply.tokens_out, elapsed)
                         .await?;
                     return Ok(Ok(AiOutcome {
                         value: reply.response,
@@ -244,7 +252,7 @@ impl Ai {
                     }));
                 }
                 Err(error) => {
-                    self.record(task, capability, Some(candidate), Some(&error), None, elapsed)
+                    self.finalize_invocation(invocation_id, Some(&error), None, None, elapsed)
                         .await?;
                     if error == AiError::Auth {
                         mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
@@ -375,49 +383,37 @@ impl Ai {
         Ok(ordered)
     }
 
-    async fn record(
-        &self,
-        task: AiTask,
-        capability: AiCapability,
-        candidate: Option<&CandidateRow>,
-        error: Option<&AiError>,
-        reply: Option<&ProviderReply>,
-        latency_ms: i32,
-    ) -> laravel::Result<Uuid> {
-        usage::record(usage::Invocation {
-            workspace_id: self.workspace_id,
-            user_id: self.user_id,
-            task: task.name,
-            capability: capability.as_str(),
-            connection_id: candidate.map(|c| c.connection_id),
-            model_id: candidate.map(|c| c.model_row_id),
-            error,
-            tokens_in: reply.and_then(|r| r.tokens_in),
-            tokens_out: reply.and_then(|r| r.tokens_out),
-            latency_ms,
-        })
-        .await
-    }
-
-    async fn record_decision(
+    async fn reserve(
         &self,
         task: AiTask,
         capability: AiCapability,
         candidate: &CandidateRow,
-        error: Option<&AiError>,
-        reply: Option<&ProviderDecisionReply>,
-        latency_ms: i32,
-    ) -> laravel::Result<Uuid> {
-        usage::record(usage::Invocation {
+    ) -> laravel::Result<usage::ReservationOutcome> {
+        usage::reserve(usage::Reservation {
             workspace_id: self.workspace_id,
             user_id: self.user_id,
             task: task.name,
             capability: capability.as_str(),
             connection_id: Some(candidate.connection_id),
             model_id: Some(candidate.model_row_id),
+        })
+        .await
+    }
+
+    async fn finalize_invocation(
+        &self,
+        invocation_id: Uuid,
+        error: Option<&AiError>,
+        tokens_in: Option<i32>,
+        tokens_out: Option<i32>,
+        latency_ms: i32,
+    ) -> laravel::Result<Uuid> {
+        usage::finalize(usage::Finalization {
+            invocation_id,
+            workspace_id: self.workspace_id,
             error,
-            tokens_in: reply.and_then(|r| r.tokens_in),
-            tokens_out: reply.and_then(|r| r.tokens_out),
+            tokens_in,
+            tokens_out,
             latency_ms,
         })
         .await
