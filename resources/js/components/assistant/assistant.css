@@ -202,17 +202,34 @@
     display: flex;
     align-items: center;
     margin-block: 9px;
+    flex-shrink: 0;
 }
-.ba-compose textarea {
-    field-sizing: content;
+.ba-compose :is(input[type='text'], textarea) {
     min-width: 0;
-    min-height: 32px;
-    max-height: 105px;
-    resize: none;
-    flex: 1;
     font-size: 15px;
     padding: 6px;
     outline: none;
+}
+.ba-compose input[type='text'] {
+    flex: 1;
+    height: 34px;
+    line-height: 22px;
+}
+.ba-compose-expanded {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+.ba-compose-expanded textarea {
+    flex: 0 0 100%;
+    field-sizing: content;
+    min-height: 54px;
+    max-height: min(22dvh, 144px);
+    resize: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.ba-compose-expanded .ba-send {
+    margin-left: auto;
 }
 .ba-compose:focus-within {
     box-shadow: 0 2px 0 var(--soft);
@@ -267,7 +284,7 @@
         padding-inline: 5px;
         gap: 3px;
     }
-    .ba-compose textarea {
+    .ba-compose :is(input[type='text'], textarea) {
         font-size: 16px;
     }
     .ba-compose {

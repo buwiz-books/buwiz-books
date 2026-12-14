@@ -6,6 +6,7 @@ import {
     useMemo,
     useRef,
     useState,
+    type KeyboardEvent as ReactKeyboardEvent,
     type ReactNode,
 } from 'react';
 import {
@@ -34,7 +35,18 @@ import {
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
 import { changed, type AssistantSource, type ContextItem } from './api';
-import { ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
+import {
+    ask,
+    canSend,
+    editSingleLine,
+    enqueue,
+    finish,
+    newThread,
+    questionLimit,
+    singleLine,
+    stop,
+    type Thread,
+} from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
 import './assistant.css';
 
@@ -175,7 +187,7 @@ export function Assistant({ sources, slug, preference }: Props) {
     const [picking, setPicking] = useState(false);
     const [error, setError] = useState('');
     const [uploading, setUploading] = useState(false);
-    const input = useRef<HTMLTextAreaElement>(null);
+    const input = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
     const file = useRef<HTMLInputElement>(null);
     const search = useRef<HTMLInputElement>(null);
     const dialog = useRef<HTMLDialogElement>(null);
@@ -410,6 +422,31 @@ export function Assistant({ sources, slug, preference }: Props) {
     ) : (
         lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
     );
+
+    function editDraft(draft: string) {
+        update(selected, (t) => ({ ...t, draft }));
+        if (panel) open(null);
+    }
+
+    const composer = {
+        ref: (node: HTMLInputElement | HTMLTextAreaElement | null) => {
+            input.current = node;
+        },
+        maxLength: questionLimit,
+        'aria-label': 'Ask Books',
+        placeholder: busy ? 'Queue a follow-up…' : 'Ask Books…',
+        onKeyDown(e: ReactKeyboardEvent) {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                send();
+            }
+            if (e.key === '@' && !thread.draft) {
+                e.preventDefault();
+                open('context');
+            }
+        },
+    };
 
     const content = (
         <section
@@ -666,7 +703,10 @@ export function Assistant({ sources, slug, preference }: Props) {
                     Select a highlighted item · Cancel <X size={14} />
                 </button>
             )}
-            <div className="ba-compose">
+            <div className={`ba-compose ${expanded ? 'ba-compose-expanded' : ''}`}>
+                {expanded && (
+                    <textarea {...composer} rows={2} value={thread.draft} onChange={(e) => editDraft(e.target.value)} />
+                )}
                 <Tool name="Attach context" onClick={() => open(panel === 'context' ? null : 'context')}>
                     <AtSign />
                 </Tool>
@@ -684,30 +724,34 @@ export function Assistant({ sources, slug, preference }: Props) {
                         e.target.value = '';
                     }}
                 />
-                <textarea
-                    ref={input}
-                    rows={1}
-                    maxLength={questionLimit}
-                    aria-label="Ask Books"
-                    placeholder={busy ? 'Queue a follow-up…' : 'Ask Books…'}
-                    value={thread.draft}
-                    onChange={(e) => {
-                        const draft = e.target.value;
-                        update(selected, (t) => ({ ...t, draft }));
-                        if (panel) open(null);
-                    }}
-                    onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing) return;
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            send();
+                {!expanded && (
+                    <input
+                        {...composer}
+                        type="text"
+                        value={singleLine(thread.draft)}
+                        onChange={({ target }) =>
+                            editDraft(
+                                editSingleLine(
+                                    thread.draft,
+                                    target.value,
+                                    target.selectionStart ?? target.value.length,
+                                ),
+                            )
                         }
-                        if (e.key === '@' && !thread.draft) {
+                        onPaste={(e) => {
+                            const text = e.clipboardData.getData('text').replace(/\r\n?/g, '\n');
+                            if (!text.includes('\n')) return;
                             e.preventDefault();
-                            open('context');
-                        }
-                    }}
-                />
+                            const field = e.currentTarget;
+                            const start = field.selectionStart ?? 0;
+                            const end = field.selectionEnd ?? start;
+                            editDraft(thread.draft.slice(0, start) + text + thread.draft.slice(end));
+                            requestAnimationFrame(() =>
+                                field.setSelectionRange(start + text.length, start + text.length),
+                            );
+                        }}
+                    />
+                )}
                 <Tool name="Command palette · ⌘/Ctrl K" onClick={commands}>
                     <Command />
                 </Tool>

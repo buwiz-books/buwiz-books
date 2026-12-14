@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { changed, type ContextItem } from './api';
-import { enqueue, finish, history, newThread, stop } from './threads';
+import { editSingleLine, enqueue, finish, history, newThread, singleLine, stop } from './threads';
 import { ledgerItem } from '@/components/transactions/assistant';
 import type { LedgerRowData } from '@/types/books';
 
@@ -12,6 +12,17 @@ const item: ContextItem = {
     data: { value: '1.23456789' },
 };
 const available = new Map([[item.id, item]]);
+
+describe('Collapsed composer', () => {
+    it('projects one line and preserves untouched breaks across edits', () => {
+        const draft = 'one\ntwo\nthree';
+        expect(singleLine(draft)).toBe('one two three');
+        expect(editSingleLine(draft, 'one xx three', 6)).toBe('one\nxx\nthree');
+        expect(editSingleLine(draft, 'onetwo three', 3)).toBe('onetwo\nthree');
+        expect(editSingleLine(draft, 'a one two three', 2)).toBe('a one\ntwo\nthree');
+        expect(editSingleLine(draft, '', 0)).toBe('');
+    });
+});
 
 describe('Assistant snapshots', () => {
     it('blocks changed or missing values unless the user keeps the snapshot', () => {
