@@ -33,6 +33,7 @@ export interface AssistantSource {
 
 export type Register = (source: AssistantSource) => () => void;
 export const Registry = createContext<Register | null>(null);
+export const AssistantNavSlot = createContext<((slot: HTMLDivElement | null) => void) | null>(null);
 
 /** Register a memoized source for the lifetime of the component. Use namespaced, stable item IDs. */
 export function useAssistantSource(source: AssistantSource) {

@@ -8,6 +8,7 @@ import {
     useState,
     type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
     ArrowUp,
     AtSign,
@@ -183,10 +184,10 @@ function Conversation({
 interface Props {
     sources: AssistantSource[];
     slug: string;
-    preference: string;
+    slot: HTMLDivElement | null;
 }
 
-export function Assistant({ sources, slug, preference }: Props) {
+export function Assistant({ sources, slug, slot }: Props) {
     const { collapsed } = useSidebar();
     const available = useMemo(
         () => new Map(sources.flatMap((s) => (s.items ?? []).map((item) => [item.id, item] as const))),
@@ -202,7 +203,8 @@ export function Assistant({ sources, slug, preference }: Props) {
     );
     const editor = sources.find((s) => s.editor)?.editor;
     const [pending, setPending] = useState<AssistantCommand>();
-    const [hidden, setHidden] = useState(false);
+    const [island, setIsland] = useState(false);
+    const launcher = useRef<HTMLButtonElement>(null);
     const [palette, setPalette] = useState(false);
     const [reading, setReading] = useState<'mini' | 'expanded' | 'full'>('mini');
     const [panel, setPanel] = useState<Panel>(null);
@@ -218,8 +220,8 @@ export function Assistant({ sources, slug, preference }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const box = useRef<HTMLElement>(null);
     const full = reading === 'full';
-    const visible = !hidden || palette || full;
     const modal = palette || full;
+    const visible = island || modal;
     const expanded = reading !== 'mini';
     const running = threads.filter((t) => t.queue.length).length;
     const ready = threads.filter((t) => t.unread).length;
@@ -233,24 +235,6 @@ export function Assistant({ sources, slug, preference }: Props) {
         if (!expanded) input.current?.scrollTo(0, 0);
     }, [expanded, selected]);
 
-    useEffect(() => {
-        try {
-            setHidden(localStorage.getItem(preference) === 'hidden');
-        } catch {
-            /* Optional preference */
-        }
-    }, [preference]);
-
-    function showIsland(show: boolean) {
-        setHidden(!show);
-        try {
-            localStorage.setItem(preference, show ? 'visible' : 'hidden');
-        } catch {
-            /* Optional preference */
-        }
-        close();
-    }
-
     function open(value: Panel) {
         if (value !== 'approval') setPending(undefined);
         setPanel(value);
@@ -261,6 +245,8 @@ export function Assistant({ sources, slug, preference }: Props) {
     }
 
     function close() {
+        if (island) launcher.current?.focus();
+        setIsland(false);
         setPalette(false);
         setReading('mini');
         open(null);
@@ -296,7 +282,7 @@ export function Assistant({ sources, slug, preference }: Props) {
     }
 
     function attach(item: ContextItem) {
-        if (hidden) setPalette(true);
+        if (!modal) setIsland(true);
         open(null);
         if (thread.items.some((entry) => entry.id === item.id)) {
             inspect(item.id);
@@ -358,13 +344,7 @@ export function Assistant({ sources, slug, preference }: Props) {
 
     useLayoutEffect(() => {
         const root = document.documentElement;
-        if (modal) return;
-        if (!visible || !box.current) {
-            root.style.setProperty('--assistant-space', '60px');
-            return () => {
-                root.style.removeProperty('--assistant-space');
-            };
-        }
+        if (modal || !visible || !box.current) return;
         const resize = new ResizeObserver(([entry]) => {
             root.style.setProperty('--assistant-space', `${entry.contentRect.height + 50}px`);
         });
@@ -446,7 +426,6 @@ export function Assistant({ sources, slug, preference }: Props) {
                   { label: 'Attach context', hint: '@', run: () => open('context') },
                   { label: 'New thread', hint: 'Assistant', run: addThread },
                   { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },
-                  { label: hidden ? 'Show Island' : 'Hide Island', hint: 'Preference', run: () => showIsland(hidden) },
                   { label: 'Dictate a message', hint: 'Voice', run: () => open('dictate') },
                   { label: 'Live voice', hint: 'Voice', run: () => open('live') },
               ]
@@ -517,19 +496,9 @@ export function Assistant({ sources, slug, preference }: Props) {
                         {full ? <Minimize2 /> : <Maximize2 />}
                     </Tool>
                 )}
-                {modal ? (
-                    <Tool name="Close assistant" onClick={close}>
-                        <X />
-                    </Tool>
-                ) : (
-                    <Tool
-                        className="ba-sparkle"
-                        name="Hide Island · reopen with ⌘/Ctrl K"
-                        onClick={() => showIsland(false)}
-                    >
-                        <Sparkles />
-                    </Tool>
-                )}
+                <Tool name="Close assistant" onClick={close}>
+                    <X />
+                </Tool>
             </header>
             {expanded && (
                 <Conversation
@@ -601,6 +570,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                                     className="ba-row"
                                     onClick={() => {
                                         close();
+                                        setIsland(true);
                                         setPicking(true);
                                     }}
                                 >
@@ -846,6 +816,34 @@ export function Assistant({ sources, slug, preference }: Props) {
 
     return (
         <>
+            {slot &&
+                createPortal(
+                    <button
+                        ref={launcher}
+                        type="button"
+                        aria-label="Books assistant"
+                        aria-expanded={visible}
+                        title={visible ? 'Close Books assistant' : 'Open Books assistant'}
+                        className="relative flex size-11 cursor-pointer items-center justify-center rounded-lg text-violet-700 transition-colors hover:bg-violet-50 focus-visible:outline-2 focus-visible:outline-violet-600 aria-expanded:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-950 dark:aria-expanded:bg-violet-900"
+                        onClick={() => {
+                            if (visible) return close();
+                            setIsland(true);
+                            if (thread.messages.length || busy) setReading('expanded');
+                            focus();
+                        }}
+                    >
+                        <Sparkles aria-hidden size={20} />
+                        {(running > 0 || ready > 0) && (
+                            <span
+                                role="status"
+                                className="absolute top-1 right-1 size-2 rounded-full bg-teal-600 dark:bg-teal-400"
+                            >
+                                <span className="sr-only">{running ? `${running} running` : `${ready} ready`}</span>
+                            </span>
+                        )}
+                    </button>,
+                    slot,
+                )}
             {!modal && !picking && <HoverAttach available={available} attach={attach} />}
             {threads.map((t) => (
                 <Worker key={t.id} thread={t} slug={slug} update={update} />
@@ -865,27 +863,9 @@ export function Assistant({ sources, slug, preference }: Props) {
                 >
                     {content}
                 </dialog>
-            ) : visible ? (
+            ) : island ? (
                 <div className={`ba-island ${collapsed ? 'ba-narrow' : ''}`}>{content}</div>
-            ) : (
-                <div className="ba-hidden">
-                    <Tool
-                        className="ba-sparkle"
-                        name="Show Island"
-                        onClick={() => {
-                            showIsland(true);
-                            focus();
-                        }}
-                    >
-                        <Sparkles />
-                    </Tool>
-                    {(running > 0 || ready > 0) && (
-                        <span className="pr-3" role="status">
-                            {running ? `${running} running` : `${ready} ready`}
-                        </span>
-                    )}
-                </div>
-            )}
+            ) : null}
         </>
     );
 }

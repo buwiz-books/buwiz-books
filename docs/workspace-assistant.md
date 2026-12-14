@@ -1,6 +1,6 @@
 # Books assistant extensions
 
-`AssistantLayout` is the persistent Inertia layout for signed-in workspace members who can draft journals. It keeps threads in memory across page visits, not reloads. A different user, workspace or lost access unmounts the session and aborts pending browser requests. Only Island visibility is saved locally.
+`AssistantLayout` is the persistent Inertia layout for signed-in workspace members who can draft journals. The assistant starts closed. Use the sparkle at the right end of the workspace navbar to toggle it, or ⌘/Ctrl K for commands. Closing keeps threads in memory across page visits, not reloads. A different user, workspace or lost access unmounts the session and aborts pending browser requests.
 
 ## Add a source
 

@@ -13,8 +13,10 @@
         --ba-left: 72px;
     }
 }
-.ba-box,
-.ba-hidden {
+.ba-island .ba-box {
+    max-height: calc(100dvh - 3.5rem - max(14px, env(safe-area-inset-bottom)) - 8px);
+}
+.ba-box {
     --paper: #fff;
     --ink: #1b2033;
     --muted: #56627a;
@@ -34,23 +36,13 @@
     font-size: 13px;
     line-height: 1.45;
 }
-.dark :is(.ba-box, .ba-hidden) {
+.dark .ba-box {
     --paper: #171e2f;
     --ink: #f3f5fe;
     --muted: #b3bed5;
     --accent: #c3b5ff;
     --soft: #322a56;
     --rule: #313b50;
-}
-.ba-hidden {
-    position: fixed;
-    z-index: 29;
-    bottom: max(10px, env(safe-area-inset-bottom));
-    right: 12px;
-    display: flex;
-    align-items: center;
-    padding: 2px;
-    border-radius: 24px;
 }
 .ba-box {
     display: flex;
@@ -85,8 +77,7 @@
 .ba-full {
     padding: 16px max(12px, (100% - 800px) / 2);
 }
-.ba-box button,
-.ba-hidden button {
+.ba-box button {
     cursor: pointer;
 }
 .ba-box button:disabled {
@@ -97,8 +88,7 @@
 .ba-tool {
     flex-shrink: 0;
 }
-.ba-box button:focus-visible,
-.ba-hidden button:focus-visible {
+.ba-box button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
 }
@@ -465,18 +455,6 @@
 }
 .ba-attach:hover {
     background: #493095;
-}
-.ba-sparkle {
-    color: var(--accent);
-}
-.ba-hidden .ba-sparkle {
-    width: 42px;
-    min-height: 42px;
-    border-radius: 50%;
-}
-.ba-hidden .ba-sparkle svg {
-    width: 20px;
-    height: 20px;
 }
 @media (hover: hover) and (pointer: fine) {
     .ba-tool:hover svg {

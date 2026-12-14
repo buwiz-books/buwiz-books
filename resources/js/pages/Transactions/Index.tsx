@@ -1420,7 +1420,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         <>
             <Head title="Ledger" />
 
-            <div className="relative flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-white lg:h-dvh dark:bg-slate-900">
+            <div className="relative flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-white dark:bg-slate-900">
                 <LedgerHeader
                     mode={pageMode}
                     onModeChange={handleModeChange}

@@ -141,7 +141,7 @@ export default function CategoryDetailPage({
         return (
             <AppLayout>
                 <Head title="Category Not Found" />
-                <div className="h-[calc(100dvh-0px)]">
+                <div className="h-[calc(100dvh-3.5rem)]">
                     <EntityDetailNotFound
                         back={backNav}
                         title="Category not found"
@@ -311,7 +311,7 @@ export default function CategoryDetailPage({
     return (
         <AppLayout>
             <Head title={`${category.name} — Categories`} />
-            <div className="h-[calc(100dvh-0px)]">
+            <div className="h-[calc(100dvh-3.5rem)]">
                 <EntityDetailLayout
                     back={backNav}
                     isMaximized={isMaximized}
