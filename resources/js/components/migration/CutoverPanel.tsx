@@ -665,7 +665,6 @@ export function CutoverPanel({
                         Bound terminal archive artifact: {evidenceArtifact?.id ?? 'Unavailable'} · SHA-256 {archiveHash}
                     </p>
                 )}
-                <TerminalArchiveMemberEvidence members={archiveMembers} />
                 {isCutoff && (
                     <div className="mt-3 grid gap-3 sm:grid-cols-2">
                         <div>
@@ -983,6 +982,9 @@ export function CutoverPanel({
                                 Run final archive verification
                             </button>
                         </div>
+                        <TerminalArchiveMemberEvidence
+                            members={archiveDetail?.cutover_evidence?.final_archive_members ?? []}
+                        />
                         <div className="grid gap-4 xl:grid-cols-2">
                             {attestationForm(
                                 detail,
@@ -1037,6 +1039,9 @@ export function CutoverPanel({
                             </button>
                         </div>
 
+                        <TerminalArchiveMemberEvidence
+                            members={archiveDetail?.cutover_evidence?.final_archive_members ?? []}
+                        />
                         <div className="grid gap-4 xl:grid-cols-3">
                             {attestationForm(
                                 detail,
