@@ -17,6 +17,7 @@ import {
     chainBatches,
     checklistRows,
     commitEligibility,
+    cutoverBatchActorRole,
     idempotencyKey,
     latestFinalVerification,
     readyReportIdFromEvents,
@@ -169,6 +170,7 @@ export function CutoverPanel({
         authority.migration_interaction_mode === 'quickbooks_authoritative_shadow' &&
         authority.parallel_run_write_policy === 'hard_read_only';
     const ownerOrAccountant = role === 'owner' || role === 'accountant';
+    const batchActor = cutoverBatchActorRole(role);
     const owner = role === 'owner';
 
     const [chainDetails, setChainDetails] = useState<Record<string, CutoverBatchDetail>>({});
@@ -452,7 +454,7 @@ export function CutoverPanel({
     const importEligible = Boolean(
         selectedIsRoot &&
         canManage &&
-        ownerOrAccountant &&
+        batchActor &&
         isFrozen &&
         chain.cutover &&
         !chain.finalArchive &&

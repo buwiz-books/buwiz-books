@@ -189,6 +189,10 @@ export function idempotencyKey(prefix: string): string {
     return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
+export function cutoverBatchActorRole(role: string | null | undefined): boolean {
+    return role === 'owner' || role === 'admin' || role === 'accountant';
+}
+
 export function shortId(id: string | null | undefined): string {
     return id ? `${id.slice(0, 8)}…${id.slice(-4)}` : 'Unavailable';
 }

@@ -6,6 +6,7 @@ import {
     chainBatches,
     checklistRows,
     commitEligibility,
+    cutoverBatchActorRole,
     latestFinalVerification,
     readyReportIdFromEvents,
     idempotencyKey,
@@ -160,6 +161,14 @@ describe('typed irreversible confirmation', () => {
         expect(typedConfirmationMatches(` ${CUTOVER_CONFIRMATION_TEXT} `)).toBe(true);
         expect(typedConfirmationMatches('make books authoritative')).toBe(false);
         expect(typedConfirmationMatches('yes')).toBe(false);
+    });
+
+    it('allows exactly owner admin and accountant as batch actors', () => {
+        expect(cutoverBatchActorRole('owner')).toBe(true);
+        expect(cutoverBatchActorRole('admin')).toBe(true);
+        expect(cutoverBatchActorRole('accountant')).toBe(true);
+        expect(cutoverBatchActorRole('member')).toBe(false);
+        expect(cutoverBatchActorRole(null)).toBe(false);
     });
 
     it('bounds generated idempotency keys by UTF-8 bytes without splitting Unicode sequences', () => {
