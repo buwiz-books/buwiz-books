@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::business_rules::{evaluation_output_json, output_effect_json};
 use crate::ingestion::{ActorType, IngestionActor, lock_items_in_canonical_order};
 use crate::models::{
     Account, BusinessRuleVersion, IngestionItemStagingAssignment, Party, ProposalItem, Workspace, WorkspaceRole,
@@ -1377,76 +1378,6 @@ async fn find_or_insert_evaluation(
     .insert()
     .await?;
     Ok((id, false))
-}
-
-fn evaluation_output_json(
-    version: &BusinessRuleVersion,
-    item_id: Uuid,
-    row_index: usize,
-    row: &RowEvaluation,
-) -> Value {
-    let hash = &version.canonical_sha256;
-    let candidates = row
-        .action_candidates
-        .iter()
-        .filter(|candidate| candidate.rule_version_hash == *hash)
-        .map(|candidate| {
-            json!({
-                "action_family": candidate.action_family.as_str(),
-                "canonical_target_key": candidate.canonical_target_key,
-                "rule_version_hash": candidate.rule_version_hash,
-                "tags": candidate.tags,
-                "target_account_id": candidate.target_account_id,
-                "target_party_id": candidate.target_party_id,
-                "target_review_state": candidate.target_review_state.map(RuleReviewRoute::as_str),
-            })
-        })
-        .collect::<Vec<_>>();
-    let effects = row
-        .effects
-        .iter()
-        .filter(|effect| effect.rule_version_hashes.iter().any(|candidate| candidate == hash))
-        .map(output_effect_json)
-        .collect::<Vec<_>>();
-    let conflicts = row
-        .conflicts
-        .iter()
-        .filter(|conflict| {
-            conflict
-                .competing_rule_version_hashes
-                .iter()
-                .any(|candidate| candidate == hash)
-        })
-        .map(|conflict| {
-            json!({
-                "action_family": conflict.action_family.as_str(),
-                "competing_rule_version_hashes": conflict.competing_rule_version_hashes,
-                "competing_targets": conflict.competing_targets,
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({
-        "action_candidates": candidates,
-        "conflicts": conflicts,
-        "effects": effects,
-        "ingestion_item_id": item_id,
-        "matched": row.matched_rule_version_hashes.iter().any(|candidate| candidate == hash),
-        "matched_rule_version_hashes": row.matched_rule_version_hashes,
-        "row_index": row_index,
-        "rule_version_hash": hash,
-    })
-}
-
-fn output_effect_json(effect: &OutputEffect) -> Value {
-    json!({
-        "action_family": effect.action_family.as_str(),
-        "canonical_target_key": effect.canonical_target_key,
-        "rule_version_hashes": effect.rule_version_hashes,
-        "tags": effect.tags,
-        "target_account_id": effect.target_account_id,
-        "target_party_id": effect.target_party_id,
-        "target_review_state": effect.target_review_state.map(RuleReviewRoute::as_str),
-    })
 }
 
 fn proposal_effect_input(item_id: Uuid, effect: &OutputEffect) -> laravel::Result<ProposalEffectInput> {

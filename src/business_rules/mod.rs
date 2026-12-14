@@ -1494,7 +1494,7 @@ fn json_array<'a>(value: Option<&'a Value>, field: &str) -> laravel::Result<&'a 
         .ok_or_else(|| laravel::Error::msg(format!("simulation target snapshots missing {field}")))
 }
 
-fn evaluation_output_json(
+pub(crate) fn evaluation_output_json(
     version: &BusinessRuleVersion,
     item_id: Uuid,
     row_index: usize,
@@ -1555,7 +1555,7 @@ fn action_candidate_json(candidate: &crate::rules::ActionCandidate) -> Value {
     })
 }
 
-fn output_effect_json(effect: &OutputEffect) -> Value {
+pub(crate) fn output_effect_json(effect: &OutputEffect) -> Value {
     json!({
         "action_family": effect.action_family.as_str(),
         "canonical_target_key": effect.canonical_target_key,
