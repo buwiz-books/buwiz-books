@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Columns3, Filter, LayoutGrid, List, Lock, Search, X } from 'lucide-react';
-import { type RefObject, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     hasHiddenLedgerColumns,
     LOCKED_LEDGER_COLUMNS,
@@ -195,10 +195,31 @@ function ColumnsButton({
 }) {
     const [open, setOpen] = useState(false);
     const rootRef = useRef<HTMLDivElement>(null);
+    const triggerRef = useRef<HTMLButtonElement>(null);
+    const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
     const menuId = 'ledger-columns-menu';
     const hidden = hasHiddenLedgerColumns(visibility);
 
     useEscapeKeyWithRestore(open, () => setOpen(false));
+
+    useLayoutEffect(() => {
+        if (!open) return;
+
+        const updatePosition = () => {
+            const rect = triggerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const margin = 8;
+            const width = Math.min(256, window.innerWidth - margin * 2);
+            const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin));
+            const top = rect.bottom + 4;
+            const availableHeight = Math.max(120, window.innerHeight - top - margin);
+            setMenuStyle({ left, top, width, maxHeight: availableHeight });
+        };
+
+        updatePosition();
+        window.addEventListener('resize', updatePosition);
+        return () => window.removeEventListener('resize', updatePosition);
+    }, [open]);
 
     useEffect(() => {
         if (!open) return;
@@ -212,6 +233,7 @@ function ColumnsButton({
     return (
         <div ref={rootRef} className="relative shrink-0">
             <button
+                ref={triggerRef}
                 type="button"
                 onClick={() => setOpen((value) => !value)}
                 data-testid="ledger-columns-btn"
@@ -237,7 +259,8 @@ function ColumnsButton({
                     role="menu"
                     aria-label="Ledger columns"
                     data-testid="ledger-columns-menu"
-                    className="absolute top-full right-0 z-50 mt-1 w-64 max-w-[calc(100vw-1rem)] rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                    style={menuStyle}
+                    className="fixed z-50 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
                 >
                     <div className="px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
                         Required columns
