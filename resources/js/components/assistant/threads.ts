@@ -4,19 +4,6 @@ import { changed, snapshot, type ContextItem, type Snapshot } from './api';
 
 export const questionLimit = 4000;
 
-export function singleLine(draft: string) {
-    return draft.replace(/[\r\n]/g, ' ');
-}
-
-// A collapsed edit should not erase line breaks outside the edited range.
-export function editSingleLine(draft: string, value: string, caret: number) {
-    const previous = singleLine(draft);
-    const end = previous.length - (value.length - caret);
-    let start = 0;
-    while (start < Math.min(end, caret) && previous[start] === value[start]) start++;
-    return draft.slice(0, start) + value.slice(start, caret) + draft.slice(end);
-}
-
 export function canSend(draft: string) {
     return draft.length <= questionLimit && draft.trim().length > 0;
 }
