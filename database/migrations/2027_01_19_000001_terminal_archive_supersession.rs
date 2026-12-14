@@ -258,9 +258,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                AND id = NEW.workspace_state_event_id
                AND metadata ->> 'supersession_id' = NEW.id::text;
              IF NOT FOUND OR state_event_type <> 'terminal_archive_superseded'
-                OR state_previous_archive <> NEW.superseded_final_archive_batch_id
-                OR state_next_archive <> NEW.replacement_final_archive_batch_id
-                OR state_actor_capability <> NEW.actor_capability THEN
+                OR state_previous_archive IS DISTINCT FROM NEW.superseded_final_archive_batch_id
+                OR state_next_archive IS DISTINCT FROM NEW.replacement_final_archive_batch_id
+                OR state_actor_capability IS DISTINCT FROM NEW.actor_capability THEN
                  RAISE EXCEPTION 'terminal archive supersession requires exact workspace-state supersession event evidence';
              END IF;
              RETURN NEW;

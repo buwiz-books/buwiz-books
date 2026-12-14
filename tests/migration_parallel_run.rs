@@ -3537,6 +3537,69 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
         json!(replacement.payload_sha256)
     );
 
+    let forged_event_id = str::uuid();
+    let forged_supersession_id = str::uuid();
+    let forged_correlation_id = str::uuid();
+    let forged_metadata = json!({"supersession_id": forged_supersession_id});
+    db::query!(
+        "INSERT INTO workspace_migration_state_events (
+             id, workspace_id, workspace_migration_state_id, event_type,
+             previous_authoritative_system, next_authoritative_system,
+             previous_interaction_mode, next_interaction_mode,
+             previous_write_policy, next_write_policy, comparison_epoch,
+             previous_cutover_candidate_batch_id, next_cutover_candidate_batch_id,
+             previous_final_archive_batch_id, next_final_archive_batch_id,
+             previous_cutover_batch_id, next_cutover_batch_id,
+             previous_verification_report_id, next_verification_report_id,
+             reason, metadata, actor_type, actor_user_id, correlation_id
+         )
+         SELECT {forged_event_id}, workspace_id, workspace_migration_state_id, event_type,
+                previous_authoritative_system, next_authoritative_system,
+                previous_interaction_mode, next_interaction_mode,
+                previous_write_policy, next_write_policy, comparison_epoch,
+                previous_cutover_candidate_batch_id, next_cutover_candidate_batch_id,
+                NULL, next_final_archive_batch_id,
+                previous_cutover_batch_id, next_cutover_batch_id,
+                previous_verification_report_id, next_verification_report_id,
+                reason, {forged_metadata}, actor_type, actor_user_id, correlation_id
+         FROM workspace_migration_state_events
+         WHERE workspace_id = {workspace_id} AND id = {supersession_event_id}"
+    )
+    .insert()
+    .await?;
+    let forged_supersession = db::query!(
+        "INSERT INTO migration_final_archive_supersessions (
+             id, workspace_id, root_batch_id,
+             superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+             superseded_artifact_id, replacement_artifact_id,
+             superseded_payload_sha256, replacement_payload_sha256,
+             superseded_canonical_snapshot_sha256, replacement_canonical_snapshot_sha256,
+             failure_verification_report_id, failure_verification_report_sha256,
+             workspace_state_event_id, idempotency_key, request_sha256,
+             actor_type, actor_user_id, actor_capability, correlation_id
+         )
+         SELECT {forged_supersession_id}, workspace_id, root_batch_id,
+                superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+                superseded_artifact_id, replacement_artifact_id,
+                superseded_payload_sha256, replacement_payload_sha256,
+                superseded_canonical_snapshot_sha256, replacement_canonical_snapshot_sha256,
+                failure_verification_report_id, failure_verification_report_sha256,
+                {forged_event_id}, idempotency_key || '-forged-event', request_sha256,
+                actor_type, actor_user_id, actor_capability, {forged_correlation_id}
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id} AND id = {supersession_id}"
+    )
+    .insert()
+    .await;
+    assert!(forged_supersession.is_err());
+    assert!(
+        forged_supersession
+            .unwrap_err()
+            .to_string()
+            .contains("exact workspace-state supersession event evidence"),
+        "nullable event fields must fail closed rather than satisfy SQL equality"
+    );
+
     let wrong_detail_response = app
         .get(format!("/w/{slug}/migration/batches/{}", wrong_archive.batch_id))
         .acting_as(&user)
