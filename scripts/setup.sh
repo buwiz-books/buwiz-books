@@ -24,10 +24,11 @@ step() { printf '\n==> %s\n' "$*"; }
 
 step "PostgreSQL 18"
 if ! command -v /usr/lib/postgresql/18/bin/postgres >/dev/null 2>&1; then
-    sudo install -d /usr/share/postgresql-common/pgdg
-    sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc |
+        sudo install -m 0644 /dev/stdin /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
     echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" |
-        sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+        sudo install -m 0644 /dev/stdin /etc/apt/sources.list.d/pgdg.list
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
 fi
