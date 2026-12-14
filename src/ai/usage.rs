@@ -50,6 +50,10 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         let _workspace: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
             .scalar()
             .await?;
+        let reserved_at: String = db::query!("SELECT clock_timestamp()::text")
+            .scalar()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("database clock missing"))?;
 
         let row: Option<BudgetRow> = db::query!(
             "SELECT
@@ -61,7 +65,7 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
                  FROM ai_invocations i
                  WHERE i.workspace_id = w.id
                    AND i.status <> 'rejected'
-                   AND i.created_at >= date_trunc('month', now())
+                   AND i.created_at >= date_trunc('month', {reserved_at}::timestamptz)
              ) usage
              WHERE w.id = {workspace_id}"
         )
@@ -76,9 +80,9 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         db::query!(
             "INSERT INTO ai_invocations
                  (id, workspace_id, user_id, task, capability, connection_id, model_id, status,
-                  error_class, tokens_in, tokens_out, cost_usd, latency_ms)
+                  error_class, tokens_in, tokens_out, cost_usd, latency_ms, created_at)
              VALUES ({id}, {workspace_id}, {user_id}, {task}, {capability}, {connection_id}, {model_id},
-                     {status}, {error_class}, NULL, NULL, NULL, {latency_ms})"
+                     {status}, {error_class}, NULL, NULL, NULL, {latency_ms}, {reserved_at}::timestamptz)"
         )
         .insert()
         .await?;

@@ -710,12 +710,35 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
         1
     );
 
+    let release_marker: String = external_app
+        .scope(async move || {
+            db::query!("SELECT clock_timestamp()::text")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("database clock missing"))
+        })
+        .await?;
     let _ = release_tx.send(());
     let mut first_outcomes = Vec::new();
     for handle in first_handles {
         first_outcomes.push(handle.await.expect("first-workspace reservation task")?);
     }
     lock_holder.await.expect("workspace lock holder")?;
+    let reserved_after_release: Option<bool> = external_app
+        .scope(async move || {
+            db::query!(
+                "SELECT EXISTS(
+                     SELECT 1 FROM ai_invocations
+                     WHERE workspace_id = {first_ws}
+                       AND status = 'reserved'
+                       AND created_at >= {release_marker}::timestamptz
+                 )"
+            )
+            .scalar()
+            .await
+        })
+        .await?;
+    assert_eq!(reserved_after_release, Some(true));
     cleanup_external_fixtures(&external_app, [(first_ws, first_user), (second_ws, second_user)]).await?;
     assert_eq!(
         first_outcomes
