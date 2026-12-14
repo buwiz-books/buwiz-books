@@ -641,6 +641,20 @@ impl MigrationCutoverService {
             )
             .insert()
             .await?;
+            close_superseded_terminal_archive_exceptions(TerminalArchiveSupersessionClosureInput {
+                workspace_id: input.workspace_id,
+                supersession_id,
+                evidence,
+                replacement_batch_id: batch_id,
+                replacement_artifact_id: artifact_id,
+                replacement_payload_sha256: &payload_sha256,
+                replacement_canonical_snapshot_sha256: &canonical_snapshot_sha256,
+                workspace_state_event_id: archive_reference_event_id,
+                actor_user_id,
+                actor_capability,
+                correlation_id: archive_reference_correlation_id,
+            })
+            .await?;
         }
         db::query!(
             "UPDATE workspace_migration_states
@@ -1010,7 +1024,7 @@ impl MigrationCutoverService {
         validate_idempotency_key(&idempotency_key)?;
         validate_owner_or_accountant(workspace_id, actor_user_id, "run final cutover verification").await?;
         // Lock state before batch in the same order as cutover commit to avoid authority-flip deadlocks.
-        load_state_for_update(workspace_id).await?;
+        let state = load_state_for_update(workspace_id).await?;
         let batch = load_cutover_batch_for_update(workspace_id, batch_id).await?;
         if !matches!(batch.batch_kind.as_str(), "final_archive" | "cutover") {
             return Err(conflict(
@@ -1043,6 +1057,11 @@ impl MigrationCutoverService {
             }
             return Err(conflict(
                 "final-cutover verification operation exists in a non-terminal state and cannot be replayed exactly",
+            ));
+        }
+        if batch.batch_kind == "final_archive" && state.final_archive_batch_id != Some(batch_id) {
+            return Err(conflict(
+                "non-current or superseded terminal archive evidence cannot be newly verified; use the exact current final-archive lifecycle evidence",
             ));
         }
 
@@ -1341,6 +1360,158 @@ struct SupersededArchiveEvidence {
     canonical_snapshot_sha256: String,
     verification_report_id: Uuid,
     verification_report_sha256: String,
+}
+
+#[derive(db::FromRow)]
+struct TerminalArchiveExceptionRow {
+    id: Uuid,
+    batch_id: Uuid,
+    verification_report_id: Option<Uuid>,
+    control_total_id: Option<Uuid>,
+    reason_code: String,
+    status: String,
+    version: i64,
+}
+
+struct TerminalArchiveSupersessionClosureInput<'a> {
+    workspace_id: Uuid,
+    supersession_id: Uuid,
+    evidence: &'a SupersededArchiveEvidence,
+    replacement_batch_id: Uuid,
+    replacement_artifact_id: Uuid,
+    replacement_payload_sha256: &'a str,
+    replacement_canonical_snapshot_sha256: &'a str,
+    workspace_state_event_id: Uuid,
+    actor_user_id: i64,
+    actor_capability: &'a str,
+    correlation_id: Uuid,
+}
+
+async fn close_superseded_terminal_archive_exceptions(
+    input: TerminalArchiveSupersessionClosureInput<'_>,
+) -> laravel::Result<()> {
+    let TerminalArchiveSupersessionClosureInput {
+        workspace_id,
+        supersession_id,
+        evidence,
+        replacement_batch_id,
+        replacement_artifact_id,
+        replacement_payload_sha256,
+        replacement_canonical_snapshot_sha256,
+        workspace_state_event_id,
+        actor_user_id,
+        actor_capability,
+        correlation_id,
+    } = input;
+    let exceptions: Vec<TerminalArchiveExceptionRow> = db::query!(
+        "SELECT exceptions.id, exceptions.batch_id, exceptions.verification_report_id,
+                exceptions.control_total_id, exceptions.reason_code, exceptions.status, exceptions.version
+         FROM migration_exceptions exceptions
+         JOIN migration_verification_reports reports
+           ON reports.workspace_id = exceptions.workspace_id
+          AND reports.id = exceptions.verification_report_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND exceptions.batch_id = {evidence.batch_id}
+           AND exceptions.severity = 'critical'
+           AND exceptions.status IN ('open', 'acknowledged')
+           AND reports.verification_type = 'final_cutover_verification'
+         ORDER BY reports.verification_sequence ASC, exceptions.id ASC
+         FOR UPDATE OF exceptions"
+    )
+    .select_as()
+    .await?;
+
+    for exception in exceptions {
+        let closure_reason =
+            "terminal archive proof failure superseded by exact owner/accountant replacement evidence".to_string();
+        let validated_evidence = json!({
+            "kind": "terminal_archive_supersession",
+            "lifecycle_closure": "system_terminal_archive_supersession",
+            "terminal_archive_supersession_id": supersession_id,
+            "workspace_state_event_id": workspace_state_event_id,
+            "superseded_final_archive_batch_id": evidence.batch_id,
+            "replacement_final_archive_batch_id": replacement_batch_id,
+            "superseded_artifact_id": evidence.artifact_id,
+            "replacement_artifact_id": replacement_artifact_id,
+            "superseded_payload_sha256": evidence.payload_sha256,
+            "replacement_payload_sha256": replacement_payload_sha256,
+            "superseded_canonical_snapshot_sha256": evidence.canonical_snapshot_sha256,
+            "replacement_canonical_snapshot_sha256": replacement_canonical_snapshot_sha256,
+            "failure_verification_report_id": evidence.verification_report_id,
+            "failure_verification_report_sha256": evidence.verification_report_sha256,
+            "migration_exception_id": exception.id,
+            "exception_verification_report_id": exception.verification_report_id,
+            "exception_control_total_id": exception.control_total_id,
+            "exception_reason_code": exception.reason_code,
+            "terminal_archive_supersession_actor_type": "user",
+            "actor_user_id": actor_user_id,
+            "actor_capability": actor_capability,
+            "correlation_id": correlation_id,
+        });
+        let stored_evidence = json!({
+            "actor_user_id": actor_user_id,
+            "exact_exception_version": exception.version,
+            "lifecycle_closure": "system_terminal_archive_supersession",
+            "reason": closure_reason,
+            "terminal_archive_supersession_id": supersession_id,
+            "validated_resolution_evidence": validated_evidence,
+        });
+        let idempotency_key = format!("terminal-archive-supersession:{}:{}", supersession_id, exception.id);
+        let request_sha256 = dependency_input_sha256(&json!({
+            "action": "resolved",
+            "exact_exception_version": exception.version,
+            "migration_exception_id": exception.id,
+            "reason": closure_reason,
+            "validated_resolution_evidence": validated_evidence,
+        }));
+        let resolution_id = str::uuid();
+        db::query!(
+            "INSERT INTO migration_exception_resolutions (
+                 id, workspace_id, migration_exception_id, batch_id, action, previous_status, next_status,
+                 exact_exception_version, reason, evidence_json, idempotency_key, request_sha256,
+                 actor_type, actor_user_id, signer_capability, correlation_id
+             ) VALUES (
+                 {resolution_id}, {workspace_id}, {exception.id}, {exception.batch_id}, 'resolved', {exception.status}, 'resolved',
+                 {exception.version}, {closure_reason}, {stored_evidence}, {idempotency_key}, {request_sha256},
+                 'system', {actor_user_id}, {actor_capability}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "UPDATE migration_exceptions
+             SET status = 'resolved', resolution_evidence_json = {stored_evidence},
+                 version = version + 1, actor_type = 'system', actor_user_id = {actor_user_id},
+                 correlation_id = {correlation_id}, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND id = {exception.id}
+               AND version = {exception.version}"
+        )
+        .statement()
+        .await?;
+        let event_id = str::uuid();
+        let metadata = json!({
+            "migration_exception_id": exception.id,
+            "resolution_id": resolution_id,
+            "terminal_archive_supersession_id": supersession_id,
+            "previous_exception_status": exception.status,
+            "next_exception_status": "resolved",
+            "exact_exception_version": exception.version,
+            "lifecycle_closure": "system_terminal_archive_supersession",
+        });
+        db::query!(
+            "INSERT INTO migration_batch_events (
+                 id, workspace_id, batch_id, event_type, batch_version, reason, metadata,
+                 actor_type, actor_user_id, correlation_id
+             ) VALUES (
+                 {event_id}, {workspace_id}, {exception.batch_id}, 'exception_state_change',
+                 (SELECT version FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {exception.batch_id}),
+                 {closure_reason}, {metadata}, 'system', {actor_user_id}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+    }
+    Ok(())
 }
 
 async fn load_superseded_archive_evidence(

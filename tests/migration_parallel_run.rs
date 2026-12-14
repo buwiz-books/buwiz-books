@@ -46,6 +46,8 @@ use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
+type ImmutableExceptionIdentity = (Uuid, Option<Uuid>, Option<Uuid>, String, String, String);
+
 async fn create_user(email: &str) -> User {
     let password = Password::from("MigrationParallel!2026");
     create!(User {
@@ -2473,21 +2475,30 @@ async fn attest_cutover(
     .await
 }
 
-async fn verify_final(
+fn verify_final<'a>(
     workspace_id: Uuid,
     batch_id: Uuid,
-    user: &User,
-    key: &str,
-) -> laravel::Result<app::migration::verification::VerificationRunResult> {
-    with_workspace_context(
-        workspace_id,
-        Some(user.id as i64),
-        WorkspaceRole::Owner,
-        async move |_ctx| {
-            MigrationCutoverService::verify_final_cutover(workspace_id, batch_id, user.id as i64, key.to_string()).await
-        },
-    )
-    .await
+    user: &'a User,
+    key: &'a str,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = laravel::Result<app::migration::verification::VerificationRunResult>>
+            + Send
+            + 'a,
+    >,
+> {
+    Box::pin(async move {
+        with_workspace_context(
+            workspace_id,
+            Some(user.id as i64),
+            WorkspaceRole::Owner,
+            async move |_ctx| {
+                MigrationCutoverService::verify_final_cutover(workspace_id, batch_id, user.id as i64, key.to_string())
+                    .await
+            },
+        )
+        .await
+    })
 }
 
 async fn commit_cutover(
@@ -2511,6 +2522,129 @@ async fn commit_cutover(
         async move |_ctx| MigrationCutoverService::commit_cutover(input).await,
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn complete_terminal_recovery_cutover(
+    workspace_id: Uuid,
+    cutover_batch_id: Uuid,
+    archive_batch_id: Uuid,
+    artifact_id: Uuid,
+    payload_sha256: String,
+    canonical_snapshot_sha256: String,
+    member_count: i64,
+    archive_verification_report_id: Uuid,
+    user: &User,
+    key_prefix: &str,
+) -> laravel::Result<()> {
+    let key = format!("{key_prefix}-inventory-attest");
+    attest_cutover(
+        workspace_id,
+        archive_batch_id,
+        user,
+        &key,
+        "terminal_inventory_owner",
+        "I attest this exact replacement terminal archive contains everything QuickBooks offered for export; no external totality is claimed by the system.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "canonical_snapshot_sha256": canonical_snapshot_sha256,
+            "member_count": member_count,
+        }),
+        Some(artifact_id),
+        None,
+    )
+    .await?;
+    let key = format!("{key_prefix}-runbook-attest");
+    attest_cutover(
+        workspace_id,
+        archive_batch_id,
+        user,
+        &key,
+        "archive_restore_runbook",
+        "I accept the archive-and-restore fallback runbook; there is no QuickBooks write-back.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "restore_owner": "owner@example.com",
+            "rollback_decision_authority": "owner@example.com",
+            "restore_steps": ["retain immutable archive", "restore QuickBooks Online company from backup", "compare archive hashes"],
+            "verification_checklist": ["verify archive payload hash", "verify member hashes", "verify opening balances"]
+        }),
+        Some(artifact_id),
+        None,
+    )
+    .await?;
+    let key = format!("{key_prefix}-cutoff-attest");
+    attest_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &key,
+        "cutoff_no_quickbooks_writes",
+        "I attest no further QuickBooks writes occurred after the cutoff bound to the replacement final archive verification evidence.",
+        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
+        None,
+        Some(archive_verification_report_id),
+    )
+    .await?;
+    let key = format!("{key_prefix}-tax-attest");
+    attest_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &key,
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the migrated tax, BIR, and currency treatment for cutover.",
+        json!({"tax_bir_currency": "reviewed_exact_evidence"}),
+        None,
+        None,
+    )
+    .await?;
+    let key = format!("{key_prefix}-recon-attest");
+    attest_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &key,
+        "bank_reconciliation_report_only_signoff",
+        "I acknowledge bank reconciliation evidence is report-only/not-applicable and no historical matches were fabricated.",
+        json!({"bank_reconciliation": "report_only_not_applicable"}),
+        None,
+        None,
+    )
+    .await?;
+
+    let key = format!("{key_prefix}-readiness-final");
+    let readiness = verify_final(workspace_id, cutover_batch_id, user, &key).await?;
+    assert_eq!(readiness.overall_result, "passed");
+    assert_eq!(readiness.batch_status, "cutover_ready");
+    let critical_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'critical_exceptions_closed' LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    assert_eq!(
+        critical_control
+            .as_ref()
+            .and_then(|control| control.get("detail"))
+            .and_then(|detail| detail.get("open_or_acknowledged_critical_exception_count"))
+            .and_then(Value::as_i64),
+        Some(0)
+    );
+    let nonce = format!("{key_prefix}-commit-nonce");
+    let commit = commit_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &nonce,
+        readiness.verification_report_id,
+    )
+    .await?;
+    assert_eq!(commit.batch_status, "cutover_committed");
+    assert_eq!(commit.authoritative_system, "books");
+    Ok(())
 }
 
 async fn import_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, user: &User) -> laravel::Result<()> {
@@ -3343,7 +3477,7 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
     activate(workspace_id, root_batch_id, &user).await?;
     import_q4_proof(workspace_id, root_batch_id, &user).await?;
-    start_cutover(workspace_id, root_batch_id, &user, "pr32-recovery-start").await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr32-recovery-start").await?;
 
     let wrong_archive = import_final_archive(
         workspace_id,
@@ -3375,6 +3509,44 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     .unwrap_or(0);
     assert_eq!(repeated_exception_count, first_exception_count);
 
+    let pre_recovery_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-pre-recovery-readiness",
+    )
+    .await?;
+    assert_eq!(pre_recovery_readiness.overall_result, "unresolved");
+    let pre_recovery_critical_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {pre_recovery_readiness.verification_report_id}
+           AND subject_key = 'critical_exceptions_closed' LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    assert_eq!(
+        pre_recovery_critical_control
+            .as_ref()
+            .and_then(|control| control.get("detail"))
+            .and_then(|detail| detail.get("open_or_acknowledged_critical_exception_count"))
+            .and_then(Value::as_i64),
+        Some(first_exception_count)
+    );
+    let pre_recovery_commit = commit_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-pre-recovery-commit-nonce",
+        pre_recovery_readiness.verification_report_id,
+    )
+    .await;
+    assert!(pre_recovery_commit.is_err());
+    assert_eq!(
+        pre_recovery_commit.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
     let wrong_artifact_rows: Vec<(Uuid, String)> = db::query!(
         "SELECT id, payload_sha256 FROM migration_source_artifacts
          WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
@@ -3389,8 +3561,8 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     )
     .select_as()
     .await?;
-    let wrong_exception_rows: Vec<(Uuid, String, i64)> = db::query!(
-        "SELECT id, status, version FROM migration_exceptions
+    let wrong_exception_rows: Vec<ImmutableExceptionIdentity> = db::query!(
+        "SELECT id, verification_report_id, control_total_id, severity, reason_code, owner_explanation FROM migration_exceptions
          WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
          ORDER BY created_at, id"
     )
@@ -3537,6 +3709,129 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
         json!(replacement.payload_sha256)
     );
 
+    #[derive(db::FromRow)]
+    struct ClosedExceptionRow {
+        id: Uuid,
+        status: String,
+        version: i64,
+        resolution_evidence_json: Value,
+    }
+    let closed_exceptions: Vec<ClosedExceptionRow> = db::query!(
+        "SELECT id, status, version, resolution_evidence_json
+         FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(closed_exceptions.len(), wrong_exception_rows.len());
+    assert!(!closed_exceptions.is_empty());
+    for exception in &closed_exceptions {
+        assert_eq!(exception.status, "resolved");
+        assert_eq!(exception.version, 2);
+        let validated = &exception.resolution_evidence_json["validated_resolution_evidence"];
+        assert_eq!(validated["kind"], json!("terminal_archive_supersession"));
+        assert_eq!(
+            validated["lifecycle_closure"],
+            json!("system_terminal_archive_supersession")
+        );
+        assert_eq!(validated["terminal_archive_supersession_id"], json!(supersession_id));
+        assert_eq!(validated["workspace_state_event_id"], json!(supersession_event_id));
+        assert_eq!(validated["migration_exception_id"], json!(exception.id));
+        assert_eq!(
+            validated["failure_verification_report_id"],
+            json!(failed.verification_report_id)
+        );
+        assert_eq!(
+            validated["replacement_final_archive_batch_id"],
+            json!(replacement.batch_id)
+        );
+        assert_eq!(validated["actor_capability"], json!("accountant"));
+    }
+    let resolution_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exception_resolutions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND action = 'resolved' AND actor_type = 'system'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(resolution_count, closed_exceptions.len() as i64);
+    let valid_closure_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(valid_closure_count, closed_exceptions.len() as i64);
+    #[derive(db::FromRow)]
+    struct SystemClosureEvidenceRow {
+        migration_exception_id: Uuid,
+        validated_evidence: Value,
+        actor_user_id: i64,
+        signer_capability: String,
+        correlation_id: Uuid,
+    }
+    let system_closure: SystemClosureEvidenceRow = db::query!(
+        "SELECT migration_exception_id, evidence_json -> 'validated_resolution_evidence' AS validated_evidence,
+                actor_user_id, signer_capability, correlation_id
+         FROM migration_exception_resolutions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND action = 'resolved' AND actor_type = 'system'
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("system terminal closure evidence");
+    let exact_actor_valid: bool = db::query!(
+        "SELECT migration_terminal_archive_supersession_resolution_evidence_is_valid(
+             {workspace_id}, {system_closure.migration_exception_id}, {system_closure.validated_evidence},
+             {system_closure.actor_user_id}, {system_closure.signer_capability}, {system_closure.correlation_id}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(exact_actor_valid);
+    let wrong_actor_user_id = system_closure.actor_user_id + 1;
+    let wrong_actor_valid: bool = db::query!(
+        "SELECT migration_terminal_archive_supersession_resolution_evidence_is_valid(
+             {workspace_id}, {system_closure.migration_exception_id}, {system_closure.validated_evidence},
+             {wrong_actor_user_id}, {system_closure.signer_capability}, {system_closure.correlation_id}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(true);
+    assert!(!wrong_actor_valid);
+    let wrong_correlation_id = str::uuid();
+    let wrong_correlation_valid: bool = db::query!(
+        "SELECT migration_terminal_archive_supersession_resolution_evidence_is_valid(
+             {workspace_id}, {system_closure.migration_exception_id}, {system_closure.validated_evidence},
+             {system_closure.actor_user_id}, {system_closure.signer_capability}, {wrong_correlation_id}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(true);
+    assert!(!wrong_correlation_valid);
+    let chain_blocker_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_exceptions exceptions
+         JOIN migration_batches batches
+           ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(chain_blocker_count, 0);
+
     let forged_event_id = str::uuid();
     let forged_supersession_id = str::uuid();
     let forged_correlation_id = str::uuid();
@@ -3593,12 +3888,11 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     .insert()
     .await;
     assert!(forged_supersession.is_err());
+    let forged_supersession_error = forged_supersession.unwrap_err().to_string();
     assert!(
-        forged_supersession
-            .unwrap_err()
-            .to_string()
-            .contains("exact workspace-state supersession event evidence"),
-        "nullable event fields must fail closed rather than satisfy SQL equality"
+        forged_supersession_error.contains("exact workspace-state supersession event evidence")
+            || forged_supersession_error.contains("active critical prior failure evidence"),
+        "forged supersession evidence must fail closed, got: {forged_supersession_error}"
     );
 
     let wrong_detail_response = app
@@ -3621,6 +3915,35 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
         wrong_detail["workspace_authority"]["final_archive_batch_id"],
         json!(replacement.batch_id)
     );
+    let wrong_resolution_projection = wrong_detail["cutover_evidence"]["exception_resolutions"]
+        .as_array()
+        .expect("wrong archive resolution projection");
+    assert_eq!(wrong_resolution_projection.len(), closed_exceptions.len());
+    assert!(wrong_resolution_projection.iter().all(|row| {
+        row["actor_type"] == json!("system")
+            && row["evidence_json"]["validated_resolution_evidence"]["terminal_archive_supersession_id"]
+                == json!(supersession_id)
+    }));
+    let wrong_report_response = app
+        .get(format!(
+            "/w/{slug}/migration/verification-reports/{}",
+            failed.verification_report_id
+        ))
+        .acting_as(&user)
+        .await;
+    wrong_report_response.assert_status(200);
+    let wrong_report_detail = wrong_report_response.json();
+    let wrong_report_exceptions = wrong_report_detail["exceptions"]
+        .as_array()
+        .expect("wrong report exception drilldown");
+    assert_eq!(wrong_report_exceptions.len(), closed_exceptions.len());
+    assert!(wrong_report_exceptions.iter().all(|row| {
+        row["status"] == json!("resolved")
+            && row["version"] == json!(2)
+            && row["closure_valid"] == json!(true)
+            && row["resolution_evidence"]["validated_resolution_evidence"]["terminal_archive_supersession_id"]
+                == json!(supersession_id)
+    }));
     let replacement_detail_response = app
         .get(format!("/w/{slug}/migration/batches/{}", replacement.batch_id))
         .acting_as(&user)
@@ -3705,8 +4028,8 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     )
     .select_as()
     .await?;
-    let preserved_exception_rows: Vec<(Uuid, String, i64)> = db::query!(
-        "SELECT id, status, version FROM migration_exceptions
+    let preserved_exception_rows: Vec<ImmutableExceptionIdentity> = db::query!(
+        "SELECT id, verification_report_id, control_total_id, severity, reason_code, owner_explanation FROM migration_exceptions
          WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
          ORDER BY created_at, id"
     )
@@ -3730,6 +4053,34 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     assert_eq!(replacement_verification.batch_status, "verified");
     assert_eq!(replacement_verification.exception_count, 0);
 
+    let superseded_exact_replay =
+        verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-wrong-verify").await?;
+    assert!(superseded_exact_replay.idempotent_replay);
+    assert_eq!(
+        superseded_exact_replay.verification_report_id,
+        failed.verification_report_id
+    );
+    let superseded_reverify = verify_final(
+        workspace_id,
+        wrong_archive.batch_id,
+        &user,
+        "pr32-superseded-wrong-reverify",
+    )
+    .await;
+    assert!(superseded_reverify.is_err());
+    assert_eq!(
+        superseded_reverify.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let wrong_report_count_after_reverify: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(wrong_report_count_after_reverify, preserved_report_rows.len() as i64);
+
     let verified_replacement_attempt = supersede_final_archive(
         workspace_id,
         root_batch_id,
@@ -3745,6 +4096,20 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
         verified_replacement_attempt.unwrap_err().status(),
         laravel::http::StatusCode::CONFLICT
     );
+
+    Box::pin(complete_terminal_recovery_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        replacement.batch_id,
+        replacement.artifact_id,
+        replacement.payload_sha256.clone(),
+        replacement.canonical_snapshot_sha256.clone(),
+        replacement.member_count,
+        replacement_verification.verification_report_id,
+        &user,
+        "pr32-recovery",
+    ))
+    .await?;
     Ok(())
 }
 
@@ -3816,6 +4181,23 @@ async fn pr32_concurrent_terminal_archive_supersessions_are_serialized(app: Appl
     .await?
     .unwrap_or(0);
     assert_eq!(final_archive_count, 2);
+    let wrong_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let valid_closure_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND status = 'resolved' AND migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(wrong_exception_count > 0);
+    assert_eq!(valid_closure_count, wrong_exception_count);
     Ok(())
 }
 
@@ -3871,6 +4253,82 @@ async fn pr32_failed_replacement_terminal_archive_can_be_superseded_again(app: A
     .await?;
     assert_eq!(wrong_replacement_verification.overall_result, "failed");
     assert!(wrong_replacement_verification.exception_count > 0);
+
+    let mut prior_closure_evidence: Value = db::query!(
+        "SELECT evidence_json FROM migration_exception_resolutions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND action = 'resolved' AND actor_type = 'system'
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("prior terminal archive closure evidence");
+    prior_closure_evidence["reason"] = json!("forged terminal archive closure");
+    #[derive(db::FromRow)]
+    struct ActiveReplacementExceptionRow {
+        id: Uuid,
+        batch_id: Uuid,
+        status: String,
+        version: i64,
+    }
+    let active_replacement_exception: ActiveReplacementExceptionRow = db::query!(
+        "SELECT id, batch_id, status, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_replacement.batch_id}
+           AND severity = 'critical' AND status IN ('open', 'acknowledged')
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("active wrong-replacement critical exception");
+    let forged_resolution_id = str::uuid();
+    let forged_resolution_key = format!("pr32-forged-closure-{}", str::uuid());
+    let forged_resolution_hash = "0000000000000000000000000000000000000000000000000000000000000000";
+    let forged_resolution_correlation_id = str::uuid();
+    let forged_closure = db::query!(
+        "INSERT INTO migration_exception_resolutions (
+             id, workspace_id, migration_exception_id, batch_id, action, previous_status, next_status,
+             exact_exception_version, reason, evidence_json, idempotency_key, request_sha256,
+             actor_type, actor_user_id, signer_capability, correlation_id
+         ) VALUES (
+             {forged_resolution_id}, {workspace_id}, {active_replacement_exception.id}, {active_replacement_exception.batch_id},
+             'resolved', {active_replacement_exception.status}, 'resolved', {active_replacement_exception.version},
+             'forged terminal archive closure', {prior_closure_evidence}, {forged_resolution_key}, {forged_resolution_hash},
+             'system', {user.id}, 'owner', {forged_resolution_correlation_id}
+         )"
+    )
+    .insert()
+    .await;
+    assert!(forged_closure.is_err());
+    assert!(
+        forged_closure
+            .unwrap_err()
+            .to_string()
+            .contains("terminal archive supersession closure must bind exact causal immutable replacement evidence"),
+        "unbound copied closure evidence must fail closed"
+    );
+    let pre_second_supersession_blockers: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_exceptions exceptions
+         JOIN migration_batches batches
+           ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let active_middle_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_replacement.batch_id}
+           AND severity = 'critical' AND status IN ('open', 'acknowledged')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(active_middle_exception_count > 0);
+    assert_eq!(pre_second_supersession_blockers, active_middle_exception_count);
 
     let correct_replacement = supersede_final_archive(
         workspace_id,
@@ -3945,6 +4403,30 @@ async fn pr32_failed_replacement_terminal_archive_can_be_superseded_again(app: A
     .await?;
     assert_eq!(correct_verification.overall_result, "passed");
     assert_eq!(correct_verification.batch_status, "verified");
+    let final_chain_blockers: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_exceptions exceptions
+         JOIN migration_batches batches
+           ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(final_chain_blockers, 0);
+    let middle_closure_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_replacement.batch_id}
+           AND status = 'resolved'
+           AND migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(middle_closure_count, active_middle_exception_count);
     Ok(())
 }
 
