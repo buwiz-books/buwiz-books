@@ -452,13 +452,7 @@ export function CutoverPanel({
         !isPostFlip,
     );
     const importEligible = Boolean(
-        selectedIsRoot &&
-        canManage &&
-        batchActor &&
-        isFrozen &&
-        chain.cutover &&
-        !chain.finalArchive &&
-        !isPostFlip,
+        selectedIsRoot && canManage && batchActor && isFrozen && chain.cutover && !chain.finalArchive && !isPostFlip,
     );
     const cutoffEvidenceDate = cutoffDate || detail.batch.cutoff_date;
 
