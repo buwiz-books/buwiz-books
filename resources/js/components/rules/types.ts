@@ -103,6 +103,7 @@ export interface RuleSimulation {
 
 export interface RuleSimulationSummary {
     rule_id: string;
+    rule_version_id: string;
     simulation_id: string;
     snapshot_sha256: string;
     expires_at: string;

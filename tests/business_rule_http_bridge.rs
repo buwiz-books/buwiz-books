@@ -331,6 +331,202 @@ async fn rule_revision_and_lifecycle_transitions_are_exact_and_authorized(app: A
 }
 
 #[laravel::test]
+async fn editor_and_scan_are_scoped_and_drafts_do_not_change_enabled_outputs(app: Application) {
+    let owner = create_user("scan@example.com", "Scan Owner").await;
+    let viewer = create_user("scan-viewer@example.com", "Scan Viewer").await;
+    let ws_id = create_workspace(&app, &owner, "Scan Co", "scan-co").await;
+    create_workspace(&app, &owner, "Second Co", "other-co").await;
+    add_member(ws_id, viewer.id as i64, WorkspaceRole::Viewer).await;
+    let account = expense_account_id(&app, &owner, "scan-co").await;
+    let items = stage_items(&app, &owner, "scan-co", "scan-upload").await;
+    let item = &items[0]["id"];
+    let path = "/w/scan-co/rules/scans";
+    app.post(path).json(json!({})).await.assert_status(401);
+    app.post(path)
+        .acting_as(&viewer)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    app.get("/w/scan-co/rules/new")
+        .acting_as(&viewer)
+        .await
+        .assert_status(403);
+    app.get("/w/scan-co/rules/new")
+        .acting_as(&owner)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await
+        .assert_inertia()
+        .component("Rules/Editor");
+    app.post("/w/other-co/rules/scans")
+        .acting_as(&owner)
+        .json(json!({"item_id":item}))
+        .await
+        .assert_status(404);
+    app.post(path)
+        .acting_as(&owner)
+        .json(json!({"explain":true}))
+        .await
+        .assert_status(422);
+    let created = create_rule(&app, &owner, "scan-co", &account, "scan-rule").await;
+    let id = created["rule_id"].as_str().unwrap();
+    app.get(format!("/w/other-co/rules/{id}/edit"))
+        .acting_as(&owner)
+        .await
+        .assert_status(404);
+    app.get(format!("/w/scan-co/rules/{id}/edit"))
+        .acting_as(&owner)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await
+        .assert_inertia()
+        .component("Rules/Editor")
+        .equals("rule_id", id);
+    let mut ast = tag_ast("fuel");
+    ast["stage"] = json!("enrich");
+    ast["condition"] =
+        json!({"all":[{"field":"prior_category","op":"eq","value":account,"producer":created["canonical_sha256"]}]});
+    let draft = json!({"draft":{"ast":ast,"priority":0}});
+    app.post(path)
+        .acting_as(&owner)
+        .json(draft.clone())
+        .await
+        .assert_status(422);
+    for status in ["pending_approval", "approved", "enabled"] {
+        transition_rule(&app, &owner, "scan-co", id, status, status).await;
+    }
+    let preview = app.post(path).acting_as(&owner).json(draft).await;
+    preview.assert_status(200);
+    assert_eq!(preview.json()["rows"][0]["matched"].as_array().unwrap().len(), 2);
+    let scan = app
+        .post(path)
+        .acting_as(&owner)
+        .json(json!({"item_id":item,"explain":true}))
+        .await;
+    scan.assert_status(200);
+    assert_eq!(scan.json()["rows"][0]["matched"], json!([created["canonical_sha256"]]));
+    assert_eq!(scan.json()["rows"][0]["row"]["source_channel"], "manual_csv");
+    assert_eq!(scan.json()["ai"]["error"], "unconfigured");
+    app.assert_database_count("business_rules", 1).await;
+    app.assert_database_count("rule_simulations", 0).await;
+
+    let consumer = app
+        .post("/w/scan-co/rules")
+        .acting_as(&owner)
+        .json(json!({"ast":ast,"priority":0,"name":"Fuel tag","idempotency_key":"consumer"}))
+        .await;
+    consumer.assert_status(201);
+    let simulation = app
+        .post("/w/scan-co/rules/simulations")
+        .acting_as(&owner)
+        .json(
+            json!({"rule_version_ids":[consumer.json()["version_id"]],"ingestion_item_ids":[item],
+        "expires_in_seconds":3600,"idempotency_key":"chained-test"}),
+        )
+        .await;
+    simulation.assert_status(201);
+    assert_eq!(simulation.json()["evaluation_count"], 1);
+    let path = format!(
+        "/w/scan-co/rules/simulations/{}",
+        simulation.json()["simulation_id"].as_str().unwrap()
+    );
+    let detail = app.get(&path).acting_as(&owner).await;
+    detail.assert_status(200);
+    let stored = detail.json();
+    assert_eq!(stored["simulation"]["inert_preview"], true);
+    assert_eq!(stored["simulation"]["rule_snapshots_json"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        stored["evaluations"][0]["output_json"]["matched_rule_version_hashes"],
+        json!([consumer.json()["canonical_sha256"]])
+    );
+    assert_eq!(detail.json()["evaluations"][0]["outcome"], "match");
+    assert_eq!(detail.json()["freshness"], "fresh");
+    transition_rule(&app, &owner, "scan-co", id, "disabled", "disable-producer").await;
+    let detail = app.get(&path).acting_as(&owner).await;
+    assert_eq!(detail.json()["freshness"], "stale");
+}
+
+async fn scan_with_provider(app: &Application, kind: &str, model: &str, key: &str) -> laravel::Result<()> {
+    let slug = format!("rules-{kind}");
+    let owner = create_user(&format!("{slug}@example.com"), "Scan reviewer").await;
+    let ws = create_workspace(app, &owner, &slug, &slug).await;
+    let account = expense_account_id(app, &owner, &slug).await;
+    let items = stage_items(app, &owner, &slug, "fuel-upload").await;
+    let created = create_rule(app, &owner, &slug, &account, "fuel-rule").await;
+    for status in ["pending_approval", "approved", "enabled"] {
+        transition_rule(app, &owner, &slug, created["rule_id"].as_str().unwrap(), status, status).await;
+    }
+    let encrypted = app::models::encrypt_api_key(key)?;
+    let connection = str::uuid();
+    let model_row = str::uuid();
+    let default_id = str::uuid();
+    app::tenancy::with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_connections
+            (id,workspace_id,kind,label,api_key_encrypted,key_mask,supports_json_schema)
+            VALUES ({connection},{ws},{kind},{kind},{encrypted},'test',true)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_models
+            (id,workspace_id,connection_id,model_id,capabilities,input_price_per_mtok,output_price_per_mtok)
+            VALUES ({model_row},{ws},{connection},{model},'[\"text\"]'::jsonb,1,1)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_capability_defaults
+            (id,workspace_id,capability,model_ids)
+            VALUES ({default_id},{ws},'text',jsonb_build_array({model_row}::uuid))"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    let response = app
+        .post(format!("/w/{slug}/rules/scans"))
+        .acting_as(&owner)
+        .json(json!({"item_id":items[0]["id"],"explain":true}))
+        .await;
+    response.assert_status(200);
+    let result = response.json();
+    assert_eq!(result["rows"][0]["matched"], json!([created["canonical_sha256"]]));
+    let ai = &result["ai"];
+    assert!(ai["note"]["evidence"].is_string(), "{kind}: {}", ai["error"]);
+    assert!(ai["invocation_id"].is_string());
+    assert_eq!(ai["model"], format!("{kind} · {model}"));
+    println!("{model}: workspace scan verified match, verbatim evidence, suggestion and invocation");
+    Ok(())
+}
+
+#[laravel::test]
+async fn workspace_provider_explains_a_scan_without_writing_simulations(app: Application) -> laravel::Result<()> {
+    let _http=laravel::http::client::fake().with("api.subq.ai/v1/chat/completions",
+        json!({"choices":[{"message":{"role":"assistant","content":r#"{"outcome":"matched","evidence":"hilltop","highlight":"assign_category"}"#}}]}))
+        .prevent_stray_requests();
+    scan_with_provider(&app, "subq", "subq-savant-1.4", "fake-scan-test-only").await?;
+    app.assert_database_count("rule_simulations", 0).await;
+    app.assert_database_count("ai_invocations", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+#[ignore = "Opt-in paid requests with synthetic data only"]
+async fn synthetic_rule_scan_live(app: Application) -> laravel::Result<()> {
+    for (kind, model, variable) in [
+        ("subq", "subq-savant-1.4", "SUBQ_BUWIZ_BOOKS_API"),
+        ("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY"),
+    ] {
+        let key = std::env::var(variable).expect("missing opt-in provider key");
+        scan_with_provider(&app, kind, model, &key).await?;
+    }
+    app.assert_database_count("rule_simulations", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
 async fn rule_simulation_bridge_materializes_replays_and_isolates_workspaces(app: Application) {
     let owner = create_user("rules-simulation@example.com", "Simulation Owner").await;
     let viewer = create_user("rules-simulation-viewer@example.com", "Simulation Viewer").await;

@@ -108,6 +108,9 @@ pub fn routes(route: &mut Router) {
             route.get("/review", proposals::approval_center_page);
             route.get("/review/transactions", ingestion::review_transactions_page);
             route.get("/rules", business_rules::index);
+            route.get("/rules/new", business_rules::create);
+            route.get("/rules/{id}/edit", business_rules::edit);
+            route.post("/rules/scans", crate::http::handlers::rule_scans::store);
             route.post("/rules", business_rules::store);
             route.post("/rules/simulations", business_rules::store_simulation);
             route.get("/rules/simulations/{id}", business_rules::show_simulation);

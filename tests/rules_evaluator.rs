@@ -4,6 +4,65 @@ use app::rules::{
 };
 use proptest::prelude::*;
 use serde_json::Value;
+use serde_json::json;
+
+#[test]
+fn staged_results_are_order_independent_and_conflicts_withhold_inputs() {
+    let ctx = EvaluationContext::new("Asia/Manila").unwrap();
+    let mut row = fixture()["rows"]["base"].clone();
+    row["source_channel"] = json!("email");
+    row["content_type"] = json!("application/pdf");
+    let category = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    let ast = json!({"schema_version":1,"evaluator_version":1,"normalizer_version":1,
+        "condition":{"all":[{"field":"source_channel","op":"eq","value":"email"},
+           {"any":[{"field":"content_type","op":"eq","value":"application/pdf"},
+                   {"field":"source_channel","op":"eq","value":"webhook"}]}]},
+        "actions":[{"family":"assign_category","target_account_id":category}]});
+    let compile = |ast: &Value| parse_rule(ast, RuleOrigin::Workspace, 0).unwrap();
+    let first = compile(&ast);
+    let mut tagged = ast.clone();
+    tagged["stage"] = json!("enrich");
+    tagged["condition"] =
+        json!({"all":[{"field":"prior_category","producer":first.canonical_sha256(),"op":"eq","value":category}]});
+    tagged["actions"] = json!([{"family":"add_tag","tags":["fuel"]}]);
+    let second = compile(&tagged);
+    let mut review = tagged.clone();
+    review["stage"] = json!("review");
+    review["condition"] =
+        json!({"all":[{"not":{"field":"prior_tag","producer":second.canonical_sha256(),"op":"ne","value":"fuel"}}]});
+    review["actions"] = json!([{"family":"route_review","target_review_state":"needs_review"}]);
+    let third = compile(&review);
+    let mut rules = vec![third, first, second];
+    let run = |rules: &[RuleVersion], row: &Value| {
+        evaluate_rules(rules, &[RuleRowInput::from_json(row).unwrap()], &ctx)
+            .unwrap()
+            .rows
+            .remove(0)
+    };
+    let result = run(&rules, &row);
+    assert_eq!(result.matched_rule_version_hashes.len(), 3);
+    assert_eq!(result.effects.len(), 3);
+    rules.reverse();
+    assert_eq!(run(&rules, &row), result);
+    let mut competing = ast.clone();
+    competing["actions"][0]["target_account_id"] = json!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    rules.push(compile(&competing));
+    let conflict = run(&rules, &row);
+    assert_eq!(conflict.conflicts.len(), 1);
+    assert_eq!(conflict.missing_inputs.len(), 2);
+    assert_eq!(conflict.effects.len(), 1);
+    assert_eq!(conflict.effects[0].canonical_target_key, "needs_review");
+    row["content_type"] = Value::Null;
+    let unknown = run(&rules, &row);
+    assert_eq!(unknown.missing_inputs.len(), 4);
+    assert!(unknown.effects.is_empty());
+    tagged["stage"] = json!("classify");
+    assert!(parse_rule(&tagged, RuleOrigin::Workspace, 0).is_err());
+    tagged["stage"] = json!("review");
+    assert!(parse_rule(&tagged, RuleOrigin::Workspace, 0).is_err());
+    tagged["stage"] = json!("other");
+    assert!(parse_rule(&tagged, RuleOrigin::Workspace, 0).is_err());
+}
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("rules/conformance-v1.json")).expect("valid conformance fixture")

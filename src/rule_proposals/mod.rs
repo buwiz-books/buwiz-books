@@ -685,6 +685,8 @@ struct GenerationItemRow {
     currency_code: String,
     direction: String,
     source_channel: String,
+    content_type: Option<String>,
+    source_connection_id: Option<Uuid>,
     target_kind: String,
     financial_account_id: Option<Uuid>,
     envelope_version: i32,
@@ -940,7 +942,7 @@ async fn lock_and_load_generation_items(
             "SELECT i.id, i.version, i.ingestion_state, i.review_state, i.commit_state,
                     i.transaction_date, i.description_normalized, i.reference_normalized, i.strong_reference,
                     i.amount, i.currency_code, i.direction,
-                    e.source_channel, e.target_kind, e.financial_account_id, e.envelope_version
+                    e.source_channel, e.content_type, e.source_connection_id, e.target_kind, e.financial_account_id, e.envelope_version
              FROM ingestion_items i
              INNER JOIN ingestion_envelopes e
                ON e.workspace_id = i.workspace_id AND e.id = i.envelope_id
@@ -1290,6 +1292,8 @@ fn evaluator_row_json(row: &GenerationItemRow) -> Value {
         "financial_account_id": row.financial_account_id,
         "reference_normalized": row.reference_normalized,
         "source_channel": row.source_channel,
+        "content_type": row.content_type,
+        "source_connection_id": row.source_connection_id,
         "strong_reference": row.strong_reference,
         "target_kind": row.target_kind,
         "transaction_date": row.transaction_date.to_string(),
