@@ -128,7 +128,7 @@ export function ReadAloud({ text }: { text: string }) {
         speaker.speak(utterance);
     }
     return (
-        <button onClick={toggle} className="inline-flex items-center gap-1">
+        <button onClick={toggle} className="ba-read inline-flex items-center gap-1">
             <Volume2 size={14} />
             {error ? 'Local voice unavailable' : playing ? 'Stop reading' : 'Read aloud'}
         </button>

@@ -45,11 +45,12 @@
 .ba-hidden {
     position: fixed;
     z-index: 29;
-    bottom: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom));
     right: 12px;
     display: flex;
     align-items: center;
-    padding: 2px 9px 2px 3px;
+    padding: 2px;
+    border-radius: 24px;
 }
 .ba-box {
     display: flex;
@@ -447,4 +448,53 @@
 .ba-actions button:focus-visible {
     outline-color: currentColor;
     outline-offset: -4px;
+}
+
+.ba-attach {
+    position: fixed;
+    z-index: 28;
+    display: grid;
+    place-items: center;
+    background: #6141c5;
+    color: white;
+    border-radius: 9px;
+    width: 30px;
+    height: 30px;
+    cursor: pointer;
+    box-shadow: 0 2px 6px #151c3921;
+}
+.ba-attach:hover {
+    background: #493095;
+}
+.ba-sparkle {
+    color: var(--accent);
+}
+.ba-hidden .ba-sparkle {
+    width: 42px;
+    min-height: 42px;
+    border-radius: 50%;
+}
+.ba-hidden .ba-sparkle svg {
+    width: 20px;
+    height: 20px;
+}
+@media (hover: hover) and (pointer: fine) {
+    .ba-tool:hover svg {
+        stroke-width: 2.4;
+    }
+    .ba-history > div:not(:last-child):not(:hover, :focus-within) .ba-read {
+        opacity: 0;
+    }
+}
+@media (max-width: 540px) {
+    .ba-history {
+        padding: 8px;
+    }
+    .ba-card label,
+    .ba-actions button {
+        min-height: 44px;
+    }
+    .ba-box header {
+        flex-wrap: wrap;
+    }
 }

@@ -16,7 +16,6 @@ import {
     ChevronDown,
     ChevronsUpDown,
     Command,
-    EyeOff,
     Layers,
     LoaderCircle,
     Maximize2,
@@ -24,7 +23,6 @@ import {
     Minimize2,
     MousePointer2,
     Paperclip,
-    Pin,
     Plus,
     Search,
     Sparkles,
@@ -38,6 +36,7 @@ import { draftApproval } from './catalog';
 import { changed, type AssistantCommand, type DraftEditor, type AssistantSource, type ContextItem } from './api';
 import { decide, ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
+import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
 import './assistant.css';
 
@@ -242,7 +241,7 @@ export function Assistant({ sources, slug, preference }: Props) {
         }
     }, [preference]);
 
-    function pin(show: boolean) {
+    function showIsland(show: boolean) {
         setHidden(!show);
         try {
             localStorage.setItem(preference, show ? 'visible' : 'hidden');
@@ -326,6 +325,7 @@ export function Assistant({ sources, slug, preference }: Props) {
         }
         if (!canSend(thread.draft) || uploading) return;
         update(selected, (t) => enqueue(t, available, editor?.revision));
+        if (!expanded) setReading('expanded');
         open(null);
         focus();
     }
@@ -446,7 +446,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                   { label: 'Attach context', hint: '@', run: () => open('context') },
                   { label: 'New thread', hint: 'Assistant', run: addThread },
                   { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },
-                  { label: hidden ? 'Show Island' : 'Hide Island', hint: 'Preference', run: () => pin(hidden) },
+                  { label: hidden ? 'Show Island' : 'Hide Island', hint: 'Preference', run: () => showIsland(hidden) },
                   { label: 'Dictate a message', hint: 'Voice', run: () => open('dictate') },
                   { label: 'Live voice', hint: 'Voice', run: () => open('live') },
               ]
@@ -509,7 +509,10 @@ export function Assistant({ sources, slug, preference }: Props) {
                 {expanded && (
                     <Tool
                         name={full ? 'Exit full screen' : 'Full screen'}
-                        onClick={() => setReading(full ? 'expanded' : 'full')}
+                        onClick={() => {
+                            open(null);
+                            setReading(full ? 'expanded' : 'full');
+                        }}
                     >
                         {full ? <Minimize2 /> : <Maximize2 />}
                     </Tool>
@@ -519,8 +522,12 @@ export function Assistant({ sources, slug, preference }: Props) {
                         <X />
                     </Tool>
                 ) : (
-                    <Tool name="Hide Island · reopen with ⌘/Ctrl K" onClick={() => pin(false)}>
-                        <EyeOff />
+                    <Tool
+                        className="ba-sparkle"
+                        name="Hide Island · reopen with ⌘/Ctrl K"
+                        onClick={() => showIsland(false)}
+                    >
+                        <Sparkles />
                     </Tool>
                 )}
             </header>
@@ -839,6 +846,7 @@ export function Assistant({ sources, slug, preference }: Props) {
 
     return (
         <>
+            {!modal && !picking && <HoverAttach available={available} attach={attach} />}
             {threads.map((t) => (
                 <Worker key={t.id} thread={t} slug={slug} update={update} />
             ))}
@@ -861,16 +869,21 @@ export function Assistant({ sources, slug, preference }: Props) {
                 <div className={`ba-island ${collapsed ? 'ba-narrow' : ''}`}>{content}</div>
             ) : (
                 <div className="ba-hidden">
-                    <Tool name="Show Island" onClick={() => pin(true)}>
-                        <Pin />
-                    </Tool>
-                    <button
-                        onClick={commands}
-                        className="flex items-center gap-1 p-1"
-                        aria-label="Open command palette"
+                    <Tool
+                        className="ba-sparkle"
+                        name="Show Island"
+                        onClick={() => {
+                            showIsland(true);
+                            focus();
+                        }}
                     >
-                        <Command size={14} />K {running ? `· ${running} running` : ready ? `· ${ready} ready` : ''}
-                    </button>
+                        <Sparkles />
+                    </Tool>
+                    {(running > 0 || ready > 0) && (
+                        <span className="pr-3" role="status">
+                            {running ? `${running} running` : `${ready} ready`}
+                        </span>
+                    )}
                 </div>
             )}
         </>
