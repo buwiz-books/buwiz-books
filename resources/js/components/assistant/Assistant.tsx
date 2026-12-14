@@ -161,7 +161,7 @@ function Conversation({
                                         approval={draftApproval(
                                             message.card,
                                             message.context,
-                                            message.revision,
+                                            message.revisions,
                                             editor,
                                         )}
                                         decide={(result, answer) =>

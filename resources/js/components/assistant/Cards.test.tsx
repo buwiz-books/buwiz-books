@@ -72,10 +72,33 @@ describe('Human review', () => {
         const kept = enqueue({ ...thread, items: [{ ...item, keep: true }] }, available).queue[0];
         const editor = { revision: latest.revision, Reference: 'Rent', Description: '', apply: vi.fn() };
         const card = { type: 'Approval', field: 'Reference', value: 'RENT-2026' } as const;
-        expect(draftApproval(card, kept.context, kept.revision, editor)).toBeUndefined();
+        expect(draftApproval(card, kept.context, kept.revisions, editor)).toBeUndefined();
         const refreshed = enqueue({ ...thread, items: [latest] }, available).queue[0];
-        expect(draftApproval(card, refreshed.context, refreshed.revision, editor)).toBeDefined();
+        expect(draftApproval(card, refreshed.context, refreshed.revisions, editor)).toBeDefined();
         expect(refreshed.context[0]).not.toHaveProperty('revision');
+    });
+    it('limits approval to the current field when the other attachment is kept', () => {
+        const editor = { revision: Symbol(), Description: 'Rent', Reference: 'Rent', apply: vi.fn() };
+        const field = {
+            kind: 'Draft field',
+            data: { status: 'unsaved draft', value: 'Rent' },
+            revision: editor.revision,
+        };
+        const description = { ...field, label: 'Description', id: 'tx-description', keep: true };
+        const reference = { ...field, label: 'Reference', id: 'tx-reference' };
+        const sent = enqueue(
+            { ...newThread(1), draft: 'Update reference', items: [description, reference] },
+            new Map([[reference.id, reference]]),
+        );
+        const [message] = finish(sent, sent.queue[0], {
+            answer: '```books\n{"type":"Approval","field":"Reference","value":"New"}\n```',
+        }).messages;
+        const { context, revisions } = message;
+        expect(
+            draftApproval({ type: 'Approval', field: 'Description', value: 'New' }, context, revisions, editor),
+        ).toBeUndefined();
+        draftApproval(message.card!, context, revisions, editor)?.run();
+        expect(editor.apply).toHaveBeenCalledWith('Reference', 'New');
     });
     it('binds a proposed change to one attached field and draft revision', () => {
         const revision = Symbol();
@@ -86,10 +109,10 @@ describe('Human review', () => {
             fields,
         );
         expect(text).toContain('Not posted.');
-        expect(draftApproval(card!, [], revision, editor)).toBeUndefined();
-        expect(draftApproval(card!, fields, Symbol(), editor)).toBeUndefined();
-        expect(draftApproval(card!, fields, revision, { ...editor, Reference: 'Different' })).toBeUndefined();
-        const pending = draftApproval(card!, fields, revision, editor);
+        expect(draftApproval(card!, [], [revision], editor)).toBeUndefined();
+        expect(draftApproval(card!, fields, [Symbol()], editor)).toBeUndefined();
+        expect(draftApproval(card!, fields, [revision], { ...editor, Reference: 'Different' })).toBeUndefined();
+        const pending = draftApproval(card!, fields, [revision], editor);
         expect(editor.apply).not.toHaveBeenCalled();
         pending?.run();
         expect(editor.apply).toHaveBeenCalledWith('Reference', 'New');

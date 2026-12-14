@@ -1,7 +1,7 @@
 import { parseReply, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
-import { changed, editableField, snapshot, type ContextItem, type Snapshot } from './api';
+import { changed, snapshot, type ContextItem, type Snapshot } from './api';
 
 export const questionLimit = 4000;
 
@@ -13,7 +13,7 @@ interface Turn {
     question: string;
     context: Snapshot[];
     images: string[];
-    revision?: symbol;
+    revisions?: (symbol | undefined)[];
 }
 
 interface Reply {
@@ -42,11 +42,8 @@ export function newThread(id: number): Thread {
 export function enqueue(thread: Thread, available: Map<string, ContextItem>): Thread {
     const question = thread.draft.trim();
     if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
-    const fields = thread.items.filter(editableField);
-    const revision = fields.every((item) => !item.keep && item.revision === fields[0].revision)
-        ? fields[0]?.revision
-        : undefined;
-    const turn = { revision, question, context: thread.items.map(snapshot), images: thread.images };
+    const revisions = thread.items.map((item) => (item.keep ? undefined : item.revision));
+    const turn = { revisions, question, context: thread.items.map(snapshot), images: thread.images };
     return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
 }
 
@@ -55,7 +52,7 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     const message = {
         ...result,
         ...(result.answer ? parseReply(result.answer, turn.context) : {}),
-        revision: turn.revision,
+        revisions: turn.revisions,
         question: turn.question,
         context: turn.context,
         imageCount: turn.images.length,

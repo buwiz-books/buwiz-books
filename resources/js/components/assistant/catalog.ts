@@ -53,14 +53,20 @@ export function parseReply(answer: string, context: Snapshot[]): { text: string;
     }
 }
 
-export function draftApproval(card: Card, snapshots: Snapshot[], revision?: symbol, editor?: DraftEditor) {
-    if (card.type !== 'Approval' || !editor || revision !== editor.revision) return;
+export function draftApproval(
+    card: Card,
+    snapshots: Snapshot[],
+    revisions?: (symbol | undefined)[],
+    editor?: DraftEditor,
+) {
+    if (card.type !== 'Approval' || !editor) return;
     const { field, value } = card;
     const before = editor[field];
     if (
         before === value ||
         !snapshots.some(
-            (item) =>
+            (item, index) =>
+                revisions?.[index] === editor.revision &&
                 item.kind === 'Draft field' &&
                 item.label === field &&
                 item.data.status === 'unsaved draft' &&
