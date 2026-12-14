@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     CUTOVER_CONFIRMATION_TEXT,
+    TERMINAL_ARCHIVE_RECOVERY_CONFIRMATION_TEXT,
     archiveFileSupported,
     archiveMemberCompleteness,
     attestationEvidenceHash,
@@ -19,14 +20,18 @@ import {
     checklistRows,
     commitEligibility,
     cutoverBatchActorRole,
+    finalArchiveBatches,
     idempotencyKey,
     latestFinalVerification,
     readyReportIdFromEvents,
     shortId,
+    terminalArchiveRecoveryConfirmationMatches,
+    terminalArchiveReplacementKeyScope,
     typedConfirmationMatches,
     type CutoverBatchDetail,
     type CutoverBatchSummary,
     type FinalArchiveMember,
+    type FinalArchiveSupersession,
 } from '@/components/migration/cutover';
 import type { VerificationReportDetail, VerificationReportSummary } from '@/components/migration/migrationVerification';
 import { verificationResultLabel } from '@/components/migration/migrationVerification';
@@ -225,6 +230,134 @@ function TerminalArchiveMemberEvidence({ members }: { members: FinalArchiveMembe
     );
 }
 
+function FinalArchiveSupersessionHistory({
+    rows,
+    currentFinalArchiveBatchId,
+    onSelectBatch,
+}: {
+    rows: FinalArchiveSupersession[];
+    currentFinalArchiveBatchId: string | null;
+    onSelectBatch: (batchId: string) => void;
+}) {
+    if (rows.length === 0) return null;
+    return (
+        <div className="border-t border-slate-200 p-4 dark:border-slate-800">
+            <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 dark:border-sky-900 dark:bg-sky-950/20">
+                <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
+                    <div>
+                        <h3 className="text-sm font-semibold text-sky-950 dark:text-sky-100">
+                            Terminal archive immutable lifecycle history
+                        </h3>
+                        <p className="mt-1 max-w-3xl text-xs leading-5 text-sky-900 dark:text-sky-200">
+                            Superseded terminal archives are never deleted or corrected. A replacement is a new
+                            immutable archive batch; the exact prior and replacement evidence below remains historical
+                            proof.
+                        </p>
+                    </div>
+                    <StatusPill tone="sky">{rows.length} supersession row(s)</StatusPill>
+                </div>
+                <ul className="mt-4 space-y-4">
+                    {rows.map((row) => {
+                        const replacementIsCurrent =
+                            row.replacement_final_archive_batch_id === currentFinalArchiveBatchId;
+                        return (
+                            <li
+                                key={row.id}
+                                className="rounded-xl border border-sky-200 bg-white p-3 dark:border-sky-900 dark:bg-slate-950/50"
+                            >
+                                <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                                    <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <StatusPill tone="amber">Prior archive superseded · immutable</StatusPill>
+                                            <StatusPill tone={replacementIsCurrent ? 'green' : 'sky'}>
+                                                {replacementIsCurrent
+                                                    ? 'Replacement is exact current archive'
+                                                    : 'Replacement archive immutable evidence'}
+                                            </StatusPill>
+                                        </div>
+                                        <p className="mt-2 break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                            Supersession {row.id} · created {row.created_at}
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            className={buttonSecondary}
+                                            onClick={() => onSelectBatch(row.superseded_final_archive_batch_id)}
+                                        >
+                                            Open superseded archive
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={buttonSecondary}
+                                            onClick={() => onSelectBatch(row.replacement_final_archive_batch_id)}
+                                        >
+                                            Open replacement archive
+                                        </button>
+                                    </div>
+                                </div>
+                                <dl className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                                    <EvidenceLine
+                                        label="Superseded archive batch"
+                                        value={row.superseded_final_archive_batch_id}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Replacement archive batch"
+                                        value={row.replacement_final_archive_batch_id}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Failure verification report"
+                                        value={`${row.failure_verification_report_id} · SHA-256 ${row.failure_verification_report_sha256}`}
+                                        mono
+                                    />
+                                    <EvidenceLine label="Superseded artifact" value={row.superseded_artifact_id} mono />
+                                    <EvidenceLine
+                                        label="Replacement artifact"
+                                        value={row.replacement_artifact_id}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Workspace state event"
+                                        value={row.workspace_state_event_id}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Superseded payload SHA-256"
+                                        value={row.superseded_payload_sha256}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Replacement payload SHA-256"
+                                        value={row.replacement_payload_sha256}
+                                        mono
+                                    />
+                                    <EvidenceLine label="Correlation" value={row.correlation_id} mono />
+                                    <EvidenceLine
+                                        label="Superseded canonical snapshot SHA-256"
+                                        value={row.superseded_canonical_snapshot_sha256}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Replacement canonical snapshot SHA-256"
+                                        value={row.replacement_canonical_snapshot_sha256}
+                                        mono
+                                    />
+                                    <EvidenceLine
+                                        label="Actor evidence"
+                                        value={`${row.actor_type} · user ${row.actor_user_id ?? 'unknown'} · capability ${row.actor_capability}`}
+                                    />
+                                </dl>
+                            </li>
+                        );
+                    })}
+                </ul>
+            </div>
+        </div>
+    );
+}
+
 export function CutoverPanel({
     slug,
     role,
@@ -236,8 +369,16 @@ export function CutoverPanel({
 }: CutoverPanelProps) {
     const { showToast } = useToast();
     const rootBatchId = detail.batch.root_batch_id;
-    const chain = useMemo(() => chainBatches(batches, rootBatchId, detail.batch), [batches, detail.batch, rootBatchId]);
     const authority = detail.workspace_authority;
+    const currentFinalArchiveBatchId = authority?.final_archive_batch_id ?? null;
+    const chain = useMemo(
+        () => chainBatches(batches, rootBatchId, detail.batch, currentFinalArchiveBatchId),
+        [batches, currentFinalArchiveBatchId, detail.batch, rootBatchId],
+    );
+    const archiveBatches = useMemo(
+        () => finalArchiveBatches(batches, rootBatchId, detail.batch),
+        [batches, detail.batch, rootBatchId],
+    );
     const isPostFlip =
         authority?.current_authoritative_system === 'books' &&
         authority.migration_interaction_mode === 'books_authoritative';
@@ -270,6 +411,10 @@ export function CutoverPanel({
     const [commitOpen, setCommitOpen] = useState(false);
     const [confirmationText, setConfirmationText] = useState('');
     const [commitNonce, setCommitNonce] = useState<string | null>(null);
+    const [replacementFile, setReplacementFile] = useState<File | null>(null);
+    const [replacementOpen, setReplacementOpen] = useState(false);
+    const [replacementConfirmation, setReplacementConfirmation] = useState('');
+    const [replacementIdempotencyKey, setReplacementIdempotencyKey] = useState<string | null>(null);
     const keyRef = useRef<Record<string, string>>({});
     const evidenceRequest = useRef(0);
 
@@ -297,6 +442,10 @@ export function CutoverPanel({
     const archiveReport = chain.finalArchive?.id
         ? latestFinalVerification(reportLists[chain.finalArchive.id] ?? [])
         : null;
+    const selectedArchiveReport =
+        detail.batch.batch_kind === 'final_archive'
+            ? latestFinalVerification(reportLists[detail.batch.id] ?? [])
+            : null;
     const passedArchiveReport = archiveReport?.overall_result === 'passed' ? archiveReport : null;
     const cutoverLatestReport = chain.cutover?.id ? latestFinalVerification(reportLists[chain.cutover.id] ?? []) : null;
     const cutoverReadyReport =
@@ -305,12 +454,44 @@ export function CutoverPanel({
             : null;
     const checklistReportId = cutoverReadyReportId ?? cutoverLatestReport?.id ?? null;
     const checklistDetail = checklistReportId ? (reportDetails[checklistReportId] ?? null) : null;
-    const archiveReportDetail = archiveReport ? (reportDetails[archiveReport.id] ?? null) : null;
+    const selectedArchiveReportDetail = selectedArchiveReport
+        ? (reportDetails[selectedArchiveReport.id] ?? null)
+        : null;
+    const supersessionRows = useMemo(() => {
+        const rows = new Map<string, FinalArchiveSupersession>();
+        for (const batchDetail of [detail, ...Object.values(chainDetails)]) {
+            for (const row of batchDetail.cutover_evidence?.final_archive_supersessions ?? []) {
+                rows.set(row.id, row);
+            }
+        }
+        return [...rows.values()].sort((left, right) => left.created_at.localeCompare(right.created_at));
+    }, [chainDetails, detail]);
+    const selectedArchiveIsCurrent =
+        detail.batch.batch_kind === 'final_archive' && detail.batch.id === currentFinalArchiveBatchId;
+    const selectedArchiveIsSuperseded =
+        detail.batch.batch_kind === 'final_archive' &&
+        supersessionRows.some((row) => row.superseded_final_archive_batch_id === detail.batch.id);
+    const activeCriticalTerminalExceptions = (selectedArchiveReportDetail?.exceptions ?? []).filter(
+        (exception) => exception.severity === 'critical' && ['open', 'acknowledged'].includes(exception.status),
+    );
+    const terminalRecoveryRequired = Boolean(
+        selectedArchiveIsCurrent &&
+        selectedArchiveReport &&
+        ['failed', 'unresolved'].includes(selectedArchiveReport.overall_result) &&
+        activeCriticalTerminalExceptions.length > 0 &&
+        !isPostFlip,
+    );
     const reportDetailLoading = evidenceLoading;
     const reportDetailError = evidenceError;
 
     const loadEvidence = useCallback(async () => {
-        const batchIds = [chain.finalArchive?.id, chain.cutover?.id].filter((id): id is string => Boolean(id));
+        const batchIds = [
+            ...new Set(
+                [...archiveBatches.map((batch) => batch.id), chain.cutover?.id].filter((id): id is string =>
+                    Boolean(id),
+                ),
+            ),
+        ];
         if (!slug || batchIds.length === 0) {
             setChainDetails({});
             setReportLists({});
@@ -368,7 +549,7 @@ export function CutoverPanel({
         } finally {
             if (request === evidenceRequest.current) setEvidenceLoading(false);
         }
-    }, [chain.cutover?.id, chain.finalArchive?.id, slug]);
+    }, [archiveBatches, chain.cutover?.id, slug]);
 
     useEffect(() => {
         void loadEvidence();
@@ -394,6 +575,7 @@ export function CutoverPanel({
                 showToast(successMessage(result.body, replay), { icon: replay ? 'info' : 'success' });
                 return result.body;
             } catch (error) {
+                await refreshAll();
                 setActionError(error instanceof Error ? error.message : 'Cutover action failed');
                 return null;
             } finally {
@@ -451,6 +633,78 @@ export function CutoverPanel({
                     : `Terminal archive imported as batch ${shortId(body.final_archive_import.batch_id)}`,
             (body) => body.final_archive_import.idempotent_replay,
         );
+    };
+
+    const replacementScopeFor = useCallback(
+        (file: File) => {
+            if (!chain.root) return null;
+            return terminalArchiveReplacementKeyScope({
+                rootBatchId: chain.root.id,
+                supersededBatchId: detail.batch.id,
+                filename: file.name,
+                size: file.size,
+                lastModified: file.lastModified,
+            });
+        },
+        [chain.root, detail.batch.id],
+    );
+
+    const openReplacement = () => {
+        if (!replacementFile || !terminalRecoveryRequired) return;
+        const scope = replacementScopeFor(replacementFile);
+        if (!scope) return;
+        setReplacementConfirmation('');
+        setReplacementIdempotencyKey(keyFor(scope));
+        setReplacementOpen(true);
+    };
+
+    const importArchiveSupersession = async () => {
+        if (!replacementFile || !chain.root || !terminalRecoveryRequired || !canManage || !ownerOrAccountant) return;
+        if (!archiveFileSupported(replacementFile.name)) {
+            setActionError('Replacement terminal archive must be a QuickBooks ZIP or XLSX export.');
+            return;
+        }
+        const scope = replacementScopeFor(replacementFile);
+        if (!scope) return;
+        const stableKey = replacementIdempotencyKey ?? keyFor(scope);
+        const contentBase64 = await fileToBase64(replacementFile);
+        const result = await runAction(
+            'replace-terminal-archive',
+            () =>
+                postJson<{
+                    final_archive_supersession: {
+                        batch_id: string;
+                        artifact_id: string;
+                        payload_sha256: string;
+                        canonical_snapshot_sha256: string;
+                        supersession_id: string | null;
+                        supersession_event_id: string | null;
+                        idempotent_replay: boolean;
+                    };
+                }>(
+                    slug,
+                    `/migration/batches/${chain.root!.id}/final-archive-supersession`,
+                    {
+                        filename: replacementFile.name,
+                        content_type: replacementFile.type || null,
+                        content_base64: contentBase64,
+                        superseded_final_archive_batch_id: detail.batch.id,
+                        idempotency_key: stableKey,
+                    },
+                    'Terminal archive replacement supersession failed',
+                ),
+            (body, replay) =>
+                replay
+                    ? `Exact terminal-archive replacement replay reconciled to batch ${shortId(body.final_archive_supersession.batch_id)}; no duplicate immutable evidence was recorded`
+                    : `Replacement terminal archive recorded as new immutable batch ${shortId(body.final_archive_supersession.batch_id)}`,
+            (body) => body.final_archive_supersession.idempotent_replay,
+        );
+        if (result) {
+            setReplacementOpen(false);
+            setReplacementFile(null);
+            setReplacementConfirmation('');
+            onSelectBatch(result.final_archive_supersession.batch_id);
+        }
     };
 
     const runFinalVerification = async (batchId: string, kind: 'archive' | 'cutover') => {
@@ -525,6 +779,13 @@ export function CutoverPanel({
     const selectedIsRoot = detail.batch.id === rootBatchId;
     const selectedIsArchive = detail.batch.batch_kind === 'final_archive';
     const selectedIsCutover = detail.batch.batch_kind === 'cutover';
+    const archiveVerificationEligible = Boolean(
+        selectedIsArchive &&
+        selectedArchiveIsCurrent &&
+        !selectedArchiveIsSuperseded &&
+        detail.batch.status === 'verifying' &&
+        !isPostFlip,
+    );
     const startEligible = Boolean(
         selectedIsRoot &&
         canManage &&
@@ -535,7 +796,13 @@ export function CutoverPanel({
         !isPostFlip,
     );
     const importEligible = Boolean(
-        selectedIsRoot && canManage && batchActor && isFrozen && chain.cutover && !chain.finalArchive && !isPostFlip,
+        selectedIsRoot &&
+        canManage &&
+        batchActor &&
+        isFrozen &&
+        chain.cutover &&
+        archiveBatches.length === 0 &&
+        !isPostFlip,
     );
     const cutoffEvidenceDate = cutoffDate || detail.batch.cutoff_date;
 
@@ -856,9 +1123,21 @@ export function CutoverPanel({
                     chain.root ?? (detail.batch.id === rootBatchId ? detail.batch : null),
                     'Root batch unavailable',
                 )}
-                {chainCard('Terminal archive', chain.finalArchive, 'No terminal archive imported')}
+                {chainCard(
+                    'Terminal archive',
+                    chain.finalArchive,
+                    archiveBatches.length === 0
+                        ? 'No terminal archive imported'
+                        : 'Exact current terminal archive unavailable in authority evidence',
+                )}
                 {chainCard('Cutover batch', chain.cutover, 'No cutover freeze started')}
             </div>
+
+            <FinalArchiveSupersessionHistory
+                rows={supersessionRows}
+                currentFinalArchiveBatchId={currentFinalArchiveBatchId}
+                onSelectBatch={onSelectBatch}
+            />
 
             <div className="border-t border-slate-200 p-4 dark:border-slate-800">
                 {isPostFlip && (
@@ -957,54 +1236,170 @@ export function CutoverPanel({
                     <div className="space-y-4">
                         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                             <div>
-                                <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
-                                    Terminal archive evidence and owner attestations
-                                </h3>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
+                                        Terminal archive evidence and owner attestations
+                                    </h3>
+                                    {selectedArchiveIsSuperseded ? (
+                                        <StatusPill tone="amber">Superseded immutable history</StatusPill>
+                                    ) : selectedArchiveIsCurrent ? (
+                                        <StatusPill tone="green">Exact current terminal archive</StatusPill>
+                                    ) : (
+                                        <StatusPill tone="red">Not the exact current archive</StatusPill>
+                                    )}
+                                </div>
                                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                                     Batch status {titleize(detail.batch.status)} · exact artifact/member evidence is
-                                    immutable.
+                                    immutable. Raw mutable status is not used to decide currency.
                                 </p>
                             </div>
-                            <button
-                                type="button"
-                                className={buttonPrimary}
-                                disabled={
-                                    !canManage ||
-                                    !ownerOrAccountant ||
-                                    detail.batch.status !== 'verifying' ||
-                                    actionRunning !== null
-                                }
-                                onClick={() => void runFinalVerification(detail.batch.id, 'archive')}
-                            >
-                                {actionRunning === `verify-${detail.batch.id}` && (
-                                    <Loader2 className="h-4 w-4 animate-spin" />
+                            {!selectedArchiveIsSuperseded && (
+                                <button
+                                    type="button"
+                                    className={buttonPrimary}
+                                    disabled={
+                                        !canManage ||
+                                        !ownerOrAccountant ||
+                                        !archiveVerificationEligible ||
+                                        actionRunning !== null
+                                    }
+                                    onClick={() => void runFinalVerification(detail.batch.id, 'archive')}
+                                >
+                                    {actionRunning === `verify-${detail.batch.id}` && (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                    )}
+                                    Run final archive verification
+                                </button>
+                            )}
+                        </div>
+                        {selectedArchiveIsSuperseded && (
+                            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                                This archive is immutable superseded history. New verification, attestation, and manual
+                                recovery actions are unavailable here; use the exact current replacement archive shown
+                                in the immutable lifecycle evidence. The raw batch status may remain verifying and is
+                                not currency evidence.
+                            </div>
+                        )}
+                        {!selectedArchiveIsSuperseded && !selectedArchiveIsCurrent && (
+                            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                                Exact backend authority evidence does not identify this batch as the current terminal
+                                archive. Verification and recovery actions remain fail-closed until exact evidence is
+                                refreshed.
+                            </div>
+                        )}
+
+                        <TerminalArchiveMemberEvidence members={detail.cutover_evidence?.final_archive_members ?? []} />
+
+                        {terminalRecoveryRequired && (
+                            <div className="rounded-xl border border-red-200 bg-red-50 p-4 dark:border-red-900 dark:bg-red-950/30">
+                                <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
+                                    <div className="min-w-0 flex-1">
+                                        <h4 className="text-sm font-semibold text-red-950 dark:text-red-100">
+                                            Replace failed current terminal archive
+                                        </h4>
+                                        <p className="mt-1 max-w-3xl text-xs leading-5 text-red-900 dark:text-red-200">
+                                            This recovery path is only for the exact current terminal archive whose
+                                            final verification failed with active critical proof exceptions. It records
+                                            a replacement as new immutable evidence; it never deletes, corrects, or
+                                            rewrites the wrong archive. Prior critical terminal proof exceptions are
+                                            system-closed only when backend supersession evidence is committed.
+                                        </p>
+                                        <dl className="mt-3 grid gap-3 md:grid-cols-2">
+                                            <EvidenceLine
+                                                label="Failed current archive batch"
+                                                value={detail.batch.id}
+                                                mono
+                                            />
+                                            <EvidenceLine
+                                                label="Failed archive artifact hash"
+                                                value={detail.artifact?.payload_sha256 ?? 'Unavailable'}
+                                                mono
+                                            />
+                                            <EvidenceLine
+                                                label="Failure report"
+                                                value={selectedArchiveReport?.id ?? 'Unavailable'}
+                                                mono
+                                            />
+                                            <EvidenceLine
+                                                label="Failure report hash"
+                                                value={selectedArchiveReport?.report_sha256 ?? 'Unavailable'}
+                                                mono
+                                            />
+                                        </dl>
+                                        <p className="mt-2 text-xs font-medium text-red-900 dark:text-red-200">
+                                            Active critical terminal exceptions requiring exact supersession closure:{' '}
+                                            {activeCriticalTerminalExceptions.length}
+                                        </p>
+                                    </div>
+                                    <div className="w-full max-w-md rounded-lg border border-red-200 bg-white p-3 dark:border-red-900 dark:bg-slate-950/40">
+                                        <label htmlFor="replacement-terminal-archive" className={labelClass}>
+                                            Exact replacement QuickBooks archive file
+                                        </label>
+                                        <input
+                                            id="replacement-terminal-archive"
+                                            type="file"
+                                            accept=".zip,.xlsx"
+                                            disabled={!canManage || !ownerOrAccountant || actionRunning !== null}
+                                            className="mt-2 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-red-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-red-800 disabled:opacity-50 dark:file:bg-red-950 dark:file:text-red-100"
+                                            onChange={(event) => setReplacementFile(event.target.files?.[0] ?? null)}
+                                        />
+                                        <button
+                                            type="button"
+                                            className={cx(dangerButton, 'mt-3 w-full')}
+                                            disabled={
+                                                !canManage ||
+                                                !ownerOrAccountant ||
+                                                !replacementFile ||
+                                                evidenceLoading ||
+                                                actionRunning !== null
+                                            }
+                                            onClick={openReplacement}
+                                        >
+                                            Review exact replacement consequences
+                                        </button>
+                                        {!ownerOrAccountant && (
+                                            <p className="mt-2 text-xs text-red-800 dark:text-red-200">
+                                                Replacement is unavailable: owner or accountant capability is required.
+                                            </p>
+                                        )}
+                                        <p className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                                            No one-click recovery exists. The next step opens exact consequences and
+                                            requires typed confirmation before submission.
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {selectedArchiveIsCurrent ? (
+                            <div className="grid gap-4 xl:grid-cols-2">
+                                {attestationForm(
+                                    detail,
+                                    'terminal_inventory_owner',
+                                    'Owner terminal-inventory attestation',
+                                    'The owner attests that the exact archive hash evidence presented here is the terminal QuickBooks evidence offered for archive. This does not claim external totality beyond the file evidence.',
+                                    true,
                                 )}
-                                Run final archive verification
-                            </button>
-                        </div>
-                        <TerminalArchiveMemberEvidence
-                            members={archiveDetail?.cutover_evidence?.final_archive_members ?? []}
-                        />
-                        <div className="grid gap-4 xl:grid-cols-2">
-                            {attestationForm(
-                                detail,
-                                'terminal_inventory_owner',
-                                'Owner terminal-inventory attestation',
-                                'The owner attests that the exact archive hash evidence presented here is the terminal QuickBooks evidence offered for archive. This does not claim external totality beyond the file evidence.',
-                                true,
-                            )}
-                            {attestationForm(
-                                detail,
-                                'archive_restore_runbook',
-                                'Archive-and-restore runbook attestation',
-                                'Owner or accountant records the operational restore owner, decision authority, restore steps, and verification checklist. This is a runbook, not automated rollback.',
-                            )}
-                        </div>
-                        {archiveReportDetail && (
+                                {attestationForm(
+                                    detail,
+                                    'archive_restore_runbook',
+                                    'Archive-and-restore runbook attestation',
+                                    'Owner or accountant records the operational restore owner, decision authority, restore steps, and verification checklist. This is a runbook, not automated rollback.',
+                                )}
+                            </div>
+                        ) : (
+                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300">
+                                Attestation forms are available only on the exact current terminal archive. This
+                                superseded or non-current evidence remains inspectable immutable history.
+                            </div>
+                        )}
+                        {selectedArchiveReportDetail && (
                             <div className="rounded-xl border border-slate-200 p-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
-                                Latest archive verification:{' '}
-                                {verificationResultLabel(archiveReportDetail.report.overall_result)} ·{' '}
-                                <span className="break-all font-mono">{archiveReportDetail.report.report_sha256}</span>
+                                Latest archive verification for this batch:{' '}
+                                {verificationResultLabel(selectedArchiveReportDetail.report.overall_result)} ·{' '}
+                                <span className="break-all font-mono">
+                                    {selectedArchiveReportDetail.report.report_sha256}
+                                </span>
                             </div>
                         )}
                     </div>
@@ -1181,6 +1576,105 @@ export function CutoverPanel({
                     </p>
                 )}
             </div>
+
+            <Modal
+                open={replacementOpen}
+                onClose={() => setReplacementOpen(false)}
+                title="Confirm terminal archive replacement"
+                description="Replacement creates new immutable evidence; the wrong archive remains immutable history."
+                size="lg"
+                closeOnBackdrop={false}
+                footer={
+                    <>
+                        <button type="button" className={buttonSecondary} onClick={() => setReplacementOpen(false)}>
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            className={dangerButton}
+                            disabled={
+                                !terminalArchiveRecoveryConfirmationMatches(replacementConfirmation) ||
+                                actionRunning !== null
+                            }
+                            onClick={() => void importArchiveSupersession()}
+                        >
+                            {actionRunning === 'replace-terminal-archive' && (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                            )}
+                            Record immutable replacement
+                        </button>
+                    </>
+                }
+            >
+                <div className="space-y-4">
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-950 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                        <strong>Exact consequences:</strong> the selected file becomes a new immutable terminal archive
+                        batch; the failed current archive becomes superseded immutable history; backend evidence binds
+                        prior and replacement batch/artifact/payload hashes; active critical terminal proof exceptions
+                        for the wrong archive are system-closed only through that immutable supersession evidence. This
+                        does not delete or correct the wrong archive and is not a cutover commit.
+                    </div>
+                    <dl className="grid gap-3 md:grid-cols-2">
+                        <EvidenceLine label="Superseded current archive batch" value={detail.batch.id} mono />
+                        <EvidenceLine
+                            label="Superseded artifact hash"
+                            value={detail.artifact?.payload_sha256 ?? 'Unavailable'}
+                            mono
+                        />
+                        <EvidenceLine label="Failure report" value={selectedArchiveReport?.id ?? 'Unavailable'} mono />
+                        <EvidenceLine
+                            label="Failure report hash"
+                            value={selectedArchiveReport?.report_sha256 ?? 'Unavailable'}
+                            mono
+                        />
+                        <EvidenceLine label="Replacement file" value={replacementFile?.name ?? 'Unavailable'} />
+                        <EvidenceLine
+                            label="Replacement file bytes / modified"
+                            value={
+                                replacementFile
+                                    ? `${replacementFile.size} bytes / ${new Date(replacementFile.lastModified).toISOString()}`
+                                    : 'Unavailable'
+                            }
+                        />
+                        <EvidenceLine
+                            label="Generated stable idempotency key"
+                            value={replacementIdempotencyKey ?? 'Unavailable'}
+                            mono
+                        />
+                        <EvidenceLine
+                            label="Exact supersession target"
+                            value={`Root ${chain.root?.id ?? 'Unavailable'} replacing ${detail.batch.id}`}
+                            mono
+                        />
+                    </dl>
+                    <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
+                        The generated key is stable for this unchanged file, exact superseded archive, and root intent.
+                        An uncertain retry reuses it; a backend 200 replay must reconcile to the same immutable IDs,
+                        while a 409 conflict is shown exactly and evidence is refreshed.
+                    </p>
+                    {actionError && (
+                        <p
+                            role="alert"
+                            className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200"
+                        >
+                            {actionError}
+                        </p>
+                    )}
+                    <div>
+                        <label htmlFor="terminal-archive-replacement-confirmation" className={labelClass}>
+                            Type <span className="font-mono">{TERMINAL_ARCHIVE_RECOVERY_CONFIRMATION_TEXT}</span>{' '}
+                            exactly
+                        </label>
+                        <input
+                            id="terminal-archive-replacement-confirmation"
+                            className={inputClass}
+                            value={replacementConfirmation}
+                            onChange={(event) => setReplacementConfirmation(event.target.value)}
+                            autoComplete="off"
+                        />
+                    </div>
+                </div>
+            </Modal>
 
             <Modal
                 open={commitOpen}

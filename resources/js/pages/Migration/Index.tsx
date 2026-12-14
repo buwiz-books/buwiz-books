@@ -108,6 +108,7 @@ interface MigrationBatchDetail {
         migration_interaction_mode: string;
         parallel_run_write_policy: string | null;
         comparison_epoch: number;
+        final_archive_batch_id: string | null;
     } | null;
     cutover_evidence: CutoverBatchDetail['cutover_evidence'];
     inventory: {

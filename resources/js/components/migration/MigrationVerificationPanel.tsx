@@ -14,6 +14,7 @@ import {
     remediationEvidenceTargetLinks,
     resolutionCandidateBlockingText,
     resolutionCandidateIsSelectable,
+    terminalArchiveSupersessionClosure,
     utf8ByteLength,
     verificationResultLabel,
     type MigrationBatchEvent,
@@ -1345,6 +1346,7 @@ export function ExceptionRecoveryEvidence({
     onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
 }) {
     const linked = exception.linked_exact_evidence;
+    const supersessionClosure = terminalArchiveSupersessionClosure(exception);
     const actions: Array<{ action: ExceptionResolutionAction; label: string }> = [
         { action: 'acknowledged', label: 'Acknowledge' },
         { action: 'resolved', label: 'Resolve' },
@@ -1388,58 +1390,113 @@ export function ExceptionRecoveryEvidence({
                             )}
                         </div>
                     </div>
-                    {exception.resolution_evidence && (
-                        <div className="mt-2 rounded border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
-                            <div className="font-semibold">Immutable exception recovery evidence</div>
-                            <div className="mt-1">
-                                Exact submitted version:{' '}
-                                {typeof exception.resolution_evidence.exact_exception_version === 'number'
-                                    ? exception.resolution_evidence.exact_exception_version
-                                    : 'Unavailable'}
+                    {supersessionClosure ? (
+                        <div
+                            className={cx(
+                                'mt-2 rounded border p-2 text-[11px]',
+                                supersessionClosure.closureValid
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100'
+                                    : 'border-red-200 bg-red-50 text-red-950 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100',
+                            )}
+                        >
+                            <div className="font-semibold">System terminal-archive supersession closure</div>
+                            <p className="mt-1 leading-5">
+                                Backend lifecycle closure {supersessionClosure.lifecycleClosure}; closure evidence is{' '}
+                                {supersessionClosure.closureValid ? 'valid' : 'not valid'}. The wrong archive remains
+                                immutable history and the replacement archive is new immutable evidence. Manual
+                                Accept/Resolve actions are not available for this closed exception.
+                            </p>
+                            <div className="mt-2">
+                                <EvidenceTable
+                                    value={{
+                                        exception_status: exception.status,
+                                        current_projected_exception_version: exception.version,
+                                        exact_submitted_exception_version: supersessionClosure.exactExceptionVersion,
+                                        closure_valid: supersessionClosure.closureValid,
+                                        terminal_archive_supersession_id: supersessionClosure.supersessionId,
+                                        superseded_final_archive_batch_id:
+                                            supersessionClosure.supersededFinalArchiveBatchId,
+                                        replacement_final_archive_batch_id:
+                                            supersessionClosure.replacementFinalArchiveBatchId,
+                                        superseded_artifact_id: supersessionClosure.supersededArtifactId,
+                                        replacement_artifact_id: supersessionClosure.replacementArtifactId,
+                                        superseded_payload_sha256: supersessionClosure.supersededPayloadSha256,
+                                        replacement_payload_sha256: supersessionClosure.replacementPayloadSha256,
+                                        superseded_canonical_snapshot_sha256:
+                                            supersessionClosure.supersededCanonicalSnapshotSha256,
+                                        replacement_canonical_snapshot_sha256:
+                                            supersessionClosure.replacementCanonicalSnapshotSha256,
+                                        failure_verification_report_id: supersessionClosure.failureVerificationReportId,
+                                        failure_verification_report_sha256:
+                                            supersessionClosure.failureVerificationReportSha256,
+                                        workspace_state_event_id: supersessionClosure.workspaceStateEventId,
+                                        actor_type: supersessionClosure.actorType,
+                                        actor_user_id: supersessionClosure.actorUserId,
+                                        actor_capability: supersessionClosure.actorCapability,
+                                        correlation_id: supersessionClosure.correlationId,
+                                    }}
+                                    caption="Exact terminal archive supersession closure evidence"
+                                />
                             </div>
-                            <div className="mt-1 break-words">
-                                Signed reason:{' '}
-                                {typeof exception.resolution_evidence.reason === 'string'
-                                    ? exception.resolution_evidence.reason
-                                    : 'Unavailable'}
-                            </div>
-                            {typeof exception.resolution_evidence.validated_resolution_evidence === 'object' &&
-                                exception.resolution_evidence.validated_resolution_evidence !== null && (
-                                    <div className="mt-1 break-all font-mono">
-                                        Validated resolution evidence:{' '}
-                                        {JSON.stringify(exception.resolution_evidence.validated_resolution_evidence)}
-                                    </div>
-                                )}
                         </div>
+                    ) : (
+                        exception.resolution_evidence && (
+                            <div className="mt-2 rounded border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+                                <div className="font-semibold">Immutable exception recovery evidence</div>
+                                <div className="mt-1">
+                                    Exact submitted version:{' '}
+                                    {typeof exception.resolution_evidence.exact_exception_version === 'number'
+                                        ? exception.resolution_evidence.exact_exception_version
+                                        : 'Unavailable'}
+                                </div>
+                                <div className="mt-1 break-words">
+                                    Signed reason:{' '}
+                                    {typeof exception.resolution_evidence.reason === 'string'
+                                        ? exception.resolution_evidence.reason
+                                        : 'Unavailable'}
+                                </div>
+                                {typeof exception.resolution_evidence.validated_resolution_evidence === 'object' &&
+                                    exception.resolution_evidence.validated_resolution_evidence !== null && (
+                                        <div className="mt-1 break-all font-mono">
+                                            Validated resolution evidence:{' '}
+                                            {JSON.stringify(
+                                                exception.resolution_evidence.validated_resolution_evidence,
+                                            )}
+                                        </div>
+                                    )}
+                            </div>
+                        )
                     )}
                 </div>
-                <div className="grid gap-2 @sm:grid-cols-3 @2xl:w-64 @2xl:grid-cols-1">
-                    {actions.map(({ action, label }) => {
-                        const eligibility = exceptionResolutionEligibility(
-                            exception,
-                            action,
-                            canManage,
-                            ownerOrAccountant,
-                        );
-                        return (
-                            <div key={action}>
-                                <button
-                                    type="button"
-                                    disabled={!eligibility.eligible}
-                                    onClick={() => onResolutionAction(exception, action)}
-                                    className={cx(buttonSecondary, 'min-h-9 w-full px-3 py-1.5 text-xs')}
-                                >
-                                    {label}
-                                </button>
-                                {!eligibility.eligible && (
-                                    <p className="mt-1 text-[10px] leading-4 text-slate-500 dark:text-slate-400">
-                                        {eligibility.reason}
-                                    </p>
-                                )}
-                            </div>
-                        );
-                    })}
-                </div>
+                {!supersessionClosure && (
+                    <div className="grid gap-2 @sm:grid-cols-3 @2xl:w-64 @2xl:grid-cols-1">
+                        {actions.map(({ action, label }) => {
+                            const eligibility = exceptionResolutionEligibility(
+                                exception,
+                                action,
+                                canManage,
+                                ownerOrAccountant,
+                            );
+                            return (
+                                <div key={action}>
+                                    <button
+                                        type="button"
+                                        disabled={!eligibility.eligible}
+                                        onClick={() => onResolutionAction(exception, action)}
+                                        className={cx(buttonSecondary, 'min-h-9 w-full px-3 py-1.5 text-xs')}
+                                    >
+                                        {label}
+                                    </button>
+                                    {!eligibility.eligible && (
+                                        <p className="mt-1 text-[10px] leading-4 text-slate-500 dark:text-slate-400">
+                                            {eligibility.reason}
+                                        </p>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
         </div>
     );

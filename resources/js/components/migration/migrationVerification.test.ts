@@ -13,6 +13,7 @@ import {
     remediationEvidenceTargetLinks,
     resolutionCandidateBlockingText,
     resolutionCandidateIsSelectable,
+    terminalArchiveSupersessionClosure,
     utf8ByteLength,
 } from '@/components/migration/migrationVerification';
 
@@ -363,6 +364,54 @@ describe('migration verification helpers', () => {
         expect(
             candidates.filter((row) => resolutionCandidateIsSelectable(row)).map((row) => row.comparison_id),
         ).toEqual(['clean-later', 'latest-clean']);
+    });
+
+    it('extracts exact terminal archive supersession closure evidence without inferring validity', () => {
+        const closed = {
+            ...exception('terminal-failure', null),
+            status: 'resolved',
+            version: 4,
+            closure_valid: true,
+            resolution_evidence: {
+                exact_exception_version: 3,
+                lifecycle_closure: 'system_terminal_archive_supersession',
+                reason: 'terminal archive proof failure superseded by exact owner/accountant replacement evidence',
+                validated_resolution_evidence: {
+                    terminal_archive_supersession_id: 'supersession-1',
+                    workspace_state_event_id: 'event-1',
+                    superseded_final_archive_batch_id: 'wrong-archive',
+                    replacement_final_archive_batch_id: 'replacement-archive',
+                    superseded_artifact_id: 'wrong-artifact',
+                    replacement_artifact_id: 'replacement-artifact',
+                    superseded_payload_sha256: 'wrong-payload',
+                    replacement_payload_sha256: 'replacement-payload',
+                    superseded_canonical_snapshot_sha256: 'wrong-snapshot',
+                    replacement_canonical_snapshot_sha256: 'replacement-snapshot',
+                    failure_verification_report_id: 'failure-report',
+                    failure_verification_report_sha256: 'failure-report-hash',
+                    terminal_archive_supersession_actor_type: 'user',
+                    actor_user_id: 42,
+                    actor_capability: 'owner',
+                    correlation_id: 'correlation-1',
+                },
+            },
+        };
+        const closure = terminalArchiveSupersessionClosure(closed);
+        expect(closure).toMatchObject({
+            lifecycleClosure: 'system_terminal_archive_supersession',
+            closureValid: true,
+            exactExceptionVersion: 3,
+            supersessionId: 'supersession-1',
+            supersededFinalArchiveBatchId: 'wrong-archive',
+            replacementFinalArchiveBatchId: 'replacement-archive',
+            failureVerificationReportSha256: 'failure-report-hash',
+            actorType: 'user',
+            actorUserId: 42,
+            actorCapability: 'owner',
+            correlationId: 'correlation-1',
+        });
+        expect(terminalArchiveSupersessionClosure({ ...closed, closure_valid: false })?.closureValid).toBe(false);
+        expect(terminalArchiveSupersessionClosure(exception('ordinary', null))).toBeNull();
     });
 
     it('builds deterministic exception recovery idempotency keys for unchanged user intent', async () => {

@@ -11,6 +11,8 @@ import {
     latestFinalVerification,
     readyReportIdFromEvents,
     idempotencyKey,
+    terminalArchiveRecoveryConfirmationMatches,
+    terminalArchiveReplacementKeyScope,
     typedConfirmationMatches,
 } from '@/components/migration/cutover';
 import type { VerificationReportDetail, VerificationReportSummary } from '@/components/migration/migrationVerification';
@@ -55,6 +57,21 @@ describe('cutover chain helpers', () => {
     it('keeps the directly opened root available when the limited batch list omits it', () => {
         const root = batch('root', 'root', 'initial_migration', 'parallel_running');
         expect(chainBatches([], 'root', root).root?.id).toBe('root');
+    });
+
+    it('uses exact authority evidence to choose the current archive among immutable replacements', () => {
+        const batches = [
+            batch('root', 'root', 'initial_migration', 'parallel_running'),
+            batch('wrong-archive', 'root', 'final_archive', 'verifying'),
+            batch('replacement-archive', 'root', 'final_archive', 'verifying'),
+            batch('cutover', 'root', 'cutover'),
+        ];
+        expect(chainBatches(batches, 'root', undefined, 'replacement-archive').finalArchive?.id).toBe(
+            'replacement-archive',
+        );
+        expect(chainBatches(batches, 'root', undefined, 'wrong-archive').finalArchive?.id).toBe('wrong-archive');
+        expect(chainBatches(batches, 'root', undefined, null).finalArchive).toBeNull();
+        expect(chainBatches(batches, 'root').finalArchive).toBeNull();
     });
 
     it('chooses the latest final-cutover verification report only', () => {
@@ -104,6 +121,7 @@ describe('cutover evidence helpers', () => {
                     },
                 ],
                 exception_resolutions: [],
+                final_archive_supersessions: [],
             },
         };
         expect(attestationSigned(detail, 'tax_bir_currency_signoff')).toBe(true);
@@ -162,6 +180,22 @@ describe('typed irreversible confirmation', () => {
         expect(typedConfirmationMatches(` ${CUTOVER_CONFIRMATION_TEXT} `)).toBe(true);
         expect(typedConfirmationMatches('make books authoritative')).toBe(false);
         expect(typedConfirmationMatches('yes')).toBe(false);
+    });
+
+    it('requires exact terminal archive replacement confirmation and stable intent scope inputs', () => {
+        expect(terminalArchiveRecoveryConfirmationMatches('REPLACE TERMINAL ARCHIVE')).toBe(true);
+        expect(terminalArchiveRecoveryConfirmationMatches('replace terminal archive')).toBe(false);
+        const input = {
+            rootBatchId: 'root',
+            supersededBatchId: 'wrong-archive',
+            filename: 'correct.zip',
+            size: 123,
+            lastModified: 456,
+        };
+        expect(terminalArchiveReplacementKeyScope(input)).toBe(terminalArchiveReplacementKeyScope({ ...input }));
+        expect(terminalArchiveReplacementKeyScope(input)).not.toBe(
+            terminalArchiveReplacementKeyScope({ ...input, filename: 'other.zip' }),
+        );
     });
 
     it('allows exactly owner admin and accountant as batch actors', () => {

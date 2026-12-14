@@ -105,6 +105,7 @@ export interface ExceptionRecoveryTarget {
     verification_report_sha256: string | null;
     version: number;
     resolution_evidence: Record<string, unknown> | null;
+    closure_valid?: boolean;
     linked_exact_evidence: VerificationLinkedExactEvidence;
     acceptance_eligibility?: ExceptionAcceptanceEligibility | null;
     resolution_candidates?: ExceptionResolutionCandidate[] | null;
@@ -312,6 +313,66 @@ export function exceptionResolutionEligibility(
         }
     }
     return { eligible: true, reason: 'Exact backend-projected version and immutable evidence are available.' };
+}
+
+export interface TerminalArchiveSupersessionClosure {
+    lifecycleClosure: string;
+    closureValid: boolean;
+    exactExceptionVersion: number | null;
+    supersessionId: string | null;
+    workspaceStateEventId: string | null;
+    supersededFinalArchiveBatchId: string | null;
+    replacementFinalArchiveBatchId: string | null;
+    supersededArtifactId: string | null;
+    replacementArtifactId: string | null;
+    supersededPayloadSha256: string | null;
+    replacementPayloadSha256: string | null;
+    supersededCanonicalSnapshotSha256: string | null;
+    replacementCanonicalSnapshotSha256: string | null;
+    failureVerificationReportId: string | null;
+    failureVerificationReportSha256: string | null;
+    actorType: string | null;
+    actorUserId: number | null;
+    actorCapability: string | null;
+    correlationId: string | null;
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function stringValue(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+}
+
+export function terminalArchiveSupersessionClosure(
+    exception: ExceptionRecoveryTarget,
+): TerminalArchiveSupersessionClosure | null {
+    const evidence = exception.resolution_evidence;
+    if (!evidence || evidence.lifecycle_closure !== 'system_terminal_archive_supersession') return null;
+    const validated = objectValue(evidence.validated_resolution_evidence);
+    return {
+        lifecycleClosure: 'system_terminal_archive_supersession',
+        closureValid: exception.closure_valid === true,
+        exactExceptionVersion:
+            typeof evidence.exact_exception_version === 'number' ? evidence.exact_exception_version : null,
+        supersessionId: stringValue(validated.terminal_archive_supersession_id),
+        workspaceStateEventId: stringValue(validated.workspace_state_event_id),
+        supersededFinalArchiveBatchId: stringValue(validated.superseded_final_archive_batch_id),
+        replacementFinalArchiveBatchId: stringValue(validated.replacement_final_archive_batch_id),
+        supersededArtifactId: stringValue(validated.superseded_artifact_id),
+        replacementArtifactId: stringValue(validated.replacement_artifact_id),
+        supersededPayloadSha256: stringValue(validated.superseded_payload_sha256),
+        replacementPayloadSha256: stringValue(validated.replacement_payload_sha256),
+        supersededCanonicalSnapshotSha256: stringValue(validated.superseded_canonical_snapshot_sha256),
+        replacementCanonicalSnapshotSha256: stringValue(validated.replacement_canonical_snapshot_sha256),
+        failureVerificationReportId: stringValue(validated.failure_verification_report_id),
+        failureVerificationReportSha256: stringValue(validated.failure_verification_report_sha256),
+        actorType: stringValue(validated.terminal_archive_supersession_actor_type),
+        actorUserId: typeof validated.actor_user_id === 'number' ? validated.actor_user_id : null,
+        actorCapability: stringValue(validated.actor_capability),
+        correlationId: stringValue(validated.correlation_id),
+    };
 }
 
 export function correctiveComparisonCandidates(exception: ExceptionRecoveryTarget): ExceptionResolutionCandidate[] {

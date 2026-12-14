@@ -6,6 +6,7 @@ import type {
 } from '@/components/migration/migrationVerification';
 
 export const CUTOVER_CONFIRMATION_TEXT = 'MAKE BOOKS AUTHORITATIVE';
+export const TERMINAL_ARCHIVE_RECOVERY_CONFIRMATION_TEXT = 'REPLACE TERMINAL ARCHIVE';
 
 export interface CutoverBatchSummary {
     id: string;
@@ -22,6 +23,7 @@ export interface CutoverWorkspaceAuthority {
     migration_interaction_mode: string;
     parallel_run_write_policy: string | null;
     comparison_epoch: number;
+    final_archive_batch_id: string | null;
 }
 
 export interface FinalArchiveMember {
@@ -36,6 +38,27 @@ export interface FinalArchiveMember {
     inferred_object_type: string;
     object_type_basis: string;
     evidence_json: Record<string, unknown>;
+    created_at: string;
+}
+
+export interface FinalArchiveSupersession {
+    id: string;
+    root_batch_id: string;
+    superseded_final_archive_batch_id: string;
+    replacement_final_archive_batch_id: string;
+    superseded_artifact_id: string;
+    replacement_artifact_id: string;
+    superseded_payload_sha256: string;
+    replacement_payload_sha256: string;
+    superseded_canonical_snapshot_sha256: string;
+    replacement_canonical_snapshot_sha256: string;
+    failure_verification_report_id: string;
+    failure_verification_report_sha256: string;
+    workspace_state_event_id: string;
+    actor_type: string;
+    actor_user_id: number | null;
+    actor_capability: string;
+    correlation_id: string;
     created_at: string;
 }
 
@@ -67,6 +90,7 @@ export interface CutoverBatchDetail {
             created_at: string;
         }>;
         exception_resolutions: Array<Record<string, unknown>>;
+        final_archive_supersessions: FinalArchiveSupersession[];
     } | null;
 }
 
@@ -80,16 +104,35 @@ export function chainBatches(
     batches: CutoverBatchSummary[],
     rootBatchId: string,
     currentBatch?: CutoverBatchSummary,
+    currentFinalArchiveBatchId?: string | null,
 ): ChainBatches {
     const withCurrent = currentBatch
         ? [currentBatch, ...batches.filter((batch) => batch.id !== currentBatch.id)]
         : batches;
     const inChain = withCurrent.filter((batch) => batch.root_batch_id === rootBatchId);
+    const archives = inChain.filter((batch) => batch.batch_kind === 'final_archive');
+    const finalArchive =
+        currentFinalArchiveBatchId !== undefined
+            ? (archives.find((batch) => batch.id === currentFinalArchiveBatchId) ?? null)
+            : archives.length === 1
+              ? archives[0]
+              : null;
     return {
         root: inChain.find((batch) => batch.id === rootBatchId) ?? null,
-        finalArchive: inChain.find((batch) => batch.batch_kind === 'final_archive') ?? null,
+        finalArchive,
         cutover: inChain.find((batch) => batch.batch_kind === 'cutover') ?? null,
     };
+}
+
+export function finalArchiveBatches(
+    batches: CutoverBatchSummary[],
+    rootBatchId: string,
+    currentBatch?: CutoverBatchSummary,
+): CutoverBatchSummary[] {
+    const withCurrent = currentBatch
+        ? [currentBatch, ...batches.filter((batch) => batch.id !== currentBatch.id)]
+        : batches;
+    return withCurrent.filter((batch) => batch.root_batch_id === rootBatchId && batch.batch_kind === 'final_archive');
 }
 
 export function latestFinalVerification(reports: VerificationReportSummary[]): VerificationReportSummary | null {
@@ -154,6 +197,27 @@ export function checklistRows(reportDetail: VerificationReportDetail | null): Ch
 
 export function typedConfirmationMatches(value: string): boolean {
     return value.trim() === CUTOVER_CONFIRMATION_TEXT;
+}
+
+export function terminalArchiveRecoveryConfirmationMatches(value: string): boolean {
+    return value.trim() === TERMINAL_ARCHIVE_RECOVERY_CONFIRMATION_TEXT;
+}
+
+export function terminalArchiveReplacementKeyScope(input: {
+    rootBatchId: string;
+    supersededBatchId: string;
+    filename: string;
+    size: number;
+    lastModified: number;
+}): string {
+    return [
+        'final-archive-supersession',
+        input.rootBatchId,
+        input.supersededBatchId,
+        input.filename,
+        input.size,
+        input.lastModified,
+    ].join('-');
 }
 
 export interface CommitEligibilityInput {
