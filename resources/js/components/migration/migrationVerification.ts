@@ -206,6 +206,10 @@ export function controlsByFamily(controls: VerificationControlTotal[]): Array<[s
     return [...grouped.entries()].sort(([left], [right]) => left.localeCompare(right));
 }
 
+export function utf8ByteLength(value: string): number {
+    return new TextEncoder().encode(value).length;
+}
+
 export type ExceptionResolutionAction = 'acknowledged' | 'resolved' | 'accepted';
 
 const acceptanceEligibleExceptionReasons = new Set([

@@ -9,6 +9,7 @@ import {
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
+    utf8ByteLength,
 } from '@/components/migration/migrationVerification';
 
 describe('migration verification helpers', () => {
@@ -275,6 +276,13 @@ describe('migration verification helpers', () => {
             exceptionResolutionEligibility({ ...parallel, status: 'acknowledged' }, 'acknowledged', true, true)
                 .eligible,
         ).toBe(false);
+    });
+
+    it('counts exception recovery reason limits in UTF-8 bytes', () => {
+        expect(utf8ByteLength('abc')).toBe(3);
+        expect(utf8ByteLength('😀')).toBe(4);
+        expect(utf8ByteLength('😀'.repeat(1024))).toBe(4096);
+        expect(utf8ByteLength('😀'.repeat(1025))).toBe(4100);
     });
 });
 

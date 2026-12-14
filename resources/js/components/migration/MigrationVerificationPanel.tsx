@@ -10,6 +10,7 @@ import {
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
+    utf8ByteLength,
     verificationResultLabel,
     type MigrationBatchEvent,
     type MigrationCorrectiveChild,
@@ -1528,10 +1529,13 @@ function ExceptionResolutionModal({
             : action === 'resolved'
               ? 'Resolve exception'
               : 'Accept exact difference';
+    const reasonByteLength = utf8ByteLength(reason.trim());
+    const reasonTooLong = reasonByteLength > 4096;
     const submitDisabled =
         submitting ||
         !eligibility.eligible ||
-        reason.trim().length === 0 ||
+        reasonByteLength === 0 ||
+        reasonTooLong ||
         (action === 'resolved' && (!selectedComparison || comparisonsLoading || Boolean(comparisonsError)));
 
     const submit = async () => {
@@ -1740,6 +1744,15 @@ function ExceptionResolutionModal({
                         maxLength={4096}
                         placeholder="State the exact operational/accounting reason for this recovery decision."
                     />
+                    <p
+                        className={cx(
+                            'mt-1 text-xs',
+                            reasonTooLong ? 'text-red-700 dark:text-red-300' : 'text-slate-500 dark:text-slate-400',
+                        )}
+                    >
+                        {reasonByteLength}/4096 UTF-8 bytes
+                        {reasonTooLong ? ' — reduce the reason before submitting.' : ''}
+                    </p>
                 </div>
             </div>
         </Modal>
