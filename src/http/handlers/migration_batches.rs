@@ -173,11 +173,13 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
         laravel::abort!(404, "migration batch not found");
     };
 
+    let requires_terminal_archive_artifact = batch.batch_kind == "final_archive";
     let artifact: Option<ArtifactRow> = laravel::db::query!(
         "SELECT id, artifact_kind, filename, content_type, byte_size,
                 payload_sha256, parser_version, metadata, created_at::text AS created_at
          FROM migration_source_artifacts
          WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND ({requires_terminal_archive_artifact} = false OR metadata ->> 'terminal_archive' = 'true')
          ORDER BY created_at ASC, id ASC
          LIMIT 1"
     )
@@ -361,6 +363,83 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
     let operation_values = operations.into_iter().map(operation_json).collect::<Vec<_>>();
     let operation = operation_values.first().cloned();
 
+    let cutover_evidence = if matches!(batch.batch_kind.as_str(), "final_archive" | "cutover") {
+        let member_rows: Vec<FinalArchiveMemberRow> = laravel::db::query!(
+            "SELECT member_ordinal, member_name, sheet_name, byte_size, content_sha256, row_count,
+                    canonical_headers_sha256, schema_status, inferred_object_type, object_type_basis, evidence_json,
+                    created_at::text AS created_at
+             FROM migration_final_archive_members
+             WHERE workspace_id = {workspace_id} AND final_archive_batch_id = {batch_id}
+             ORDER BY member_ordinal ASC"
+        )
+        .select_as()
+        .await?;
+        let attestation_rows: Vec<CutoverAttestationRow> = laravel::db::query!(
+            "SELECT id, attestation_type, bound_artifact_id, bound_verification_report_id,
+                    exact_evidence_sha256, statement, evidence_json, signer_user_id, signer_capability,
+                    created_at::text AS created_at
+             FROM migration_cutover_attestations
+             WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+             ORDER BY created_at ASC, id ASC"
+        )
+        .select_as()
+        .await?;
+        let resolution_rows: Vec<ExceptionResolutionRow> = laravel::db::query!(
+            "SELECT id, migration_exception_id, action, previous_status, next_status,
+                    exact_exception_version, reason, evidence_json, actor_type, actor_user_id,
+                    signer_capability, created_at::text AS created_at
+             FROM migration_exception_resolutions
+             WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+             ORDER BY created_at ASC, id ASC"
+        )
+        .select_as()
+        .await?;
+        json!({
+            "final_archive_members": member_rows.iter().map(|row| json!({
+                "member_ordinal": row.member_ordinal,
+                "member_name": row.member_name,
+                "sheet_name": row.sheet_name,
+                "byte_size": row.byte_size,
+                "content_sha256": row.content_sha256,
+                "row_count": row.row_count,
+                "canonical_headers_sha256": row.canonical_headers_sha256,
+                "schema_status": row.schema_status,
+                "inferred_object_type": row.inferred_object_type,
+                "object_type_basis": row.object_type_basis,
+                "evidence_json": row.evidence_json,
+                "created_at": row.created_at,
+            })).collect::<Vec<_>>(),
+            "attestations": attestation_rows.iter().map(|row| json!({
+                "id": row.id,
+                "attestation_type": row.attestation_type,
+                "bound_artifact_id": row.bound_artifact_id,
+                "bound_verification_report_id": row.bound_verification_report_id,
+                "exact_evidence_sha256": row.exact_evidence_sha256,
+                "statement": row.statement,
+                "evidence_json": row.evidence_json,
+                "signer_user_id": row.signer_user_id,
+                "signer_capability": row.signer_capability,
+                "created_at": row.created_at,
+            })).collect::<Vec<_>>(),
+            "exception_resolutions": resolution_rows.iter().map(|row| json!({
+                "id": row.id,
+                "migration_exception_id": row.migration_exception_id,
+                "action": row.action,
+                "previous_status": row.previous_status,
+                "next_status": row.next_status,
+                "exact_exception_version": row.exact_exception_version,
+                "reason": row.reason,
+                "evidence_json": row.evidence_json,
+                "actor_type": row.actor_type,
+                "actor_user_id": row.actor_user_id,
+                "signer_capability": row.signer_capability,
+                "created_at": row.created_at,
+            })).collect::<Vec<_>>(),
+        })
+    } else {
+        Value::Null
+    };
+
     Ok(json!({
         "batch": {
             "id": batch.id,
@@ -429,6 +508,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
             "parallel_run_write_policy": authority.parallel_run_write_policy,
             "comparison_epoch": authority.comparison_epoch,
         })),
+        "cutover_evidence": cutover_evidence,
         "inventory": {
             "object_count": totals.object_count,
             "quarantined_count": totals.quarantined_count,
@@ -648,6 +728,52 @@ struct AuthorityRow {
     migration_interaction_mode: String,
     parallel_run_write_policy: Option<String>,
     comparison_epoch: i64,
+}
+
+#[derive(laravel::db::FromRow)]
+struct FinalArchiveMemberRow {
+    member_ordinal: i32,
+    member_name: String,
+    sheet_name: Option<String>,
+    byte_size: i64,
+    content_sha256: String,
+    row_count: i64,
+    canonical_headers_sha256: Option<String>,
+    schema_status: String,
+    inferred_object_type: String,
+    object_type_basis: String,
+    evidence_json: Value,
+    created_at: String,
+}
+
+#[derive(laravel::db::FromRow)]
+struct CutoverAttestationRow {
+    id: Uuid,
+    attestation_type: String,
+    bound_artifact_id: Option<Uuid>,
+    bound_verification_report_id: Option<Uuid>,
+    exact_evidence_sha256: String,
+    statement: String,
+    evidence_json: Value,
+    signer_user_id: i64,
+    signer_capability: String,
+    created_at: String,
+}
+
+#[derive(laravel::db::FromRow)]
+struct ExceptionResolutionRow {
+    id: Uuid,
+    migration_exception_id: Uuid,
+    action: String,
+    previous_status: String,
+    next_status: String,
+    exact_exception_version: i64,
+    reason: String,
+    evidence_json: Value,
+    actor_type: String,
+    actor_user_id: Option<i64>,
+    signer_capability: String,
+    created_at: String,
 }
 
 #[derive(laravel::db::FromRow)]

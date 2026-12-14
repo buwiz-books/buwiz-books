@@ -6,9 +6,10 @@ use app::accounting::{
     AccountCommentService, AccountService, AmendJournalInput, BankImportRequest, BatchJournalUpdates,
     BatchUpdateRequest, CategoryMappingService, CoaPreset, CreateAccountInput, CreateFinancialAccountInput,
     CreateJournalInput, CreateReconciliationInput, ExchangeRateService, FinancialAccountService, ImportAccountRowInput,
-    JournalImportRequest, JournalService, LedgerBatchService, LedgerTransferService, PeriodCloseService,
-    ReconciliationService, StatementLineInput, TransactionKind, UpdateAccountInput, UpdateDraftInput,
-    UpdateFinancialAccountInput, UpdatePostedMetadataInput, apply_coa_preset_with_options, seed_ph_bir_tax_codes,
+    JournalImportRequest, JournalLineInput, JournalService, LedgerBatchService, LedgerTransferService,
+    PeriodCloseService, ReconciliationService, StatementLineInput, TransactionKind, UpdateAccountInput,
+    UpdateDraftInput, UpdateFinancialAccountInput, UpdatePostedMetadataInput, apply_coa_preset_with_options,
+    seed_ph_bir_tax_codes,
 };
 use app::ingestion::bank_import_commit::{StagedBankImportCommitInput, StagedBankImportCommitService};
 use app::ingestion::reconciliation_commit::{StagedReconciliationCommitInput, StagedReconciliationCommitService};
@@ -18,6 +19,10 @@ use app::ingestion::{
     ReviewState, SourceChannel, StorageBackend,
 };
 use app::migration::bank_staging::BankTransactionStagingService;
+use app::migration::cutover::{
+    CommitCutoverInput, CutoverAttestationInput, ExceptionResolutionInput, FinalArchiveImportInput,
+    MigrationCutoverService, StartCutoverInput,
+};
 use app::migration::journal_history::MigrationJournalHistoryService;
 use app::migration::mapping_review::{MappingSignoffInput, MigrationMappingReviewService};
 use app::migration::parallel_run::{
@@ -166,6 +171,24 @@ fn parallel_fixture_with_journal(accounts_contents: &str, journal_contents: &str
         ("Journal.csv", journal_contents.as_bytes().to_vec()),
         ("Accounts.csv", accounts_contents.as_bytes().to_vec()),
     ])
+}
+
+fn unmapped_journal_fixture(bank_contents: String) -> Vec<u8> {
+    let accounts = concat!(
+        "QuickBooks Accounts Export\n",
+        "name,account_number,account_type,subtype,currency,institution_name,account_mask\n",
+        "Cash on Hand,10100,asset,cash,php,Bank of the Philippine Islands,8821\n",
+        "Sales Revenue - Vatable,40100,revenue,sales,php,,\n",
+        "Other Income,40900,revenue,other,php,,\n"
+    );
+    let journal = concat!(
+        "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of\n",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,\n",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,\n",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,\n",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,\n"
+    );
+    parallel_fixture_with_journal(accounts, journal, bank_contents)
 }
 
 async fn import_bytes(
@@ -1520,6 +1543,27 @@ async fn hash_ordering_instability_is_exception_evidence_not_exact_object_lineag
     .await?
     .unwrap_or(0);
     assert_eq!(reason_count, 1);
+    let (exception_id, version): (Uuid, i64) = db::query!(
+        "SELECT id, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND reason_code = 'parallel_hash_ordering_instability'"
+    )
+    .select_one_as()
+    .await?
+    .expect("ordering instability exception");
+    let accept = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        version,
+        "ordering-instability-acceptance",
+    )
+    .await;
+    assert!(accept.is_err());
+    assert_eq!(
+        accept.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
     Ok(())
 }
 
@@ -1565,6 +1609,30 @@ async fn operational_write_bypass_is_critical_drift_incident(app: Application) -
     .await?
     .unwrap_or(0);
     assert_eq!(critical_count, 1);
+    let exception: Option<(Uuid, i64)> = db::query!(
+        "SELECT id, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND reason_code = 'parallel_operational_write_drift' LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let Some((exception_id, version)) = exception else {
+        return Err(laravel::Error::msg("operational write exception missing"));
+    };
+    let acceptance = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        version,
+        "operational-write-acceptance",
+    )
+    .await;
+    assert!(acceptance.is_err());
+    assert_eq!(
+        acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
     Ok(())
 }
 
@@ -2298,5 +2366,3898 @@ async fn novel_weak_core_typed_empty_bank_member_fails_closed(app: Application) 
         bank_member["schema_validation"]["validation_detail"],
         json!("core schema lacks independent strong canonical-header type evidence")
     );
+    Ok(())
+}
+
+async fn start_cutover(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    user: &User,
+    key: &str,
+) -> laravel::Result<app::migration::cutover::StartCutoverResult> {
+    let input = StartCutoverInput {
+        workspace_id,
+        root_batch_id,
+        actor_user_id: user.id as i64,
+        idempotency_key: key.to_string(),
+    };
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationCutoverService::start_cutover(input).await,
+    )
+    .await
+}
+
+async fn import_final_archive(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    user: &User,
+    key: &str,
+    bytes: Vec<u8>,
+) -> laravel::Result<app::migration::cutover::FinalArchiveImportResult> {
+    let input = FinalArchiveImportInput {
+        workspace_id,
+        root_batch_id,
+        actor_user_id: user.id as i64,
+        filename: "terminal-archive.zip".to_string(),
+        content_type: Some("application/zip".to_string()),
+        bytes,
+        idempotency_key: key.to_string(),
+    };
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationCutoverService::import_final_archive(input).await,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn attest_cutover(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    user: &User,
+    key: &str,
+    attestation_type: &str,
+    statement: &str,
+    evidence: Value,
+    artifact_id: Option<Uuid>,
+    report_id: Option<Uuid>,
+) -> laravel::Result<app::migration::cutover::CutoverAttestationResult> {
+    let input = CutoverAttestationInput {
+        workspace_id,
+        batch_id,
+        actor_user_id: user.id as i64,
+        attestation_type: attestation_type.to_string(),
+        statement: statement.to_string(),
+        evidence_json: evidence,
+        idempotency_key: key.to_string(),
+        bound_artifact_id: artifact_id,
+        bound_verification_report_id: report_id,
+    };
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationCutoverService::attest(input).await,
+    )
+    .await
+}
+
+async fn verify_final(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    user: &User,
+    key: &str,
+) -> laravel::Result<app::migration::verification::VerificationRunResult> {
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| {
+            MigrationCutoverService::verify_final_cutover(workspace_id, batch_id, user.id as i64, key.to_string()).await
+        },
+    )
+    .await
+}
+
+async fn commit_cutover(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    user: &User,
+    nonce: &str,
+    report_id: Uuid,
+) -> laravel::Result<app::migration::cutover::CommitCutoverResult> {
+    let input = CommitCutoverInput {
+        workspace_id,
+        cutover_batch_id: batch_id,
+        actor_user_id: user.id as i64,
+        nonce: nonce.to_string(),
+        final_verification_report_id: report_id,
+    };
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationCutoverService::commit_cutover(input).await,
+    )
+    .await
+}
+
+async fn import_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, user: &User) -> laravel::Result<()> {
+    for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            user,
+            &format!("q4-weekly-{index}"),
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(end),
+            Some("q4-proof-weekly"),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, user).await?;
+        assert_eq!(comparison.drift_classification, "none");
+        assert_eq!(
+            comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            comparison.canonical_deltas_json["coverage_completeness"]["watermark"]["complete"],
+            Value::Bool(true)
+        );
+    }
+    let monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        user,
+        "q4-monthly-close",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("q4-proof-monthly"),
+    )
+    .await?;
+    let comparison = compare(workspace_id, monthly.batch_id, user).await?;
+    assert_eq!(comparison.drift_classification, "none");
+    Ok(())
+}
+
+async fn account_id(workspace_id: Uuid, user: &User, account_number: &str) -> laravel::Result<Uuid> {
+    let account_number = account_number.to_string();
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| {
+            db::query!("SELECT id FROM accounts WHERE workspace_id = {workspace_id} AND account_number = {account_number} LIMIT 1")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("account missing"))
+        },
+    )
+    .await
+}
+
+#[laravel::test]
+async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-cutover").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let premature_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-premature-archive",
+        full_fixture_zip(),
+    )
+    .await;
+    assert!(premature_archive.is_err());
+    assert_eq!(
+        premature_archive.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr31-start-cutover").await?;
+    assert_eq!(cutover.migration_interaction_mode, "cutover_frozen");
+    assert_eq!(cutover.parallel_run_write_policy, "hard_read_only");
+    let replay_start = start_cutover(workspace_id, root_batch_id, &user, "pr31-start-cutover").await?;
+    assert!(replay_start.idempotent_replay);
+    assert_eq!(replay_start.cutover_batch_id, cutover.cutover_batch_id);
+    assert_eq!(
+        replay_start.authority_transition_event_id,
+        cutover.authority_transition_event_id
+    );
+
+    let archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-terminal-archive",
+        full_fixture_zip(),
+    )
+    .await?;
+    assert_eq!(archive.status, "verifying");
+    assert_eq!(archive.member_count, 3);
+    assert_eq!(archive.quarantined_count, 0);
+    let archive_replay = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-terminal-archive",
+        full_fixture_zip(),
+    )
+    .await?;
+    assert!(archive_replay.idempotent_replay);
+    assert_eq!(archive_replay.batch_id, archive.batch_id);
+    let archive_conflicting = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-terminal-archive",
+        parallel_fixture_zip("125.00000000", "Conflicting archive edit"),
+    )
+    .await;
+    assert!(archive_conflicting.is_err());
+    assert_eq!(
+        archive_conflicting.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let second_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-terminal-archive-second",
+        full_fixture_zip(),
+    )
+    .await;
+    assert!(second_archive.is_err());
+    assert_eq!(
+        second_archive.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let ordinary_archive_objects: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_objects WHERE workspace_id = {workspace_id} AND batch_id = {archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(ordinary_archive_objects, 0);
+    let archive_members: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_members
+         WHERE workspace_id = {workspace_id} AND final_archive_batch_id = {archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(archive_members, 3);
+
+    let archive_verification = verify_final(workspace_id, archive.batch_id, &user, "pr31-verify-archive").await?;
+    if archive_verification.overall_result != "passed" {
+        let controls: Vec<Value> = db::query!(
+            "SELECT tolerance_policy_json FROM migration_control_totals
+             WHERE workspace_id = {workspace_id} AND verification_report_id = {archive_verification.verification_report_id}
+             ORDER BY created_at, id"
+        )
+        .select_as()
+        .await?;
+        eprintln!("archive verification controls: {controls:#?}");
+    }
+    assert_eq!(archive_verification.overall_result, "passed");
+    assert_eq!(archive_verification.batch_status, "verified");
+    let archive_verification_replay =
+        verify_final(workspace_id, archive.batch_id, &user, "pr31-verify-archive").await?;
+    assert!(archive_verification_replay.idempotent_replay);
+    assert_eq!(
+        archive_verification_replay.verification_report_id,
+        archive_verification.verification_report_id
+    );
+
+    let premature_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-readiness-before-attest",
+    )
+    .await?;
+    assert_eq!(premature_readiness.overall_result, "unresolved");
+    assert_eq!(premature_readiness.batch_status, "verifying");
+    assert!(premature_readiness.critical_count > 0);
+
+    let generated_chain_artifact: Option<(Uuid, String)> = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive.batch_id}
+           AND metadata ->> 'snapshot_role' = 'final_cutover_object_chain_heads'
+         ORDER BY created_at, id LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let Some((generated_chain_artifact_id, generated_chain_hash)) = generated_chain_artifact else {
+        return Err(laravel::Error::msg("generated object-chain evidence artifact missing"));
+    };
+    let generated_archive_attestation = attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &user,
+        "pr31-generated-chain-attest",
+        "terminal_inventory_owner",
+        "Generated chain evidence must not be accepted as the terminal archive.",
+        json!({"archive_payload_sha256": generated_chain_hash}),
+        Some(generated_chain_artifact_id),
+        None,
+    )
+    .await;
+    assert!(generated_archive_attestation.is_err());
+    assert_eq!(
+        generated_archive_attestation.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let archive_hash_evidence = json!({
+        "archive_payload_sha256": archive.payload_sha256,
+        "canonical_snapshot_sha256": archive.canonical_snapshot_sha256,
+        "member_count": archive.member_count,
+    });
+    let inventory = attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &user,
+        "pr31-inventory-attest",
+        "terminal_inventory_owner",
+        "I attest this exact terminal archive contains everything QuickBooks offered for export; no external totality is claimed by the system.",
+        archive_hash_evidence.clone(),
+        Some(archive.artifact_id),
+        None,
+    )
+    .await?;
+    assert_eq!(inventory.signer_capability, "owner");
+    let inventory_replay = attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &user,
+        "pr31-inventory-attest",
+        "terminal_inventory_owner",
+        "I attest this exact terminal archive contains everything QuickBooks offered for export; no external totality is claimed by the system.",
+        archive_hash_evidence,
+        Some(archive.artifact_id),
+        None,
+    )
+    .await?;
+    assert!(inventory_replay.idempotent_replay);
+    let wrong_hash_attestation = attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &user,
+        "pr31-wrong-hash-attest",
+        "terminal_inventory_owner",
+        "Wrong hash must fail closed.",
+        json!({"archive_payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000"}),
+        Some(archive.artifact_id),
+        None,
+    )
+    .await;
+    assert!(wrong_hash_attestation.is_err());
+    assert_eq!(
+        wrong_hash_attestation.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let accountant = create_user("pr31-cutover-accountant@example.com").await;
+    let accountant_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({accountant_member_id}, {workspace_id}, {accountant.id}, 'accountant')"
+    )
+    .insert()
+    .await?;
+    let owner_only_attestation = attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &accountant,
+        "pr31-terminal-inventory-accountant-negative",
+        "terminal_inventory_owner",
+        "Wrong signer capability must fail closed.",
+        json!({"archive_payload_sha256": archive.payload_sha256}),
+        Some(archive.artifact_id),
+        None,
+    )
+    .await;
+    assert!(owner_only_attestation.is_err());
+    assert_eq!(
+        owner_only_attestation.unwrap_err().status(),
+        laravel::http::StatusCode::FORBIDDEN
+    );
+
+    attest_cutover(
+        workspace_id,
+        archive.batch_id,
+        &user,
+        "pr31-runbook-attest",
+        "archive_restore_runbook",
+        "I accept the archive-and-restore fallback runbook; there is no QuickBooks write-back.",
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "restore_owner": "owner@example.com",
+            "rollback_decision_authority": "owner@example.com",
+            "restore_steps": ["retain immutable archive", "restore QuickBooks Online company from backup", "compare archive hashes"],
+            "verification_checklist": ["verify archive payload hash", "verify member hashes", "verify opening balances"]
+        }),
+        Some(archive.artifact_id),
+        None,
+    )
+    .await?;
+    attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-cutoff-attest",
+        "cutoff_no_quickbooks_writes",
+        "I attest no further QuickBooks writes occurred after the cutoff bound to the final archive verification evidence.",
+        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
+        None,
+        Some(archive_verification.verification_report_id),
+    )
+    .await?;
+    attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-tax-attest",
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the migrated tax, BIR, and currency treatment for cutover.",
+        json!({"tax_bir_currency": "reviewed_exact_evidence"}),
+        None,
+        None,
+    )
+    .await?;
+    attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-recon-attest",
+        "bank_reconciliation_report_only_signoff",
+        "I acknowledge bank reconciliation evidence is report-only/not-applicable and no historical matches were fabricated.",
+        json!({"bank_reconciliation": "report_only_not_applicable"}),
+        None,
+        None,
+    )
+    .await?;
+
+    let readiness = verify_final(workspace_id, cutover.cutover_batch_id, &user, "pr31-readiness-final").await?;
+    if readiness.overall_result != "passed" {
+        let controls: Vec<Value> = db::query!(
+            "SELECT tolerance_policy_json FROM migration_control_totals
+             WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+             ORDER BY created_at, id"
+        )
+        .select_as()
+        .await?;
+        eprintln!("readiness controls: {controls:#?}");
+    }
+    assert_eq!(readiness.overall_result, "passed");
+    assert_eq!(readiness.batch_status, "cutover_ready");
+    let readiness_replay = verify_final(workspace_id, cutover.cutover_batch_id, &user, "pr31-readiness-final").await?;
+    assert!(readiness_replay.idempotent_replay);
+    assert_eq!(
+        readiness_replay.verification_report_id,
+        readiness.verification_report_id
+    );
+
+    let premature_commit = commit_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-premature-commit-nonce",
+        archive_verification.verification_report_id,
+    )
+    .await;
+    assert!(premature_commit.is_err());
+    assert_eq!(
+        premature_commit.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let cash_id = account_id(workspace_id, &user, "10100").await?;
+    let revenue_id = account_id(workspace_id, &user, "40100").await?;
+    let actor = user.id as i64;
+    let preflip_write = with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+        JournalService::create_journal(
+            workspace_id,
+            "PHP",
+            actor,
+            CreateJournalInput {
+                entry_date: nov(29),
+                transaction_type: TransactionKind::Journal,
+                description: "Hard-blocked pre-cutover write".into(),
+                reference: None,
+                currency_code: "PHP".into(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: Some(format!("pre-cutover-write-{}", str::uuid())),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: cash_id,
+                        description: None,
+                        debit: Decimal::from(1_i64),
+                        credit: Decimal::from(0_i64),
+                        party_id: None,
+                        tax_code_id: None,
+                        dimension_id: None,
+                    },
+                    JournalLineInput {
+                        account_id: revenue_id,
+                        description: None,
+                        debit: Decimal::from(0_i64),
+                        credit: Decimal::from(1_i64),
+                        party_id: None,
+                        tax_code_id: None,
+                        dimension_id: None,
+                    },
+                ],
+            },
+            false,
+        )
+        .await
+    })
+    .await;
+    assert_hard_read_only_block(preflip_write, "cutover-frozen journal create");
+
+    let commit = commit_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-cutover-commit-nonce",
+        readiness.verification_report_id,
+    )
+    .await?;
+    assert_eq!(commit.batch_status, "cutover_committed");
+    assert_eq!(commit.authoritative_system, "books");
+    assert_eq!(commit.migration_interaction_mode, "books_authoritative");
+    assert_eq!(commit.parallel_run_write_policy, None);
+    let commit_replay = commit_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr31-cutover-commit-nonce",
+        readiness.verification_report_id,
+    )
+    .await?;
+    assert!(commit_replay.idempotent_replay);
+    assert_eq!(commit_replay.operation_id, commit.operation_id);
+    assert_eq!(
+        commit_replay.authority_transition_event_id,
+        commit.authority_transition_event_id
+    );
+    let conflicting_commit = commit_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "different-nonce",
+        readiness.verification_report_id,
+    )
+    .await;
+    assert!(conflicting_commit.is_err());
+    assert_eq!(
+        conflicting_commit.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    Box::pin(assert_exact_post_commit_replays(
+        workspace_id,
+        root_batch_id,
+        user.clone(),
+        cutover.cutover_batch_id,
+    ))
+    .await?;
+
+    with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+        JournalService::create_journal(
+            workspace_id,
+            "PHP",
+            actor,
+            CreateJournalInput {
+                entry_date: nov(29),
+                transaction_type: TransactionKind::Journal,
+                description: "Books-authoritative post-cutover write".into(),
+                reference: None,
+                currency_code: "PHP".into(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: Some(format!("post-cutover-write-{}", str::uuid())),
+                lines: vec![
+                    JournalLineInput {
+                        account_id: cash_id,
+                        description: None,
+                        debit: Decimal::from(1_i64),
+                        credit: Decimal::from(0_i64),
+                        party_id: None,
+                        tax_code_id: None,
+                        dimension_id: None,
+                    },
+                    JournalLineInput {
+                        account_id: revenue_id,
+                        description: None,
+                        debit: Decimal::from(0_i64),
+                        credit: Decimal::from(1_i64),
+                        party_id: None,
+                        tax_code_id: None,
+                        dimension_id: None,
+                    },
+                ],
+            },
+            false,
+        )
+        .await
+    })
+    .await?;
+    let archive_read = app
+        .get(format!("/w/pr31-cutover/migration/batches/{}", archive.batch_id))
+        .acting_as(&user)
+        .await;
+    archive_read.assert_status(200);
+    let archive_body = archive_read.json();
+    assert_eq!(archive_body["batch"]["batch_kind"].as_str(), Some("final_archive"));
+    assert_eq!(
+        archive_body["cutover_evidence"]["final_archive_members"]
+            .as_array()
+            .expect("archive members read model")
+            .len(),
+        3
+    );
+    assert!(
+        archive_body["cutover_evidence"]["final_archive_members"]
+            .as_array()
+            .expect("archive members read model")
+            .iter()
+            .all(|member| member["content_sha256"].as_str().is_some())
+    );
+    assert_eq!(
+        archive_body["cutover_evidence"]["attestations"]
+            .as_array()
+            .expect("archive attestations read model")
+            .len(),
+        2
+    );
+
+    let cutover_read = app
+        .get(format!(
+            "/w/pr31-cutover/migration/batches/{}",
+            cutover.cutover_batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    cutover_read.assert_status(200);
+    let cutover_body = cutover_read.json();
+    assert_eq!(
+        cutover_body["cutover_evidence"]["attestations"]
+            .as_array()
+            .expect("cutover attestations read model")
+            .len(),
+        3
+    );
+    assert!(
+        cutover_body["cutover_evidence"]["attestations"]
+            .as_array()
+            .expect("cutover attestations read model")
+            .iter()
+            .all(|attestation| attestation["exact_evidence_sha256"].as_str().is_some())
+    );
+    Ok(())
+}
+
+async fn insert_scale_probe_objects(workspace_id: Uuid, root_batch_id: Uuid, row_count: i32) -> laravel::Result<()> {
+    db::query!(
+        "INSERT INTO migration_object_identities (
+             id, workspace_id, root_batch_id, introduced_batch_id, source_object_type,
+             source_object_identity_key, identity_basis
+         )
+         SELECT gen_random_uuid(), {workspace_id}, {root_batch_id}, {root_batch_id}, 'bank_transaction',
+                'scale-probe-' || series, 'stable_source_id'
+         FROM generate_series(1, {row_count}) AS series"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO migration_objects (
+             id, workspace_id, batch_id, object_identity_id, object_version_number, presence_state,
+             source_object_type, canonical_payload_json, payload_sha256, parse_status, normalization_status,
+             object_dedupe_sha256, actor_type, correlation_id
+         )
+         SELECT gen_random_uuid(), {workspace_id}, {root_batch_id}, identities.id, 1, 'present',
+                'bank_transaction', jsonb_build_object('scale_probe_row', series),
+                repeat('a', 64), 'parsed', 'normalized', repeat('b', 64), 'system', gen_random_uuid()
+         FROM generate_series(1, {row_count}) AS series
+         JOIN migration_object_identities identities
+           ON identities.workspace_id = {workspace_id}
+          AND identities.root_batch_id = {root_batch_id}
+          AND identities.source_object_type = 'bank_transaction'
+          AND identities.source_object_identity_key = 'scale-probe-' || series"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO migration_object_states (
+             id, workspace_id, object_identity_id, current_migration_object_id, disposition,
+             actor_type, correlation_id
+         )
+         SELECT gen_random_uuid(), {workspace_id}, identities.id, objects.id, 'pending', 'system', gen_random_uuid()
+         FROM generate_series(1, {row_count}) AS series
+         JOIN migration_object_identities identities
+           ON identities.workspace_id = {workspace_id}
+          AND identities.root_batch_id = {root_batch_id}
+          AND identities.source_object_type = 'bank_transaction'
+          AND identities.source_object_identity_key = 'scale-probe-' || series
+         JOIN migration_objects objects
+           ON objects.workspace_id = {workspace_id}
+          AND objects.object_identity_id = identities.id"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_final_verification_object_chain_evidence_survives_large_delta_accumulation(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-scale-chain").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr31-scale-start").await?;
+    let archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-scale-archive",
+        full_fixture_zip(),
+    )
+    .await?;
+    insert_scale_probe_objects(workspace_id, root_batch_id, 4200).await?;
+    let verification = verify_final(workspace_id, archive.batch_id, &user, "pr31-scale-verify").await?;
+    assert!(!verification.verification_report_id.is_nil());
+    let object_chain: Value = db::query!(
+        "SELECT snapshots.object_chain_heads_json
+         FROM migration_verification_input_snapshots snapshots
+         JOIN migration_verification_report_inputs inputs
+           ON inputs.workspace_id = snapshots.workspace_id AND inputs.input_snapshot_id = snapshots.id
+         WHERE snapshots.workspace_id = {workspace_id}
+           AND inputs.verification_report_id = {verification.verification_report_id}
+         ORDER BY inputs.position ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("object chain evidence");
+    assert_eq!(
+        object_chain[0]["representation"].as_str(),
+        Some("chunked_immutable_artifacts")
+    );
+    assert!(object_chain[0]["row_count"].as_i64().unwrap_or_default() >= 4200);
+    let parts = object_chain[0]["parts"]
+        .as_array()
+        .expect("object chain artifact parts");
+    assert!(!parts.is_empty());
+    let artifact_id: Uuid = parts[0]["artifact_id"]
+        .as_str()
+        .expect("artifact id")
+        .parse()
+        .expect("artifact uuid");
+    let artifact_hash = parts[0]["payload_sha256"].as_str().expect("artifact hash");
+    let matching_artifacts: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND id = {artifact_id}
+           AND payload_sha256 = {artifact_hash} AND data IS NOT NULL"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(matching_artifacts, 1);
+    Ok(())
+}
+
+async fn assert_exact_post_commit_replays(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    user: User,
+    cutover_batch_id: Uuid,
+) -> laravel::Result<()> {
+    let post_commit_start_replay = start_cutover(workspace_id, root_batch_id, &user, "pr31-start-cutover").await?;
+    assert!(post_commit_start_replay.idempotent_replay);
+    assert_eq!(post_commit_start_replay.batch_status, "validating");
+    assert_eq!(post_commit_start_replay.authoritative_system, "quickbooks_online");
+    assert_eq!(post_commit_start_replay.migration_interaction_mode, "cutover_frozen");
+    assert_eq!(post_commit_start_replay.parallel_run_write_policy, "hard_read_only");
+    let post_verification_archive_replay = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-terminal-archive",
+        full_fixture_zip(),
+    )
+    .await?;
+    assert!(post_verification_archive_replay.idempotent_replay);
+    assert_eq!(post_verification_archive_replay.status, "verifying");
+    assert_eq!(post_verification_archive_replay.artifact_kind, "zip_archive");
+    assert_eq!(post_verification_archive_replay.member_count, 3);
+    let post_commit_readiness_replay =
+        verify_final(workspace_id, cutover_batch_id, &user, "pr31-readiness-final").await?;
+    assert!(post_commit_readiness_replay.idempotent_replay);
+    assert_eq!(post_commit_readiness_replay.batch_status, "cutover_ready");
+
+    let attestation_tamper = db::query!(
+        "UPDATE migration_cutover_attestations
+         SET statement = 'tampered attestation'
+         WHERE workspace_id = {workspace_id} AND batch_id = {cutover_batch_id}"
+    )
+    .statement()
+    .await;
+    assert!(attestation_tamper.is_err());
+    let archive_member_delete = db::query!(
+        "DELETE FROM migration_final_archive_members
+         WHERE workspace_id = {workspace_id} AND final_archive_batch_id IN (
+             SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}
+         )"
+    )
+    .statement()
+    .await;
+    assert!(archive_member_delete.is_err());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_does_not_satisfy(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-archive-mismatch").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr31-mismatch-start").await?;
+    let mismatched_archive = parallel_fixture_zip("125.00000000", "QuickBooks edit absent from migration");
+    let archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-mismatch-archive",
+        mismatched_archive,
+    )
+    .await?;
+    let verification = verify_final(workspace_id, archive.batch_id, &user, "pr31-mismatch-verify").await?;
+    assert_eq!(verification.overall_result, "failed");
+    assert_ne!(verification.batch_status, "verified");
+    let exception: Option<(Uuid, i64, String)> = db::query!(
+        "SELECT id, version, status FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive.batch_id}
+           AND reason_code = 'final_archive_hash_set_mismatch' LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let Some((exception_id, version, status)) = exception else {
+        return Err(laravel::Error::msg("hash mismatch exception missing"));
+    };
+    assert_eq!(status, "open");
+    let resolution_input = ExceptionResolutionInput {
+        workspace_id,
+        migration_exception_id: exception_id,
+        actor_user_id: user.id as i64,
+        action: "acknowledged".to_string(),
+        exact_exception_version: version,
+        reason: "visibility only".to_string(),
+        evidence_json: json!({"visibility_only": true}),
+        idempotency_key: "pr31-mismatch-ack".to_string(),
+    };
+    let resolution = with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationCutoverService::resolve_exception(resolution_input).await,
+    )
+    .await?;
+    assert_eq!(resolution.next_status, "acknowledged");
+    let retry = verify_final(workspace_id, archive.batch_id, &user, "pr31-mismatch-verify-retry").await?;
+    assert_eq!(retry.overall_result, "failed");
+    assert_ne!(retry.batch_status, "verified");
+    let open_exceptions: Vec<(Uuid, i64)> = db::query!(
+        "SELECT id, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive.batch_id}
+           AND reason_code = 'final_archive_hash_set_mismatch'
+           AND status IN ('open', 'acknowledged')
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    assert!(open_exceptions.len() >= 2);
+    for (index, (open_exception_id, current_version)) in open_exceptions.iter().enumerate() {
+        let accepted = resolve_exception(
+            workspace_id,
+            *open_exception_id,
+            &user,
+            "accepted",
+            *current_version,
+            &format!("pr31-mismatch-accept-{index}"),
+        )
+        .await?;
+        assert_eq!(accepted.next_status, "accepted");
+    }
+    let current_version: i64 = db::query!(
+        "SELECT version FROM migration_exceptions WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .scalar()
+    .await?
+    .expect("exception version");
+    let stale_version_retry = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        current_version - 1,
+        "pr31-mismatch-accept-stale-version",
+    )
+    .await;
+    assert!(stale_version_retry.is_err());
+    assert_eq!(
+        stale_version_retry.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let accepted_retry = verify_final(workspace_id, archive.batch_id, &user, "pr31-mismatch-verify-accepted").await?;
+    assert_eq!(accepted_retry.overall_result, "passed");
+    assert_eq!(accepted_retry.batch_status, "verified");
+    assert!(cutover.cutover_batch_id != archive.batch_id);
+    Ok(())
+}
+
+async fn resolve_exception(
+    workspace_id: Uuid,
+    exception_id: Uuid,
+    user: &User,
+    action: &str,
+    version: i64,
+    key: &str,
+) -> laravel::Result<app::migration::cutover::ExceptionResolutionResult> {
+    let input = ExceptionResolutionInput {
+        workspace_id,
+        migration_exception_id: exception_id,
+        actor_user_id: user.id as i64,
+        action: action.to_string(),
+        exact_exception_version: version,
+        reason: format!("{action} exact comparison evidence"),
+        evidence_json: json!({"exception_resolution_surface_test": true}),
+        idempotency_key: key.to_string(),
+    };
+    resolve_exception_with_evidence(workspace_id, user, input).await
+}
+
+async fn resolve_exception_with_evidence(
+    workspace_id: Uuid,
+    user: &User,
+    input: ExceptionResolutionInput,
+) -> laravel::Result<app::migration::cutover::ExceptionResolutionResult> {
+    with_workspace_context(
+        workspace_id,
+        Some(user.id as i64),
+        WorkspaceRole::Owner,
+        async move |_ctx| MigrationCutoverService::resolve_exception(input).await,
+    )
+    .await
+}
+
+async fn unresolved_exception_for_comparison(workspace_id: Uuid, comparison_id: Uuid) -> laravel::Result<(Uuid, i64)> {
+    db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id}
+           AND links.comparison_id = {comparison_id}
+           AND exceptions.reason_code = 'parallel_comparison_unresolved'
+         ORDER BY exceptions.created_at, exceptions.id LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("unresolved comparison exception missing"))
+}
+
+async fn resolve_exception_with_comparison_evidence(
+    workspace_id: Uuid,
+    user: &User,
+    exception_id: Uuid,
+    exception_version: i64,
+    comparison_id: Uuid,
+    reason: &str,
+    idempotency_key: &str,
+) -> laravel::Result<()> {
+    let comparison_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("comparison hash");
+    resolve_exception_with_evidence(
+        workspace_id,
+        user,
+        ExceptionResolutionInput {
+            workspace_id,
+            migration_exception_id: exception_id,
+            actor_user_id: user.id as i64,
+            action: "resolved".to_string(),
+            exact_exception_version: exception_version,
+            reason: reason.to_string(),
+            evidence_json: json!({
+                "resolution_evidence": {
+                    "parallel_comparison_id": comparison_id,
+                    "canonical_comparison_sha256": comparison_hash,
+                }
+            }),
+            idempotency_key: idempotency_key.to_string(),
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+#[laravel::test]
+async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_acceptance_closes_q4(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-drift-ack").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            &format!("drift-ack-weekly-{index}"),
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(end),
+            Some("drift-ack-weekly"),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        assert_eq!(comparison.drift_classification, "none");
+    }
+    let monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "drift-ack-monthly",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("drift-ack-monthly"),
+    )
+    .await?;
+    let drift_comparison = compare(workspace_id, monthly.batch_id, &user).await?;
+    assert_eq!(drift_comparison.drift_classification, "source_change");
+    let exception_rows: Vec<(Uuid, i64, String)> = db::query!(
+        "SELECT exceptions.id, exceptions.version, exceptions.status
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {drift_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(exception_rows.len() >= 2);
+
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-ack-start").await?;
+    for (index, (exception_id, version, _)) in exception_rows.iter().enumerate() {
+        let resolution = resolve_exception(
+            workspace_id,
+            *exception_id,
+            &user,
+            "acknowledged",
+            *version,
+            &format!("drift-ack-{index}"),
+        )
+        .await?;
+        assert_eq!(resolution.next_status, "acknowledged");
+    }
+    let (first_exception_id, first_version, _) = exception_rows[0];
+    let evidenceless_resolution = resolve_exception_with_evidence(
+        workspace_id,
+        &user,
+        ExceptionResolutionInput {
+            workspace_id,
+            migration_exception_id: first_exception_id,
+            actor_user_id: user.id as i64,
+            action: "resolved".to_string(),
+            exact_exception_version: first_version + 1,
+            reason: "resolution without exact proof must fail".to_string(),
+            evidence_json: json!({"unproven_resolution": true}),
+            idempotency_key: "drift-resolve-without-proof".to_string(),
+        },
+    )
+    .await;
+    assert!(evidenceless_resolution.is_err());
+    assert_eq!(
+        evidenceless_resolution.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let acknowledged_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "drift-ack-readiness-acknowledged",
+    )
+    .await?;
+    assert_eq!(acknowledged_readiness.overall_result, "unresolved");
+    let q4_after_ack: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {acknowledged_readiness.verification_report_id}
+           AND subject_key = 'q4_parallel_proof' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let q4_after_ack = q4_after_ack.expect("q4 control");
+    assert_eq!(q4_after_ack["passed"], Value::Bool(false));
+    assert_eq!(q4_after_ack["detail"]["full_calendar_month_comparison_id"], Value::Null);
+
+    for (index, (exception_id, _, _)) in exception_rows.iter().enumerate() {
+        let current_version: i64 = db::query!(
+            "SELECT version FROM migration_exceptions WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+        )
+        .scalar()
+        .await?
+        .expect("exception version");
+        let resolution = resolve_exception(
+            workspace_id,
+            *exception_id,
+            &user,
+            "accepted",
+            current_version,
+            &format!("drift-accept-{index}"),
+        )
+        .await?;
+        assert_eq!(resolution.next_status, "accepted");
+        let replay = resolve_exception(
+            workspace_id,
+            *exception_id,
+            &user,
+            "accepted",
+            current_version,
+            &format!("drift-accept-{index}"),
+        )
+        .await?;
+        assert!(replay.idempotent_replay);
+        assert_eq!(replay.resolution_id, resolution.resolution_id);
+    }
+    let accepted_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "drift-ack-readiness-accepted",
+    )
+    .await?;
+    let q4_after_accept: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {accepted_readiness.verification_report_id}
+           AND subject_key = 'q4_parallel_proof' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let q4_after_accept = q4_after_accept.expect("q4 control");
+    assert_eq!(q4_after_accept["passed"], Value::Bool(true));
+    assert!(q4_after_accept["detail"]["full_calendar_month_comparison_id"].is_string());
+    assert_eq!(accepted_readiness.overall_result, "unresolved");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-drift-resolve").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            &format!("drift-resolve-weekly-{index}"),
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(end),
+            Some("drift-resolve-weekly"),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        assert_eq!(comparison.drift_classification, "none");
+    }
+    let drifted_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "drift-resolve-monthly-drifted",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("drift-resolve-monthly-drifted"),
+    )
+    .await?;
+    let drift_comparison = compare(workspace_id, drifted_monthly.batch_id, &user).await?;
+    assert_eq!(drift_comparison.drift_classification, "source_change");
+    let resolution_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "drift-resolution-monthly-clean",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("drift-resolution-monthly-clean"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, resolution_monthly.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let clean_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("clean comparison hash");
+    let exception_rows: Vec<(Uuid, i64)> = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {drift_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(exception_rows.len() >= 2);
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-resolve-start").await?;
+    for (index, (exception_id, version)) in exception_rows.iter().enumerate() {
+        let resolution = resolve_exception_with_evidence(
+            workspace_id,
+            &user,
+            ExceptionResolutionInput {
+                workspace_id,
+                migration_exception_id: *exception_id,
+                actor_user_id: user.id as i64,
+                action: "resolved".to_string(),
+                exact_exception_version: *version,
+                reason: "corrective source state was re-exported and the exact clean monthly comparison is bound"
+                    .to_string(),
+                evidence_json: json!({
+                    "resolution_evidence": {
+                        "parallel_comparison_id": clean_comparison.comparison_id,
+                        "canonical_comparison_sha256": clean_hash,
+                    }
+                }),
+                idempotency_key: format!("drift-resolve-{index}"),
+            },
+        )
+        .await?;
+        assert_eq!(resolution.next_status, "resolved");
+    }
+    let readiness = verify_final(workspace_id, cutover.cutover_batch_id, &user, "drift-resolve-readiness").await?;
+    let q4_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'q4_parallel_proof' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let q4_control = q4_control.expect("q4 control");
+    assert_eq!(q4_control["passed"], Value::Bool(true));
+    assert!(q4_control["detail"]["full_calendar_month_comparison_id"].is_string());
+    assert_eq!(readiness.overall_result, "unresolved");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_stale_clean_comparison_cannot_resolve_later_drift_or_satisfy_q4(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-stale-resolution").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            &format!("stale-resolution-weekly-{index}"),
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(end),
+            Some("stale-resolution-weekly"),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        assert_eq!(comparison.drift_classification, "none");
+    }
+    let earlier_clean_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-resolution-clean-monthly-first",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("stale-resolution-clean-monthly-first"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, earlier_clean_monthly.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let later_drifted_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-resolution-drifted-monthly-later",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("stale-resolution-drifted-monthly-later"),
+    )
+    .await?;
+    let drift_comparison = compare(workspace_id, later_drifted_monthly.batch_id, &user).await?;
+    assert_eq!(drift_comparison.drift_classification, "source_change");
+    let clean_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("clean comparison hash");
+    let exception_rows: Vec<(Uuid, i64)> = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {drift_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(exception_rows.len() >= 2);
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "stale-resolution-start").await?;
+    for (index, (exception_id, version)) in exception_rows.iter().enumerate() {
+        let resolution = resolve_exception_with_evidence(
+            workspace_id,
+            &user,
+            ExceptionResolutionInput {
+                workspace_id,
+                migration_exception_id: *exception_id,
+                actor_user_id: user.id as i64,
+                action: "resolved".to_string(),
+                exact_exception_version: *version,
+                reason: "stale clean comparison predates the drift".to_string(),
+                evidence_json: json!({
+                    "resolution_evidence": {
+                        "parallel_comparison_id": clean_comparison.comparison_id,
+                        "canonical_comparison_sha256": clean_hash,
+                    }
+                }),
+                idempotency_key: format!("stale-resolution-{index}"),
+            },
+        )
+        .await;
+        assert!(
+            resolution.is_err(),
+            "stale clean comparison must not resolve later drift exception {index}"
+        );
+        assert_eq!(
+            resolution.unwrap_err().status(),
+            laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-resolution-readiness",
+    )
+    .await?;
+    let q4_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'q4_parallel_proof' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let q4_control = q4_control.expect("q4 control");
+    assert_eq!(q4_control["passed"], Value::Bool(false));
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_stale_clean_comparison_cannot_resolve_later_critical_incomplete_evidence(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-stale-critical").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let earlier_clean_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-critical-clean-monthly-first",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("stale-critical-clean-monthly-first"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, earlier_clean_monthly.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let later_incomplete_monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "stale-critical-incomplete-monthly-later",
+        parallel_fixture_without_bank(),
+        nov(1),
+        nov(30),
+        Some("stale-critical-incomplete-monthly-later"),
+    )
+    .await?;
+    let incomplete_comparison = compare(workspace_id, later_incomplete_monthly.batch_id, &user).await?;
+    assert_eq!(incomplete_comparison.drift_classification, "unresolved");
+    let clean_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("clean comparison hash");
+    let exception_rows: Vec<(Uuid, i64, String)> = db::query!(
+        "SELECT exceptions.id, exceptions.version, exceptions.severity
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {incomplete_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(exception_rows.iter().any(|(_, _, severity)| severity == "critical"));
+    let premature_start = start_cutover(workspace_id, root_batch_id, &user, "stale-critical-start").await;
+    assert!(
+        premature_start.is_err(),
+        "incomplete Q4 coverage evidence must not allow irreversible cutover freeze"
+    );
+    assert_eq!(
+        premature_start.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    for (index, (exception_id, version, _)) in exception_rows.iter().enumerate() {
+        let resolution = resolve_exception_with_evidence(
+            workspace_id,
+            &user,
+            ExceptionResolutionInput {
+                workspace_id,
+                migration_exception_id: *exception_id,
+                actor_user_id: user.id as i64,
+                action: "resolved".to_string(),
+                exact_exception_version: *version,
+                reason: "stale clean comparison predates later incomplete evidence".to_string(),
+                evidence_json: json!({
+                    "resolution_evidence": {
+                        "parallel_comparison_id": clean_comparison.comparison_id,
+                        "canonical_comparison_sha256": clean_hash,
+                    }
+                }),
+                idempotency_key: format!("stale-critical-resolution-{index}"),
+            },
+        )
+        .await;
+        assert!(
+            resolution.is_err(),
+            "stale evidence must not resolve critical exception {index}"
+        );
+    }
+    let open_critical: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions exceptions
+         JOIN migration_batches batches ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND exceptions.status IN ('open', 'acknowledged')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(
+        open_critical > 0,
+        "critical unresolved exceptions must remain open when stale evidence is rejected"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_exact_acceptance_cannot_be_relinked_to_later_drift(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-acceptance-relink").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let first_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "acceptance-relink-first-drift",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("acceptance-relink-first-drift"),
+    )
+    .await?;
+    let first_comparison = compare(workspace_id, first_import.batch_id, &user).await?;
+    assert_eq!(first_comparison.drift_classification, "source_change");
+    let (exception_id, version): (Uuid, i64) = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {first_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("drift exception");
+    let accepted = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        version,
+        "acceptance-relink-accept",
+    )
+    .await?;
+    assert_eq!(accepted.next_status, "accepted");
+
+    let later_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "acceptance-relink-later-drift",
+        parallel_fixture_zip("150.00000000", "Customer deposit re-edited"),
+        nov(1),
+        nov(30),
+        Some("acceptance-relink-later-drift"),
+    )
+    .await?;
+    let later_comparison = compare(workspace_id, later_import.batch_id, &user).await?;
+    assert_eq!(later_comparison.drift_classification, "source_change");
+    assert_ne!(first_comparison.comparison_id, later_comparison.comparison_id);
+    let relink_id = str::uuid();
+    let relink = db::query!(
+        "INSERT INTO migration_parallel_comparison_exceptions (id, workspace_id, comparison_id, migration_exception_id)
+         VALUES ({relink_id}, {workspace_id}, {later_comparison.comparison_id}, {exception_id})"
+    )
+    .insert()
+    .await;
+    assert!(
+        relink.is_err(),
+        "an exact-evidence accepted exception must not be relinked to later re-drift evidence"
+    );
+    let link_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_parallel_comparison_exceptions
+         WHERE workspace_id = {workspace_id} AND migration_exception_id = {exception_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(link_count, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_cutover_start_requires_complete_q4_coverage_before_freeze(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-premature-start").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let premature = start_cutover(workspace_id, root_batch_id, &user, "pr31-premature-start").await;
+    assert!(
+        premature.is_err(),
+        "cutover freeze must not begin before complete Q4 proof exists"
+    );
+    assert_eq!(premature.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    let mode: String = db::query!(
+        "SELECT migration_interaction_mode FROM workspace_migration_states WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?
+    .expect("migration mode");
+    assert_eq!(mode, "quickbooks_authoritative_shadow");
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let started = start_cutover(workspace_id, root_batch_id, &user, "pr31-premature-start").await?;
+    assert_eq!(started.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_concurrent_cutover_start_is_serialized_and_exactly_replayable(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-concurrent-start").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let first = start_cutover(workspace_id, root_batch_id, &user, "pr31-concurrent-start-key");
+    let second = start_cutover(workspace_id, root_batch_id, &user, "pr31-concurrent-start-key");
+    let (first, second) = tokio::join!(first, second);
+    let first = first?;
+    let second = second?;
+    assert_eq!(first.cutover_batch_id, second.cutover_batch_id);
+    assert_eq!(
+        first.authority_transition_event_id,
+        second.authority_transition_event_id
+    );
+    assert_ne!(first.idempotent_replay, second.idempotent_replay);
+    let conflicting_start = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr31-concurrent-start-different-key",
+    )
+    .await;
+    assert!(conflicting_start.is_err());
+    assert_eq!(
+        conflicting_start.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_unresolved_latest_evidence_cannot_freeze_or_be_accepted_but_later_clean_supersedes(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-unresolved-latest-prefreeze").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let accounts = concat!(
+        "QuickBooks Accounts Export
+",
+        "name,account_number,account_type,subtype,currency,institution_name,account_mask
+",
+        "Cash on Hand,10100,asset,cash,php,Bank of the Philippine Islands,8821
+",
+        "Sales Revenue - Vatable,40100,revenue,sales,php,,
+",
+        "Other Income,40900,revenue,other,php,,
+"
+    );
+    let journal = concat!(
+        "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of
+",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,
+",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,
+",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,
+",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,
+"
+    );
+    let unresolved_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-latest-monthly",
+        parallel_fixture_with_journal(accounts, journal, bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(30),
+        Some("unresolved-latest-monthly"),
+    )
+    .await?;
+    let unresolved_comparison = compare(workspace_id, unresolved_import.batch_id, &user).await?;
+    assert_eq!(unresolved_comparison.drift_classification, "unresolved");
+    assert_eq!(
+        unresolved_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        Value::Bool(true)
+    );
+
+    let unresolved_exception: Option<(Uuid, i64)> = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id}
+           AND links.comparison_id = {unresolved_comparison.comparison_id}
+           AND exceptions.reason_code = 'parallel_comparison_unresolved'
+         ORDER BY exceptions.created_at, exceptions.id LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let Some((unresolved_exception_id, unresolved_exception_version)) = unresolved_exception else {
+        return Err(laravel::Error::msg("unresolved comparison exception missing"));
+    };
+    let accept_unresolved = resolve_exception(
+        workspace_id,
+        unresolved_exception_id,
+        &user,
+        "accepted",
+        unresolved_exception_version,
+        "unresolved-latest-accept",
+    )
+    .await;
+    assert!(accept_unresolved.is_err());
+    assert_eq!(
+        accept_unresolved.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let premature_freeze = start_cutover(workspace_id, root_batch_id, &user, "unresolved-latest-start-cutover").await;
+    assert!(premature_freeze.is_err());
+    assert_eq!(
+        premature_freeze.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let mode: Option<String> = db::query!(
+        "SELECT migration_interaction_mode FROM workspace_migration_states WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(mode.as_deref(), Some("quickbooks_authoritative_shadow"));
+
+    let later_clean_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-latest-clean-supersession",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("unresolved-latest-clean-supersession"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, later_clean_import.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let clean_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("clean comparison hash");
+    let resolved = resolve_exception_with_evidence(
+        workspace_id,
+        &user,
+        ExceptionResolutionInput {
+            workspace_id,
+            migration_exception_id: unresolved_exception_id,
+            actor_user_id: user.id as i64,
+            action: "resolved".to_string(),
+            exact_exception_version: unresolved_exception_version,
+            reason: "complete evidence was re-exported and the exact clean monthly comparison supersedes the unresolved evidence".to_string(),
+            evidence_json: json!({
+                "resolution_evidence": {
+                    "parallel_comparison_id": clean_comparison.comparison_id,
+                    "canonical_comparison_sha256": clean_hash,
+                }
+            }),
+            idempotency_key: "unresolved-latest-clean-resolution".to_string(),
+        },
+    )
+    .await?;
+    assert_eq!(resolved.next_status, "resolved");
+    let recovered = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-latest-recovered-start-cutover",
+    )
+    .await?;
+    assert_eq!(recovered.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_unresolved_scoped_latest_evidence_outside_q4_windows_still_blocks_freeze(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-unresolved-extra-prefreeze").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let financial_account_id: Uuid = db::query!(
+        "SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id} ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("migration financial account");
+    let accounts = concat!(
+        "QuickBooks Accounts Export
+",
+        "name,account_number,account_type,subtype,currency,institution_name,account_mask
+",
+        "Cash on Hand,10100,asset,cash,php,Bank of the Philippine Islands,8821
+",
+        "Sales Revenue - Vatable,40100,revenue,sales,php,,
+",
+        "Other Income,40900,revenue,other,php,,
+"
+    );
+    let journal = concat!(
+        "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of
+",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,
+",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,
+",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,
+",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,
+"
+    );
+    let unresolved_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-extra-two-day",
+        parallel_fixture_with_journal(accounts, journal, bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(2),
+        Some("unresolved-extra-two-day"),
+    )
+    .await?;
+    let unresolved_comparison = compare_scoped(
+        workspace_id,
+        unresolved_import.batch_id,
+        &user,
+        Some("PHP".to_string()),
+        Some(financial_account_id),
+    )
+    .await?;
+    assert_eq!(unresolved_comparison.drift_classification, "unresolved");
+    assert_eq!(
+        unresolved_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        Value::Bool(true)
+    );
+    let premature_freeze = start_cutover(workspace_id, root_batch_id, &user, "unresolved-extra-start-cutover").await;
+    assert!(premature_freeze.is_err());
+    assert_eq!(
+        premature_freeze.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let later_clean_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-extra-clean-supersession",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(2),
+        Some("unresolved-extra-clean-supersession"),
+    )
+    .await?;
+    let clean_comparison = compare_scoped(
+        workspace_id,
+        later_clean_import.batch_id,
+        &user,
+        Some("PHP".to_string()),
+        Some(financial_account_id),
+    )
+    .await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    let recovered = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "unresolved-extra-recovered-start-cutover",
+    )
+    .await?;
+    assert_eq!(recovered.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_superseded_unresolved_month_with_evaluable_exact_drift_can_close_during_freeze(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-superseded-unresolved-drifted").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let accounts = concat!(
+        "QuickBooks Accounts Export\n",
+        "name,account_number,account_type,subtype,currency,institution_name,account_mask\n",
+        "Cash on Hand,10100,asset,cash,php,Bank of the Philippine Islands,8821\n",
+        "Sales Revenue - Vatable,40100,revenue,sales,php,,\n",
+        "Other Income,40900,revenue,other,php,,\n"
+    );
+    let journal = concat!(
+        "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of\n",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,\n",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,\n",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,\n",
+        "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,\n"
+    );
+    let unresolved_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "superseded-unresolved-month",
+        parallel_fixture_with_journal(accounts, journal, bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(30),
+        Some("superseded-unresolved-month"),
+    )
+    .await?;
+    let unresolved_comparison = compare(workspace_id, unresolved_import.batch_id, &user).await?;
+    assert_eq!(unresolved_comparison.drift_classification, "unresolved");
+    assert_eq!(
+        unresolved_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        Value::Bool(true)
+    );
+
+    let drifted_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "superseded-drifted-month",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("superseded-drifted-month"),
+    )
+    .await?;
+    let drifted_comparison = compare(workspace_id, drifted_import.batch_id, &user).await?;
+    assert_eq!(drifted_comparison.drift_classification, "source_change");
+    assert_ne!(drifted_comparison.comparison_id, unresolved_comparison.comparison_id);
+    assert_eq!(
+        drifted_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        Value::Bool(true)
+    );
+    assert_eq!(
+        drifted_comparison.canonical_deltas_json["coverage_completeness"]["watermark"]["complete"],
+        Value::Bool(true)
+    );
+
+    let unresolved_exception: Option<(Uuid, i64)> = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id}
+           AND links.comparison_id = {unresolved_comparison.comparison_id}
+           AND exceptions.reason_code = 'parallel_comparison_unresolved'
+         ORDER BY exceptions.created_at, exceptions.id LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let Some((unresolved_exception_id, unresolved_exception_version)) = unresolved_exception else {
+        return Err(laravel::Error::msg("unresolved comparison exception missing"));
+    };
+
+    let cutover = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "superseded-unresolved-drifted-start-cutover",
+    )
+    .await?;
+    assert_eq!(cutover.migration_interaction_mode, "cutover_frozen");
+
+    let drifted_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {drifted_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("drifted comparison hash");
+    let resolved = match resolve_exception_with_evidence(
+        workspace_id,
+        &user,
+        ExceptionResolutionInput {
+            workspace_id,
+            migration_exception_id: unresolved_exception_id,
+            actor_user_id: user.id as i64,
+            action: "resolved".to_string(),
+            exact_exception_version: unresolved_exception_version,
+            reason: "the later exact monthly comparison is complete and evaluable; its legitimate source drift is separately documented".to_string(),
+            evidence_json: json!({
+                "resolution_evidence": {
+                    "parallel_comparison_id": drifted_comparison.comparison_id,
+                    "canonical_comparison_sha256": drifted_hash,
+                }
+            }),
+            idempotency_key: "superseded-unresolved-drifted-resolution".to_string(),
+        },
+    )
+    .await
+    {
+        Ok(resolution) => resolution,
+        Err(error) => panic!(
+            "complete evaluable later comparison must resolve proof failure during freeze, got status {}",
+            error.status()
+        ),
+    };
+    assert_eq!(resolved.next_status, "resolved");
+
+    let drift_exceptions: Vec<(Uuid, i64)> = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {drifted_comparison.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id"
+    )
+    .select_as()
+    .await?;
+    assert!(drift_exceptions.len() >= 2);
+    for (index, (exception_id, version)) in drift_exceptions.iter().enumerate() {
+        let accepted = resolve_exception(
+            workspace_id,
+            *exception_id,
+            &user,
+            "accepted",
+            *version,
+            &format!("superseded-drift-accept-{index}"),
+        )
+        .await?;
+        assert_eq!(accepted.next_status, "accepted");
+    }
+
+    let readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "superseded-unresolved-drifted-readiness",
+    )
+    .await?;
+    let q4_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'q4_parallel_proof' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(q4_control.expect("q4 control")["passed"], Value::Bool(true));
+    let critical_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'critical_exceptions_closed' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(critical_control.expect("critical control")["passed"], Value::Bool(true));
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_direct_sql_resolved_unclosable_incident_cannot_pass_prefreeze(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-direct-sql-prefreeze").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "direct-sql-operational-window",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(7),
+        Some("direct-sql-scope"),
+    )
+    .await?;
+    let journal_id = str::uuid();
+    let direct_entry_number = format!("DIRECT-SQL-{}", str::uuid().simple());
+    db::query!(
+        "INSERT INTO journal_headers (
+             id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code
+         ) VALUES (
+             {journal_id}, {workspace_id}, {direct_entry_number}, '2026-11-02', 'journal', 'draft',
+             'Direct operational write', 'PHP'
+         )"
+    )
+    .insert()
+    .await?;
+    let operational_comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(operational_comparison.drift_classification, "operational_write_drift");
+
+    let before_manipulation = start_cutover(workspace_id, root_batch_id, &user, "direct-sql-before-manipulation").await;
+    assert!(before_manipulation.is_err());
+    assert_eq!(
+        before_manipulation.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let direct_resolution_evidence =
+        json!({"probe": "direct SQL status manipulation without migration_exception_resolutions evidence"});
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {direct_resolution_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id}
+           AND id IN (
+               SELECT migration_exception_id
+               FROM migration_parallel_comparison_exceptions
+               WHERE workspace_id = {workspace_id} AND comparison_id = {operational_comparison.comparison_id}
+           )"
+    )
+    .statement()
+    .await?;
+
+    let after_manipulation = start_cutover(workspace_id, root_batch_id, &user, "direct-sql-after-manipulation").await;
+    assert!(
+        after_manipulation.is_err(),
+        "directly marking unclosable comparison exceptions resolved must not satisfy irreversible prefreeze"
+    );
+    assert_eq!(
+        after_manipulation.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let mode: Option<String> = db::query!(
+        "SELECT migration_interaction_mode FROM workspace_migration_states WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(mode.as_deref(), Some("quickbooks_authoritative_shadow"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_unresolved_or_operational_evidence_cannot_resolve_prior_proof_failure(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-non-evaluable-resolution").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+
+    let first_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "non-evaluable-unresolved-first",
+        unmapped_journal_fixture(bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(30),
+        Some("non-evaluable-unresolved-first"),
+    )
+    .await?;
+    let first_unresolved = compare(workspace_id, first_import.batch_id, &user).await?;
+    assert_eq!(first_unresolved.drift_classification, "unresolved");
+    let (exception_id, exception_version) =
+        unresolved_exception_for_comparison(workspace_id, first_unresolved.comparison_id).await?;
+
+    let second_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "non-evaluable-unresolved-second",
+        unmapped_journal_fixture(bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(30),
+        Some("non-evaluable-unresolved-second"),
+    )
+    .await?;
+    let second_unresolved = compare(workspace_id, second_import.batch_id, &user).await?;
+    assert_eq!(second_unresolved.drift_classification, "unresolved");
+    let unresolved_resolution = resolve_exception_with_comparison_evidence(
+        workspace_id,
+        &user,
+        exception_id,
+        exception_version,
+        second_unresolved.comparison_id,
+        "unresolved evidence must not close proof failure",
+        "non-evaluable-unresolved-resolution",
+    )
+    .await;
+    assert!(unresolved_resolution.is_err());
+    assert_eq!(
+        unresolved_resolution.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let operational_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "non-evaluable-operational-window",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("non-evaluable-operational-window"),
+    )
+    .await?;
+    let journal_id = str::uuid();
+    let entry_number = format!("NON-EVALUABLE-{}", str::uuid().simple());
+    db::query!(
+        "INSERT INTO journal_headers (
+             id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code
+         ) VALUES (
+             {journal_id}, {workspace_id}, {entry_number}, '2026-11-02', 'journal', 'draft',
+             'Operational write before comparison', 'PHP'
+         )"
+    )
+    .insert()
+    .await?;
+    let operational_comparison = compare(workspace_id, operational_import.batch_id, &user).await?;
+    assert_eq!(operational_comparison.drift_classification, "operational_write_drift");
+    let operational_resolution = resolve_exception_with_comparison_evidence(
+        workspace_id,
+        &user,
+        exception_id,
+        exception_version,
+        operational_comparison.comparison_id,
+        "operational incident evidence must not close proof failure",
+        "non-evaluable-operational-resolution",
+    )
+    .await;
+    assert!(operational_resolution.is_err());
+    assert_eq!(
+        operational_resolution.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_bare_resolved_superseded_proof_failure_cannot_pass_prefreeze(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-bare-resolved-superseded").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let unresolved_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "bare-resolved-unresolved-month",
+        unmapped_journal_fixture(bank_csv("100.12345678", "Customer deposit")),
+        nov(1),
+        nov(30),
+        Some("bare-resolved-unresolved-month"),
+    )
+    .await?;
+    let unresolved_comparison = compare(workspace_id, unresolved_import.batch_id, &user).await?;
+    assert_eq!(unresolved_comparison.drift_classification, "unresolved");
+    let (exception_id, _) =
+        unresolved_exception_for_comparison(workspace_id, unresolved_comparison.comparison_id).await?;
+
+    let drifted_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "bare-resolved-drifted-month",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("bare-resolved-drifted-month"),
+    )
+    .await?;
+    let drifted_comparison = compare(workspace_id, drifted_import.batch_id, &user).await?;
+    assert_eq!(drifted_comparison.drift_classification, "source_change");
+
+    let direct_resolution_evidence = json!({"probe": "bare resolved status without immutable resolution linkage"});
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {direct_resolution_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "bare-resolved-start-cutover").await;
+    assert!(
+        freeze.is_err(),
+        "bare resolved status must not close a chain-wide critical exception during prefreeze even when recovery evidence exists"
+    );
+    assert_eq!(freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_ordering_instability_evidence_cannot_resolve_prior_proof_failure(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root_with_fixture(
+        &app,
+        "pr31-ordering-resolution",
+        full_fixture_zip_with_bank(two_row_bank_csv(false)),
+    )
+    .await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+
+    let unresolved_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "ordering-resolution-unresolved-month",
+        unmapped_journal_fixture(two_row_bank_csv(false)),
+        nov(1),
+        nov(30),
+        Some("ordering-resolution-unresolved-month"),
+    )
+    .await?;
+    let unresolved_comparison = compare(workspace_id, unresolved_import.batch_id, &user).await?;
+    assert_eq!(unresolved_comparison.drift_classification, "unresolved");
+    let (exception_id, exception_version) =
+        unresolved_exception_for_comparison(workspace_id, unresolved_comparison.comparison_id).await?;
+
+    let ordering_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "ordering-resolution-reordered-month",
+        parallel_fixture_zip_with_bank(two_row_bank_csv(true)),
+        nov(1),
+        nov(30),
+        Some("ordering-resolution-reordered-month"),
+    )
+    .await?;
+    let ordering_comparison = compare(workspace_id, ordering_import.batch_id, &user).await?;
+    assert_eq!(ordering_comparison.drift_classification, "none");
+    assert_eq!(
+        ordering_comparison.canonical_deltas_json["row_hash_evidence"]["ordering_instability"],
+        Value::Bool(true)
+    );
+    let resolution = resolve_exception_with_comparison_evidence(
+        workspace_id,
+        &user,
+        exception_id,
+        exception_version,
+        ordering_comparison.comparison_id,
+        "ordering-instability evidence must not close proof failure",
+        "ordering-resolution-attempt",
+    )
+    .await;
+    assert!(resolution.is_err());
+    assert_eq!(
+        resolution.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_drifted_evidence_cannot_manually_resolve_business_drift(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-business-drift-strict-resolution").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+
+    let first_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "business-drift-first-month",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("business-drift-first-month"),
+    )
+    .await?;
+    let first_drift = compare(workspace_id, first_import.batch_id, &user).await?;
+    assert_eq!(first_drift.drift_classification, "source_change");
+    let (exception_id, exception_version): (Uuid, i64) = db::query!(
+        "SELECT exceptions.id, exceptions.version
+         FROM migration_parallel_comparison_exceptions links
+         JOIN migration_exceptions exceptions
+           ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+         WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {first_drift.comparison_id}
+         ORDER BY exceptions.created_at, exceptions.id LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("business drift exception");
+
+    let second_import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "business-drift-second-month",
+        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        nov(1),
+        nov(30),
+        Some("business-drift-second-month"),
+    )
+    .await?;
+    let second_drift = compare(workspace_id, second_import.batch_id, &user).await?;
+    assert_eq!(second_drift.drift_classification, "source_change");
+    let resolution = resolve_exception_with_comparison_evidence(
+        workspace_id,
+        &user,
+        exception_id,
+        exception_version,
+        second_drift.comparison_id,
+        "drifted evidence must not manually resolve business drift",
+        "business-drift-strict-resolution",
+    )
+    .await;
+    assert!(resolution.is_err());
+    assert_eq!(
+        resolution.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    Ok(())
+}
+
+async fn post_commit_input_snapshot_id(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<Uuid> {
+    db::query!(
+        "SELECT inputs.input_snapshot_id
+         FROM migration_verification_report_inputs inputs
+         JOIN migration_verification_reports reports
+           ON reports.workspace_id = inputs.workspace_id AND reports.id = inputs.verification_report_id
+         WHERE inputs.workspace_id = {workspace_id}
+           AND reports.batch_id = {root_batch_id}
+           AND reports.verification_type = 'post_commit_verification'
+         ORDER BY inputs.position ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("post-commit input snapshot missing"))
+}
+
+async fn insert_verification_report_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    input_snapshot_id: Uuid,
+    overall_result: &str,
+    critical_count: i32,
+    report_hash: String,
+) -> laravel::Result<Uuid> {
+    let report_id = str::uuid();
+    let report_input_id = str::uuid();
+    let report_correlation_id = str::uuid();
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id
+             ) VALUES (
+                 {report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), {overall_result}, {critical_count}, {critical_count},
+                 '{{}}'::jsonb, {report_hash}, 'system', {report_correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES (
+                 {report_input_id}, {workspace_id}, {report_id}, {input_snapshot_id}, 1
+             )"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    Ok(report_id)
+}
+
+async fn insert_verification_control_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    report_id: Uuid,
+    result: &str,
+) -> laravel::Result<Uuid> {
+    let control_total_id = str::uuid();
+    let control_hash = "c".repeat(64);
+    let tolerance_policy = json!({
+        "comparison": {
+            "report_kind": "journal_count",
+            "subject_type": "batch",
+            "subject_key": "batch",
+            "measure": "debit_total",
+            "expected_value": "100.00000000",
+            "actual_value": "125.00000000",
+            "delta_value": "25.00000000",
+        },
+    });
+    db::query!(
+        "INSERT INTO migration_control_totals (
+             id, workspace_id, batch_id, verification_report_id, report_kind, subject_type, subject_key, measure,
+             expected_value, actual_value, delta_value, canonical_comparison_sha256, tolerance_policy_json, result
+         ) VALUES (
+             {control_total_id}, {workspace_id}, {root_batch_id}, {report_id}, 'journal_count', 'batch', 'batch', 'debit_total',
+             100.00000000, 125.00000000, 25.00000000, {control_hash}, {tolerance_policy}::jsonb, {result}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(control_total_id)
+}
+
+async fn insert_corrective_batch_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    operation_scope_key: &str,
+    remediates_report_id: Uuid,
+) -> laravel::Result<Uuid> {
+    let corrective_batch_id = str::uuid();
+    let corrective_correlation_id = str::uuid();
+    let corrective_config = json!({
+        "remediates_verification_report_id": remediates_report_id,
+    });
+    let corrective_config_hash = "5".repeat(64);
+    let idempotency_key = format!("corrective-batch-{operation_scope_key}");
+    db::query!(
+        "INSERT INTO migration_batches (
+             id, workspace_id, batch_kind, parent_batch_id, root_batch_id, import_lane, migration_mode,
+             cutoff_date, operation_scope_type, operation_scope_key, functional_currency, timezone, status,
+             batch_config_json, batch_config_sha256, idempotency_key, correlation_id, actor_type
+         ) VALUES (
+             {corrective_batch_id}, {workspace_id}, 'corrective_remediation', {root_batch_id}, {root_batch_id},
+             'file_export', 'full_history', CURRENT_DATE, 'corrective_remediation', {operation_scope_key},
+             'USD', 'UTC', 'verified', {corrective_config}::jsonb, {corrective_config_hash},
+             {idempotency_key}, {corrective_correlation_id}, 'system'
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(corrective_batch_id)
+}
+
+async fn insert_verification_operation_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    operation_key: &str,
+    ordering_index: i32,
+    attempt_count: i32,
+) -> laravel::Result<Uuid> {
+    let operation_id = str::uuid();
+    let correlation_id = str::uuid();
+    let request_hash = "d".repeat(64);
+    db::query!(
+        "INSERT INTO migration_operations (
+             id, workspace_id, batch_id, operation_key, operation_type, status, ordering_index,
+             attempt_count, request_sha256, actor_type, correlation_id
+         ) VALUES (
+             {operation_id}, {workspace_id}, {root_batch_id}, {operation_key}, 'verify_post_commit', 'failed',
+             {ordering_index}, {attempt_count}, {request_hash}, 'system', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(operation_id)
+}
+
+async fn insert_verification_report_fixture_with_summary_topology(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    input_snapshot_id: Uuid,
+    result: (&str, i32),
+    report_hash: String,
+    operation_id: Option<Uuid>,
+    summary_json: Value,
+) -> laravel::Result<Uuid> {
+    let (overall_result, critical_count) = result;
+    let report_id = str::uuid();
+    let report_input_id = str::uuid();
+    let report_correlation_id = str::uuid();
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, operation_id
+             ) VALUES (
+                 {report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), {overall_result}, {critical_count}, {critical_count},
+                 {summary_json}::jsonb, {report_hash}, 'system', {report_correlation_id}, {operation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES (
+                 {report_input_id}, {workspace_id}, {report_id}, {input_snapshot_id}, 1
+             )"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    Ok(report_id)
+}
+
+async fn insert_verification_report_fixture_with_topology(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    input_snapshot_id: Uuid,
+    overall_result: &str,
+    critical_count: i32,
+    report_hash: String,
+    topology: (Uuid, i64),
+) -> laravel::Result<Uuid> {
+    let (operation_id, attempt_count) = topology;
+    let summary_json = json!({
+        "operation_id": operation_id,
+        "attempt_count": attempt_count,
+    });
+    insert_verification_report_fixture_with_summary_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        (overall_result, critical_count),
+        report_hash,
+        Some(operation_id),
+        summary_json,
+    )
+    .await
+}
+
+async fn insert_verification_exception_fixture(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    report_id: Uuid,
+    control_total_id: Option<Uuid>,
+    severity: &str,
+    reason_code: &str,
+    owner_explanation: &str,
+) -> laravel::Result<Uuid> {
+    let exception_id = str::uuid();
+    let correlation_id = str::uuid();
+    db::query!(
+        "INSERT INTO migration_exceptions (
+             id, workspace_id, batch_id, verification_report_id, control_total_id, severity, reason_code, status,
+             owner_explanation, actor_type, correlation_id
+         ) VALUES (
+             {exception_id}, {workspace_id}, {root_batch_id}, {report_id}, {control_total_id}, {severity}, {reason_code}, 'open',
+             {owner_explanation}, 'system', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(exception_id)
+}
+
+async fn insert_verification_acceptance_fixture(
+    workspace_id: Uuid,
+    report_id: Uuid,
+    report_hash: &str,
+    acceptance_scope: &Value,
+    signer_user_id: i64,
+    reason: &str,
+) -> laravel::Result<Uuid> {
+    let acceptance_id = str::uuid();
+    let correlation_id = str::uuid();
+    let scope = acceptance_scope.clone();
+    db::query!(
+        "INSERT INTO migration_verification_acceptances (
+             id, workspace_id, verification_report_id, report_sha256, acceptance_scope_json,
+             reason, signer_user_id, signer_capability, correlation_id
+         ) VALUES (
+             {acceptance_id}, {workspace_id}, {report_id}, {report_hash}, {scope}::jsonb,
+             {reason}, {signer_user_id}, 'owner', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(acceptance_id)
+}
+
+async fn exception_closure_valid(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<bool> {
+    db::query!("SELECT migration_exception_closure_is_valid({workspace_id}, {exception_id})")
+        .scalar()
+        .await
+        .map(|valid| valid.unwrap_or(false))
+}
+
+async fn verification_acceptance_capable(workspace_id: Uuid, exception_id: Uuid) -> laravel::Result<bool> {
+    db::query!("SELECT migration_exception_verification_acceptance_evidence_is_capable({workspace_id}, {exception_id})")
+        .scalar()
+        .await
+        .map(|valid| valid.unwrap_or(false))
+}
+
+fn verification_acceptance_evidence(
+    acceptance_id: Uuid,
+    report_id: Uuid,
+    report_hash: &str,
+    acceptance_scope: &Value,
+    reason: &str,
+) -> Value {
+    json!({
+        "acceptance_id": acceptance_id,
+        "verification_report_id": report_id,
+        "report_sha256": report_hash,
+        "acceptance_scope": acceptance_scope,
+        "reason": reason,
+    })
+}
+
+#[laravel::test]
+async fn pr31_orphaned_acceptance_eligible_critical_cannot_pass_prefreeze(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-orphan-eligible-critical").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let orphan_exception_id = str::uuid();
+    let correlation_id = str::uuid();
+    db::query!(
+        "INSERT INTO migration_exceptions (
+             id, workspace_id, batch_id, severity, reason_code, status, owner_explanation,
+             actor_type, correlation_id
+         ) VALUES (
+             {orphan_exception_id}, {workspace_id}, {root_batch_id}, 'critical', 'parallel_control_total_drift', 'open',
+             'malformed legacy critical without immutable comparison or verification evidence', 'system', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+
+    let acceptance = resolve_exception_with_evidence(
+        workspace_id,
+        &user,
+        ExceptionResolutionInput {
+            workspace_id,
+            migration_exception_id: orphan_exception_id,
+            actor_user_id: user.id as i64,
+            action: "accepted".to_string(),
+            exact_exception_version: 1,
+            reason: "orphaned malformed critical has no exact immutable evidence to accept".to_string(),
+            evidence_json: json!({}),
+            idempotency_key: "orphan-critical-acceptance".to_string(),
+        },
+    )
+    .await;
+    assert!(acceptance.is_err());
+    assert_eq!(
+        acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let resolution = resolve_exception_with_evidence(
+        workspace_id,
+        &user,
+        ExceptionResolutionInput {
+            workspace_id,
+            migration_exception_id: orphan_exception_id,
+            actor_user_id: user.id as i64,
+            action: "resolved".to_string(),
+            exact_exception_version: 1,
+            reason: "orphaned malformed critical has no exact immutable evidence to resolve".to_string(),
+            evidence_json: json!({"resolution_evidence": {"parallel_comparison_id": str::uuid(), "canonical_comparison_sha256": "0".repeat(64)}}),
+            idempotency_key: "orphan-critical-resolution".to_string(),
+        },
+    )
+    .await;
+    assert!(resolution.is_err());
+    assert_eq!(
+        resolution.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "orphan-critical-start").await;
+    assert!(freeze.is_err());
+    assert_eq!(freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_self_referenced_failed_verification_report_cannot_close_exception(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-verification-self-closure").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let report_hash = "f".repeat(64);
+    let report_id =
+        insert_verification_report_fixture(workspace_id, root_batch_id, input_snapshot_id, "failed", 1, report_hash)
+            .await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy verification exception",
+    )
+    .await?;
+
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+
+    assert!(!exception_closure_valid(workspace_id, exception_id).await?);
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "verification-self-closure-start").await;
+    assert!(freeze.is_err());
+    assert_eq!(freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_report(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-verification-supersession-closure").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let operation_id = insert_verification_operation_fixture(
+        workspace_id,
+        root_batch_id,
+        "verification-supersession-topology",
+        900,
+        4,
+    )
+    .await?;
+    let original_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+        (operation_id, 1),
+    )
+    .await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "original failed verification exception",
+    )
+    .await?;
+    let mark_superseded = |resolution_report_id: Uuid| {
+        let evidence = json!({
+            "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+            "resolution_verification_report_id": resolution_report_id,
+        });
+        async move {
+            db::query!(
+                "UPDATE migration_exceptions
+                 SET status = 'resolved', resolution_evidence_json = {evidence}, version = version + 1, updated_at = now()
+                 WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+            )
+            .statement()
+            .await
+        }
+    };
+
+    let unresolved_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "unresolved",
+        1,
+        "b".repeat(64),
+        (operation_id, 2),
+    )
+    .await?;
+    mark_superseded(unresolved_report_id).await?;
+    assert!(!exception_closure_valid(workspace_id, exception_id).await?);
+
+    let still_raises_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "c".repeat(64),
+        (operation_id, 3),
+    )
+    .await?;
+    insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        still_raises_report_id,
+        None,
+        "warning",
+        "journal_sum_mismatch",
+        "same reason and object identity still raises in the later report",
+    )
+    .await?;
+    mark_superseded(still_raises_report_id).await?;
+    assert!(!exception_closure_valid(workspace_id, exception_id).await?);
+
+    let omitting_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "d".repeat(64),
+        (operation_id, 4),
+    )
+    .await?;
+    insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        omitting_report_id,
+        None,
+        "warning",
+        "journal_count_mismatch",
+        "unrelated later documented exception",
+    )
+    .await?;
+    mark_superseded(omitting_report_id).await?;
+    assert!(exception_closure_valid(workspace_id, exception_id).await?);
+
+    let sequenced_report_ids: Vec<Uuid> = db::query!(
+        "SELECT id
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id}
+           AND id IN ({original_report_id}, {unresolved_report_id}, {still_raises_report_id}, {omitting_report_id})
+         ORDER BY verification_sequence"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(
+        sequenced_report_ids,
+        vec![
+            original_report_id,
+            unresolved_report_id,
+            still_raises_report_id,
+            omitting_report_id,
+        ]
+    );
+
+    let freeze = start_cutover(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "verification-supersession-valid-start",
+    )
+    .await?;
+    assert_eq!(freeze.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-acceptance-scope-closure").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let malformed_scope_shape_valid: bool = db::query!(
+        "SELECT migration_verification_acceptance_scope_shape_is_valid('\"malformed\"'::jsonb)
+            OR migration_verification_acceptance_scope_shape_is_valid('[]'::jsonb)
+            OR migration_verification_acceptance_scope_shape_is_valid('null'::jsonb)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(true);
+    assert!(!malformed_scope_shape_valid);
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let report_hash = "e".repeat(64);
+    let report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        3,
+        report_hash.clone(),
+    )
+    .await?;
+
+    let control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, report_id, "documented_difference").await?;
+
+    let covered_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "covered documented exception",
+    )
+    .await?;
+    let uncovered_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "uncovered documented exception",
+    )
+    .await?;
+    let control_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "control-scoped documented exception",
+    )
+    .await?;
+
+    let narrow_scope = json!({"exception_ids": [covered_exception_id.to_string().to_uppercase()]});
+    let narrow_acceptance_id = insert_verification_acceptance_fixture(
+        workspace_id,
+        report_id,
+        &report_hash,
+        &narrow_scope,
+        user.id as i64,
+        "acceptance scoped only to the covered exception",
+    )
+    .await?;
+    let narrow_evidence = verification_acceptance_evidence(
+        narrow_acceptance_id,
+        report_id,
+        &report_hash,
+        &narrow_scope,
+        "acceptance scoped only to the covered exception",
+    );
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'accepted', resolution_evidence_json = {narrow_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id IN ({covered_exception_id}, {uncovered_exception_id}, {control_exception_id})"
+    )
+    .statement()
+    .await?;
+
+    assert!(exception_closure_valid(workspace_id, covered_exception_id).await?);
+    assert!(!exception_closure_valid(workspace_id, uncovered_exception_id).await?);
+    assert!(!exception_closure_valid(workspace_id, control_exception_id).await?);
+    let narrow_freeze = start_cutover(workspace_id, root_batch_id, &user, "acceptance-scope-narrow-start").await;
+    assert!(narrow_freeze.is_err());
+    assert_eq!(narrow_freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+
+    let control_scope = json!({"control_total_ids": [control_total_id]});
+    let control_acceptance_id = insert_verification_acceptance_fixture(
+        workspace_id,
+        report_id,
+        &report_hash,
+        &control_scope,
+        user.id as i64,
+        "acceptance scoped to the exact control total",
+    )
+    .await?;
+    let control_evidence = verification_acceptance_evidence(
+        control_acceptance_id,
+        report_id,
+        &report_hash,
+        &control_scope,
+        "acceptance scoped to the exact control total",
+    );
+    db::query!(
+        "UPDATE migration_exceptions
+         SET resolution_evidence_json = {control_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {control_exception_id}"
+    )
+    .statement()
+    .await?;
+    assert!(exception_closure_valid(workspace_id, control_exception_id).await?);
+    let control_freeze = start_cutover(workspace_id, root_batch_id, &user, "acceptance-scope-control-start").await;
+    assert!(control_freeze.is_err());
+    assert_eq!(
+        control_freeze.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let entire_scope = json!({"scope": "entire_exact_report"});
+    let entire_acceptance_id = insert_verification_acceptance_fixture(
+        workspace_id,
+        report_id,
+        &report_hash,
+        &entire_scope,
+        user.id as i64,
+        "acceptance covering the entire exact report",
+    )
+    .await?;
+    let entire_evidence = verification_acceptance_evidence(
+        entire_acceptance_id,
+        report_id,
+        &report_hash,
+        &entire_scope,
+        "acceptance covering the entire exact report",
+    );
+    db::query!(
+        "UPDATE migration_exceptions
+         SET resolution_evidence_json = {entire_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {uncovered_exception_id}"
+    )
+    .statement()
+    .await?;
+    assert!(exception_closure_valid(workspace_id, uncovered_exception_id).await?);
+
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "acceptance-scope-entire-start").await?;
+    assert_eq!(freeze.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_recover_during_freeze(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr31-feasible-acceptance-recovery").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "9".repeat(64),
+    )
+    .await?;
+    let control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, report_id, "documented_difference").await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "acceptance-eligible exact documented journal mismatch",
+    )
+    .await?;
+
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "feasible-acceptance-start").await?;
+    assert_eq!(freeze.migration_interaction_mode, "cutover_frozen");
+    let accepted = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        1,
+        "feasible-acceptance-resolution",
+    )
+    .await?;
+    assert_eq!(accepted.next_status, "accepted");
+    assert!(exception_closure_valid(workspace_id, exception_id).await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_transaction_start_inverted(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, _user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-sequence-backfill-order").await?;
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let original_report_id = str::uuid();
+    let retry_report_id = str::uuid();
+    let original_input_id = str::uuid();
+    let retry_input_id = str::uuid();
+    let correlation_id = str::uuid();
+    let original_hash = "a".repeat(64);
+    let retry_hash = "b".repeat(64);
+    let operation_id = insert_verification_operation_fixture(
+        workspace_id,
+        root_batch_id,
+        "inverted-transaction-start-verification",
+        950,
+        2,
+    )
+    .await?;
+    let original_summary = json!({
+        "operation_id": operation_id,
+        "attempt_count": 1,
+    });
+    let retry_summary = json!({
+        "operation_id": operation_id,
+        "attempt_count": 2,
+    });
+
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, created_at
+             ) VALUES (
+                 {original_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'failed', 1, 1,
+                 {original_summary}::jsonb, {original_hash}, 'system', {correlation_id}, now() + interval '2 seconds'
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({original_input_id}, {workspace_id}, {original_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, created_at
+             ) VALUES (
+                 {retry_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'documented_difference', 0, 0,
+                 {retry_summary}::jsonb, {retry_hash}, 'system', {correlation_id}, now() + interval '1 second'
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({retry_input_id}, {workspace_id}, {retry_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let ordered_ids: Vec<Uuid> = db::query!(
+        "SELECT id
+         FROM migration_verification_report_topology_order()
+         WHERE id IN ({original_report_id}, {retry_report_id})
+         ORDER BY sequence"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(ordered_ids, vec![original_report_id, retry_report_id]);
+
+    db::query!(
+        "CREATE TEMPORARY TABLE migration_topology_unique_backfill_probe (
+             id TEXT PRIMARY KEY,
+             verification_type TEXT NOT NULL,
+             verification_sequence BIGINT NOT NULL UNIQUE
+         )"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        "INSERT INTO migration_topology_unique_backfill_probe
+         VALUES ('pre', 'pre_commit_validation', 1), ('post', 'post_commit_verification', 2)"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        "UPDATE migration_topology_unique_backfill_probe probe
+         SET verification_sequence = -ordered.sequence
+         FROM (
+             SELECT id, row_number() OVER (ORDER BY verification_type, id) AS sequence
+             FROM migration_topology_unique_backfill_probe
+         ) ordered
+         WHERE probe.id = ordered.id"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        "UPDATE migration_topology_unique_backfill_probe probe
+         SET verification_sequence = ordered.sequence
+         FROM (
+             SELECT id, row_number() OVER (ORDER BY verification_type, id) AS sequence
+             FROM migration_topology_unique_backfill_probe
+         ) ordered
+         WHERE probe.id = ordered.id"
+    )
+    .statement()
+    .await?;
+    let staged_swap_order: Vec<String> =
+        db::query!("SELECT id FROM migration_topology_unique_backfill_probe ORDER BY verification_sequence")
+            .select_as()
+            .await?;
+    db::query!("DROP TABLE migration_topology_unique_backfill_probe")
+        .statement()
+        .await?;
+    assert_eq!(staged_swap_order, vec!["post".to_string(), "pre".to_string()]);
+
+    let causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {retry_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(causal_order);
+
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "original inverted-transaction-start exception",
+    )
+    .await?;
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": retry_report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+    assert!(exception_closure_valid(workspace_id, exception_id).await?);
+
+    let corrective_batch_id =
+        insert_corrective_batch_fixture(workspace_id, root_batch_id, "ordering-remediation", original_report_id)
+            .await?;
+    let remediation_operation_key = format!("verify-post-commit-remediation-{corrective_batch_id}");
+    let remediation_operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, &remediation_operation_key, 901, 1).await?;
+    let remediation_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        0,
+        "3".repeat(64),
+        (remediation_operation_id, 1),
+    )
+    .await?;
+    let remediation_causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {remediation_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(remediation_causal_order);
+
+    let ambiguous_original_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "2".repeat(64),
+    )
+    .await?;
+    let ambiguous_retry_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "1".repeat(64),
+    )
+    .await?;
+    let ambiguous_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        ambiguous_original_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "ambiguous legacy exception without retry topology",
+    )
+    .await?;
+    let ambiguous_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": ambiguous_retry_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {ambiguous_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {ambiguous_exception_id}"
+    )
+    .statement()
+    .await?;
+    assert!(!exception_closure_valid(workspace_id, ambiguous_exception_id).await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr118_reviewer_passed_verification_report_must_not_be_acceptance_evidence_for_critical_exception(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-passed-report-acceptance").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "passed",
+        0,
+        "7".repeat(64),
+    )
+    .await?;
+    let control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, report_id, "documented_difference").await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical attached to a passed verification report",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, exception_id).await?);
+    let passed_acceptance = resolve_exception(
+        workspace_id,
+        exception_id,
+        &user,
+        "accepted",
+        1,
+        "passed-report-acceptance-resolution",
+    )
+    .await;
+    assert!(passed_acceptance.is_err());
+    assert_eq!(
+        passed_acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let missing_control_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        None,
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical missing exact control linkage",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, missing_control_exception_id).await?);
+
+    let other_report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        1,
+        "8".repeat(64),
+    )
+    .await?;
+    let wrong_control_total_id =
+        insert_verification_control_fixture(workspace_id, root_batch_id, other_report_id, "documented_difference")
+            .await?;
+    let wrong_control_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        report_id,
+        Some(wrong_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical linked to a control in another report",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, wrong_control_exception_id).await?);
+
+    let wrong_shape_control_total_id = str::uuid();
+    let wrong_shape_control_hash = "5".repeat(64);
+    db::query!(
+        "INSERT INTO migration_control_totals (
+             id, workspace_id, batch_id, verification_report_id, report_kind, subject_type, subject_key, measure,
+             canonical_comparison_sha256, tolerance_policy_json, result
+         ) VALUES (
+             {wrong_shape_control_total_id}, {workspace_id}, {root_batch_id}, {other_report_id}, 'journal_count', 'batch', 'batch', 'count',
+             {wrong_shape_control_hash}, '{{}}'::jsonb, 'documented_difference'
+         )"
+    )
+    .insert()
+    .await?;
+    let wrong_shape_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        other_report_id,
+        Some(wrong_shape_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical linked to a differently measuring control",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, wrong_shape_exception_id).await?);
+
+    let failed_report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "6".repeat(64),
+    )
+    .await?;
+    let corrective_batch_id = insert_corrective_batch_fixture(
+        workspace_id,
+        root_batch_id,
+        "passed-report-remediation",
+        failed_report_id,
+    )
+    .await?;
+    let remediation_report_id = str::uuid();
+    let remediation_input_id = str::uuid();
+    let remediation_correlation_id = str::uuid();
+    let remediation_hash = "4".repeat(64);
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id,
+                 corrective_remediation_batch_id, remediates_verification_report_id
+             ) VALUES (
+                 {remediation_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'passed_with_remediation', 0, 0,
+                 '{{}}'::jsonb, {remediation_hash}, 'system', {remediation_correlation_id},
+                 {corrective_batch_id}, {failed_report_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({remediation_input_id}, {workspace_id}, {remediation_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    let remediation_control_total_id = insert_verification_control_fixture(
+        workspace_id,
+        root_batch_id,
+        remediation_report_id,
+        "documented_difference",
+    )
+    .await?;
+    let remediation_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        remediation_report_id,
+        Some(remediation_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "malformed legacy critical attached to a passed-with-remediation report",
+    )
+    .await?;
+    assert!(!verification_acceptance_capable(workspace_id, remediation_exception_id).await?);
+    let remediation_acceptance = resolve_exception(
+        workspace_id,
+        remediation_exception_id,
+        &user,
+        "accepted",
+        1,
+        "passed-with-remediation-acceptance-resolution",
+    )
+    .await;
+    assert!(remediation_acceptance.is_err());
+    assert_eq!(
+        remediation_acceptance.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "passed-report-acceptance-start").await;
+    assert!(freeze.is_err());
+    assert_eq!(freeze.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    Ok(())
+}
+
+async fn assert_conflicting_remediation_operation_identity_fails_closed(
+    app: &Application,
+    probe_label: &str,
+    conflicting_operation_id: String,
+) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(app, probe_label).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let original_report_id = insert_verification_report_fixture(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+    )
+    .await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "mapping_validation_failed",
+        "original proof failure requiring causal supersession evidence",
+    )
+    .await?;
+
+    let corrective_scope_key = format!("{probe_label}-corrective");
+    let corrective_batch_id =
+        insert_corrective_batch_fixture(workspace_id, root_batch_id, &corrective_scope_key, original_report_id).await?;
+    let remediation_operation_key = format!("verify-post-commit-remediation-{corrective_batch_id}");
+    let remediation_operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, &remediation_operation_key, 920, 1).await?;
+
+    let resolution_report_id = str::uuid();
+    let resolution_input_id = str::uuid();
+    let resolution_correlation_id = str::uuid();
+    let resolution_hash = "b".repeat(64);
+    let conflicting_summary = json!({
+        "operation_id": conflicting_operation_id.clone(),
+        "attempt_count": 1,
+    });
+    let resolution_hash_for_insert = resolution_hash.clone();
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id, operation_id
+             ) VALUES (
+                 {resolution_report_id}, {workspace_id}, {root_batch_id}, 'post_commit_verification', 'closure-fixture', 'closure-fixture',
+                 now(), now(), 'documented_difference', 0, 0,
+                 {conflicting_summary}::jsonb, {resolution_hash_for_insert}, 'system', {resolution_correlation_id}, {remediation_operation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES ({resolution_input_id}, {workspace_id}, {resolution_report_id}, {input_snapshot_id}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let entire_scope = json!({"scope": "entire_exact_report"});
+    insert_verification_acceptance_fixture(
+        workspace_id,
+        resolution_report_id,
+        &resolution_hash,
+        &entire_scope,
+        user.id as i64,
+        "acceptance making the conflicting remediation report operationally acceptable",
+    )
+    .await?;
+
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": resolution_report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+    let closure_valid = exception_closure_valid(workspace_id, exception_id).await?;
+    eprintln!(
+        "conflict probe closure state: exception={}, original_report={}, resolution_report={}, linked_operation={}, conflicting_summary_operation={}, closure_valid={}",
+        exception_id,
+        original_report_id,
+        resolution_report_id,
+        remediation_operation_id,
+        conflicting_operation_id,
+        closure_valid
+    );
+    let start_scope_key = format!("{probe_label}-start");
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, &start_scope_key).await;
+    if !closure_valid {
+        let Err(error) = freeze else {
+            panic!("conflicting remediation operation identity passed prefreeze without valid closure");
+        };
+        assert_eq!(error.status(), laravel::http::StatusCode::CONFLICT);
+        return Ok(());
+    }
+    let frozen = freeze.expect("freeze outcome checked");
+    panic!(
+        "conflicting remediation operation identity closed exception and passed prefreeze: exception={}, original_report={}, resolution_report={}, linked_operation={}, conflicting_summary_operation={}, closure_valid={}, freeze_batch={}",
+        exception_id,
+        original_report_id,
+        resolution_report_id,
+        remediation_operation_id,
+        conflicting_operation_id,
+        closure_valid,
+        frozen.cutover_batch_id
+    );
+}
+
+#[laravel::test]
+async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_closed(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_conflicting_remediation_operation_identity_fails_closed(
+        &app,
+        "pr118-reviewer-remediation-operation-valid-uuid-conflict",
+        str::uuid().to_string(),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn pr118_reviewer_malformed_remediation_operation_identity_must_fail_closed(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_conflicting_remediation_operation_identity_fails_closed(
+        &app,
+        "pr118-reviewer-remediation-operation-malformed",
+        "not-a-valid-operation-id".to_string(),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn pr118_reviewer_zero_attempt_count_must_not_be_causal_topology(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr118-reviewer-zero-attempt-topology").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, "zero-attempt-topology", 930, 1).await?;
+    let original_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+        (operation_id, 0),
+    )
+    .await?;
+    let exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        root_batch_id,
+        original_report_id,
+        None,
+        "critical",
+        "mapping_validation_failed",
+        "original proof failure with impossible zero attempt topology",
+    )
+    .await?;
+    let resolution_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        0,
+        "b".repeat(64),
+        (operation_id, 1),
+    )
+    .await?;
+    let superseded_evidence = json!({
+        "resolution": "superseded_verification_passed_or_no_longer_raises_this_exception",
+        "resolution_verification_report_id": resolution_report_id,
+    });
+    db::query!(
+        "UPDATE migration_exceptions
+         SET status = 'resolved', resolution_evidence_json = {superseded_evidence}, version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {exception_id}"
+    )
+    .statement()
+    .await?;
+    let closure_valid = exception_closure_valid(workspace_id, exception_id).await?;
+    eprintln!(
+        "zero-attempt probe closure state: exception={}, original_report={}, resolution_report={}, operation={}, closure_valid={}",
+        exception_id, original_report_id, resolution_report_id, operation_id, closure_valid
+    );
+    let freeze = start_cutover(workspace_id, root_batch_id, &user, "zero-attempt-topology-start").await;
+    if !closure_valid {
+        let Err(error) = freeze else {
+            panic!("zero-attempt topology passed prefreeze without valid closure");
+        };
+        assert_eq!(error.status(), laravel::http::StatusCode::CONFLICT);
+        return Ok(());
+    }
+    let frozen = freeze.expect("freeze outcome checked");
+    panic!(
+        "impossible zero attempt topology closed exception and passed prefreeze: exception={}, original_report={}, resolution_report={}, operation={}, closure_valid={}, freeze_batch={}",
+        exception_id, original_report_id, resolution_report_id, operation_id, closure_valid, frozen.cutover_batch_id
+    );
+}
+
+#[laravel::test]
+async fn malformed_attempt_count_topology_is_not_absent_causal_evidence(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "malformed-attempt-count-topology").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+
+    let input_snapshot_id = post_commit_input_snapshot_id(workspace_id, root_batch_id).await?;
+    let operation_id =
+        insert_verification_operation_fixture(workspace_id, root_batch_id, "malformed-attempt-topology", 931, 2)
+            .await?;
+    let original_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "failed",
+        1,
+        "a".repeat(64),
+        (operation_id, 1),
+    )
+    .await?;
+    let resolution_report_id = insert_verification_report_fixture_with_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        "documented_difference",
+        0,
+        "b".repeat(64),
+        (operation_id, 2),
+    )
+    .await?;
+    let valid_causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {resolution_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(valid_causal_order);
+
+    let malformed_original_attempts = [json!(-1), json!("one"), json!(null), json!(1.5)];
+    for (index, malformed_attempt) in malformed_original_attempts.into_iter().enumerate() {
+        let malformed_summary = json!({
+            "operation_id": operation_id,
+            "attempt_count": malformed_attempt,
+        });
+        let malformed_original_report_id = insert_verification_report_fixture_with_summary_topology(
+            workspace_id,
+            root_batch_id,
+            input_snapshot_id,
+            ("failed", 1),
+            format!("{:064x}", index + 16),
+            Some(operation_id),
+            malformed_summary,
+        )
+        .await?;
+        let malformed_original_causal_order: bool = db::query!(
+            "SELECT migration_verification_report_causally_postdates({workspace_id}, {malformed_original_report_id}, {resolution_report_id})"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        assert!(!malformed_original_causal_order);
+    }
+
+    let malformed_resolution_summary = json!({
+        "operation_id": operation_id,
+        "attempt_count": "2",
+    });
+    let malformed_resolution_report_id = insert_verification_report_fixture_with_summary_topology(
+        workspace_id,
+        root_batch_id,
+        input_snapshot_id,
+        ("documented_difference", 0),
+        "f".repeat(64),
+        Some(operation_id),
+        malformed_resolution_summary,
+    )
+    .await?;
+    let malformed_resolution_causal_order: bool = db::query!(
+        "SELECT migration_verification_report_causally_postdates({workspace_id}, {original_report_id}, {malformed_resolution_report_id})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(!malformed_resolution_causal_order);
     Ok(())
 }

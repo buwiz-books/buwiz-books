@@ -313,8 +313,10 @@ impl MigrationVerificationService {
         .await
     }
 
-    /// Must run inside `with_workspace_context`.
-    pub async fn verify_final_cutover(
+    /// PR27 evidence-only final verification is superseded by `migration::cutover` in PR31.
+    /// It is crate-visible only for historical oracle internals and is no longer routed or callable as public API.
+    #[allow(dead_code)]
+    pub(crate) async fn verify_final_cutover_pr27_superseded(
         workspace_id: Uuid,
         batch_id: Uuid,
         actor_user_id: i64,
@@ -468,6 +470,59 @@ impl MigrationVerificationService {
         let (acceptance_id, idempotent_replay) = if let Some(existing) = existing {
             (existing, true)
         } else {
+            if !entire_report {
+                for exception_id in &scoped_exception_ids {
+                    let exception_exists: bool = db::query!(
+                        "SELECT EXISTS(
+                             SELECT 1 FROM migration_exceptions
+                             WHERE workspace_id = {workspace_id}
+                               AND verification_report_id = {report_id}
+                               AND id = {exception_id}
+                               AND status IN ('open', 'acknowledged')
+                         )"
+                    )
+                    .scalar()
+                    .await?
+                    .unwrap_or(false);
+                    if !exception_exists {
+                        return Err(unprocessable(
+                            "documented-difference acceptance scope references no open exception in the exact report",
+                        ));
+                    }
+                }
+                for control_total_id in &scoped_control_ids {
+                    let control_result: Option<String> = db::query!(
+                        "SELECT result FROM migration_control_totals
+                         WHERE workspace_id = {workspace_id}
+                           AND verification_report_id = {report_id}
+                           AND id = {control_total_id}"
+                    )
+                    .scalar()
+                    .await?;
+                    if control_result.as_deref() != Some("documented_difference") {
+                        return Err(unprocessable(
+                            "documented-difference acceptance scope must reference a documented-difference control total in the exact report",
+                        ));
+                    }
+                    let control_exception_exists: bool = db::query!(
+                        "SELECT EXISTS(
+                             SELECT 1 FROM migration_exceptions
+                             WHERE workspace_id = {workspace_id}
+                               AND verification_report_id = {report_id}
+                               AND control_total_id = {control_total_id}
+                               AND status IN ('open', 'acknowledged')
+                         )"
+                    )
+                    .scalar()
+                    .await?
+                    .unwrap_or(false);
+                    if !control_exception_exists {
+                        return Err(unprocessable(
+                            "documented-difference acceptance scope references no open exception for the exact control total",
+                        ));
+                    }
+                }
+            }
             let acceptance_id = str::uuid();
             let correlation_id = str::uuid();
             db::query!(
@@ -526,19 +581,6 @@ impl MigrationVerificationService {
                 }
             }
             for control_total_id in scoped_control_ids {
-                let control_result: Option<String> = db::query!(
-                    "SELECT result FROM migration_control_totals
-                     WHERE workspace_id = {workspace_id}
-                       AND verification_report_id = {report_id}
-                       AND id = {control_total_id}"
-                )
-                .scalar()
-                .await?;
-                if control_result.as_deref() != Some("documented_difference") {
-                    return Err(unprocessable(
-                        "documented-difference acceptance scope must reference a documented-difference control total in the exact report",
-                    ));
-                }
                 let updated: Vec<Uuid> = db::query!(
                     "UPDATE migration_exceptions
                      SET status = 'accepted', resolution_evidence_json = {resolution_evidence},

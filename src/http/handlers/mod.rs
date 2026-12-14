@@ -14,6 +14,7 @@ pub mod ledger_batch;
 pub mod ledger_transfer;
 pub mod migration_bank_staging;
 pub mod migration_batches;
+pub mod migration_cutover;
 pub mod migration_imports;
 pub mod migration_journal_history;
 pub mod migration_mappings;

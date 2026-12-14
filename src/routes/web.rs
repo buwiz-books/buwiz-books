@@ -5,9 +5,10 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
     ai_settings, auth, business_rules, ingestion, invitations, ledger_batch, ledger_transfer, migration_bank_staging,
-    migration_batches, migration_imports, migration_journal_history, migration_mappings, migration_parallel_run,
-    migration_reference_data, migration_remediation, migration_verification, periods, proposals, reconciliations,
-    reference, reports, rule_feedback, statement_extractions, transactions, webhooks, welcome, workspaces,
+    migration_batches, migration_cutover, migration_imports, migration_journal_history, migration_mappings,
+    migration_parallel_run, migration_reference_data, migration_remediation, migration_verification, periods,
+    proposals, reconciliations, reference, reports, rule_feedback, statement_extractions, transactions, webhooks,
+    welcome, workspaces,
 };
 use crate::http::middleware::{enforce_json_content_contract, normalize_machine_action_json, resolve_workspace};
 
@@ -203,6 +204,33 @@ pub fn routes(route: &mut Router) {
                 .post(
                     "/migration/batches/{batch_id}/final-cutover-verification",
                     migration_verification::store_final_cutover,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post("/migration/cutover", migration_cutover::store_cutover)
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post(
+                    "/migration/batches/{batch_id}/final-archive-import",
+                    migration_cutover::store_final_archive_import,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+            route
+                .post(
+                    "/migration/batches/{batch_id}/cutover-attestations",
+                    migration_cutover::store_attestation,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post(
+                    "/migration/exceptions/{exception_id}/resolutions",
+                    migration_cutover::store_exception_resolution,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post(
+                    "/migration/batches/{batch_id}/cutover-commit",
+                    migration_cutover::store_commit,
                 )
                 .middleware(laravel::http::middleware::LimitBody::megabytes(1));
             route

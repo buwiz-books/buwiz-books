@@ -1473,7 +1473,7 @@ async fn verification_reports_acceptances_and_candidate_chain_validity_are_exact
              id, workspace_id, verification_report_id, report_sha256, acceptance_scope_json,
              reason, signer_user_id, signer_capability, correlation_id
          ) VALUES (
-             gen_random_uuid(), {ws}, {report}, {wrong_hash}, '{{\"scope\":\"all\"}}'::jsonb,
+             gen_random_uuid(), {ws}, {report}, {wrong_hash}, '{{\"scope\":\"entire_exact_report\"}}'::jsonb,
              'accepted rounding difference', {user}, 'owner', {correlation_id}
          )"
     )
@@ -1486,7 +1486,7 @@ async fn verification_reports_acceptances_and_candidate_chain_validity_are_exact
              id, workspace_id, verification_report_id, report_sha256, acceptance_scope_json,
              reason, signer_user_id, signer_capability, correlation_id
          ) VALUES (
-             gen_random_uuid(), {ws}, {report}, {report_hash}, '{{\"scope\":\"all\"}}'::jsonb,
+             gen_random_uuid(), {ws}, {report}, {report_hash}, '{{\"scope\":\"entire_exact_report\"}}'::jsonb,
              'accepted rounding difference', {user}, 'owner', {correlation_id}
          )"
     )

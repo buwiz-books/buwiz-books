@@ -1,4 +1,5 @@
 pub mod bank_staging;
+pub mod cutover;
 pub mod file_import;
 pub mod journal_history;
 pub mod mapping_review;
@@ -237,13 +238,22 @@ pub fn batch_transition_is_valid(
         MigrationBatchStatus::ReadyForCommit => from == MigrationBatchStatus::Validating,
         MigrationBatchStatus::Committing => from == MigrationBatchStatus::ReadyForCommit,
         MigrationBatchStatus::Committed => from == MigrationBatchStatus::Committing,
-        MigrationBatchStatus::Verifying => matches!(
-            from,
-            MigrationBatchStatus::Committed | MigrationBatchStatus::Remediating
-        ),
+        MigrationBatchStatus::Verifying => {
+            matches!(
+                from,
+                MigrationBatchStatus::Committed | MigrationBatchStatus::Remediating
+            ) || (kind == MigrationBatchKind::FinalArchive && from == MigrationBatchStatus::Normalizing)
+                || (kind == MigrationBatchKind::Cutover && from == MigrationBatchStatus::Validating)
+        }
         MigrationBatchStatus::Verified => from == MigrationBatchStatus::Verifying,
-        MigrationBatchStatus::RemediationRequired => from == MigrationBatchStatus::Verifying,
-        MigrationBatchStatus::Remediating => from == MigrationBatchStatus::RemediationRequired,
+        MigrationBatchStatus::RemediationRequired => {
+            from == MigrationBatchStatus::Verifying
+                && !matches!(kind, MigrationBatchKind::FinalArchive | MigrationBatchKind::Cutover)
+        }
+        MigrationBatchStatus::Remediating => {
+            from == MigrationBatchStatus::RemediationRequired
+                && !matches!(kind, MigrationBatchKind::FinalArchive | MigrationBatchKind::Cutover)
+        }
         MigrationBatchStatus::ParallelRunning => {
             kind == MigrationBatchKind::InitialMigration && from == MigrationBatchStatus::Verified
         }
