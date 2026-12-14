@@ -3748,6 +3748,77 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
 }
 
 #[laravel::test]
+async fn pr32_concurrent_terminal_archive_supersessions_are_serialized(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr32-concurrent-supersession").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr32-concurrent-start").await?;
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-concurrent-wrong-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let failed = verify_final(
+        workspace_id,
+        wrong_archive.batch_id,
+        &user,
+        "pr32-concurrent-wrong-verify",
+    )
+    .await?;
+    assert_eq!(failed.overall_result, "failed");
+
+    let first = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-concurrent-first",
+        full_fixture_zip(),
+    );
+    let second = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-concurrent-second",
+        full_fixture_zip(),
+    );
+    let (first, second) = tokio::join!(first, second);
+    let (success, failure) = match (first, second) {
+        (Ok(success), Err(failure)) | (Err(failure), Ok(success)) => (success, failure),
+        _ => return Err(laravel::Error::msg("exactly one concurrent supersession must succeed")),
+    };
+    assert_eq!(failure.status(), laravel::http::StatusCode::CONFLICT);
+    let current_archive: Option<Uuid> =
+        db::query!("SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?;
+    assert_eq!(current_archive, Some(success.batch_id));
+    let supersession_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_supersessions WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(supersession_count, 1);
+    let final_archive_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_batches
+         WHERE workspace_id = {workspace_id} AND root_batch_id = {root_batch_id} AND batch_kind = 'final_archive'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(final_archive_count, 2);
+    Ok(())
+}
+
+#[laravel::test]
 async fn pr32_failed_replacement_terminal_archive_can_be_superseded_again(app: Application) -> laravel::Result<()> {
     let slug = "pr32-archive-recovery-chain";
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
