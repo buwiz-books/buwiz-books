@@ -216,6 +216,77 @@ async fn assistant_uses_selected_snapshots_and_workspace_models_without_tools(ap
             && messages[3]["content"].to_string().contains("1.23456789")
             && messages[3]["content"][1]["type"] == "image_url"
     });
+    let rows: Vec<(String, String, String)> = db::query!(
+        "SELECT task, capability, status FROM ai_invocations
+         WHERE workspace_id = {ws} ORDER BY capability"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            ("workspace_assistant".to_string(), "text".to_string(), "ok".to_string()),
+            (
+                "workspace_assistant".to_string(),
+                "vision".to_string(),
+                "ok".to_string()
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn assistant_reserves_atomically_and_rejects_at_the_exact_monthly_cap_before_provider_call(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "assistant-cap").await?;
+    let conn = connection(ws, "subq", None).await?;
+    let id = model(ws, conn, "chat-text", json!(["text"])).await?;
+    set_default(ws, "text", &[id]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_monthly_request_cap = 1 WHERE id = {ws}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let http = client::fake()
+        .with(
+            "api.subq.ai/v1/chat/completions",
+            json!({"choices":[{"message":{"role":"assistant","content":"Within budget."}}]}),
+        )
+        .prevent_stray_requests();
+    let body = json!({"question":"First question"});
+    let first = app
+        .post("/w/assistant-cap/assistant/messages")
+        .acting_as(&owner)
+        .json(body.clone())
+        .await;
+    first.assert_status(200);
+    assert_eq!(first.json()["answer"], "Within budget.");
+    let second = app
+        .post("/w/assistant-cap/assistant/messages")
+        .acting_as(&owner)
+        .json(body)
+        .await;
+    second.assert_status(200);
+    assert_eq!(second.json()["error"], "budget");
+
+    http.assert_sent_count(1);
+    let rows: Vec<(String, Option<String>)> = db::query!(
+        "SELECT status, error_class FROM ai_invocations
+         WHERE workspace_id = {ws} ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            ("ok".to_string(), None),
+            ("rejected".to_string(), Some("budget".to_string())),
+        ]
+    );
     Ok(())
 }
 
