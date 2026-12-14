@@ -469,7 +469,7 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
     return (
         <AppLayout>
             <Head title="QuickBooks Migration" />
-            <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
+            <div className="@container mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
                 <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div className="max-w-3xl">
                         <div className="flex flex-wrap items-center gap-3">
@@ -523,7 +523,7 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                     </div>
                 )}
 
-                <div className="grid gap-5 xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
+                <div className="grid gap-5 @lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
                     <div className="space-y-5">
                         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                             <div className="mb-4 flex items-start gap-3">
