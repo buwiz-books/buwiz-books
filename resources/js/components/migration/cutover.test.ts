@@ -175,6 +175,7 @@ describe('typed irreversible confirmation', () => {
         const key = idempotencyKey(`archive-${'😀'.repeat(200)}`);
         expect(new TextEncoder().encode(key).length).toBeLessThanOrEqual(256);
         expect(key).not.toContain('\ufffd');
+        expect(key).toMatch(/[0-9a-f-]{36}$/);
     });
 
     it('supports only QuickBooks archive file extensions', () => {

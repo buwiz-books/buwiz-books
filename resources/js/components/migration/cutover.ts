@@ -176,17 +176,21 @@ export function archiveFileSupported(filename: string): boolean {
     return /\.(zip|xlsx)$/i.test(filename);
 }
 
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+    const bytes = new TextEncoder().encode(value);
+    if (bytes.length <= maxBytes) return value;
+    let end = maxBytes;
+    while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+    return new TextDecoder().decode(bytes.subarray(0, end));
+}
+
 export function idempotencyKey(prefix: string): string {
     const random =
         typeof crypto !== 'undefined' && 'randomUUID' in crypto
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const key = `${prefix}-${random}`;
-    const bytes = new TextEncoder().encode(key);
-    if (bytes.length <= 256) return key;
-    let end = 256;
-    while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
-    return new TextDecoder().decode(bytes.subarray(0, end));
+    const randomBytes = new TextEncoder().encode(random).length;
+    return `${truncateUtf8Bytes(prefix, 256 - randomBytes - 1)}-${random}`;
 }
 
 export function cutoverBatchActorRole(role: string | null | undefined): boolean {
