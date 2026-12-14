@@ -302,8 +302,8 @@ export function EvaluationCard({
             )}
             {missing.length > 0 ? (
                 <p className="mt-3 rounded-md bg-amber-50 px-2.5 py-2 text-sm wrap-anywhere text-amber-900 dark:bg-amber-950/35 dark:text-amber-100">
-                    Missing inputs: {missing.join(', ').replaceAll('_', ' ')}. This rule could not be evaluated because
-                    an earlier stage did not supply the required values.
+                    Missing inputs: {missing.join(', ').replaceAll('_', ' ')}. This rule could not be evaluated for this
+                    row.
                 </p>
             ) : (
                 evaluation.outcome === 'no_match' && (

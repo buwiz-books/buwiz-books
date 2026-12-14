@@ -38,6 +38,12 @@ describe('Saved simulation evidence', () => {
         expect(html).not.toContain('structured conditions did not match');
     });
 
+    it('does not attribute absent source metadata to an earlier rule', () => {
+        const html = renderEvidence({ missing_inputs: ['source_connection_id', 'content_type'] });
+        expect(html).toContain('Missing inputs: source connection id, content type');
+        expect(html).not.toContain('earlier stage');
+    });
+
     it('keeps the ordinary explanation for old snapshots and empty evidence', () => {
         const snapshots: JsonValue[] = [{}, { missing_inputs: null }, { missing_inputs: [] }];
         for (const output of snapshots) {
