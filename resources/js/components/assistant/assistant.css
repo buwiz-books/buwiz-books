@@ -280,8 +280,19 @@
     .ba-box {
         padding: 6px 7px;
     }
-    .ba-speech {
-        display: none;
+    .ba-compose {
+        flex-wrap: wrap;
+        justify-content: space-between;
+    }
+    .ba-compose:not(.ba-compose-expanded) textarea {
+        order: -1;
+        flex: 0 0 100%;
+        height: 38px;
+        padding-block: 8px;
+    }
+    .ba-compose .ba-tool {
+        min-height: 40px;
+        width: 40px;
     }
     .ba-title,
     .ba-expand {

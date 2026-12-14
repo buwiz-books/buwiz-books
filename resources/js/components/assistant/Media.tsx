@@ -1,3 +1,4 @@
+import { listen, type Recognition } from './speech';
 import { useEffect, useRef, useState } from 'react';
 import { AudioLines, Mic, Square, Volume2, X } from 'lucide-react';
 
@@ -22,68 +23,42 @@ export async function prepareImage(file: File): Promise<string> {
     }
 }
 
-interface Recognition {
-    continuous: boolean;
-    interimResults: boolean;
-    onresult: (event: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
-    onerror: () => void;
-    onend: () => void;
-    start(): void;
-    stop(): void;
-    abort(): void;
-}
-
 export function Voice({ live, accept, close }: { live: boolean; accept: (text: string) => void; close: () => void }) {
-    const engine = window as Window & {
-        SpeechRecognition?: new () => Recognition;
-        webkitSpeechRecognition?: new () => Recognition;
-    };
-    const Speech = engine.SpeechRecognition ?? engine.webkitSpeechRecognition;
-    const active = useRef<Recognition | null>(null);
+    const active = useRef<ReturnType<typeof listen> | null>(null);
     const [listening, setListening] = useState(false);
     const [words, setWords] = useState('');
     const [error, setError] = useState('');
+    const [attempt, setAttempt] = useState(0);
+    const engine =
+        typeof window === 'undefined'
+            ? undefined
+            : (window as Window & {
+                  SpeechRecognition?: new () => Recognition;
+                  webkitSpeechRecognition?: new () => Recognition;
+              });
+    const Speech = engine?.SpeechRecognition ?? engine?.webkitSpeechRecognition;
     useEffect(() => {
-        const stop = () => {
-            const mic = active.current;
-            active.current = null;
-            mic?.abort();
-            setListening(false);
-        };
-        document.addEventListener('visibilitychange', stop);
-        return () => {
-            document.removeEventListener('visibilitychange', stop);
-            stop();
-        };
-    }, []);
-
-    function start() {
-        if (!Speech) return;
-        const mic = new Speech();
-        active.current = mic;
-        mic.continuous = live;
-        mic.interimResults = true;
-        mic.onresult = (event) => {
-            if (active.current === mic) setWords(Array.from(event.results, (row) => row[0].transcript).join(' '));
-        };
-        mic.onend = () => {
-            if (active.current !== mic) return;
-            active.current = null;
-            setListening(false);
-        };
-        mic.onerror = () => {
-            if (active.current === mic) setError('Voice unavailable. Check your microphone and browser permissions.');
-            mic.onend();
-        };
+        if (!Speech || document.hidden) return;
         setListening(true);
-        setError('');
         setWords('');
-        try {
-            mic.start();
-        } catch {
-            mic.onerror();
+        setError('');
+        const session = listen(Speech, live, setWords, (problem) => {
+            setError(problem);
+            setListening(false);
+        });
+        active.current = session;
+        function pause() {
+            if (!document.hidden) return;
+            session.abort();
+            setListening(false);
         }
-    }
+        document.addEventListener('visibilitychange', pause);
+        return () => {
+            document.removeEventListener('visibilitychange', pause);
+            session.abort();
+            active.current = null;
+        };
+    }, [Speech, live, attempt]);
 
     return (
         <div className="space-y-2 p-2">
@@ -94,23 +69,23 @@ export function Voice({ live, accept, close }: { live: boolean; accept: (text: s
                     <X size={16} />
                 </button>
             </div>
-            <p>
+            <p role="status">
                 {!Speech
-                    ? 'Speech recognition is not supported in this browser.'
-                    : error ||
-                      words ||
-                      (listening
-                          ? 'Listening…'
-                          : 'Your browser may send audio to its speech service. Review the text before sending to Books.')}
+                    ? 'Speech recognition is unavailable. Try Chrome or Edge over HTTPS, or type a message.'
+                    : error || (listening ? 'Listening…' : 'Microphone off')}
+            </p>
+            {words && <p className="max-h-28 overflow-y-auto">{words}</p>}
+            <p className="text-xs text-[var(--muted)]">
+                Your browser may send audio to its speech service. Review the text before sending.
             </p>
             {Speech && (
-                <div className="flex gap-3">
+                <div className="flex flex-wrap gap-x-4 *:min-h-10">
                     <button
                         className="flex items-center gap-2 font-semibold text-violet-600 dark:text-violet-300"
-                        onClick={() => (listening ? active.current?.stop() : start())}
+                        onClick={() => (listening ? active.current?.stop() : setAttempt(attempt + 1))}
                     >
                         {listening && <Square size={12} fill="currentColor" />}
-                        {listening ? 'Stop listening' : words ? 'Start over' : 'Start microphone'}
+                        {listening ? 'Stop listening' : words ? 'Start over' : 'Retry microphone'}
                     </button>
                     {words && !listening && (
                         <button className="font-semibold" onClick={() => accept(words)}>
