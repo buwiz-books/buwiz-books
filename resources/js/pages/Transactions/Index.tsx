@@ -23,6 +23,12 @@ import LedgerRow, {
     type LedgerInlinePickerOptions,
 } from '@/components/ledger/LedgerRow';
 import LedgerSearchBar, { type FilterChip } from '@/components/ledger/LedgerSearchBar';
+import {
+    DEFAULT_LEDGER_COLUMN_VISIBILITY,
+    loadLedgerColumnVisibility,
+    type LedgerToggleableColumn,
+    saveLedgerColumnVisibility,
+} from '@/components/ledger/ledgerColumns';
 import MatchConfirmModal, { type MatchPreviewResult } from '@/components/ledger/MatchConfirmModal';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
@@ -456,6 +462,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
     const mobileDrawerRef = useRef<HTMLDivElement>(null);
     const [filtersOpen, setFiltersOpen] = useState(false);
     const [allCollapsed, setAllCollapsed] = useState(false);
+    const [columnVisibility, setColumnVisibility] = useState(() => loadLedgerColumnVisibility());
     const [closeModalOpen, setCloseModalOpen] = useState(false);
     const [financialPkgOpen, setFinancialPkgOpen] = useState(false);
     const [importBankOpen, setImportBankOpen] = useState(false);
@@ -470,6 +477,18 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
     const searchInputRef = useRef<HTMLInputElement>(null);
     const isFirstMount = useRef(true);
+
+    useEffect(() => {
+        saveLedgerColumnVisibility(columnVisibility);
+    }, [columnVisibility]);
+
+    const handleToggleLedgerColumn = useCallback((column: LedgerToggleableColumn) => {
+        setColumnVisibility((prev) => ({ ...prev, [column]: !prev[column] }));
+    }, []);
+
+    const handleResetLedgerColumns = useCallback(() => {
+        setColumnVisibility({ ...DEFAULT_LEDGER_COLUMN_VISIBILITY });
+    }, []);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -1576,6 +1595,10 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                             filterChips={filterChips}
                             onRemoveChip={handleRemoveChip}
                             onClearAll={handleClearAllFilters}
+                            columnVisibility={columnVisibility}
+                            onToggleColumn={handleToggleLedgerColumn}
+                            onResetColumns={handleResetLedgerColumns}
+                            showBalance={selectedAccountId !== null}
                         />
 
                         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -1599,6 +1622,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                     pendingEdits={pendingEdits}
                                     onInlineChange={handleInlineChange}
                                     pickerOptions={pickerOptions}
+                                    columnVisibility={columnVisibility}
                                     searchQuery={searchQuery}
                                     hasStructuredFilters={filterChips.length > 0}
                                     onClearSearch={handleClearSearchOnly}
@@ -1616,6 +1640,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                                 singleAccountEditableIds.every((id) => checkedRowIds.has(id))
                                             }
                                             onToggleAll={() => handleToggleCheckMany(singleAccountEditableIds)}
+                                            columnVisibility={columnVisibility}
                                         />
                                     )}
                                     {openingBalance !== null && (
@@ -1676,6 +1701,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                                                   handleInlineChange(row.id, selectedAccountId, patch)
                                                     }
                                                     pickerOptions={pickerOptions}
+                                                    columnVisibility={columnVisibility}
                                                 />
                                             );
                                         })

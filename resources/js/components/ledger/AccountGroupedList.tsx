@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatMoney } from '@/lib/money';
 import type { LedgerAccountGroup } from '@/types/books';
 import LedgerEmptyState from './LedgerEmptyState';
+import type { LedgerColumnVisibility } from './ledgerColumns';
 import LedgerRow, { type InlineRowEdit, LedgerColumnHeader, type LedgerInlinePickerOptions } from './LedgerRow';
 
 interface AccountGroupedListProps {
@@ -24,6 +25,7 @@ interface AccountGroupedListProps {
     pendingEdits?: Record<string, InlineRowEdit>;
     onInlineChange?: (rowId: string, lineAccountId: string, patch: Partial<InlineRowEdit>) => void;
     pickerOptions?: LedgerInlinePickerOptions;
+    columnVisibility: LedgerColumnVisibility;
     searchQuery: string;
     hasStructuredFilters: boolean;
     onClearSearch: () => void;
@@ -61,6 +63,7 @@ export default function AccountGroupedList({
     pendingEdits,
     onInlineChange,
     pickerOptions,
+    columnVisibility,
     searchQuery,
     hasStructuredFilters,
     onClearSearch,
@@ -203,6 +206,7 @@ export default function AccountGroupedList({
                                                 ? () => onToggleCheckMany(editableGroupRowIds)
                                                 : undefined
                                         }
+                                        columnVisibility={columnVisibility}
                                     />
                                 )}
                                 {group.transactions.map((row) => {
@@ -244,6 +248,7 @@ export default function AccountGroupedList({
                                                     : undefined
                                             }
                                             pickerOptions={pickerOptions}
+                                            columnVisibility={columnVisibility}
                                         />
                                     );
                                 })}
