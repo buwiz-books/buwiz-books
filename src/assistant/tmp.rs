@@ -215,6 +215,7 @@ pub struct Operation {
     pub limits: Limits,
     pub output_policy: OutputPolicyConfig,
     pub metric_version: u32,
+    pub preview_only: bool,
     pub verified: bool,
     pub enabled: bool,
     pub evidence: Vec<EvidenceKind>,
@@ -250,14 +251,11 @@ impl fmt::Display for RegistryError {
 impl std::error::Error for RegistryError {}
 
 pub fn needs_approval(op: &Operation) -> bool {
-    matches!(op.approval, Approval::Required)
-        || (op.approval == Approval::Recommended && op.risk == Risk::High)
-        || op.effect != Effect::ReadOnly
-        || op.risk == Risk::High
+    op.approval == Approval::Required || op.effect != Effect::ReadOnly || op.risk == Risk::High
 }
 
 pub fn check_invocation_gate(op: &Operation, user_approved: bool) -> ApprovalDecision {
-    if !op.verified {
+    if op.preview_only || !op.verified {
         return ApprovalDecision {
             allowed: false,
             reason: format!("Draft operation '{}' cannot be invoked", op.id),
@@ -339,6 +337,12 @@ impl Registry {
             .filter(|op| op.verified && op.enabled && op.policy.allows(role))
             .collect()
     }
+
+    pub fn previews_for_role(&self, role: WorkspaceRole) -> impl Iterator<Item = &Operation> {
+        self.operations
+            .iter()
+            .filter(move |op| op.preview_only && op.policy.allows(role))
+    }
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -379,6 +383,12 @@ fn validate_operation(op: &Operation) -> Result<(), RegistryError> {
     if op.intent.is_empty() || op.intent.iter().any(|phrase| phrase.trim().is_empty()) {
         return Err(RegistryError::Validation(format!(
             "operation '{}' must declare at least one non-empty intent phrase",
+            op.id
+        )));
+    }
+    if op.preview_only && (op.enabled || op.verified || !op.evidence.is_empty()) {
+        return Err(RegistryError::Validation(format!(
+            "preview '{}' cannot be enabled or claim verification evidence",
             op.id
         )));
     }
@@ -511,9 +521,10 @@ fn build_books_registry() -> Registry {
                 evidence: Some(OutputMode::JournalList),
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "accounts.category_activity".to_string(),
@@ -562,9 +573,10 @@ fn build_books_registry() -> Registry {
                 evidence: Some(OutputMode::JournalList),
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "reports.profit_and_loss".to_string(),
@@ -595,9 +607,10 @@ fn build_books_registry() -> Registry {
                 evidence: Some(OutputMode::JournalList),
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "ledger.largest_expense".to_string(),
@@ -628,9 +641,10 @@ fn build_books_registry() -> Registry {
                 evidence: Some(OutputMode::JournalList),
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "analysis.compare".to_string(),
@@ -661,9 +675,10 @@ fn build_books_registry() -> Registry {
                 evidence: Some(OutputMode::JournalList),
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "analysis.breakdown".to_string(),
@@ -694,9 +709,10 @@ fn build_books_registry() -> Registry {
                 evidence: Some(OutputMode::JournalList),
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "exceptions.summary".to_string(),
@@ -728,9 +744,10 @@ fn build_books_registry() -> Registry {
                 evidence: None,
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
         Operation {
             id: "migration.blockers".to_string(),
@@ -751,9 +768,10 @@ fn build_books_registry() -> Registry {
                 evidence: None,
             },
             metric_version: 1,
-            verified: true,
-            enabled: true,
-            evidence: vec![EvidenceKind::HumanReview],
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
         },
     ];
 
@@ -795,6 +813,7 @@ mod tests {
                 evidence: None,
             },
             metric_version: 1,
+            preview_only: false,
             verified: true,
             enabled: true,
             evidence: vec![EvidenceKind::InvariantTest],
@@ -802,14 +821,26 @@ mod tests {
     }
 
     #[test]
-    fn invariant_static_books_registry_is_valid_and_read_only() {
+    fn static_previews_are_never_invokable_even_with_approval() {
         let registry = books_registry();
-        assert!(!registry.all().is_empty());
+        assert_eq!(registry.all().len(), 8);
+        assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
         for op in registry.all() {
-            assert!(op.verified, "static op {} must be verified", op.id);
+            assert!(op.preview_only && !op.verified && !op.enabled && op.evidence.is_empty());
             assert_eq!(op.effect, Effect::ReadOnly, "F1 ships read-only ops only");
-            assert!(registry.invokable(&op.id).is_ok());
+            assert!(registry.invokable(&op.id).is_err());
+            assert!(!check_invocation_gate(op, true).allowed);
         }
+    }
+
+    #[test]
+    fn previews_cannot_claim_readiness_or_evidence() {
+        let mut preview = books_registry().all()[0].clone();
+        preview.enabled = true;
+        assert!(Registry::new(vec![preview.clone()]).is_err());
+        preview.enabled = false;
+        preview.evidence.push(EvidenceKind::ParityTest);
+        assert!(Registry::new(vec![preview]).is_err());
     }
 
     #[test]
@@ -828,6 +859,7 @@ mod tests {
         draft.evidence.clear();
 
         let registry = Registry::new(vec![draft.clone()]).expect("drafts can be stored");
+        assert!(registry.previews_for_role(WorkspaceRole::Owner).next().is_none());
         assert_eq!(
             registry.invokable(&draft.id),
             Err(RegistryError::UnverifiedDraft(draft.id.clone()))
@@ -842,6 +874,7 @@ mod tests {
         disabled.enabled = false;
 
         let registry = Registry::new(vec![disabled.clone()]).expect("disabled ops can be stored");
+        assert!(registry.previews_for_role(WorkspaceRole::Owner).next().is_none());
         assert_eq!(
             registry.invokable(&disabled.id),
             Err(RegistryError::Disabled(disabled.id.clone()))
@@ -915,16 +948,14 @@ mod tests {
     #[test]
     fn invariant_role_filtering_is_deterministic_and_excludes_viewer() {
         let registry = books_registry();
-        assert!(registry.permitted_for_role(WorkspaceRole::Viewer).is_empty());
+        assert!(registry.previews_for_role(WorkspaceRole::Viewer).next().is_none());
 
         let bookkeeper_ops: Vec<&str> = registry
-            .permitted_for_role(WorkspaceRole::Bookkeeper)
-            .into_iter()
+            .previews_for_role(WorkspaceRole::Bookkeeper)
             .map(|op| op.id.as_str())
             .collect();
         let accountant_ops: Vec<&str> = registry
-            .permitted_for_role(WorkspaceRole::Accountant)
-            .into_iter()
+            .previews_for_role(WorkspaceRole::Accountant)
             .map(|op| op.id.as_str())
             .collect();
 
@@ -934,8 +965,7 @@ mod tests {
         assert_eq!(
             accountant_ops,
             registry
-                .permitted_for_role(WorkspaceRole::Accountant)
-                .into_iter()
+                .previews_for_role(WorkspaceRole::Accountant)
                 .map(|op| op.id.as_str())
                 .collect::<Vec<_>>()
         );

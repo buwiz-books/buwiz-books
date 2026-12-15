@@ -118,6 +118,9 @@ When applicable end with ONE card: a fenced code block starting with ```books on
 }
 
 fn question(text: &str, context: &[Snapshot]) -> laravel::Result<String> {
+    if text.trim_start().starts_with('/') {
+        laravel::abort!(422, "Slash commands cannot be sent to AI chat");
+    }
     if text.trim().is_empty()
         || text.chars().count() > 4000
         || context.len() > 12

@@ -70,13 +70,17 @@ async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Appl
     let bk_body = bk_res.json();
     assert_eq!(bk_body["version"], 1);
     let bk_ops = bk_body["operations"].as_array().expect("operations array");
+    assert_eq!(bk_ops.len(), 7);
     let bk_ids: Vec<&str> = bk_ops.iter().filter_map(|o| o["id"].as_str()).collect();
     assert!(bk_ids.contains(&"ledger.account_activity"));
     assert!(bk_ids.contains(&"accounts.category_activity"));
     assert!(!bk_ids.contains(&"migration.blockers"));
     for op in bk_ops {
-        assert_eq!(op["verified"], true);
-        assert_eq!(op["enabled"], true);
+        assert_eq!(op["preview_only"], true);
+        assert_eq!(op["verified"], false);
+        assert_eq!(op["enabled"], false);
+        assert_eq!(op["requires_approval"], false);
+        assert_eq!(op["evidence"], json!([]));
         assert_eq!(op["effect"], "read_only");
     }
 
@@ -84,10 +88,19 @@ async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Appl
         let res = app.get(path).acting_as(user).await;
         res.assert_status(200);
         let ops = res.json()["operations"].as_array().expect("operations array").clone();
+        assert_eq!(ops.len(), 8);
         let ids: Vec<&str> = ops.iter().filter_map(|o| o["id"].as_str()).collect();
         assert!(ids.contains(&"ledger.account_activity"));
         assert!(ids.contains(&"migration.blockers"));
     }
+
+    let uid = accountant.id as i64;
+    db::query!("UPDATE workspace_members SET role = 'bookkeeper' WHERE workspace_id = {ws} AND user_id = {uid}")
+        .update()
+        .await?;
+    let downgraded = app.get(path).acting_as(&accountant).await;
+    downgraded.assert_status(200);
+    assert_eq!(downgraded.json(), bk_body);
 
     Ok(())
 }
