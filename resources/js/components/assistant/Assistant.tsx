@@ -232,7 +232,9 @@ export function Assistant({ sources, slug, slot }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const box = useRef<HTMLElement>(null);
     const full = reading === 'full';
-    const modal = palette || full;
+    const scrollRegion = sources.find((source) => source.scrollRegion)?.scrollRegion;
+    const [tooShort, setTooShort] = useState(false);
+    const modal = palette || full || (island && tooShort && !picking);
     const visible = island || modal;
     const expanded = reading !== 'mini';
     const running = threads.filter((t) => t.queue.length).length;
@@ -257,7 +259,9 @@ export function Assistant({ sources, slug, slot }: Props) {
     }
 
     function close() {
+        dialog.current?.close();
         if (island) launcher.current?.focus();
+        setTooShort(false);
         setIsland(false);
         setPalette(false);
         setReading('mini');
@@ -350,22 +354,45 @@ export function Assistant({ sources, slug, slot }: Props) {
     }, [visible, expanded, thread.unread, selected, update]);
 
     useLayoutEffect(() => {
-        if (modal) dialog.current?.showModal();
+        const element = dialog.current;
+        if (!element) return;
+        if (!element.open || element.matches(':modal') !== modal) {
+            const focused = document.activeElement;
+            element.close();
+            if (modal) element.showModal();
+            else element.show();
+            if (focused instanceof HTMLElement && element.contains(focused)) focused.focus();
+        }
         if (panel === 'context' || panel === 'commands') search.current?.focus();
-    }, [modal, panel, palette]);
+    }, [visible, modal, panel, palette]);
 
     useLayoutEffect(() => {
         const root = document.documentElement;
-        if (modal || !visible || !box.current) return;
-        const resize = new ResizeObserver(([entry]) => {
-            root.style.setProperty('--assistant-space', `${entry.contentRect.height + 50}px`);
+        const assistant = box.current;
+        if (modal || !visible || !assistant) return;
+        const rows = scrollRegion?.current;
+        const measure = () => {
+            const clearance = Math.ceil(window.innerHeight - assistant.getBoundingClientRect().top) + 8;
+            root.style.setProperty('--assistant-space', `${clearance}px`);
+            // Keep at least one mobile transaction visible, or switch to a dismissible dialog.
+            if (rows && rows.clientHeight < 96) setTooShort(true);
+        };
+        let frame = 0;
+        const resize = new ResizeObserver(() => {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(measure);
         });
-        resize.observe(box.current);
+        measure();
+        resize.observe(assistant);
+        if (rows) resize.observe(rows);
+        window.addEventListener('resize', measure);
         return () => {
+            cancelAnimationFrame(frame);
+            window.removeEventListener('resize', measure);
             resize.disconnect();
             root.style.removeProperty('--assistant-space');
         };
-    }, [visible, modal]);
+    }, [visible, modal, scrollRegion]);
 
     const keyDown = useEffectEvent((event: KeyboardEvent) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -862,10 +889,12 @@ export function Assistant({ sources, slug, slot }: Props) {
             {threads.map((t) => (
                 <Worker key={t.id} thread={t} slug={slug} update={update} />
             ))}
-            {modal ? (
+            {visible && (
                 <dialog
                     ref={dialog}
-                    className={`ba-dialog ${full ? 'ba-screen' : ''}`}
+                    className={
+                        modal ? `ba-dialog ${full ? 'ba-screen' : ''}` : `ba-island ${collapsed ? 'ba-narrow' : ''}`
+                    }
                     aria-label="Books assistant"
                     onCancel={(e) => {
                         e.preventDefault();
@@ -877,9 +906,7 @@ export function Assistant({ sources, slug, slot }: Props) {
                 >
                     {content}
                 </dialog>
-            ) : island ? (
-                <div className={`ba-island ${collapsed ? 'ba-narrow' : ''}`}>{content}</div>
-            ) : null}
+            )}
         </>
     );
 }

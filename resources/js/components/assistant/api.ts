@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect } from 'react';
+import { createContext, useContext, useLayoutEffect, type RefObject } from 'react';
 
 export interface Snapshot {
     kind: string;
@@ -27,6 +27,7 @@ export interface DraftEditor {
 
 export interface AssistantSource {
     scope: 'global' | 'page';
+    scrollRegion?: RefObject<HTMLElement | null>;
     commands?: AssistantCommand[];
     editor?: DraftEditor;
     items?: ContextItem[];
