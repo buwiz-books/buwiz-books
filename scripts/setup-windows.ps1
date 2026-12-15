@@ -121,7 +121,10 @@ function Test-PopplerSupported {
     foreach ($tool in @('pdfinfo', 'pdftotext', 'pdftoppm')) {
         $command = Get-Command $tool -ErrorAction SilentlyContinue
         if ($null -eq $command) { return $false }
-        $help = (& $command.Source -h 2>&1 | Out-String)
+        $help = (& {
+            $ErrorActionPreference = 'Continue'
+            & $command.Source -h 2>&1
+        } | Out-String)
         if ($help -notmatch 'version\s+([0-9]+\.[0-9]+\.[0-9]+)') { return $false }
         $version = $Matches[1]
         if ([version]$version -lt [version]'22.05.0') { return $false }
@@ -169,8 +172,8 @@ if (Test-Path (Join-Path $SystemPgBin 'initdb.exe')) {
         Fail 'PostgreSQL 18 binaries were not found and winget is unavailable. Install PostgreSQL 18, then rerun scripts\setup-windows.ps1.'
     }
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-    $postgresInstallArgs = '--mode unattended --unattendedmodeui none --extract-only 1 --install_runtimes 1 --enable-components server,commandlinetools --prefix "' + $UserPgRoot + '"'
-    & winget install --id PostgreSQL.PostgreSQL.18 --exact --source winget --accept-package-agreements --accept-source-agreements --override $postgresInstallArgs | Out-Host
+    $postgresInstallArgs = '--extract-only 1 --install_runtimes 1 --enable-components server,commandlinetools'
+    & winget install --id PostgreSQL.PostgreSQL.18 --exact --source winget --silent --location $UserPgRoot --custom $postgresInstallArgs --accept-package-agreements --accept-source-agreements | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail 'Could not extract the PostgreSQL 18 binaries with winget.' }
     $PgBin = $UserPgBin
 }
@@ -234,7 +237,7 @@ if (-not (Test-ManagedPgHba $pgHba)) {
 
 & $PgCtl -D $DataDir status | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    & $PgCtl -D $DataDir -l $LogFile start | Out-Host
+    & $PgCtl -D $DataDir -l $LogFile start
     if ($LASTEXITCODE -ne 0) { Fail "PostgreSQL cluster failed to start. See $LogFile." }
 }
 $pgSettings = Invoke-PsqlScalar 'postgres' "SELECT (SELECT setting FROM pg_settings WHERE name = 'listen_addresses') || '|' || (SELECT setting FROM pg_settings WHERE name = 'port')"
