@@ -37,10 +37,14 @@ import { draftApproval } from './catalog';
 import {
     changed,
     editableField,
+    formatOperationHint,
+    operationDraft,
+    parseOperations,
     type AssistantCommand,
     type DraftEditor,
     type AssistantSource,
     type ContextItem,
+    type TmpOperation,
 } from './api';
 import { decide, ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
@@ -215,6 +219,7 @@ export function Assistant({ sources, slug, slot }: Props) {
     );
     const editor = sources.find((s) => s.editor)?.editor;
     const [pending, setPending] = useState<AssistantCommand>();
+    const [operations, setOperations] = useState<TmpOperation[]>([]);
     const [island, setIsland] = useState(false);
     const launcher = useRef<HTMLButtonElement>(null);
     const [palette, setPalette] = useState(false);
@@ -403,6 +408,23 @@ export function Assistant({ sources, slug, slot }: Props) {
         };
     }, []);
     useEffect(() => {
+        const controller = new AbortController();
+        setOperations([]);
+        fetch(`/w/${slug}/assistant/operations`, {
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+        })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((payload) => {
+                if (!controller.signal.aborted) setOperations(parseOperations(payload));
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) setOperations([]);
+            });
+        return () => controller.abort();
+    }, [slug]);
+
+    useEffect(() => {
         document.body.classList.toggle('ba-picking', picking);
         return () => document.body.classList.remove('ba-picking');
     }, [picking]);
@@ -435,6 +457,17 @@ export function Assistant({ sources, slug, slot }: Props) {
                           },
                       })),
                   ),
+                  ...operations.map((op) => ({
+                      label: op.label,
+                      hint: formatOperationHint(op),
+                      run: () => {
+                          setPalette(false);
+                          setIsland(true);
+                          open(null);
+                          update(selected, (current) => ({ ...current, draft: operationDraft(op, current.draft) }));
+                          focus();
+                      },
+                  })),
                   { label: 'Attach context', hint: '@', run: () => open('context') },
                   { label: 'New thread', hint: 'Assistant', run: addThread },
                   { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },

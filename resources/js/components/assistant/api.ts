@@ -50,6 +50,68 @@ export function editableField(item: ContextItem) {
     return item.kind === 'Draft field' && (item.label === 'Description' || item.label === 'Reference');
 }
 
+export type TmpSurface = 'sql' | 'service' | 'workflow' | 'ui';
+export type TmpEffect = 'read_only' | 'draft_write' | 'staged_write' | 'destructive';
+export type TmpRisk = 'low' | 'medium' | 'high';
+export type TmpApproval = 'not_required' | 'recommended' | 'required';
+
+export interface TmpParameter {
+    name: string;
+    description: string;
+    kind: string;
+    required: boolean;
+    resolver?: string;
+    default?: string;
+    values?: string[];
+}
+
+export interface TmpOperation {
+    id: string;
+    label: string;
+    slash: string;
+    description: string;
+    surface: TmpSurface;
+    intent: string[];
+    parameters: TmpParameter[];
+    effect: TmpEffect;
+    risk: TmpRisk;
+    approval: TmpApproval;
+    metric_version: number;
+    verified: boolean;
+    enabled: boolean;
+}
+
+export function parseOperations(payload: unknown): TmpOperation[] {
+    if (!payload || typeof payload !== 'object') return [];
+    const record = payload as { version?: unknown; operations?: unknown };
+    if (record.version !== 1 || !Array.isArray(record.operations)) return [];
+    return record.operations.filter((item): item is TmpOperation => {
+        if (!item || typeof item !== 'object') return false;
+        const op = item as Partial<TmpOperation>;
+        return (
+            typeof op.id === 'string' &&
+            typeof op.label === 'string' &&
+            typeof op.slash === 'string' &&
+            op.slash.startsWith('/') &&
+            typeof op.description === 'string' &&
+            Array.isArray(op.parameters) &&
+            op.verified === true &&
+            op.enabled === true
+        );
+    });
+}
+
+export function formatOperationHint(op: TmpOperation): string {
+    const gate = op.approval === 'required' || op.effect !== 'read_only' ? 'Approval required' : 'Operation';
+    return `${op.slash} · ${gate}`;
+}
+
+export function operationDraft(op: TmpOperation, currentDraft: string): string {
+    const trimmed = currentDraft.trim();
+    if (!trimmed || trimmed.startsWith('/')) return `${op.slash} `;
+    return `${op.slash} ${trimmed}`;
+}
+
 export function changed(item: ContextItem, latest?: ContextItem) {
     return (
         !item.keep &&
