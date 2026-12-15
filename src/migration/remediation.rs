@@ -436,6 +436,14 @@ impl MigrationRemediationService {
             ));
         }
         if !mapping_decision_ids.is_empty() {
+            validate_corrective_mapping_decisions(
+                input.workspace_id,
+                parent.root_batch_id,
+                Some(input.parent_batch_id),
+                input.remediates_verification_report_id,
+                &mapping_decision_ids,
+            )
+            .await?;
             selected_versions.extend(
                 mapping_object_versions(input.workspace_id, parent.root_batch_id, &mapping_decision_ids).await?,
             );

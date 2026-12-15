@@ -1357,16 +1357,20 @@ async fn corrective_remediation_parent_state_and_input_truthfulness_fail_closed(
         Vec::new(),
         vec![original_decision_id],
     )
-    .await?;
-    let noncorrective_precommit = validate_precommit(workspace_id, noncorrective.corrective_batch_id, &user).await?;
-    assert_eq!(noncorrective_precommit.overall_result, "passed");
-    let err = commit_corrective(workspace_id, noncorrective.corrective_batch_id, &user)
-        .await
-        .expect_err("the original non-corrective mapping decision must not satisfy remediation");
+    .await
+    .expect_err("the original non-corrective mapping decision must be rejected before creating a replacement");
     assert!(
-        err.to_string()
+        noncorrective
+            .to_string()
             .contains("immutably bound to the remediated parent batch")
     );
+    let parent_status: String = db::query!(
+        "SELECT status FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {parent_batch_id}"
+    )
+    .scalar()
+    .await?
+    .expect("parent status after non-corrective decision rejection");
+    assert_eq!(parent_status, "remediation_required");
     Ok(())
 }
 
@@ -2786,6 +2790,44 @@ async fn stale_verified_corrective_binding_recovers_to_latest_report_without_rev
         json!({ "create_allowed": true, "recovery_required": true }),
         "the latest report must project server-computed stale-binding recovery eligibility"
     );
+
+    let corrective_child_count_before: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_batches
+         WHERE workspace_id = {workspace_id}
+           AND parent_batch_id = {parent_batch_id}
+           AND batch_kind = 'corrective_remediation'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let stale_decision_create = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        newer_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        vec![corrective_decision_id],
+    )
+    .await;
+    assert!(
+        stale_decision_create.is_err(),
+        "a mapping decision immutably bound to the older report must be rejected at creation rather than strand the replacement"
+    );
+    assert_eq!(
+        stale_decision_create.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let corrective_child_count_after: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_batches
+         WHERE workspace_id = {workspace_id}
+           AND parent_batch_id = {parent_batch_id}
+           AND batch_kind = 'corrective_remediation'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(corrective_child_count_after, corrective_child_count_before);
 
     let recovered_corrective = create_corrective(
         workspace_id,
