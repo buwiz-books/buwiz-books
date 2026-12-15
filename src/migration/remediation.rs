@@ -272,7 +272,6 @@ impl MigrationRemediationService {
                 "corrective remediation must reference the parent batch's failed or unresolved post-commit report",
             ));
         }
-
         let existing: Option<ExistingCorrectiveRow> = db::query!(
             "SELECT id, batch_config_json
              FROM migration_batches
@@ -311,6 +310,17 @@ impl MigrationRemediationService {
                 proposed_operations: proposed_operations(&spec_json),
                 idempotent_replay: true,
             });
+        }
+        if !crate::migration::verification::post_commit_report_is_latest_remediable(
+            input.workspace_id,
+            input.parent_batch_id,
+            input.remediates_verification_report_id,
+        )
+        .await?
+        {
+            return Err(unprocessable(
+                "corrective remediation must reference the parent batch's latest failed or unresolved post-commit report",
+            ));
         }
         if !matches!(
             parent.batch_kind.as_str(),

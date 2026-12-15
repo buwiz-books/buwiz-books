@@ -2473,3 +2473,153 @@ async fn remediated_post_commit_verification_closes_original_critical_exceptions
     assert_eq!(failed_report_still, "failed");
     Ok(())
 }
+
+#[laravel::test]
+async fn stale_multi_hop_remediation_binding_is_rejected_and_latest_chain_can_close(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, parent_batch_id) =
+        prepare_committed_journal_batch(&app, "stale-multi-hop-remediation").await?;
+    let original_id: Uuid = db::query!(
+        "SELECT id FROM journal_headers
+         WHERE workspace_id = {workspace_id} AND source = 'import' ORDER BY created_at ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("original import journal");
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!(
+        "UPDATE journal_headers SET entry_date = '2026-12-01'
+         WHERE workspace_id = {workspace_id} AND id = {original_id}"
+    )
+    .statement()
+    .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+
+    let original_failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
+    assert_eq!(original_failed.overall_result, "failed");
+    let original_report_id = original_failed.verification_report_id;
+    let original_critical = critical_exceptions_without_valid_closure(workspace_id, original_report_id).await?;
+    assert!(original_critical > 0);
+    let (_corrected_mapping_id, first_corrective_decision_id) =
+        corrective_account_signoff(workspace_id, &user, "10100", parent_batch_id, original_report_id).await?;
+
+    let first_corrective = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        original_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        vec![first_corrective_decision_id],
+    )
+    .await?;
+    let first_precommit = validate_precommit(workspace_id, first_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(first_precommit.overall_result, "passed");
+    commit_corrective(workspace_id, first_corrective.corrective_batch_id, &user).await?;
+    let first_child_verification = verify_postcommit(workspace_id, first_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(first_child_verification.overall_result, "passed");
+
+    let first_replacement_id: Uuid = db::query!(
+        "SELECT id FROM journal_headers
+         WHERE workspace_id = {workspace_id}
+           AND source = 'import'
+           AND transaction_type = 'journal'
+           AND reverses_journal_id IS NULL
+           AND id <> {original_id}
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("first replacement journal");
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!(
+        "UPDATE journal_headers SET entry_date = '2026-12-02'
+         WHERE workspace_id = {workspace_id} AND id = {first_replacement_id}"
+    )
+    .statement()
+    .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+
+    let first_remediated = verify_remediated(
+        workspace_id,
+        parent_batch_id,
+        first_corrective.corrective_batch_id,
+        original_report_id,
+        &user,
+    )
+    .await?;
+    assert_eq!(first_remediated.overall_result, "failed");
+    assert_eq!(first_remediated.batch_status, "remediation_required");
+    let first_remediated_report_id = first_remediated.verification_report_id;
+    let first_remediated_critical =
+        critical_exceptions_without_valid_closure(workspace_id, first_remediated_report_id).await?;
+    assert!(
+        first_remediated_critical > 0,
+        "the re-tampered replacement must raise critical exceptions in the first remediated report"
+    );
+    let blockers_before_stale_creation = root_chain_critical_cutover_blockers(workspace_id, parent_batch_id).await?;
+    assert!(blockers_before_stale_creation >= first_remediated_critical);
+
+    let stale_creation = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        original_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        stale_creation.is_err(),
+        "a corrective bound to stale original report A rather than latest failed R1 must be rejected"
+    );
+    assert_eq!(
+        stale_creation.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        root_chain_critical_cutover_blockers(workspace_id, parent_batch_id).await?,
+        blockers_before_stale_creation,
+        "rejecting the stale binding must not mutate or hide the remaining causally unresolved blockers"
+    );
+
+    let latest_corrective = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        first_remediated_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await?;
+    let latest_precommit = validate_precommit(workspace_id, latest_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(latest_precommit.overall_result, "passed");
+    commit_corrective(workspace_id, latest_corrective.corrective_batch_id, &user).await?;
+    let latest_child_verification =
+        verify_postcommit(workspace_id, latest_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(latest_child_verification.overall_result, "passed");
+    let latest_remediated = verify_remediated(
+        workspace_id,
+        parent_batch_id,
+        latest_corrective.corrective_batch_id,
+        first_remediated_report_id,
+        &user,
+    )
+    .await?;
+    assert_eq!(latest_remediated.overall_result, "passed_with_remediation");
+    assert_eq!(
+        critical_exceptions_without_valid_closure(workspace_id, first_remediated_report_id).await?,
+        0,
+        "a remediation causally bound to latest failed R1 must validly close R1 exceptions"
+    );
+    assert_eq!(
+        root_chain_critical_cutover_blockers(workspace_id, parent_batch_id).await?,
+        0,
+        "the valid latest-chain remediation must restore the normal root-chain cutover path"
+    );
+    Ok(())
+}

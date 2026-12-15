@@ -34,6 +34,32 @@ const POST_ORDERING_INDEX: i32 = 40;
 const FINAL_ORDERING_INDEX: i32 = 50;
 const ZERO_TOLERANCE_POLICY: &str = "zero_exact_scale8";
 
+pub(crate) async fn post_commit_report_is_latest_remediable(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    report_id: Uuid,
+) -> laravel::Result<bool> {
+    #[derive(db::FromRow)]
+    struct LatestReportRow {
+        id: Uuid,
+        overall_result: String,
+    }
+    let latest: Option<LatestReportRow> = db::query!(
+        "SELECT id, overall_result
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id}
+           AND batch_id = {batch_id}
+           AND verification_type = 'post_commit_verification'
+         ORDER BY verification_sequence DESC
+         LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    Ok(latest.is_some_and(|report| {
+        report.id == report_id && matches!(report.overall_result.as_str(), "failed" | "unresolved")
+    }))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub struct VerificationRunResult {
@@ -220,7 +246,6 @@ impl MigrationVerificationService {
                 "remediated verification must reference the failed or unresolved post-commit report being remediated",
             ));
         }
-
         let operation_key = format!("verify-post-commit-remediation-{corrective_batch_id}");
         let request_sha256 = dependency_input_sha256(&json!({
             "batch_id": batch_id,
@@ -250,6 +275,11 @@ impl MigrationVerificationService {
             }
             return Err(conflict(
                 "remediated verification operation exists in a non-terminal state and cannot be replayed exactly",
+            ));
+        }
+        if !post_commit_report_is_latest_remediable(workspace_id, batch_id, remediates_report_id).await? {
+            return Err(conflict(
+                "remediated verification must reference the parent batch's latest failed or unresolved post-commit report",
             ));
         }
 
@@ -806,6 +836,14 @@ async fn resolve_superseded_verification_exceptions(
                 && exception.migration_object_id == row.migration_object_id
         });
         if still_present {
+            continue;
+        }
+        let supersession_valid: bool =
+            db::query!("SELECT migration_verification_supersession_is_valid({workspace_id}, {row.id}, {report_id})")
+                .scalar()
+                .await?
+                .unwrap_or(false);
+        if !supersession_valid {
             continue;
         }
         let resolution_evidence = json!({
