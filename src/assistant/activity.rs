@@ -59,7 +59,7 @@ fn pilot() -> bool {
 
 // The v1 catalog stays preview-only. Only these parity-tested handlers have a
 // local test projection. Production requires separate, reviewed release evidence.
-fn eligible(op: &Operation, role: WorkspaceRole, local: bool) -> Option<Operation> {
+pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: bool) -> Option<Operation> {
     if !matches!(op.id.as_str(), ACCOUNT | CATEGORY)
         || op.metric_version != 1
         || !op.policy.allows(role)
@@ -87,10 +87,20 @@ fn eligible(op: &Operation, role: WorkspaceRole, local: bool) -> Option<Operatio
     .then_some(op)
 }
 
+pub(crate) fn eligible_operations(role: WorkspaceRole, local: bool) -> Vec<Operation> {
+    books_registry()
+        .all()
+        .iter()
+        .filter_map(|op| eligible_operation(op, role, local))
+        .collect()
+}
+
 pub fn catalog(role: WorkspaceRole) -> Vec<Value> {
     let local = pilot();
-    books_registry().all().iter().filter_map(|op|eligible(op,role,local))
-        .map(|op|json!({"id":op.id,"metric_version":op.metric_version,"effect":op.effect,"evidence":op.evidence,"pilot":local})).collect()
+    eligible_operations(role, local)
+        .into_iter()
+        .map(|op|json!({"id":op.id,"metric_version":op.metric_version,"effect":op.effect,"evidence":op.evidence,"pilot":local}))
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,7 +244,7 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
             let Some(draft) = draft else { return Ok(unavailable()) };
             let Some(op) = books_registry()
                 .get(&draft.operation)
-                .and_then(|op| eligible(op, owner.role, pilot()))
+                .and_then(|op| eligible_operation(op, owner.role, pilot()))
             else {
                 return Ok(unavailable());
             };
@@ -458,21 +468,21 @@ mod tests {
     fn production_needs_both_reviews_and_a_registered_safe_read() {
         let role = WorkspaceRole::Owner;
         for op in books_registry().all() {
-            assert!(eligible(op, role, false).is_none());
-            assert!(eligible(op, WorkspaceRole::Viewer, true).is_none());
+            assert!(eligible_operation(op, role, false).is_none());
+            assert!(eligible_operation(op, WorkspaceRole::Viewer, true).is_none());
             assert_eq!(
-                eligible(op, role, true).is_some(),
+                eligible_operation(op, role, true).is_some(),
                 matches!(op.id.as_str(), ACCOUNT | CATEGORY)
             );
         }
-        let mut op = eligible(books_registry().get(ACCOUNT).unwrap(), role, true).unwrap();
-        assert!(eligible(&op, role, false).is_none());
+        let mut op = eligible_operation(books_registry().get(ACCOUNT).unwrap(), role, true).unwrap();
+        assert!(eligible_operation(&op, role, false).is_none());
         op.evidence.push(EvidenceKind::HumanReview);
-        assert!(eligible(&op, role, false).is_some());
+        assert!(eligible_operation(&op, role, false).is_some());
         op.enabled = false;
-        assert!(eligible(&op, role, true).is_none());
+        assert!(eligible_operation(&op, role, true).is_none());
         op.enabled = true;
         op.effect = Effect::DraftWrite;
-        assert!(eligible(&op, role, true).is_none());
+        assert!(eligible_operation(&op, role, true).is_none());
     }
 }
