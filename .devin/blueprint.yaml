@@ -14,8 +14,13 @@ initialize:
         scripts/setup.sh
       else
         git fetch origin d8ad7eac32981559b9e9be6175fb9b21f57c1460
+        created_scripts_dir=0
+        if [ ! -d scripts ]; then
+          mkdir -p scripts
+          created_scripts_dir=1
+        fi
         setup=$(mktemp scripts/.setup-XXXXXX)
-        trap 'rm -f "$setup"' EXIT
+        trap 'rm -f "$setup"; [ "$created_scripts_dir" -eq 1 ] && rmdir scripts 2>/dev/null || true' EXIT
         git show d8ad7eac32981559b9e9be6175fb9b21f57c1460:scripts/setup.sh > "$setup"
         bash "$setup"
       fi
