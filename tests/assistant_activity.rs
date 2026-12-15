@@ -37,6 +37,68 @@ fn amount(value: &Value) -> Decimal {
 }
 
 #[laravel::test]
+async fn one_message_preserves_order_and_scope_for_repeated_and_exact_actions(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let month = json!({"mode":"month","year":2026,"month":12});
+    let mut req = operation("ledger.account_activity", json!({}));
+    let ledger =
+        json!({"operation":"ledger.account_activity","metric_version":1,"fields":{"account":"10200","period":month}});
+    let category =
+        json!({"operation":"Category TOTAL","metric_version":1,"fields":{"category":"60400","period":month}});
+    let day = json!({"operation":"/category","metric_version":1,"fields":{"category":"60400","period":{"mode":"date","date":"2026-12-01"}}});
+    req["message"] = json!({"kind":"batch","actions":[day,ledger,category,ledger]});
+    let reply = send(&app, &user, req).await;
+    assert_eq!(reply["kind"], "batch");
+    let results = reply["results"].as_array().unwrap();
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0]["kind"], "empty");
+    assert_eq!(results[0]["operation"], "accounts.category_activity");
+    assert_eq!(amount(&results[1]["metrics"][0]["net"]), Decimal::from(106550));
+    assert_eq!(amount(&results[2]["metrics"][0]["net"]), Decimal::from(15000));
+    assert_eq!(results[1]["metrics"], results[3]["metrics"]);
+    assert_ne!(results[1]["scope"], results[3]["scope"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bad_action_rejects_the_whole_batch_without_partial_results(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let mut req = operation("ledger.account_activity", json!({}));
+    let valid = json!({"operation":"ledger.account_activity","metric_version":1,"fields":{"account":"10200","period":{"mode":"month","year":2026,"month":12}}});
+    for actions in [json!([]), json!([valid]), json!([valid, valid, valid, valid, valid])] {
+        req["message"] = json!({"kind":"batch","actions":actions});
+        app.post(PATH)
+            .acting_as(&user)
+            .json(req.clone())
+            .await
+            .assert_status(422);
+    }
+    req["message"] = json!({"kind":"batch","actions":[valid,valid]});
+    for fields in [
+        json!({"account":"10200"}),
+        json!({"account":["10200","10200"],"period":{"mode":"this_month"}}),
+        json!({"account":"1020","period":{"mode":"this_month"}}),
+        json!({"total":1}),
+    ] {
+        let mut bad = req.clone();
+        bad["message"]["actions"][1]["fields"] = fields;
+        app.post(PATH).acting_as(&user).json(bad).await.assert_status(422);
+    }
+    for key in [
+        "account activ",
+        "reports.profit_and_loss",
+        "category activity or account activity",
+    ] {
+        let mut bad = req.clone();
+        bad["message"]["actions"][1]["operation"] = json!(key);
+        assert_eq!(send(&app, &user, bad).await, json!({"kind":"unavailable"}));
+    }
+    req["message"]["actions"][1]["fields"]["account"] = json!({"id":str::uuid()});
+    assert_eq!(send(&app, &user, req).await, json!({"kind":"denied"}));
+    Ok(())
+}
+
+#[laravel::test]
 async fn drafts_bind_scope_to_one_turn_and_cannot_replay(app: Application) -> laravel::Result<()> {
     let user = demo().await?;
     let mut request = operation("ledger.account_activity", json!({"account":"10200"}));

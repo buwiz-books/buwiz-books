@@ -336,6 +336,20 @@ async fn activity_pilot_rechecks_identity_role_and_tenant_on_resume(app: Applica
     assert_eq!(allowed.json()["operations"].as_array().unwrap().len(), 2);
     let denied = app.post(path).acting_as(&owner).json(request.clone()).await;
     assert_eq!(denied.json()["result"], json!({"kind":"denied"}));
+    let local = str::uuid();
+    db::query!("INSERT INTO accounts(id,workspace_id,account_number,name,account_type,normal_balance) VALUES ({local},{ws},'TMP9','Local','asset','debit')").insert().await?;
+    let read = |account| json!({"operation":"ledger.account_activity","metric_version":1,"fields":{"account":{"id":account},"period":{"mode":"this_month"}}});
+    let mut batch = request.clone();
+    batch["message"] = json!({"kind":"batch","actions":[read(local),read(id)]});
+    for user in [&viewer, &outsider] {
+        app.post(path)
+            .acting_as(user)
+            .json(batch.clone())
+            .await
+            .assert_status(403);
+    }
+    let denied = app.post(path).acting_as(&owner).json(batch).await;
+    assert_eq!(denied.json()["result"], json!({"kind":"denied"}));
     request["message"]["fields"] = json!({});
     let pending = app.post(path).acting_as(&accountant).json(request.clone()).await;
     let result = pending.json();

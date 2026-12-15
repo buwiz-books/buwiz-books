@@ -249,7 +249,7 @@
 .ba-guided button:not(:disabled):hover,
 .ba-guided [aria-selected='true'],
 .ba-guided [aria-pressed='true'],
-.ba-tokens > button {
+.ba-tokens > button:not([aria-pressed]) {
     background: var(--soft);
     color: var(--accent);
 }
@@ -348,6 +348,19 @@
 }
 .ba-controls {
     min-height: 40px;
+}
+.ba-controls small {
+    min-width: 0;
+    overflow-x: auto;
+}
+.ba-tokens > button[aria-pressed] {
+    min-width: 36px;
+    justify-content: center;
+    border: 1px solid var(--rule);
+}
+.ba-tokens > button[aria-pressed='true'] {
+    border-color: currentColor;
+    font-weight: 600;
 }
 .ba-controls button:first-child:not(.ba-apply) {
     color: var(--accent);

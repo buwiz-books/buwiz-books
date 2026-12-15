@@ -22,9 +22,56 @@ export interface Tag {
     value: Literal;
     ranges?: Pair[];
 }
-export interface GuidedDraft {
+export interface GuidedAction {
     operation: string;
     tags: Tag[];
+}
+export interface GuidedDraft {
+    actions: GuidedAction[];
+    active: number;
+    review?: boolean;
+}
+
+export const maxActions = 4;
+
+export function editAction(draft: GuidedDraft, tags: Tag[]): GuidedDraft {
+    const { actions, active } = draft;
+    return { active, actions: actions.map((action, i) => (i === active ? { ...action, tags } : action)) };
+}
+
+export function actionState(action: GuidedAction, operations: TmpOperation[], view?: AppliedView) {
+    const op = operations.find((o) => o.id === action.operation);
+    const tags = action.tags.filter(
+        (t) => typeof t.value !== 'object' || !('page' in t.value) || JSON.stringify(t.value) === JSON.stringify(view),
+    );
+    const states = op ? fieldState(op, tags) : [];
+    const valid =
+        !!op &&
+        tags.length === action.tags.length &&
+        tags.every((t) => !!op.controls[t.name]) &&
+        states.every((s) => !s.invalid);
+    return { op, tags, states, valid };
+}
+
+export function appliedValues(view?: AppliedView): Partial<Record<string, Literal>> {
+    if (!view) return {};
+    const values: Partial<Record<string, Literal>> = {};
+    let period: Pair | undefined;
+    if (view.page === 'ledger') {
+        const { account_id, date_from, date_to, statuses } = view.filter;
+        if (typeof account_id === 'string') values.account = { id: account_id };
+        if (typeof date_from === 'string' && typeof date_to === 'string') period = { from: date_from, to: date_to };
+        if (Array.isArray(statuses) && statuses.length === 1 && ['posted', 'draft'].includes(statuses[0]))
+            values.status = statuses[0];
+    } else if (view.page === 'category') {
+        values.category = { id: view.id };
+        values.include_children = view.include_children;
+        period = view.period;
+    } else if (view.page === 'financials') period = view.period;
+    else if (view.page === 'accounts' && view.id) values.account = { id: view.id };
+    if (period && !rangeError([period], { max_ranges: 1, max_days: 366 }))
+        values.period = { mode: 'ranges', ranges: [period] };
+    return values;
 }
 
 export function rank(label: string, query: string) {
@@ -53,7 +100,7 @@ export function fieldState(op: TmpOperation, tags: Tag[]) {
         return { field, control, ...countInfo(control, tags.filter((t) => t.name === field.name).length) };
     });
 }
-export function rangeError(ranges: Pair[], limits: NonNullable<Control['period']>) {
+export function rangeError(ranges: Pair[], limits: Pick<NonNullable<Control['period']>, 'max_ranges' | 'max_days'>) {
     if (!ranges.length || ranges.length > limits.max_ranges) return `Choose 1–${limits.max_ranges} ranges`;
     let days = 0;
     for (const [i, { from, to }] of ranges.entries()) {

@@ -1,4 +1,5 @@
 import type { ContextItem } from '@/components/assistant/api';
+import { rangeError, type GuidedAction } from '@/components/assistant/tokens';
 import type {
     AccountItem,
     DimensionOption,
@@ -8,6 +9,42 @@ import type {
     TransactionType,
 } from '@/types/books';
 import type { JournalDraftLine, PaySplitLine } from './helpers';
+
+export function ledgerTotal(
+    applied: Record<string, unknown>,
+    query: Record<string, string>,
+    account: { id: string; name: string },
+): { label: string; action: GuidedAction } | undefined {
+    const { account_id, date_from, date_to, statuses, ...other } = applied;
+    if (
+        account_id !== account.id ||
+        query.account_id !== account.id ||
+        typeof date_from !== 'string' ||
+        typeof date_to !== 'string' ||
+        query.date_from !== date_from ||
+        query.date_to !== date_to ||
+        !Array.isArray(statuses) ||
+        statuses.length > 1 ||
+        (query.statuses ?? '') !== statuses.join(',') ||
+        Object.keys(query).some((k) => !['account_id', 'date_from', 'date_to', 'statuses', 'selected'].includes(k)) ||
+        Object.values(other).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== ''))
+    )
+        return;
+    const status = statuses[0] ?? 'posted';
+    const ranges = [{ from: date_from, to: date_to }];
+    if (!['posted', 'draft'].includes(status) || rangeError(ranges, { max_ranges: 1, max_days: 366 })) return;
+    return {
+        label: status === 'posted' ? 'Posted total' : 'Draft total',
+        action: {
+            operation: 'ledger.account_activity',
+            tags: [
+                { name: 'account', label: account.name, value: { id: account.id } },
+                { name: 'period', label: `${date_from} – ${date_to}`, value: { mode: 'ranges', ranges }, ranges },
+                { name: 'status', label: status, value: status },
+            ],
+        },
+    };
+}
 
 export function ledgerKey(accountId: string, row: LedgerRowData) {
     return `ledger:${accountId}:${row.id}:${row.line_id ?? ''}`;

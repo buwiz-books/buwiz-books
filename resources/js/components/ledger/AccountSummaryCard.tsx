@@ -7,6 +7,7 @@ interface AccountSummaryCardProps {
     balance: string;
     transactionCount: number;
     currency: string;
+    totalSlot?: (node: HTMLDivElement | null) => void;
 }
 
 const TYPE_COLORS: Record<string, { bg: string; text: string; icon: string }> = {
@@ -34,6 +35,7 @@ export default function AccountSummaryCard({
     balance,
     transactionCount,
     currency,
+    totalSlot,
 }: AccountSummaryCardProps) {
     const typeConf = TYPE_COLORS[accountType] ?? { bg: '#f1f5f9', text: '#64748b', icon: '?' };
     const isNegative = balance.trim().startsWith('-');
@@ -51,9 +53,12 @@ export default function AccountSummaryCard({
             </div>
 
             <div className="min-w-0 flex-1">
-                <span className="block text-[10px] font-medium tracking-wider text-slate-400 uppercase dark:text-slate-500">
-                    {formatTypeName(accountType)}
-                </span>
+                <div className="flex items-center gap-2">
+                    <span className="truncate text-[10px] font-medium tracking-wider text-slate-400 uppercase dark:text-slate-500">
+                        {formatTypeName(accountType)}
+                    </span>
+                    <div className="shrink-0" ref={totalSlot} />
+                </div>
                 <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {accountName}

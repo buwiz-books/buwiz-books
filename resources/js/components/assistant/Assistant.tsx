@@ -173,21 +173,27 @@ function Conversation({
                                 Books · {message.error ? 'Failed' : 'Done'}
                                 {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
                             </summary>
-                            {message.activity.draft.tags.map((t) => (
-                                <div key={t.name}>
-                                    {t.name.replaceAll('_', ' ')}: {t.label}
+                            {message.activity.draft.actions.map((action, i) => (
+                                <div key={i}>
+                                    {i + 1}.{' '}
+                                    {action.tags.map((t) => `${t.name.replaceAll('_', ' ')}: ${t.label}`).join(' · ')}
                                 </div>
                             ))}
                         </details>
                     )}
                     {message.error ? (
                         <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
-                    ) : message.metric ? (
-                        <BooksCard
-                            card={{ type: 'Metric', result: message.metric }}
-                            source={{ slug, navigate }}
-                            decide={() => {}}
-                        />
+                    ) : message.readings ? (
+                        message.readings.map((result, i) => (
+                            <div key={result.scope} className="space-y-1">
+                                {message.readings!.length > 1 && <small>Action {i + 1}</small>}
+                                <BooksCard
+                                    card={{ type: 'Metric', result }}
+                                    source={{ slug, navigate }}
+                                    decide={() => {}}
+                                />
+                            </div>
+                        ))
                     ) : (
                         <div className="space-y-2">
                             {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
@@ -274,6 +280,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [loadingOperations, setLoadingOperations] = useState(false);
     const guided = thread.draft.trimStart().startsWith('!');
     const view = sources.find((s) => s.view)?.view;
+    const shortcut = sources.find((s) => s.shortcut)?.shortcut;
     const [island, setIsland] = useState(false);
     const launcher = useRef<HTMLButtonElement>(null);
     const [palette, setPalette] = useState(false);
@@ -977,6 +984,24 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     return (
         <>
+            {shortcut &&
+                createPortal(
+                    <button
+                        type="button"
+                        className="inline-flex min-h-7 cursor-pointer items-center gap-1 text-xs font-semibold text-violet-700 hover:underline dark:text-violet-300"
+                        onClick={() => {
+                            const guided = { actions: [shortcut.action], active: 0, review: true };
+                            const id = next.current++;
+                            setThreads((all) => [...all, { ...newThread(id), draft: '!', guided }]);
+                            activate(id);
+                            setIsland(true);
+                            setReading('mini');
+                        }}
+                    >
+                        <Sparkles size={13} aria-hidden /> {shortcut.label}
+                    </button>,
+                    shortcut.slot,
+                )}
             {slot &&
                 createPortal(
                     <button

@@ -25,7 +25,7 @@ interface Turn {
 }
 
 interface Reply {
-    metric?: Metric;
+    readings?: Metric[];
     elapsed?: number;
     answer?: string;
     text?: string;
@@ -133,8 +133,8 @@ export function stop(thread: Thread): Thread {
 export function history(thread: Thread) {
     return thread.messages
         .filter(
-            ({ answer, activity, metric }) =>
-                !activity && !metric && answer && new TextEncoder().encode(answer).length <= 16_384,
+            ({ answer, activity, readings }) =>
+                !activity && !readings && answer && new TextEncoder().encode(answer).length <= 16_384,
         )
         .slice(-4)
         .map(({ question, context, answer }) => ({ question, context, answer }));

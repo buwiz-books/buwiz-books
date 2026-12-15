@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { workspacePath } from '@/types/books';
 import { getJsonHeaders } from '@/lib/csrf';
-import type { GuidedDraft } from './tokens';
+import { maxActions, type GuidedAction, type GuidedDraft } from './tokens';
 import type { TmpOperation } from './operations';
 
 const account = 'ledger.account_activity';
@@ -102,7 +102,12 @@ const envelope = z.strictObject({
     turn: z.uuid(),
     invocation: z.uuid(),
     elapsed_ms: z.int().nonnegative(),
-    result: z.union([metric, choice, z.strictObject({ kind: z.enum(['denied', 'unavailable']) })]),
+    result: z.union([
+        metric,
+        choice,
+        z.strictObject({ kind: z.enum(['denied', 'unavailable']) }),
+        z.strictObject({ kind: z.literal('batch'), results: z.array(metric).min(2).max(maxActions) }),
+    ]),
 });
 export interface ActivityRequest {
     thread: string;
@@ -113,31 +118,55 @@ export function checkedActivity(raw: unknown, { thread, turn, draft }: ActivityR
     const parsed = envelope.safeParse(raw);
     if (!parsed.success || parsed.data.thread !== thread || parsed.data.turn !== turn) return;
     const { result } = parsed.data;
-    if ('operation' in result && result.operation !== draft.operation) return;
-    if ('record' in result) {
-        const key = result.operation === account ? 'account' : 'category';
-        const input = draft.tags.find((t) => t.name === key)?.value;
-        if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
-        const ranges = draft.tags.find((t) => t.name === 'period')?.ranges;
+    const { actions } = draft;
+    if (result.kind === 'batch') {
         if (
-            !ranges ||
-            ranges.length !== result.metrics.length ||
-            ranges.some((r, i) => r.from !== result.metrics[i].from || r.to !== result.metrics[i].to)
+            result.results.length !== actions.length ||
+            new Set(result.results.map((r) => r.scope)).size !== actions.length ||
+            !result.results.every((r, i) => matchesAction(r, actions[i]))
         )
             return;
-        if (result.operation === account) {
-            if (result.filter.status !== (draft.tags.find((t) => t.name === 'status')?.value ?? 'posted')) return;
-        } else if (
-            result.filter.include_children !== (draft.tags.find((t) => t.name === 'include_children')?.value ?? true)
-        )
-            return;
+    } else if ('operation' in result) {
+        if (actions.length !== 1 || actions[0].operation !== result.operation) return;
+        if ('record' in result && !matchesAction(result, actions[0])) return;
     }
     return parsed.data;
 }
 
+function matchesAction(result: Metric, draft: GuidedAction) {
+    if (result.operation !== draft.operation) return false;
+    const key = result.operation === account ? 'account' : 'category';
+    const input = draft.tags.find((t) => t.name === key)?.value;
+    if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
+    const ranges = draft.tags.find((t) => t.name === 'period')?.ranges;
+    if (
+        !ranges ||
+        ranges.length !== result.metrics.length ||
+        ranges.some((r, i) => r.from !== result.metrics[i].from || r.to !== result.metrics[i].to)
+    )
+        return;
+    if (result.operation === account) {
+        if (result.filter.status !== (draft.tags.find((t) => t.name === 'status')?.value ?? 'posted')) return;
+    } else if (
+        result.filter.include_children !== (draft.tags.find((t) => t.name === 'include_children')?.value ?? true)
+    )
+        return;
+    return true;
+}
+
 export async function readActivity(slug: string, request: ActivityRequest, signal: AbortSignal) {
     const { draft, thread, turn } = request;
-    const fields = Object.fromEntries(draft.tags.map((t) => [t.name, t.value]));
+    const actions = draft.actions.map(({ operation, tags }) => ({
+        operation,
+        metric_version: 1,
+        fields: Object.fromEntries(tags.map((t) => [t.name, t.value])),
+    }));
+    if (
+        !actions.length ||
+        actions.length > maxActions ||
+        actions.some((action, i) => Object.keys(action.fields).length !== draft.actions[i].tags.length)
+    )
+        return { error: 'Check each action and its values before running.' };
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',
         signal,
@@ -147,16 +176,17 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
             version: 2,
             thread,
             turn,
-            message: { kind: 'operation', operation: draft.operation, metric_version: 1, fields },
+            message: actions.length === 1 ? { kind: 'operation', ...actions[0] } : { kind: 'batch', actions },
         }),
     });
     const data = response.ok ? checkedActivity(await response.json(), request) : undefined;
     if (response.status === 403 || data?.result.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
     if (data?.result.kind === 'choose') return { error: 'Select the missing values in guided chat and try again.' };
+    if (data?.result.kind === 'batch') return { readings: data.result.results, elapsed: data.elapsed_ms };
     if (!data || !('metrics' in data.result))
         return { error: 'Books couldn’t verify this activity. Check the filters and try again.' };
-    return { metric: data.result, elapsed: data.elapsed_ms };
+    return { readings: [data.result], elapsed: data.elapsed_ms };
 }
 
 export function sourcePath(slug: string, result: Metric, index: number, journalIndex?: number) {

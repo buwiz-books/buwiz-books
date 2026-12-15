@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runnableOperations } from './activity';
+import { actionState, appliedValues, editAction } from './tokens';
+import { ledgerTotal } from '../transactions/assistant';
 import { formatOperationHint, operationDraft, parseOperations, type TmpOperation } from './operations';
 
 const sampleOp: TmpOperation = {
@@ -27,6 +29,35 @@ const earnings = { ...sampleOp, id: 'reports.profit_and_loss', slash: '/earnings
 const operations = [sampleOp, earnings];
 
 describe('TMP operations client helpers', () => {
+    it('checks each action independently even when repeated, including counts and stale fields', () => {
+        const tag = { name: 'account', label: 'Cash', value: { id: crypto.randomUUID() } };
+        const action = { operation: sampleOp.id, tags: [tag] };
+        const draft = { actions: [action, action], active: 1 };
+        const removed = editAction(draft, []);
+        expect(removed.actions[0]).toBe(action);
+        expect(removed.actions.map((a) => actionState(a, operations).valid)).toEqual([true, false]);
+        expect(actionState({ ...action, tags: [tag, tag] }, operations).valid).toBe(false);
+        expect(actionState({ ...action, tags: [tag, { ...tag, name: 'total' }] }, operations).valid).toBe(false);
+        expect(actionState(action, []).valid).toBe(false);
+    });
+    it('suggests applied values and offers Ledger totals only for expressible, committed filters', () => {
+        const account = { id: crypto.randomUUID(), name: 'Bank' };
+        const query = { account_id: account.id, date_from: '2026-12-01', date_to: '2026-12-31' };
+        const applied = { ...query, statuses: [], types: [], q: null };
+        const values = appliedValues({ page: 'ledger', filter: applied });
+        expect(values.account).toEqual({ id: account.id });
+        expect(values.status).toBeUndefined();
+        const total = ledgerTotal(applied, query, account);
+        expect(total?.label).toBe('Posted total');
+        expect(total?.action.tags[1].value).toEqual(values.period);
+        expect(ledgerTotal({ ...applied, statuses: ['draft'] }, { ...query, statuses: 'draft' }, account)?.label).toBe(
+            'Draft total',
+        );
+        expect(ledgerTotal({ ...applied, types: ['payment'] }, query, account)).toBeUndefined();
+        expect(ledgerTotal(applied, { ...query, q: 'text' }, account)).toBeUndefined();
+        expect(ledgerTotal(applied, { ...query, date_to: '2026-12-02' }, account)).toBeUndefined();
+        expect(ledgerTotal(applied, query, { ...account, id: crypto.randomUUID() })).toBeUndefined();
+    });
     it('requires separate v2 evidence for runnable low-risk operations', () => {
         const pilot = {
             id: sampleOp.id,
