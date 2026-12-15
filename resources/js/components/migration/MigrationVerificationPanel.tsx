@@ -7,6 +7,7 @@ import {
     correctiveComparisonCandidates,
     correctiveDecisionMatches,
     correctiveRemediationCreationEnabled,
+    correctiveSelectionsForReport,
     exceptionMatches,
     exceptionResolutionEligibility,
     exceptionResolutionIdempotencyKey,
@@ -332,6 +333,11 @@ export function MigrationVerificationPanel({
     };
 
     const report = detail?.report ?? null;
+    useEffect(() => {
+        setSelectedJournalKeys(new Set());
+        setSelectedBankIds(new Set());
+        setSelectedDecisionIds(new Set());
+    }, [report?.id]);
     const controls = detail?.control_totals ?? [];
     const exceptions = detail?.exceptions ?? [];
     const filteredExceptions = exceptions.filter((exception) =>
@@ -380,6 +386,13 @@ export function MigrationVerificationPanel({
         report.verification_type === 'post_commit_verification' &&
         ['failed', 'unresolved'].includes(report.overall_result),
     );
+    const correctiveDecisionCandidateIds = correctiveDecisions.map(({ decision }) => decision.id).sort();
+    const remediationJournalSelection = correctiveSelectionsForReport(selectedJournalKeys, journalCandidates);
+    const remediationBankSelection = correctiveSelectionsForReport(selectedBankIds, bankCandidates);
+    const remediationDecisionSelection = correctiveSelectionsForReport(
+        selectedDecisionIds,
+        correctiveDecisionCandidateIds,
+    );
     const correctiveEligibility = detail?.corrective_remediation_eligibility ?? null;
     const mayCreateRemediation = correctiveRemediationCreationEnabled(
         remediationReport,
@@ -412,9 +425,9 @@ export function MigrationVerificationPanel({
                 `/migration/batches/${batchId}/corrective-remediation`,
                 {
                     remediates_verification_report_id: report.id,
-                    journal_group_keys: [...selectedJournalKeys].sort(),
-                    bank_object_identity_ids: [...selectedBankIds].sort(),
-                    mapping_decision_ids: [...selectedDecisionIds].sort(),
+                    journal_group_keys: remediationJournalSelection,
+                    bank_object_identity_ids: remediationBankSelection,
+                    mapping_decision_ids: remediationDecisionSelection,
                 },
                 'Corrective remediation child batch created with immutable scope evidence.',
             );
@@ -878,9 +891,9 @@ export function MigrationVerificationPanel({
                                             disabled={
                                                 !mayCreateRemediation ||
                                                 creatingRemediation ||
-                                                selectedJournalKeys.size +
-                                                    selectedBankIds.size +
-                                                    selectedDecisionIds.size ===
+                                                remediationJournalSelection.length +
+                                                    remediationBankSelection.length +
+                                                    remediationDecisionSelection.length ===
                                                     0
                                             }
                                             onClick={() => void createRemediation()}

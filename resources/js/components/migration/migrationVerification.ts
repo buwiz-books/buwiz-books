@@ -151,6 +151,11 @@ export function correctiveRemediationCreationEnabled(
     return Boolean(remediationReport && eligibility?.create_allowed && canManage && !detailLoading && detailLoaded);
 }
 
+export function correctiveSelectionsForReport(selected: ReadonlySet<string>, candidates: readonly string[]): string[] {
+    const valid = new Set(candidates);
+    return [...selected].filter((value) => valid.has(value)).sort();
+}
+
 export interface VerificationReportDetail {
     report: VerificationReportSummary & {
         input_snapshot_id: string | null;

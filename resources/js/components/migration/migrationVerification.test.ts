@@ -6,6 +6,7 @@ import {
     correctiveComparisonCandidates,
     correctiveDecisionMatches,
     correctiveRemediationCreationEnabled,
+    correctiveSelectionsForReport,
     exceptionMatches,
     exceptionResolutionEligibility,
     exceptionResolutionIdempotencyKey,
@@ -55,6 +56,14 @@ describe('migration verification helpers', () => {
             ),
         ).toBe(false);
         expect(correctiveRemediationCreationEnabled(true, null, true, false, true)).toBe(false);
+    });
+
+    it('scopes corrective submission selections to candidates from the newly selected report', () => {
+        const selectedOnOlderReport = new Set(['stale-decision', 'shared-decision']);
+        expect(correctiveSelectionsForReport(selectedOnOlderReport, ['shared-decision', 'new-decision'])).toEqual([
+            'shared-decision',
+        ]);
+        expect(correctiveSelectionsForReport(selectedOnOlderReport, ['new-decision'])).toEqual([]);
     });
 
     it('groups control totals by backend report family in stable order', () => {
