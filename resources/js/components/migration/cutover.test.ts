@@ -80,6 +80,7 @@ const reportDetail = (id: string, exceptions: VerificationException[] = []): Ver
         rules_version: 'r',
         summary: {},
     },
+    corrective_remediation_eligibility: { create_allowed: false, recovery_required: false },
     control_totals: [],
     exceptions,
     acceptances: [],
@@ -432,6 +433,7 @@ describe('cutover evidence helpers', () => {
             ],
             exceptions: [],
             acceptances: [],
+            corrective_remediation_eligibility: { create_allowed: false, recovery_required: false },
         } satisfies VerificationReportDetail;
         expect(checklistRows(detail)).toEqual([
             {

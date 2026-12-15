@@ -5,7 +5,10 @@ import {
     bankRemediationCandidates,
     controlsByFamily,
     correctiveComparisonCandidates,
-    correctiveDecisionMatches,
+    correctiveDecisionIsCurrentCandidate,
+    correctiveDecisionSelectionsForReport,
+    correctiveRemediationCreationEnabled,
+    correctiveSelectionsForReport,
     exceptionMatches,
     exceptionResolutionEligibility,
     exceptionResolutionIdempotencyKey,
@@ -17,6 +20,7 @@ import {
     terminalArchiveSupersessionClosure,
     utf8ByteLength,
     verificationResultLabel,
+    type CorrectiveDecisionSelectionMap,
     type MigrationBatchEvent,
     type MigrationCorrectiveChild,
     type MigrationOperationEvidence,
@@ -204,7 +208,7 @@ export function MigrationVerificationPanel({
     const [acceptanceOpen, setAcceptanceOpen] = useState(false);
     const [selectedJournalKeys, setSelectedJournalKeys] = useState<Set<string>>(new Set());
     const [selectedBankIds, setSelectedBankIds] = useState<Set<string>>(new Set());
-    const [selectedDecisionIds, setSelectedDecisionIds] = useState<Set<string>>(new Set());
+    const [selectedDecisionScopes, setSelectedDecisionScopes] = useState<CorrectiveDecisionSelectionMap>({});
     const [creatingRemediation, setCreatingRemediation] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [terminalOpen, setTerminalOpen] = useState(false);
@@ -275,7 +279,7 @@ export function MigrationVerificationPanel({
         setDetail(null);
         setSelectedJournalKeys(new Set());
         setSelectedBankIds(new Set());
-        setSelectedDecisionIds(new Set());
+        setSelectedDecisionScopes({});
         void loadReports();
     }, [loadReports, batchStatus, batchEventCount]);
 
@@ -331,6 +335,11 @@ export function MigrationVerificationPanel({
     };
 
     const report = detail?.report ?? null;
+    useEffect(() => {
+        setSelectedJournalKeys(new Set());
+        setSelectedBankIds(new Set());
+        setSelectedDecisionScopes({});
+    }, [report?.id]);
     const controls = detail?.control_totals ?? [];
     const exceptions = detail?.exceptions ?? [];
     const filteredExceptions = exceptions.filter((exception) =>
@@ -364,8 +373,9 @@ export function MigrationVerificationPanel({
         return mappings.flatMap((mapping) =>
             (mapping.decisions ?? [])
                 .filter((decision) =>
-                    correctiveDecisionMatches(
-                        decision.target_diff_json,
+                    correctiveDecisionIsCurrentCandidate(
+                        mapping,
+                        decision,
                         correctiveContext.parentBatchId,
                         correctiveContext.reportId,
                     ),
@@ -373,14 +383,45 @@ export function MigrationVerificationPanel({
                 .map((decision) => ({ mapping, decision })),
         );
     }, [correctiveContext, mappings]);
+    const loadedCorrectiveDecisionEligibility = useMemo(() => {
+        const eligibility = new Map<string, boolean>();
+        if (!correctiveContext) return eligibility;
+        for (const mapping of mappings) {
+            for (const decision of mapping.decisions ?? []) {
+                eligibility.set(
+                    decision.id,
+                    correctiveDecisionIsCurrentCandidate(
+                        mapping,
+                        decision,
+                        correctiveContext.parentBatchId,
+                        correctiveContext.reportId,
+                    ),
+                );
+            }
+        }
+        return eligibility;
+    }, [correctiveContext, mappings]);
     const approvedMappings = mappings.filter((mapping) => mapping.status === 'approved');
     const remediationReport = Boolean(
         report &&
         report.verification_type === 'post_commit_verification' &&
         ['failed', 'unresolved'].includes(report.overall_result),
     );
-    const mayCreateRemediation = Boolean(
-        remediationReport && batchStatus === 'remediation_required' && canManage && !detailLoading && detail,
+    const remediationJournalSelection = correctiveSelectionsForReport(selectedJournalKeys, journalCandidates);
+    const remediationBankSelection = correctiveSelectionsForReport(selectedBankIds, bankCandidates);
+    const remediationDecisionSelection = correctiveDecisionSelectionsForReport(
+        selectedDecisionScopes,
+        batchId,
+        report?.id ?? null,
+        loadedCorrectiveDecisionEligibility,
+    );
+    const correctiveEligibility = detail?.corrective_remediation_eligibility ?? null;
+    const mayCreateRemediation = correctiveRemediationCreationEnabled(
+        remediationReport,
+        correctiveEligibility,
+        canManage,
+        detailLoading,
+        Boolean(detail),
     );
     const remediatesReportId =
         typeof batchConfig?.remediates_verification_report_id === 'string'
@@ -397,6 +438,20 @@ export function MigrationVerificationPanel({
         });
     };
 
+    const toggleCorrectiveDecision = (decisionId: string) => {
+        if (!correctiveContext) return;
+        const scope = {
+            parent_batch_id: correctiveContext.parentBatchId,
+            report_id: correctiveContext.reportId,
+        };
+        setSelectedDecisionScopes((current) => {
+            const next = { ...current };
+            if (next[decisionId]) delete next[decisionId];
+            else next[decisionId] = scope;
+            return next;
+        });
+    };
+
     const createRemediation = async () => {
         if (!report) return;
         setCreatingRemediation(true);
@@ -406,9 +461,9 @@ export function MigrationVerificationPanel({
                 `/migration/batches/${batchId}/corrective-remediation`,
                 {
                     remediates_verification_report_id: report.id,
-                    journal_group_keys: [...selectedJournalKeys].sort(),
-                    bank_object_identity_ids: [...selectedBankIds].sort(),
-                    mapping_decision_ids: [...selectedDecisionIds].sort(),
+                    journal_group_keys: remediationJournalSelection,
+                    bank_object_identity_ids: remediationBankSelection,
+                    mapping_decision_ids: remediationDecisionSelection,
                 },
                 'Corrective remediation child batch created with immutable scope evidence.',
             );
@@ -810,10 +865,8 @@ export function MigrationVerificationPanel({
                                                             <input
                                                                 type="checkbox"
                                                                 className="mt-0.5"
-                                                                checked={selectedDecisionIds.has(decision.id)}
-                                                                onChange={() =>
-                                                                    toggleSet(setSelectedDecisionIds, decision.id)
-                                                                }
+                                                                checked={Boolean(selectedDecisionScopes[decision.id])}
+                                                                onChange={() => toggleCorrectiveDecision(decision.id)}
                                                             />
                                                             <span>
                                                                 <span className="font-semibold">
@@ -872,9 +925,9 @@ export function MigrationVerificationPanel({
                                             disabled={
                                                 !mayCreateRemediation ||
                                                 creatingRemediation ||
-                                                selectedJournalKeys.size +
-                                                    selectedBankIds.size +
-                                                    selectedDecisionIds.size ===
+                                                remediationJournalSelection.length +
+                                                    remediationBankSelection.length +
+                                                    remediationDecisionSelection.length ===
                                                     0
                                             }
                                             onClick={() => void createRemediation()}
@@ -895,11 +948,18 @@ export function MigrationVerificationPanel({
                                             Terminal remediation rejection
                                         </button>
                                     </div>
+                                    {mayCreateRemediation && correctiveEligibility?.recovery_required && (
+                                        <p className="mt-2 text-xs text-red-800 dark:text-red-200">
+                                            Server evidence shows the prior verified corrective binding is stale.
+                                            Creating this replacement records exact recovery evidence before binding the
+                                            latest report.
+                                        </p>
+                                    )}
                                     {!mayCreateRemediation && (
                                         <p className="mt-2 text-xs text-red-800 dark:text-red-200">
-                                            Creation is enabled only while exact report evidence is loaded and the
-                                            parent batch is remediation_required. At least one explicit journal, bank,
-                                            or corrective mapping scope must be selected.
+                                            Creation is enabled only when the server determines this exact latest report
+                                            can be remediated. At least one explicit journal, bank, or corrective
+                                            mapping scope must be selected.
                                         </p>
                                     )}
                                 </div>

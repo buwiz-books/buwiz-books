@@ -136,6 +136,69 @@ export interface VerificationAcceptance {
     signer_capability: string;
 }
 
+export interface CorrectiveRemediationEligibility {
+    create_allowed: boolean;
+    recovery_required: boolean;
+}
+
+export function correctiveRemediationCreationEnabled(
+    remediationReport: boolean,
+    eligibility: CorrectiveRemediationEligibility | null | undefined,
+    canManage: boolean,
+    detailLoading: boolean,
+    detailLoaded: boolean,
+): boolean {
+    return Boolean(remediationReport && eligibility?.create_allowed && canManage && !detailLoading && detailLoaded);
+}
+
+export function correctiveSelectionsForReport(selected: ReadonlySet<string>, candidates: readonly string[]): string[] {
+    const valid = new Set(candidates);
+    return [...selected].filter((value) => valid.has(value)).sort();
+}
+
+export interface CorrectiveDecisionSelectionScope {
+    parent_batch_id: string;
+    report_id: string;
+}
+
+export type CorrectiveDecisionSelectionMap = Record<string, CorrectiveDecisionSelectionScope>;
+
+export function correctiveDecisionIsCurrentCandidate(
+    mapping: { status: string; mapping_version: number },
+    decision: {
+        mapping_version: number;
+        decision_type: string;
+        target_diff_json: Record<string, unknown> | null | undefined;
+    },
+    parentBatchId: string,
+    reportId: string,
+): boolean {
+    return (
+        mapping.status === 'approved' &&
+        decision.mapping_version === mapping.mapping_version &&
+        ['create_new', 'reuse_existing'].includes(decision.decision_type) &&
+        correctiveDecisionMatches(decision.target_diff_json, parentBatchId, reportId)
+    );
+}
+
+export function correctiveDecisionSelectionsForReport(
+    selections: CorrectiveDecisionSelectionMap,
+    parentBatchId: string,
+    reportId: string | null,
+    loadedDecisionEligibility?: ReadonlyMap<string, boolean>,
+): string[] {
+    if (!reportId) return [];
+    return Object.entries(selections)
+        .filter(
+            ([decisionId, scope]) =>
+                scope.parent_batch_id === parentBatchId &&
+                scope.report_id === reportId &&
+                loadedDecisionEligibility?.get(decisionId) !== false,
+        )
+        .map(([decisionId]) => decisionId)
+        .sort();
+}
+
 export interface VerificationReportDetail {
     report: VerificationReportSummary & {
         input_snapshot_id: string | null;
@@ -143,6 +206,7 @@ export interface VerificationReportDetail {
         rules_version: string;
         summary: Record<string, unknown>;
     };
+    corrective_remediation_eligibility: CorrectiveRemediationEligibility;
     control_totals: VerificationControlTotal[];
     exceptions: VerificationException[];
     acceptances: VerificationAcceptance[];
