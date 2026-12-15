@@ -156,6 +156,25 @@ export function correctiveSelectionsForReport(selected: ReadonlySet<string>, can
     return [...selected].filter((value) => valid.has(value)).sort();
 }
 
+export interface CorrectiveDecisionSelectionScope {
+    parent_batch_id: string;
+    report_id: string;
+}
+
+export type CorrectiveDecisionSelectionMap = Record<string, CorrectiveDecisionSelectionScope>;
+
+export function correctiveDecisionSelectionsForReport(
+    selections: CorrectiveDecisionSelectionMap,
+    parentBatchId: string,
+    reportId: string | null,
+): string[] {
+    if (!reportId) return [];
+    return Object.entries(selections)
+        .filter(([, scope]) => scope.parent_batch_id === parentBatchId && scope.report_id === reportId)
+        .map(([decisionId]) => decisionId)
+        .sort();
+}
+
 export interface VerificationReportDetail {
     report: VerificationReportSummary & {
         input_snapshot_id: string | null;

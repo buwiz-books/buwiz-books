@@ -6,6 +6,7 @@ import {
     controlsByFamily,
     correctiveComparisonCandidates,
     correctiveDecisionMatches,
+    correctiveDecisionSelectionsForReport,
     correctiveRemediationCreationEnabled,
     correctiveSelectionsForReport,
     exceptionMatches,
@@ -19,6 +20,7 @@ import {
     terminalArchiveSupersessionClosure,
     utf8ByteLength,
     verificationResultLabel,
+    type CorrectiveDecisionSelectionMap,
     type MigrationBatchEvent,
     type MigrationCorrectiveChild,
     type MigrationOperationEvidence,
@@ -206,7 +208,7 @@ export function MigrationVerificationPanel({
     const [acceptanceOpen, setAcceptanceOpen] = useState(false);
     const [selectedJournalKeys, setSelectedJournalKeys] = useState<Set<string>>(new Set());
     const [selectedBankIds, setSelectedBankIds] = useState<Set<string>>(new Set());
-    const [selectedDecisionIds, setSelectedDecisionIds] = useState<Set<string>>(new Set());
+    const [selectedDecisionScopes, setSelectedDecisionScopes] = useState<CorrectiveDecisionSelectionMap>({});
     const [creatingRemediation, setCreatingRemediation] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [terminalOpen, setTerminalOpen] = useState(false);
@@ -277,7 +279,7 @@ export function MigrationVerificationPanel({
         setDetail(null);
         setSelectedJournalKeys(new Set());
         setSelectedBankIds(new Set());
-        setSelectedDecisionIds(new Set());
+        setSelectedDecisionScopes({});
         void loadReports();
     }, [loadReports, batchStatus, batchEventCount]);
 
@@ -336,7 +338,7 @@ export function MigrationVerificationPanel({
     useEffect(() => {
         setSelectedJournalKeys(new Set());
         setSelectedBankIds(new Set());
-        setSelectedDecisionIds(new Set());
+        setSelectedDecisionScopes({});
     }, [report?.id]);
     const controls = detail?.control_totals ?? [];
     const exceptions = detail?.exceptions ?? [];
@@ -386,12 +388,12 @@ export function MigrationVerificationPanel({
         report.verification_type === 'post_commit_verification' &&
         ['failed', 'unresolved'].includes(report.overall_result),
     );
-    const correctiveDecisionCandidateIds = correctiveDecisions.map(({ decision }) => decision.id).sort();
     const remediationJournalSelection = correctiveSelectionsForReport(selectedJournalKeys, journalCandidates);
     const remediationBankSelection = correctiveSelectionsForReport(selectedBankIds, bankCandidates);
-    const remediationDecisionSelection = correctiveSelectionsForReport(
-        selectedDecisionIds,
-        correctiveDecisionCandidateIds,
+    const remediationDecisionSelection = correctiveDecisionSelectionsForReport(
+        selectedDecisionScopes,
+        batchId,
+        report?.id ?? null,
     );
     const correctiveEligibility = detail?.corrective_remediation_eligibility ?? null;
     const mayCreateRemediation = correctiveRemediationCreationEnabled(
@@ -412,6 +414,20 @@ export function MigrationVerificationPanel({
             const next = new Set(current);
             if (next.has(value)) next.delete(value);
             else next.add(value);
+            return next;
+        });
+    };
+
+    const toggleCorrectiveDecision = (decisionId: string) => {
+        if (!correctiveContext) return;
+        const scope = {
+            parent_batch_id: correctiveContext.parentBatchId,
+            report_id: correctiveContext.reportId,
+        };
+        setSelectedDecisionScopes((current) => {
+            const next = { ...current };
+            if (next[decisionId]) delete next[decisionId];
+            else next[decisionId] = scope;
             return next;
         });
     };
@@ -829,10 +845,8 @@ export function MigrationVerificationPanel({
                                                             <input
                                                                 type="checkbox"
                                                                 className="mt-0.5"
-                                                                checked={selectedDecisionIds.has(decision.id)}
-                                                                onChange={() =>
-                                                                    toggleSet(setSelectedDecisionIds, decision.id)
-                                                                }
+                                                                checked={Boolean(selectedDecisionScopes[decision.id])}
+                                                                onChange={() => toggleCorrectiveDecision(decision.id)}
                                                             />
                                                             <span>
                                                                 <span className="font-semibold">

@@ -5,6 +5,7 @@ import {
     controlsByFamily,
     correctiveComparisonCandidates,
     correctiveDecisionMatches,
+    correctiveDecisionSelectionsForReport,
     correctiveRemediationCreationEnabled,
     correctiveSelectionsForReport,
     exceptionMatches,
@@ -64,6 +65,19 @@ describe('migration verification helpers', () => {
             'shared-decision',
         ]);
         expect(correctiveSelectionsForReport(selectedOnOlderReport, ['new-decision'])).toEqual([]);
+    });
+
+    it('keeps corrective decisions across mapping pages but not across report switches', () => {
+        const selections = {
+            'decision-page-1': { parent_batch_id: 'parent', report_id: 'report-r' },
+            'decision-page-2': { parent_batch_id: 'parent', report_id: 'report-r' },
+            'decision-other-parent': { parent_batch_id: 'other-parent', report_id: 'report-r' },
+        };
+        expect(correctiveDecisionSelectionsForReport(selections, 'parent', 'report-r')).toEqual([
+            'decision-page-1',
+            'decision-page-2',
+        ]);
+        expect(correctiveDecisionSelectionsForReport(selections, 'parent', 'newer-report')).toEqual([]);
     });
 
     it('groups control totals by backend report family in stable order', () => {
