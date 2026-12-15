@@ -28,6 +28,10 @@ version_ge() {
     [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]
 }
 
+dotenv_has_utf8_bom() {
+    [[ $(head -c 3 .env 2>/dev/null | od -An -tx1 | tr -d ' \n') == efbbbf ]]
+}
+
 dotenv_assignment_state() {
     awk -v wanted="$1" '
         function ltrim(value) {
@@ -95,6 +99,9 @@ fi
 url_shape="^postgres://${db_user}:[0-9a-f]{64}@${socket_url}:${pg_port}/books$"
 existing_password=''
 if [[ -e .env ]]; then
+    if dotenv_has_utf8_bom; then
+        fail 'Custom environment: use manual setup.'
+    fi
     for key in APP_ENV DATABASE_URL ADMIN_DATABASE_URL; do
         [[ $(dotenv_assignment_count "$key") == 1 ]] || fail 'Custom environment: use manual setup.'
     done

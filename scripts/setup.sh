@@ -14,6 +14,10 @@ if [[ -n ${DATABASE_URL:-}${ADMIN_DATABASE_URL:-}${APP_ENV:-} ]]; then
     echo 'Existing environment detected. Use the manual setup in README.md.' >&2
     exit 1
 fi
+dotenv_has_utf8_bom() {
+    [[ $(head -c 3 .env 2>/dev/null | od -An -tx1 | tr -d ' \n') == efbbbf ]]
+}
+
 dotenv_assignment_state() {
     awk -v wanted="$1" '
         function ltrim(value) {
@@ -75,6 +79,10 @@ dotenv_assignment_count() {
 }
 
 if [[ -e .env ]]; then
+    if dotenv_has_utf8_bom; then
+        echo 'Custom environment: use manual setup.' >&2
+        exit 1
+    fi
     for setting in APP_ENV=local DATABASE_URL="$DB_URL" ADMIN_DATABASE_URL="$DB_URL"; do
         key=${setting%%=*}
         require_script_env_value "$key" "${setting#*=}" || { echo 'Custom environment: use manual setup.' >&2; exit 1; }
