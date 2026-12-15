@@ -2580,6 +2580,17 @@ async fn stale_multi_hop_remediation_binding_is_rejected_and_latest_chain_can_cl
         stale_creation.unwrap_err().status(),
         laravel::http::StatusCode::UNPROCESSABLE_ENTITY
     );
+    let invalid_closed_from_first_remediated: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {first_remediated_report_id}
+           AND status = 'resolved'
+           AND NOT migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(invalid_closed_from_first_remediated, 0);
     assert_eq!(
         root_chain_critical_cutover_blockers(workspace_id, parent_batch_id).await?,
         blockers_before_stale_creation,
