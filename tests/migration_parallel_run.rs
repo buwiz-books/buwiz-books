@@ -7811,3 +7811,85 @@ async fn malformed_attempt_count_topology_is_not_absent_causal_evidence(app: App
     assert!(!malformed_resolution_causal_order);
     Ok(())
 }
+
+#[laravel::test]
+async fn malformed_terminal_archive_is_recoverable_by_exact_supersession(app: Application) -> laravel::Result<()> {
+    let slug = "malformed-terminal-archive-recovery";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "malformed-archive-start").await?;
+
+    // A truncated upload parses as a quarantined snapshot rather than an error, so it is
+    // stored as the frozen workspace's terminal archive.
+    let good_bytes = full_fixture_zip();
+    let truncated_bytes = good_bytes[..good_bytes.len() / 2].to_vec();
+    let malformed = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "malformed-archive-import",
+        truncated_bytes,
+    )
+    .await?;
+    assert!(
+        malformed.quarantined_count > 0,
+        "a truncated ZIP must be quarantined, not trusted"
+    );
+
+    let failed = verify_final(workspace_id, malformed.batch_id, &user, "malformed-archive-verify").await?;
+    assert_eq!(failed.overall_result, "failed");
+    assert!(failed.exception_count > 0);
+
+    let plain_reimport = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "malformed-archive-plain-reimport",
+        good_bytes.clone(),
+    )
+    .await;
+    assert_eq!(
+        plain_reimport.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT,
+        "a second plain import stays refused; recovery must go through exact supersession"
+    );
+
+    let replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        malformed.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "malformed-archive-supersession",
+        good_bytes,
+    )
+    .await?;
+    assert_eq!(replacement.superseded_final_archive_batch_id, Some(malformed.batch_id));
+    assert_eq!(replacement.quarantined_count, 0);
+
+    let replacement_verification = verify_final(
+        workspace_id,
+        replacement.batch_id,
+        &user,
+        "malformed-archive-replacement-verify",
+    )
+    .await?;
+    assert_eq!(replacement_verification.overall_result, "passed");
+    assert_eq!(replacement_verification.batch_status, "verified");
+
+    Box::pin(complete_terminal_recovery_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        replacement.batch_id,
+        replacement.artifact_id,
+        replacement.payload_sha256.clone(),
+        replacement.canonical_snapshot_sha256.clone(),
+        replacement.member_count,
+        replacement_verification.verification_report_id,
+        &user,
+        "malformed-archive-recovery",
+    ))
+    .await?;
+    Ok(())
+}
