@@ -1013,7 +1013,16 @@ async fn execute_verification(
         .await?;
     }
 
-    if matches!(kind, VerificationKind::PreCommit | VerificationKind::FinalCutover) {
+    // A re-run supersedes earlier open exceptions it no longer raises. Post-commit verification
+    // only re-runs through corrective remediation, so a remediated post-commit report must also
+    // close the original report's exceptions, or a remediated root can never start cutover.
+    // An `unresolved` report proves nothing, and the closure predicate rejects supersession by
+    // one, so it must leave earlier exceptions open rather than strand them as invalid closures.
+    let supersedes_prior_exceptions = match kind {
+        VerificationKind::PreCommit | VerificationKind::FinalCutover => true,
+        VerificationKind::PostCommit => remediation_provenance.is_some(),
+    };
+    if supersedes_prior_exceptions && overall_result != "unresolved" {
         resolve_superseded_verification_exceptions(
             workspace_id,
             batch_id,
