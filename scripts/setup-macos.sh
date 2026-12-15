@@ -28,6 +28,27 @@ version_ge() {
     [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]
 }
 
+dotenv_assignment_count() {
+    awk -v key="$1" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        index($0, key "=") == 1 { count++ }
+        END { print count + 0 }
+    ' .env
+}
+
+first_dotenv_value() {
+    awk -v key="$1" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
+    ' .env
+}
+
+require_script_env_value() {
+    local key=$1 expected=$2
+    [[ $(dotenv_assignment_count "$key") == 1 ]] || return 1
+    [[ $(first_dotenv_value "$key") == "$expected" ]]
+}
+
 if [[ -n ${DATABASE_URL:-}${ADMIN_DATABASE_URL:-}${APP_ENV:-} ]]; then
     fail 'Existing environment detected. Use the manual setup in README.md.'
 fi
@@ -35,11 +56,12 @@ fi
 url_shape="^postgres://${db_user}:[0-9a-f]{64}@${socket_url}:${pg_port}/books$"
 existing_password=''
 if [[ -e .env ]]; then
-    grep -Fxq 'APP_ENV=local' .env || fail 'Custom environment: use manual setup.'
-    database_url_line=$(grep -E '^DATABASE_URL=' .env || true)
-    admin_database_url_line=$(grep -E '^ADMIN_DATABASE_URL=' .env || true)
-    database_url=${database_url_line#DATABASE_URL=}
-    admin_database_url=${admin_database_url_line#ADMIN_DATABASE_URL=}
+    for key in APP_ENV DATABASE_URL ADMIN_DATABASE_URL; do
+        [[ $(dotenv_assignment_count "$key") == 1 ]] || fail 'Custom environment: use manual setup.'
+    done
+    [[ $(first_dotenv_value APP_ENV) == local ]] || fail 'Custom environment: use manual setup.'
+    database_url=$(first_dotenv_value DATABASE_URL)
+    admin_database_url=$(first_dotenv_value ADMIN_DATABASE_URL)
     [[ $database_url =~ $url_shape ]] || fail 'Custom environment: use manual setup.'
     [[ $admin_database_url =~ $url_shape ]] || fail 'Custom environment: use manual setup.'
     [[ $database_url == "$admin_database_url" ]] ||
@@ -95,8 +117,8 @@ else
 fi
 DB_URL="postgres://${db_user}:${password}@${socket_url}:${pg_port}/books"
 if [[ -e .env ]]; then
-    grep -Fxq "DATABASE_URL=$DB_URL" .env || fail 'Custom environment: use manual setup.'
-    grep -Fxq "ADMIN_DATABASE_URL=$DB_URL" .env || fail 'Custom environment: use manual setup.'
+    require_script_env_value DATABASE_URL "$DB_URL" || fail 'Custom environment: use manual setup.'
+    require_script_env_value ADMIN_DATABASE_URL "$DB_URL" || fail 'Custom environment: use manual setup.'
 fi
 
 pg_hba_is_script_managed() {

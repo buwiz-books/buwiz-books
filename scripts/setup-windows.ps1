@@ -159,7 +159,8 @@ $UrlShape = '^postgres://postgres:([0-9a-f]{64})@127\.0\.0\.1:55432/books$'
 $ExistingPassword = $null
 if (Test-Path .env) {
     $envLines = Get-Content .env
-    if (-not ($envLines -contains 'APP_ENV=local')) { Fail 'Custom environment: use manual setup.' }
+    $appEnvLines = @($envLines | Where-Object { $_ -like 'APP_ENV=*' })
+    if ($appEnvLines.Count -ne 1 -or $appEnvLines[0] -ne 'APP_ENV=local') { Fail 'Custom environment: use manual setup.' }
     $databaseLines = @($envLines | Where-Object { $_ -like 'DATABASE_URL=*' })
     $adminDatabaseLines = @($envLines | Where-Object { $_ -like 'ADMIN_DATABASE_URL=*' })
     if ($databaseLines.Count -ne 1 -or $adminDatabaseLines.Count -ne 1) { Fail 'Custom environment: use manual setup.' }

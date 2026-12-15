@@ -14,9 +14,31 @@ if [[ -n ${DATABASE_URL:-}${ADMIN_DATABASE_URL:-}${APP_ENV:-} ]]; then
     echo 'Existing environment detected. Use the manual setup in README.md.' >&2
     exit 1
 fi
+dotenv_assignment_count() {
+    awk -v key="$1" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        index($0, key "=") == 1 { count++ }
+        END { print count + 0 }
+    ' .env
+}
+
+first_dotenv_value() {
+    awk -v key="$1" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
+    ' .env
+}
+
+require_script_env_value() {
+    local key=$1 expected=$2
+    [[ $(dotenv_assignment_count "$key") == 1 ]] || return 1
+    [[ $(first_dotenv_value "$key") == "$expected" ]]
+}
+
 if [[ -e .env ]]; then
     for setting in APP_ENV=local DATABASE_URL="$DB_URL" ADMIN_DATABASE_URL="$DB_URL"; do
-        grep -Fxq "$setting" .env || { echo 'Custom environment: use manual setup.' >&2; exit 1; }
+        key=${setting%%=*}
+        require_script_env_value "$key" "${setting#*=}" || { echo 'Custom environment: use manual setup.' >&2; exit 1; }
     done
 fi
 
