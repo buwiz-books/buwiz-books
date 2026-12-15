@@ -1,4 +1,5 @@
 import { createContext, useContext, useLayoutEffect } from 'react';
+import type { AppliedView } from './tokens';
 
 export interface Snapshot {
     kind: string;
@@ -26,6 +27,7 @@ export interface DraftEditor {
 }
 
 export interface AssistantSource {
+    view?: AppliedView;
     scope: 'global' | 'page';
     commands?: AssistantCommand[];
     editor?: DraftEditor;

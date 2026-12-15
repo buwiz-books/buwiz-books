@@ -11,6 +11,7 @@ const sampleOp: TmpOperation = {
     parameters: [
         { name: 'account', description: 'Account', kind: 'account', required: true, resolver: 'books:accounts' },
     ],
+    controls: { account: { control: 'search', min: 1, max: 1, repeatable: false } },
     effect: 'read_only',
     risk: 'low',
     approval: 'not_required',
@@ -47,6 +48,8 @@ describe('TMP operations client helpers', () => {
             { intent: [] },
             { metric_version: 0 },
             { parameters: [null] },
+            { controls: {} },
+            { controls: { account: { control: 'search', min: 2, max: 1, repeatable: false } } },
             { parameters: [{ ...sampleOp.parameters[0], resolver: 'books:periods' }] },
             { parameters: [{ name: 'status', description: 'Filter', kind: 'enum', required: true }] },
             { id: earnings.id },

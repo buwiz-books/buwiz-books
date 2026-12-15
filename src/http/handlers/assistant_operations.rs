@@ -4,7 +4,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::workspaces::current_workspace;
-use crate::assistant::tmp::{Operation, books_registry, needs_approval};
+use crate::assistant::periods::Calendar;
+use crate::assistant::tmp::{Operation, TokenKind, books_registry, needs_approval};
+use crate::assistant::tokens::range_limit;
 use crate::models::{User, WorkspacePolicy};
 
 #[derive(Serialize)]
@@ -12,6 +14,7 @@ struct OperationPreview<'a> {
     #[serde(flatten)]
     operation: &'a Operation,
     requires_approval: bool,
+    controls: serde_json::Map<String, serde_json::Value>,
 }
 
 impl<'a> From<&'a Operation> for OperationPreview<'a> {
@@ -19,6 +22,19 @@ impl<'a> From<&'a Operation> for OperationPreview<'a> {
         Self {
             operation,
             requires_approval: needs_approval(operation),
+            controls: operation.parameters.iter().map(|p|{
+                let control=match p.kind{
+                    TokenKind::Period=>"period",
+                    TokenKind::Boolean|TokenKind::Enum=>"choice",
+                    TokenKind::View=>"view",
+                    _=>"search",
+                };
+                let mut config=json!({"control":control,"min":u8::from(p.required),"max":1,"repeatable":false});
+                if p.kind==TokenKind::Period{
+                    config["period"]=json!({"modes":["month","quarter","date","ranges"],"max_ranges":range_limit(&operation.id),"max_days":operation.limits.max_days});
+                }
+                (p.name.clone(),config)
+            }).collect(),
         }
     }
 }
@@ -37,6 +53,7 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         .collect();
     Ok(Json(json!({
         "version": 1,
+        "calendar":Calendar::for_workspace(&current.workspace),
         "operations": operations,
     }))
     .into_response())

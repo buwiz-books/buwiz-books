@@ -229,6 +229,148 @@
 .ba-compose:focus-within {
     box-shadow: 0 2px 0 var(--soft);
 }
+.ba-guided {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-block: 5px;
+    gap: 4px;
+}
+.ba-guided :is(button, select, input) {
+    min-height: 36px;
+    padding-inline: 9px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    color: inherit;
+}
+.ba-guided button:not(:disabled):hover,
+.ba-guided [aria-selected='true'],
+.ba-guided [aria-pressed='true'],
+.ba-tokens > button {
+    background: var(--soft);
+    color: var(--accent);
+}
+.ba-strip,
+.ba-controls,
+.ba-entry,
+.ba-token {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    gap: 4px;
+    flex: none;
+}
+.ba-strip,
+.ba-controls,
+.ba-options button {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding: 2px;
+}
+.ba-token {
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    gap: 0;
+}
+.ba-tray {
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-block: 1px solid var(--rule);
+    max-height: min(34dvh, 260px);
+    padding-block: 5px;
+    min-height: 0;
+}
+.ba-options {
+    display: flex;
+    flex-direction: column-reverse;
+    max-height: min(29dvh, 220px);
+    overflow-y: auto;
+    padding: 2px;
+}
+.ba-options button {
+    justify-content: space-between;
+    white-space: nowrap;
+    min-height: 40px;
+    gap: 20px;
+    text-align: left;
+}
+.ba-guided small {
+    color: var(--muted);
+    font-size: 12px;
+}
+.ba-guided .ba-invalid {
+    color: #af2141;
+}
+.dark .ba-guided .ba-invalid {
+    color: #ffadba;
+}
+.ba-guided .ba-apply {
+    background: var(--accent);
+    color: var(--paper);
+    margin-left: auto;
+    font-weight: 600;
+    padding-inline: 15px;
+}
+.ba-period {
+    min-width: 0;
+}
+.ba-period :is(select, input) {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    font-variant-numeric: tabular-nums;
+}
+.ba-period label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.ba-entry {
+    box-shadow: 0 1px var(--rule);
+    min-height: 44px;
+}
+.ba-entry:focus-within {
+    box-shadow: 0 2px var(--accent);
+}
+.ba-entry textarea {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    overflow: hidden;
+    padding-inline: 6px;
+    font-size: 16px;
+    outline: none;
+}
+.ba-entry textarea::placeholder {
+    color: var(--muted);
+}
+.ba-controls {
+    min-height: 40px;
+}
+.ba-controls button:first-child:not(.ba-apply) {
+    color: var(--accent);
+    font-weight: 600;
+}
+@media (max-width: 540px) {
+    .ba-period label {
+        flex-direction: column;
+        align-items: start;
+        font-size: 12px;
+    }
+    .ba-period input {
+        max-width: 132px;
+        padding-inline: 3px;
+    }
+    .ba-guided button {
+        min-height: 40px;
+    }
+    .ba-controls small {
+        max-width: 40vw;
+        overflow-x: auto;
+    }
+}
 .ba-box footer {
     padding: 6px 5px 0;
     border-top: 1px solid var(--rule);

@@ -5,7 +5,7 @@ use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::accounting::{is_debit_normal_type, mtd_range_in_timezone, parse_strict_decimal};
 use crate::models::{Account, Dimension, Party};
@@ -13,7 +13,8 @@ use crate::models::{Account, Dimension, Party};
 pub const DEFAULT_GROUP_LIMIT: usize = 25;
 pub const MAX_GROUP_LIMIT: usize = 200;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LedgerQueryFilter {
     pub account_id: Option<Uuid>,
     pub date_from: Option<Date>,

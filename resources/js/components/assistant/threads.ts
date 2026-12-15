@@ -2,11 +2,12 @@ import { parseReply, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 import { changed, snapshot, type ContextItem, type Snapshot } from './api';
+import type { AppliedView, GuidedDraft } from './tokens';
 
 export const questionLimit = 4000;
 
 export function isCommand(draft: string) {
-    return draft.trimStart().startsWith('/');
+    return /^[!/]/.test(draft.trimStart());
 }
 
 export function canSend(draft: string) {
@@ -14,6 +15,7 @@ export function canSend(draft: string) {
 }
 
 interface Turn {
+    view?: AppliedView;
     question: string;
     context: Snapshot[];
     images: string[];
@@ -31,11 +33,12 @@ interface Reply {
 
 export interface Thread {
     id: number;
+    guided?: GuidedDraft;
     draft: string;
     items: ContextItem[];
     images: string[];
     queue: Turn[];
-    messages: (Omit<Turn, 'images'> & Reply & { imageCount: number })[];
+    messages: (Omit<Turn, 'images' | 'view'> & Reply & { imageCount: number })[];
     unread: boolean;
 }
 
@@ -43,11 +46,17 @@ export function newThread(id: number): Thread {
     return { id, draft: '', items: [], images: [], queue: [], messages: [], unread: false };
 }
 
-export function enqueue(thread: Thread, available: Map<string, ContextItem>): Thread {
+export function enqueue(thread: Thread, available: Map<string, ContextItem>, view?: AppliedView): Thread {
     const question = thread.draft.trim();
     if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
     const revisions = thread.items.map((item) => (item.keep ? undefined : item.revision));
-    const turn = { revisions, question, context: thread.items.map(snapshot), images: thread.images };
+    const turn = {
+        revisions,
+        question,
+        context: thread.items.map(snapshot),
+        images: thread.images,
+        view: view && structuredClone(view),
+    };
     return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
 }
 

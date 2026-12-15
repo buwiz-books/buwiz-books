@@ -57,7 +57,7 @@ describe('Thread ownership', () => {
     it('keeps slash drafts and attachments local, even without a catalog', async () => {
         const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected chat request'));
         try {
-            for (const draft of ['/activity Cash', '  /migration', '/unknown']) {
+            for (const draft of ['/activity Cash', '  /migration', '/unknown', '!category', '  !']) {
                 const t = { ...newThread(1), draft, items: [item], images: ['photo'] };
                 expect(canSend(draft)).toBe(false);
                 expect(enqueue(t, available)).toBe(t);
@@ -66,6 +66,21 @@ describe('Thread ownership', () => {
             }
             expect(request).not.toHaveBeenCalled();
             expect(canSend('Explain /activity')).toBe(true);
+        } finally {
+            request.mockRestore();
+        }
+    });
+
+    it('captures applied scope per turn, never forwarding it to ordinary chat or history', async () => {
+        const filter = { q: 'original' };
+        const t = enqueue({ ...newThread(1), draft: 'Hi' }, available, { page: 'ledger', filter });
+        filter.q = 'pending';
+        expect(t.queue[0].view).toEqual({ page: 'ledger', filter: { q: 'original' } });
+        const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ answer: 'Hello' }));
+        try {
+            const result = await ask('demo', t, new AbortController().signal);
+            expect(JSON.parse(request.mock.calls[0][1]?.body as string)).not.toHaveProperty('view');
+            expect(history(finish(t, t.queue[0], result))[0]).not.toHaveProperty('view');
         } finally {
             request.mockRestore();
         }
