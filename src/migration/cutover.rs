@@ -696,29 +696,6 @@ impl MigrationCutoverService {
         {
             return Err(unprocessable("unsupported or wrongly scoped cutover attestation type"));
         }
-        if archive_scoped && input.bound_artifact_id.is_none() {
-            return Err(unprocessable(
-                "terminal inventory and restore-runbook attestations must bind the exact final-archive artifact",
-            ));
-        }
-        if let Some(bound_artifact_id) = input.bound_artifact_id {
-            validate_attestation_artifact_scope(input.workspace_id, &batch, bound_artifact_id, archive_scoped).await?;
-        }
-        if archive_scoped {
-            let artifact_hash = load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id)
-                .await?
-                .ok_or_else(|| unprocessable("bound final-archive artifact does not exist"))?;
-            if input
-                .evidence_json
-                .get("archive_payload_sha256")
-                .and_then(Value::as_str)
-                != Some(artifact_hash.as_str())
-            {
-                return Err(unprocessable(
-                    "archive-scoped attestation evidence must include the exact bound archive_payload_sha256",
-                ));
-            }
-        }
         if matches!(
             input.attestation_type.as_str(),
             "terminal_inventory_owner" | "cutoff_no_quickbooks_writes"
@@ -731,28 +708,6 @@ impl MigrationCutoverService {
         }
         if input.attestation_type == "archive_restore_runbook" {
             validate_runbook_evidence(&input.evidence_json)?;
-        }
-        if input.attestation_type == "cutoff_no_quickbooks_writes" {
-            if input.bound_verification_report_id.is_none() {
-                return Err(unprocessable(
-                    "cutoff acknowledgment must bind the exact final-archive verification report",
-                ));
-            }
-            validate_cutoff_report_binding(
-                input.workspace_id,
-                batch.root_batch_id,
-                input
-                    .bound_verification_report_id
-                    .expect("checked cutoff report binding"),
-            )
-            .await?;
-            if input.evidence_json.get("cutoff_at").and_then(Value::as_str).is_none()
-                && input.evidence_json.get("cutoff_date").and_then(Value::as_str).is_none()
-            {
-                return Err(unprocessable(
-                    "cutoff acknowledgment evidence must include cutoff_at or cutoff_date",
-                ));
-            }
         }
         let request_hash = dependency_input_sha256(&json!({
             "attestation_type": input.attestation_type,
@@ -785,17 +740,84 @@ impl MigrationCutoverService {
             });
         }
 
+        if archive_scoped && input.bound_artifact_id.is_none() {
+            return Err(unprocessable(
+                "terminal inventory and restore-runbook attestations must bind the exact final-archive artifact",
+            ));
+        }
+        if cutover_scoped && (input.bound_artifact_id.is_none() || input.bound_verification_report_id.is_none()) {
+            return Err(unprocessable(
+                "cutover signoffs must bind the exact current final-archive artifact and passed verification report",
+            ));
+        }
+        if let Some(bound_artifact_id) = input.bound_artifact_id {
+            validate_attestation_artifact_scope(input.workspace_id, &batch, bound_artifact_id, archive_scoped).await?;
+        }
+        if archive_scoped {
+            let artifact_hash = load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id)
+                .await?
+                .ok_or_else(|| unprocessable("bound final-archive artifact does not exist"))?;
+            if input
+                .evidence_json
+                .get("archive_payload_sha256")
+                .and_then(Value::as_str)
+                != Some(artifact_hash.as_str())
+            {
+                return Err(unprocessable(
+                    "archive-scoped attestation evidence must include the exact bound archive_payload_sha256",
+                ));
+            }
+        }
+        let signoff_archive_binding = if cutover_scoped {
+            Some(
+                validate_cutover_signoff_archive_binding(
+                    input.workspace_id,
+                    &batch,
+                    input.bound_artifact_id.expect("checked cutover artifact binding"),
+                    input
+                        .bound_verification_report_id
+                        .expect("checked cutover report binding"),
+                    &input.evidence_json,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        if input.attestation_type == "cutoff_no_quickbooks_writes"
+            && input.evidence_json.get("cutoff_at").and_then(Value::as_str).is_none()
+            && input.evidence_json.get("cutoff_date").and_then(Value::as_str).is_none()
+        {
+            return Err(unprocessable(
+                "cutoff acknowledgment evidence must include cutoff_at or cutoff_date",
+            ));
+        }
+
+        let evidence_archive_batch_id = signoff_archive_binding
+            .as_ref()
+            .map(|binding| binding.final_archive_batch_id)
+            .unwrap_or(input.batch_id);
         let bound_member_content_sha256 =
-            load_archive_member_hashes(input.workspace_id, input.batch_id, input.bound_artifact_id).await?;
+            load_archive_member_hashes(input.workspace_id, evidence_archive_batch_id, input.bound_artifact_id).await?;
+        let bound_artifact_payload_sha256 = if let Some(binding) = signoff_archive_binding.as_ref() {
+            Some(binding.artifact_payload_sha256.clone())
+        } else {
+            load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id).await?
+        };
+        let bound_verification_report_sha256 = if let Some(binding) = signoff_archive_binding.as_ref() {
+            Some(binding.verification_report_sha256.clone())
+        } else {
+            load_report_hash(input.workspace_id, input.bound_verification_report_id).await?
+        };
         let evidence_hash_input = json!({
             "attestation_type": input.attestation_type,
             "batch_id": input.batch_id,
             "batch_root_batch_id": batch.root_batch_id,
             "bound_artifact_id": input.bound_artifact_id,
-            "bound_artifact_payload_sha256": load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id).await?,
+            "bound_artifact_payload_sha256": bound_artifact_payload_sha256,
             "bound_member_content_sha256": bound_member_content_sha256,
             "bound_verification_report_id": input.bound_verification_report_id,
-            "bound_verification_report_sha256": load_report_hash(input.workspace_id, input.bound_verification_report_id).await?,
+            "bound_verification_report_sha256": bound_verification_report_sha256,
             "evidence_json": input.evidence_json,
             "statement": input.statement,
         });
@@ -1183,6 +1205,13 @@ impl MigrationCutoverService {
             input.workspace_id,
             input.cutover_batch_id,
             input.final_verification_report_id,
+        )
+        .await?;
+        validate_current_archive_signoff_scope(
+            input.workspace_id,
+            batch.id,
+            batch.root_batch_id,
+            final_archive_batch_id,
         )
         .await?;
         validate_no_open_cutover_blockers(input.workspace_id, batch.root_batch_id).await?;
@@ -2090,7 +2119,7 @@ async fn validate_attestation_artifact_scope(
     };
     if scope.root_batch_id != batch.root_batch_id
         || (require_same_batch && scope.batch_id != batch.id)
-        || (require_same_batch && !scope.terminal_archive)
+        || !scope.terminal_archive
     {
         return Err(unprocessable(
             "cutover attestation artifact evidence must belong to the exact terminal archive artifact and migration root chain",
@@ -2099,39 +2128,107 @@ async fn validate_attestation_artifact_scope(
     Ok(())
 }
 
-async fn validate_cutoff_report_binding(
+struct CutoverSignoffArchiveBinding {
+    final_archive_batch_id: Uuid,
+    artifact_payload_sha256: String,
+    verification_report_sha256: String,
+}
+
+async fn validate_cutover_signoff_archive_binding(
     workspace_id: Uuid,
-    root_batch_id: Uuid,
+    batch: &CutoverBatchRow,
+    artifact_id: Uuid,
     report_id: Uuid,
-) -> laravel::Result<()> {
+    evidence_json: &Value,
+) -> laravel::Result<CutoverSignoffArchiveBinding> {
+    let state = load_state_for_update(workspace_id).await?;
+    let Some(current_archive_batch_id) = state.final_archive_batch_id else {
+        return Err(unprocessable(
+            "cutover signoffs require a current terminal final-archive batch",
+        ));
+    };
+
     #[derive(db::FromRow)]
-    struct ReportBindingRow {
-        verification_type: String,
-        overall_result: String,
+    struct ArtifactBindingRow {
+        batch_id: Uuid,
+        payload_sha256: String,
         batch_kind: String,
-        report_root_batch_id: Uuid,
+        root_batch_id: Uuid,
+        batch_status: String,
+        terminal_archive: bool,
     }
-    let report: Option<ReportBindingRow> = db::query!(
-        "SELECT reports.verification_type, reports.overall_result, batches.batch_kind, batches.root_batch_id AS report_root_batch_id
-         FROM migration_verification_reports reports
+    let artifact: Option<ArtifactBindingRow> = db::query!(
+        "SELECT artifacts.batch_id, artifacts.payload_sha256, batches.batch_kind, batches.root_batch_id,
+                batches.status AS batch_status,
+                COALESCE((artifacts.metadata ->> 'terminal_archive') = 'true', false) AS terminal_archive
+         FROM migration_source_artifacts artifacts
          JOIN migration_batches batches
-           ON batches.workspace_id = reports.workspace_id AND batches.id = reports.batch_id
-         WHERE reports.workspace_id = {workspace_id} AND reports.id = {report_id}"
+           ON batches.workspace_id = artifacts.workspace_id AND batches.id = artifacts.batch_id
+         WHERE artifacts.workspace_id = {workspace_id} AND artifacts.id = {artifact_id}"
     )
     .select_one_as()
     .await?;
-    let valid = report.is_some_and(|report| {
-        report.verification_type == "final_cutover_verification"
-            && report.overall_result == "passed"
-            && report.batch_kind == "final_archive"
-            && report.report_root_batch_id == root_batch_id
-    });
-    if !valid {
+    let Some(artifact) = artifact else {
+        return Err(unprocessable("bound cutover signoff artifact does not exist"));
+    };
+    if artifact.batch_id != current_archive_batch_id
+        || artifact.batch_kind != "final_archive"
+        || artifact.root_batch_id != batch.root_batch_id
+        || artifact.batch_status != "verified"
+        || !artifact.terminal_archive
+    {
         return Err(unprocessable(
-            "cutoff acknowledgment must bind a passed final-cutover verification report for the terminal final-archive batch",
+            "cutover signoffs must bind the exact current verified terminal final-archive artifact",
         ));
     }
-    Ok(())
+    if evidence_json.get("archive_payload_sha256").and_then(Value::as_str) != Some(artifact.payload_sha256.as_str()) {
+        return Err(unprocessable(
+            "cutover signoff evidence must include the exact current archive_payload_sha256",
+        ));
+    }
+
+    #[derive(db::FromRow)]
+    struct ReportBindingRow {
+        batch_id: Uuid,
+        verification_type: String,
+        overall_result: String,
+        report_sha256: String,
+    }
+    let report: Option<ReportBindingRow> = db::query!(
+        "SELECT batch_id, verification_type, overall_result, report_sha256
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND id = {report_id}"
+    )
+    .select_one_as()
+    .await?;
+    let Some(report) = report else {
+        return Err(unprocessable(
+            "bound cutover signoff verification report does not exist",
+        ));
+    };
+    if report.batch_id != current_archive_batch_id
+        || report.verification_type != "final_cutover_verification"
+        || report.overall_result != "passed"
+    {
+        return Err(unprocessable(
+            "cutover signoffs must bind the exact passed final-cutover verification report for the current terminal archive",
+        ));
+    }
+    let report_acceptable: Option<bool> =
+        db::query!("SELECT migration_verification_report_row_is_acceptable({workspace_id}, {report_id})")
+            .scalar()
+            .await?;
+    if report_acceptable != Some(true) {
+        return Err(unprocessable(
+            "cutover signoffs must bind an exact acceptable final-cutover verification report",
+        ));
+    }
+
+    Ok(CutoverSignoffArchiveBinding {
+        final_archive_batch_id: current_archive_batch_id,
+        artifact_payload_sha256: artifact.payload_sha256,
+        verification_report_sha256: report.report_sha256,
+    })
 }
 
 async fn load_archive_member_hashes(
@@ -3047,17 +3144,38 @@ async fn evaluate_cutover_readiness(
             } else {
                 Some(batch.id)
             };
-        let count = if let Some(scope_batch) = scope_batch {
-            attestation_count(workspace_id, scope_batch, attestation_type).await?
+        let require_report = !matches!(attestation_type, "terminal_inventory_owner" | "archive_restore_runbook");
+        let counts = if let (Some(scope_batch), Some(archive_id)) = (scope_batch, final_archive_id) {
+            signoff_scope_counts(
+                workspace_id,
+                scope_batch,
+                batch.root_batch_id,
+                archive_id,
+                attestation_type,
+                require_report,
+            )
+            .await?
         } else {
-            0
+            SignoffScopeCounts {
+                historical_count: 0,
+                exact_scope_count: 0,
+            }
+        };
+        let required_exact_scope = if let Some(archive_id) = final_archive_id {
+            load_current_archive_signoff_requirements(workspace_id, archive_id).await?
+        } else {
+            json!({"final_archive_batch_id": null})
         };
         let detail = json!({
             "attestation_type": attestation_type,
             "scope_batch_id": scope_batch,
-            "attestation_count": count,
+            "attestation_count": counts.exact_scope_count,
+            "exact_scope_attestation_count": counts.exact_scope_count,
+            "historical_attestation_count": counts.historical_count,
+            "stale_or_misbound_attestation_count": counts.historical_count - counts.exact_scope_count,
+            "required_exact_scope": required_exact_scope,
         });
-        if count > 0 {
+        if counts.exact_scope_count > 0 {
             criteria.push(FinalCriterion::pass(key, label, detail));
         } else {
             criteria.push(FinalCriterion::fail(
@@ -3252,14 +3370,132 @@ async fn evaluate_cutover_readiness(
     })
 }
 
-async fn attestation_count(workspace_id: Uuid, batch_id: Uuid, attestation_type: &str) -> laravel::Result<i64> {
+async fn validate_current_archive_signoff_scope(
+    workspace_id: Uuid,
+    cutover_batch_id: Uuid,
+    root_batch_id: Uuid,
+    current_archive_batch_id: Uuid,
+) -> laravel::Result<()> {
+    for (attestation_type, scope_batch_id, require_report) in [
+        ("terminal_inventory_owner", current_archive_batch_id, false),
+        ("archive_restore_runbook", current_archive_batch_id, false),
+        ("cutoff_no_quickbooks_writes", cutover_batch_id, true),
+        ("tax_bir_currency_signoff", cutover_batch_id, true),
+        ("bank_reconciliation_report_only_signoff", cutover_batch_id, true),
+    ] {
+        let counts = signoff_scope_counts(
+            workspace_id,
+            scope_batch_id,
+            root_batch_id,
+            current_archive_batch_id,
+            attestation_type,
+            require_report,
+        )
+        .await?;
+        if counts.exact_scope_count == 0 {
+            return Err(conflict(format!(
+                "cutover commit requires fresh {attestation_type} evidence exactly bound to the current terminal archive"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(db::FromRow)]
+struct SignoffScopeCounts {
+    historical_count: i64,
+    exact_scope_count: i64,
+}
+
+async fn signoff_scope_counts(
+    workspace_id: Uuid,
+    scope_batch_id: Uuid,
+    root_batch_id: Uuid,
+    current_archive_batch_id: Uuid,
+    attestation_type: &str,
+    require_report: bool,
+) -> laravel::Result<SignoffScopeCounts> {
     db::query!(
-        "SELECT COUNT(*)::bigint FROM migration_cutover_attestations
-         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND attestation_type = {attestation_type}"
+        "SELECT COUNT(*)::bigint AS historical_count,
+                (COUNT(*) FILTER (
+                    WHERE artifacts.id IS NOT NULL
+                      AND artifact_batches.id IS NOT NULL
+                      AND ({require_report} = false OR reports.id IS NOT NULL)
+                      AND (
+                          {attestation_type} != 'cutoff_no_quickbooks_writes'
+                          OR jsonb_typeof(attestations.evidence_json -> 'cutoff_at') = 'string'
+                          OR jsonb_typeof(attestations.evidence_json -> 'cutoff_date') = 'string'
+                      )
+                ))::bigint AS exact_scope_count
+         FROM migration_cutover_attestations attestations
+         LEFT JOIN migration_source_artifacts artifacts
+           ON artifacts.workspace_id = attestations.workspace_id
+          AND artifacts.id = attestations.bound_artifact_id
+          AND artifacts.batch_id = {current_archive_batch_id}
+          AND COALESCE((artifacts.metadata ->> 'terminal_archive') = 'true', false)
+          AND attestations.evidence_json ->> 'archive_payload_sha256' = artifacts.payload_sha256
+         LEFT JOIN migration_batches artifact_batches
+           ON artifact_batches.workspace_id = attestations.workspace_id
+          AND artifact_batches.id = artifacts.batch_id
+          AND artifact_batches.batch_kind = 'final_archive'
+          AND artifact_batches.status = 'verified'
+          AND artifact_batches.root_batch_id = {root_batch_id}
+         LEFT JOIN migration_verification_reports reports
+           ON reports.workspace_id = attestations.workspace_id
+          AND reports.id = attestations.bound_verification_report_id
+          AND reports.batch_id = {current_archive_batch_id}
+          AND reports.verification_type = 'final_cutover_verification'
+          AND reports.overall_result = 'passed'
+          AND migration_verification_report_row_is_acceptable(reports.workspace_id, reports.id)
+         WHERE attestations.workspace_id = {workspace_id}
+           AND attestations.batch_id = {scope_batch_id}
+           AND attestations.attestation_type = {attestation_type}"
     )
-    .scalar()
+    .select_one_as()
     .await?
-    .ok_or_else(|| laravel::Error::msg("attestation count query returned no row"))
+    .ok_or_else(|| laravel::Error::msg("signoff scope count query returned no row"))
+}
+
+async fn load_current_archive_signoff_requirements(workspace_id: Uuid, archive_id: Uuid) -> laravel::Result<Value> {
+    #[derive(db::FromRow)]
+    struct RequiredArtifactRow {
+        id: Uuid,
+        payload_sha256: String,
+    }
+    let artifact: Option<RequiredArtifactRow> = db::query!(
+        "SELECT id, payload_sha256
+         FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive_id}
+           AND COALESCE((metadata ->> 'terminal_archive') = 'true', false)
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+
+    #[derive(db::FromRow)]
+    struct RequiredReportRow {
+        id: Uuid,
+        report_sha256: String,
+    }
+    let report: Option<RequiredReportRow> = db::query!(
+        "SELECT id, report_sha256
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive_id}
+           AND verification_type = 'final_cutover_verification'
+           AND overall_result = 'passed'
+         ORDER BY verification_sequence DESC, id DESC LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+
+    Ok(json!({
+        "final_archive_batch_id": archive_id,
+        "bound_artifact_id": artifact.as_ref().map(|artifact| artifact.id),
+        "archive_payload_sha256": artifact.as_ref().map(|artifact| artifact.payload_sha256.as_str()),
+        "bound_verification_report_id": report.as_ref().map(|report| report.id),
+        "verification_report_sha256": report.as_ref().map(|report| report.report_sha256.as_str()),
+        "required_binding": "current terminal archive artifact payload hash plus the exact passed final-cutover verification report for cutover-scoped signoffs",
+    }))
 }
 
 struct Q4Evaluation {
