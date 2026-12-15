@@ -2634,3 +2634,180 @@ async fn stale_multi_hop_remediation_binding_is_rejected_and_latest_chain_can_cl
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn stale_verified_corrective_binding_recovers_to_latest_report_without_reverification(
+    app: Application,
+) -> laravel::Result<()> {
+    let (workspace_id, user, parent_batch_id) =
+        prepare_committed_journal_batch(&app, "stale-verified-corrective-recovery").await?;
+    let original_id: Uuid = db::query!(
+        "SELECT id FROM journal_headers
+         WHERE workspace_id = {workspace_id} AND source = 'import' ORDER BY created_at ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("original import journal");
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!(
+        "UPDATE journal_headers SET entry_date = '2026-12-01'
+         WHERE workspace_id = {workspace_id} AND id = {original_id}"
+    )
+    .statement()
+    .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+
+    let original_failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
+    assert_eq!(original_failed.overall_result, "failed");
+    let original_report_id = original_failed.verification_report_id;
+    let (_corrected_mapping_id, corrective_decision_id) =
+        corrective_account_signoff(workspace_id, &user, "10100", parent_batch_id, original_report_id).await?;
+    let first_corrective = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        original_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        vec![corrective_decision_id],
+    )
+    .await?;
+    let first_precommit = validate_precommit(workspace_id, first_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(first_precommit.overall_result, "passed");
+    commit_corrective(workspace_id, first_corrective.corrective_batch_id, &user).await?;
+    let first_child_verification = verify_postcommit(workspace_id, first_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(first_child_verification.overall_result, "passed");
+    let duplicate_in_flight = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        original_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await;
+    assert!(
+        duplicate_in_flight.is_err(),
+        "a verified corrective correctly bound to the current latest report must remain the in-flight remediation path"
+    );
+    assert_eq!(
+        duplicate_in_flight.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let newer_report_id = str::uuid();
+    let newer_report_input_id = str::uuid();
+    let newer_report_correlation_id = str::uuid();
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, operation_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, corrective_remediation_batch_id,
+                 remediates_verification_report_id, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, actor_user_id, correlation_id, created_at
+             )
+             SELECT {newer_report_id}, workspace_id, batch_id, NULL, verification_type, verifier_version, rules_version,
+                    now(), now(), overall_result, corrective_remediation_batch_id,
+                    remediates_verification_report_id, critical_count, blocking_count,
+                    summary_json, report_sha256, actor_type, actor_user_id, {newer_report_correlation_id}, now()
+             FROM migration_verification_reports
+             WHERE workspace_id = {workspace_id} AND id = {original_report_id}"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position, created_at
+             )
+             SELECT {newer_report_input_id}, workspace_id, {newer_report_id}, input_snapshot_id, position, now()
+             FROM migration_verification_report_inputs
+             WHERE workspace_id = {workspace_id} AND verification_report_id = {original_report_id}"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let stale_verify = verify_remediated(
+        workspace_id,
+        parent_batch_id,
+        first_corrective.corrective_batch_id,
+        original_report_id,
+        &user,
+    )
+    .await;
+    assert!(
+        stale_verify.is_err(),
+        "the stale verified corrective must remain inadmissible as supersession evidence"
+    );
+    assert_eq!(stale_verify.unwrap_err().status(), laravel::http::StatusCode::CONFLICT);
+    let forged_recovery = db::query!(
+        "UPDATE migration_batches
+         SET status = 'remediation_required', version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {parent_batch_id} AND status = 'remediating'"
+    )
+    .statement()
+    .await;
+    assert!(
+        forged_recovery.is_err(),
+        "the database must reject remediating-to-remediation-required recovery without exact stale-binding evidence"
+    );
+
+    let recovered_corrective = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        newer_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(recovered_corrective.parent_status, "remediating");
+    let first_corrective_id_string = first_corrective.corrective_batch_id.to_string();
+    let recovery_events: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_batch_events
+         WHERE workspace_id = {workspace_id}
+           AND batch_id = {parent_batch_id}
+           AND event_type = 'status_transition'
+           AND previous_status = 'remediating'
+           AND next_status = 'remediation_required'
+           AND verification_report_id = {newer_report_id}
+           AND metadata -> 'stale_corrective_binding_recovery' IS NOT NULL
+           AND metadata #>> '{{stale_corrective_binding_recovery,stale_corrective_batch_ids,0}}' = {first_corrective_id_string}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(recovery_events, 1);
+    let first_corrective_status: String = db::query!(
+        "SELECT status FROM migration_batches
+         WHERE workspace_id = {workspace_id} AND id = {first_corrective.corrective_batch_id}"
+    )
+    .scalar()
+    .await?
+    .expect("first corrective immutable");
+    assert_eq!(first_corrective_status, "verified");
+
+    let recovered_precommit = validate_precommit(workspace_id, recovered_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(recovered_precommit.overall_result, "passed");
+    commit_corrective(workspace_id, recovered_corrective.corrective_batch_id, &user).await?;
+    let recovered_child_verification =
+        verify_postcommit(workspace_id, recovered_corrective.corrective_batch_id, &user).await?;
+    assert_eq!(recovered_child_verification.overall_result, "passed");
+    let recovered_parent = verify_remediated(
+        workspace_id,
+        parent_batch_id,
+        recovered_corrective.corrective_batch_id,
+        newer_report_id,
+        &user,
+    )
+    .await?;
+    assert_eq!(recovered_parent.overall_result, "passed_with_remediation");
+    Ok(())
+}
