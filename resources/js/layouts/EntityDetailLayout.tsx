@@ -30,13 +30,13 @@ export function EntityDetailLayout({
 }: EntityDetailLayoutProps) {
     const [sideOpen, setSideOpen] = useState(false);
     const compact = useIsCompactNav();
-    const drawerOpen = !!side && compact && sideOpen;
+    const fullscreen = !!side && compact && sideOpen;
     const sideId = useId();
     const sideRef = useRef<HTMLDivElement>(null);
     const closeSide = () => setSideOpen(false);
-    useScrollLock(drawerOpen);
-    useFocusTrap(drawerOpen, sideRef);
-    useEscapeKey(drawerOpen, closeSide);
+    useScrollLock(fullscreen);
+    useFocusTrap(fullscreen, sideRef);
+    useEscapeKey(fullscreen, closeSide);
 
     useEffect(() => {
         if (!compact) setSideOpen(false);
@@ -59,7 +59,7 @@ export function EntityDetailLayout({
                             aria-label={sideTitle}
                             aria-haspopup="dialog"
                             aria-controls={sideId}
-                            aria-expanded={drawerOpen}
+                            aria-expanded={fullscreen}
                             onClick={() => setSideOpen(true)}
                             className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
                         >
@@ -83,26 +83,17 @@ export function EntityDetailLayout({
                     {children}
                 </div>
 
-                {drawerOpen && (
-                    <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label="Dismiss panel"
-                        onClick={closeSide}
-                        className="fixed inset-0 z-[99] cursor-default bg-slate-900/40"
-                    />
-                )}
                 {side && (
                     <div
                         id={sideId}
                         ref={sideRef}
-                        role={drawerOpen ? 'dialog' : 'complementary'}
-                        aria-modal={drawerOpen || undefined}
+                        role={fullscreen ? 'dialog' : 'complementary'}
+                        aria-modal={fullscreen || undefined}
                         aria-label={sideTitle}
-                        className={`w-[360px] shrink-0 flex-col ${
-                            drawerOpen
-                                ? 'pt-safe pb-safe fixed inset-y-0 right-0 z-[100] flex max-w-[calc(100%-2rem)] bg-white shadow-2xl motion-safe:transition-transform motion-safe:duration-200 starting:translate-x-full dark:bg-slate-800'
-                                : 'hidden lg:flex'
+                        className={`flex-col ${
+                            fullscreen
+                                ? 'pt-safe pr-safe pb-safe pl-safe fixed inset-0 z-[100] flex bg-white dark:bg-slate-800'
+                                : 'hidden w-[360px] shrink-0 lg:flex'
                         }`}
                     >
                         <header className="flex shrink-0 items-center justify-between gap-2 px-4 py-1.5 lg:hidden">
