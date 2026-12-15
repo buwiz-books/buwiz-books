@@ -27,6 +27,8 @@ describe('categoryDetailQuery', () => {
         expect(explicitIncludeChildrenParam('/w/manila/accounts/category/60400?include_children=yes')).toBeNull();
         expect(explicitIncludeChildrenParam('/w/manila/accounts/category/60400?include_children=TRUE')).toBeNull();
         expect(explicitIncludeChildrenParam('/w/manila/accounts/category/60400?include_children=')).toBeNull();
+        expect(explicitIncludeChildrenParam('/w/manila/accounts/category/60400?include_children=%74rue')).toBeNull();
+        expect(explicitIncludeChildrenParam('/w/manila/accounts/category/60400?include_children=%30')).toBeNull();
     });
 
     it('preserves the true/false spellings the server also accepts', () => {

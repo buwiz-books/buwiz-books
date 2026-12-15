@@ -12,7 +12,17 @@ const INCLUDE_CHILDREN_VALUES: Record<string, '0' | '1'> = {
  */
 export function explicitIncludeChildrenParam(pageUrl: string): '0' | '1' | null {
     const query = pageUrl.split('?')[1] ?? '';
-    const value = new URLSearchParams(query).getAll('include_children').find((candidate) => candidate !== '');
+    let value: string | undefined;
+    for (const pair of query.split('&')) {
+        const separator = pair.indexOf('=');
+        if (separator === -1) continue;
+        const key = pair.slice(0, separator);
+        const candidate = pair.slice(separator + 1);
+        if (key === 'include_children' && candidate !== '') {
+            value = candidate;
+            break;
+        }
+    }
     if (value === undefined || !Object.hasOwn(INCLUDE_CHILDREN_VALUES, value)) return null;
     return INCLUDE_CHILDREN_VALUES[value];
 }
