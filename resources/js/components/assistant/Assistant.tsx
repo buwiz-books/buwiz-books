@@ -366,6 +366,10 @@ export function Assistant({ sources, slug, slot }: Props) {
         if (panel === 'context' || panel === 'commands') search.current?.focus();
     }, [visible, modal, panel, palette]);
 
+    useLayoutEffect(() => {
+        setTooShort(false);
+    }, [scrollRegion]);
+
     useEffect(() => {
         if (!tooShort) return;
         const retryInline = () => setTooShort(false);
