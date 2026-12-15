@@ -2646,8 +2646,11 @@ async fn complete_terminal_recovery_cutover(
         &key,
         "cutoff_no_quickbooks_writes",
         "I attest no further QuickBooks writes occurred after the cutoff bound to the replacement final archive verification evidence.",
-        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
-        None,
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "cutoff_at": "2026-11-30T23:59:59+08:00",
+        }),
+        Some(artifact_id),
         Some(archive_verification_report_id),
     )
     .await?;
@@ -2659,9 +2662,12 @@ async fn complete_terminal_recovery_cutover(
         &key,
         "tax_bir_currency_signoff",
         "I explicitly sign off the migrated tax, BIR, and currency treatment for cutover.",
-        json!({"tax_bir_currency": "reviewed_exact_evidence"}),
-        None,
-        None,
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "tax_bir_currency": "reviewed_exact_evidence",
+        }),
+        Some(artifact_id),
+        Some(archive_verification_report_id),
     )
     .await?;
     let key = format!("{key_prefix}-recon-attest");
@@ -2672,9 +2678,12 @@ async fn complete_terminal_recovery_cutover(
         &key,
         "bank_reconciliation_report_only_signoff",
         "I acknowledge bank reconciliation evidence is report-only/not-applicable and no historical matches were fabricated.",
-        json!({"bank_reconciliation": "report_only_not_applicable"}),
-        None,
-        None,
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "bank_reconciliation": "report_only_not_applicable",
+        }),
+        Some(artifact_id),
+        Some(archive_verification_report_id),
     )
     .await?;
 
@@ -2710,6 +2719,46 @@ async fn complete_terminal_recovery_cutover(
     assert_eq!(commit.batch_status, "cutover_committed");
     assert_eq!(commit.authoritative_system, "books");
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_historical_cutover_attestation(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    user: &User,
+    key: &str,
+    attestation_type: &str,
+    evidence_json: Value,
+    bound_artifact_id: Option<Uuid>,
+    bound_verification_report_id: Option<Uuid>,
+) -> laravel::Result<Uuid> {
+    let id = str::uuid();
+    let correlation_id = str::uuid();
+    let signer_user_id = user.id as i64;
+    let statement = format!("historical {attestation_type} evidence");
+    let exact_evidence_sha256 = format!("{:064x}", key.len());
+    let request_sha256 = dependency_input_sha256(&json!({
+        "attestation_type": attestation_type,
+        "batch_id": batch_id,
+        "bound_artifact_id": bound_artifact_id,
+        "bound_verification_report_id": bound_verification_report_id,
+        "evidence_json": evidence_json,
+        "statement": statement,
+    }));
+    db::query!(
+        "INSERT INTO migration_cutover_attestations (
+             id, workspace_id, batch_id, attestation_type, bound_artifact_id, bound_verification_report_id,
+             exact_evidence_sha256, statement, evidence_json, idempotency_key, request_sha256,
+             signer_user_id, signer_capability, correlation_id
+         ) VALUES (
+             {id}, {workspace_id}, {batch_id}, {attestation_type}, {bound_artifact_id}, {bound_verification_report_id},
+             {exact_evidence_sha256}, {statement}, {evidence_json}, {key}, {request_sha256},
+             {signer_user_id}, 'owner', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(id)
 }
 
 async fn import_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, user: &User) -> laravel::Result<()> {
@@ -3023,8 +3072,11 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
         "pr31-cutoff-attest",
         "cutoff_no_quickbooks_writes",
         "I attest no further QuickBooks writes occurred after the cutoff bound to the final archive verification evidence.",
-        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
-        None,
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "cutoff_at": "2026-11-30T23:59:59+08:00",
+        }),
+        Some(archive.artifact_id),
         Some(archive_verification.verification_report_id),
     )
     .await?;
@@ -3035,9 +3087,12 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
         "pr31-tax-attest",
         "tax_bir_currency_signoff",
         "I explicitly sign off the migrated tax, BIR, and currency treatment for cutover.",
-        json!({"tax_bir_currency": "reviewed_exact_evidence"}),
-        None,
-        None,
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "tax_bir_currency": "reviewed_exact_evidence",
+        }),
+        Some(archive.artifact_id),
+        Some(archive_verification.verification_report_id),
     )
     .await?;
     attest_cutover(
@@ -3047,9 +3102,12 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
         "pr31-recon-attest",
         "bank_reconciliation_report_only_signoff",
         "I acknowledge bank reconciliation evidence is report-only/not-applicable and no historical matches were fabricated.",
-        json!({"bank_reconciliation": "report_only_not_applicable"}),
-        None,
-        None,
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "bank_reconciliation": "report_only_not_applicable",
+        }),
+        Some(archive.artifact_id),
+        Some(archive_verification.verification_report_id),
     )
     .await?;
 
@@ -4175,6 +4233,377 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
         "pr32-recovery",
     ))
     .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_supersession_stale_cutover_signoffs_do_not_satisfy_replacement_readiness(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "pr32-stale-signoffs";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr32-stale-signoffs-start").await?;
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-stale-signoffs-wrong-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let failed = verify_final(
+        workspace_id,
+        wrong_archive.batch_id,
+        &user,
+        "pr32-stale-signoffs-wrong-verify",
+    )
+    .await?;
+    assert_eq!(failed.overall_result, "failed");
+
+    db::query!(
+        "ALTER TABLE migration_cutover_attestations
+         DISABLE TRIGGER migration_cutover_attestations_validate_scope"
+    )
+    .statement()
+    .await?;
+    let mut historical_ids = Vec::new();
+    let legacy_tax_evidence = json!({"legacy_unbound_signoff": true});
+    let legacy_tax_unbound_id = insert_historical_cutover_attestation(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-legacy-tax-unbound",
+        "tax_bir_currency_signoff",
+        legacy_tax_evidence.clone(),
+        None,
+        None,
+    )
+    .await?;
+    historical_ids.push(legacy_tax_unbound_id);
+    historical_ids.push(
+        insert_historical_cutover_attestation(
+            workspace_id,
+            cutover.cutover_batch_id,
+            &user,
+            "stale-misbound-tax-artifact",
+            "tax_bir_currency_signoff",
+            json!({"archive_payload_sha256": wrong_archive.payload_sha256}),
+            Some(wrong_archive.artifact_id),
+            None,
+        )
+        .await?,
+    );
+    historical_ids.push(
+        insert_historical_cutover_attestation(
+            workspace_id,
+            cutover.cutover_batch_id,
+            &user,
+            "stale-legacy-recon-unbound",
+            "bank_reconciliation_report_only_signoff",
+            json!({"legacy_unbound_signoff": true}),
+            None,
+            None,
+        )
+        .await?,
+    );
+    historical_ids.push(
+        insert_historical_cutover_attestation(
+            workspace_id,
+            cutover.cutover_batch_id,
+            &user,
+            "stale-misbound-cutoff",
+            "cutoff_no_quickbooks_writes",
+            json!({
+                "archive_payload_sha256": wrong_archive.payload_sha256,
+                "cutoff_at": "2026-11-30T23:59:59+08:00",
+            }),
+            Some(wrong_archive.artifact_id),
+            Some(failed.verification_report_id),
+        )
+        .await?,
+    );
+    db::query!(
+        "ALTER TABLE migration_cutover_attestations
+         ENABLE TRIGGER migration_cutover_attestations_validate_scope"
+    )
+    .statement()
+    .await?;
+    historical_ids.sort();
+    let preserved_attestation_rows: Vec<(Uuid, Value, Option<Uuid>, Option<Uuid>)> = db::query!(
+        "SELECT id, evidence_json, bound_artifact_id, bound_verification_report_id
+         FROM migration_cutover_attestations
+         WHERE workspace_id = {workspace_id} AND batch_id = {cutover.cutover_batch_id}
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(preserved_attestation_rows.len(), historical_ids.len());
+
+    let replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-stale-signoffs-supersession",
+        full_fixture_zip(),
+    )
+    .await?;
+    let replacement_verification = verify_final(
+        workspace_id,
+        replacement.batch_id,
+        &user,
+        "pr32-stale-signoffs-replacement-verify",
+    )
+    .await?;
+    assert_eq!(replacement_verification.overall_result, "passed");
+
+    let direct_stale_binding = insert_historical_cutover_attestation(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-direct-trigger-rejected",
+        "tax_bir_currency_signoff",
+        json!({"archive_payload_sha256": wrong_archive.payload_sha256}),
+        Some(wrong_archive.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(direct_stale_binding.is_err());
+    let direct_stale_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_cutover_attestations
+         WHERE workspace_id = {workspace_id} AND idempotency_key = 'stale-direct-trigger-rejected'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(direct_stale_count, 0);
+
+    let stale_exact_replay = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-legacy-tax-unbound",
+        "tax_bir_currency_signoff",
+        "historical tax_bir_currency_signoff evidence",
+        legacy_tax_evidence,
+        None,
+        None,
+    )
+    .await?;
+    assert!(stale_exact_replay.idempotent_replay);
+    assert_eq!(stale_exact_replay.attestation_id, legacy_tax_unbound_id);
+
+    let stale_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-readiness",
+    )
+    .await?;
+    assert_eq!(stale_readiness.overall_result, "unresolved");
+    for (subject_key, expected_historical_count) in [
+        ("cutoff_no_quickbooks_writes_attestation", 1_i64),
+        ("tax_bir_currency_signoff", 2_i64),
+        ("bank_reconciliation_report_only_signoff", 1_i64),
+    ] {
+        let control: Option<Value> = db::query!(
+            "SELECT tolerance_policy_json FROM migration_control_totals
+             WHERE workspace_id = {workspace_id}
+               AND verification_report_id = {stale_readiness.verification_report_id}
+               AND subject_key = {subject_key} LIMIT 1"
+        )
+        .select_one_as()
+        .await?;
+        let detail = control
+            .as_ref()
+            .and_then(|control| control.get("detail"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        assert_eq!(detail["exact_scope_attestation_count"], json!(0));
+        assert_eq!(detail["attestation_count"], json!(0));
+        assert_eq!(detail["historical_attestation_count"], json!(expected_historical_count));
+        assert_eq!(
+            detail["stale_or_misbound_attestation_count"],
+            json!(expected_historical_count)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["final_archive_batch_id"],
+            json!(replacement.batch_id)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["bound_artifact_id"],
+            json!(replacement.artifact_id)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["archive_payload_sha256"],
+            json!(replacement.payload_sha256)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["bound_verification_report_id"],
+            json!(replacement_verification.verification_report_id)
+        );
+    }
+    let stale_commit_response = app
+        .post(format!(
+            "/w/{slug}/migration/batches/{}/cutover-commit",
+            cutover.cutover_batch_id
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "nonce": "pr32-stale-signoffs-commit-nonce",
+            "final_verification_report_id": stale_readiness.verification_report_id,
+        }))
+        .await;
+    stale_commit_response.assert_status(409);
+
+    let missing_binding = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-missing-binding",
+        "tax_bir_currency_signoff",
+        "missing exact binding",
+        json!({"archive_payload_sha256": replacement.payload_sha256}),
+        None,
+        None,
+    )
+    .await;
+    assert!(missing_binding.is_err());
+    assert_eq!(
+        missing_binding.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let stale_archive_binding = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-stale-artifact-binding",
+        "tax_bir_currency_signoff",
+        "stale archive binding",
+        json!({"archive_payload_sha256": wrong_archive.payload_sha256}),
+        Some(wrong_archive.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(stale_archive_binding.is_err());
+    assert_eq!(
+        stale_archive_binding.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing_payload_hash = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-missing-payload-hash",
+        "cutoff_no_quickbooks_writes",
+        "missing exact payload hash",
+        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(missing_payload_hash.is_err());
+    assert_eq!(
+        missing_payload_hash.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing_cutoff_date = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-missing-cutoff-date",
+        "cutoff_no_quickbooks_writes",
+        "missing cutoff date",
+        json!({"archive_payload_sha256": replacement.payload_sha256}),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(missing_cutoff_date.is_err());
+    assert_eq!(
+        missing_cutoff_date.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let exact_tax_evidence = json!({
+        "archive_payload_sha256": replacement.payload_sha256,
+        "tax_bir_currency": "reviewed_exact_evidence",
+    });
+    let exact_tax = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-exact-tax",
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the exact replacement archive tax, BIR, and currency treatment.",
+        exact_tax_evidence.clone(),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await?;
+    assert!(!exact_tax.idempotent_replay);
+    let exact_tax_replay = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-exact-tax",
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the exact replacement archive tax, BIR, and currency treatment.",
+        exact_tax_evidence,
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await?;
+    assert!(exact_tax_replay.idempotent_replay);
+    assert_eq!(exact_tax_replay.attestation_id, exact_tax.attestation_id);
+    let conflicting_tax_replay = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-exact-tax",
+        "tax_bir_currency_signoff",
+        "conflicting statement",
+        json!({"archive_payload_sha256": replacement.payload_sha256}),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(conflicting_tax_replay.is_err());
+    assert_eq!(
+        conflicting_tax_replay.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    Box::pin(complete_terminal_recovery_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        replacement.batch_id,
+        replacement.artifact_id,
+        replacement.payload_sha256.clone(),
+        replacement.canonical_snapshot_sha256.clone(),
+        replacement.member_count,
+        replacement_verification.verification_report_id,
+        &user,
+        "pr32-stale-signoffs-fresh",
+    ))
+    .await?;
+
+    let preserved_after_commit: Vec<(Uuid, Value, Option<Uuid>, Option<Uuid>)> = db::query!(
+        "SELECT id, evidence_json, bound_artifact_id, bound_verification_report_id
+         FROM migration_cutover_attestations
+         WHERE workspace_id = {workspace_id} AND batch_id = {cutover.cutover_batch_id}
+           AND idempotency_key IN (
+               'stale-legacy-tax-unbound', 'stale-misbound-tax-artifact',
+               'stale-legacy-recon-unbound', 'stale-misbound-cutoff'
+           )
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(preserved_after_commit, preserved_attestation_rows);
     Ok(())
 }
 
