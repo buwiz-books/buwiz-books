@@ -45,6 +45,15 @@ function Test-Command([string]$Name) {
     return $null -ne (Get-Command $Name -ErrorAction SilentlyContinue)
 }
 
+function Test-WingetSupportsCustom {
+    $versionOutput = (& {
+        $ErrorActionPreference = 'Continue'
+        & winget --version 2>$null
+    } | Out-String)
+    if ($versionOutput -notmatch '(\d+(?:\.\d+){1,3})') { return $false }
+    return [version]$Matches[1] -ge [version]'1.5.0'
+}
+
 function Test-TcpPortOpen([int]$Port) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
@@ -170,6 +179,9 @@ if (Test-Path (Join-Path $SystemPgBin 'initdb.exe')) {
 } else {
     if (-not (Test-Command 'winget')) {
         Fail 'PostgreSQL 18 binaries were not found and winget is unavailable. Install PostgreSQL 18, then rerun scripts\setup-windows.ps1.'
+    }
+    if (-not (Test-WingetSupportsCustom)) {
+        Fail 'WinGet 1.5 or newer is required for PostgreSQL extraction. Update App Installer, or install PostgreSQL 18 manually, then rerun scripts\setup-windows.ps1.'
     }
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
     $postgresInstallArgs = '--extract-only 1 --install_runtimes 1 --enable-components server,commandlinetools'
