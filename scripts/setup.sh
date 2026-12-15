@@ -14,25 +14,64 @@ if [[ -n ${DATABASE_URL:-}${ADMIN_DATABASE_URL:-}${APP_ENV:-} ]]; then
     echo 'Existing environment detected. Use the manual setup in README.md.' >&2
     exit 1
 fi
-dotenv_assignment_count() {
-    awk -v key="$1" '
-        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-        index($0, key "=") == 1 { count++ }
-        END { print count + 0 }
-    ' .env
-}
-
-first_dotenv_value() {
-    awk -v key="$1" '
-        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-        index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
+dotenv_assignment_state() {
+    awk -v wanted="$1" '
+        function ltrim(value) {
+            sub(/^[[:space:]]+/, "", value)
+            return value
+        }
+        function key_length(value, i, ch) {
+            for (i = 1; i <= length(value); i++) {
+                ch = substr(value, i, 1)
+                if (ch !~ /[A-Za-z0-9_.]/) return i - 1
+            }
+            return length(value)
+        }
+        function parse_assignment(line, key, rest, key_len) {
+            line = ltrim(line)
+            parsed_key = ""
+            parsed_value = ""
+            if (line == "" || substr(line, 1, 1) == "#" || substr(line, 1, 1) !~ /[A-Za-z_]/) return 0
+            key_len = key_length(line)
+            key = substr(line, 1, key_len)
+            rest = ltrim(substr(line, key_len + 1))
+            if (key == "export" && substr(rest, 1, 1) != "=") {
+                if (substr(rest, 1, 1) !~ /[A-Za-z_]/) return 0
+                key_len = key_length(rest)
+                key = substr(rest, 1, key_len)
+                rest = ltrim(substr(rest, key_len + 1))
+            }
+            if (substr(rest, 1, 1) != "=") return 0
+            parsed_key = key
+            parsed_value = substr(rest, 2)
+            return 1
+        }
+        parse_assignment($0) && parsed_key == wanted {
+            count++
+            if (count == 1) first = parsed_value
+        }
+        END { printf "%d\t%s", count + 0, first }
     ' .env
 }
 
 require_script_env_value() {
-    local key=$1 expected=$2
-    [[ $(dotenv_assignment_count "$key") == 1 ]] || return 1
-    [[ $(first_dotenv_value "$key") == "$expected" ]]
+    local key=$1 expected=$2 state count value
+    state=$(dotenv_assignment_state "$key")
+    count=${state%%$'\t'*}
+    value=${state#*$'\t'}
+    [[ $count == 1 && $value == "$expected" ]]
+}
+
+first_dotenv_value() {
+    local state
+    state=$(dotenv_assignment_state "$1")
+    printf '%s' "${state#*$'\t'}"
+}
+
+dotenv_assignment_count() {
+    local state
+    state=$(dotenv_assignment_state "$1")
+    printf '%s' "${state%%$'\t'*}"
 }
 
 if [[ -e .env ]]; then
