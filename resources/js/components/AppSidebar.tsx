@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { ComponentType } from 'react';
 import { Link, router, usePage } from '@inertiajs/react';
 import {
@@ -25,6 +25,7 @@ import {
     X,
 } from 'lucide-react';
 import { OrganizationSwitcher } from '@/components/OrganizationSwitcher';
+import { AssistantNavSlot } from '@/components/assistant/api';
 import { useSidebar } from '@/components/SidebarContext';
 import { useTheme } from '@/components/ThemeContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
@@ -45,6 +46,7 @@ export function AppSidebar() {
     const currentUrl = page.url ?? '';
     const { collapsed, toggle } = useSidebar();
     const { mode, cycle } = useTheme();
+    const assistantSlot = useContext(AssistantNavSlot);
     const isCompactNav = useIsCompactNav();
     const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -355,60 +357,74 @@ export function AppSidebar() {
         </div>
     );
 
-    if (isCompactNav) {
-        return (
-            <>
-                <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-950">
+    const current = [...accountingItems, ...workspaceItems].find(isItemActive);
+    return (
+        <>
+            {!isCompactNav && (
+                <aside
+                    className={`sticky top-0 row-span-2 h-screen border-r border-slate-200/80 transition-[width] duration-200 dark:border-slate-800/80 ${
+                        collapsed ? 'w-[72px]' : 'w-64'
+                    }`}
+                >
+                    {renderNavContent()}
+                </aside>
+            )}
+            <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 lg:pl-6 dark:border-slate-800 dark:bg-slate-950">
+                {isCompactNav && (
                     <button
                         type="button"
                         onClick={() => setMobileOpen(true)}
                         aria-label="Open navigation"
-                        className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        className="flex size-11 shrink-0 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                         <Menu className="h-5 w-5" />
                     </button>
-                    <div className="flex items-center gap-2">
-                        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#2a9d8f] text-white">
+                )}
+                <div className="flex min-w-0 items-center gap-2 text-sm">
+                    {isCompactNav && (
+                        <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-[#2a9d8f] text-white">
                             <BookOpen className="h-3.5 w-3.5" />
                         </div>
-                        <span className="text-sm font-bold text-slate-900 dark:text-white">
-                            {workspace?.name ?? 'Books'}
-                        </span>
-                    </div>
+                    )}
+                    <span className="truncate font-bold text-slate-900 lg:font-medium lg:text-slate-600 dark:text-white lg:dark:text-slate-300">
+                        {workspace?.name ?? 'Books'}
+                    </span>
+                    {!isCompactNav && current && (
+                        <>
+                            <ChevronRight aria-hidden className="size-4 shrink-0 text-slate-400" />
+                            <span className="shrink-0 font-semibold text-slate-900 dark:text-white">
+                                {current.label}
+                            </span>
+                        </>
+                    )}
+                </div>
+                {assistantSlot ? (
+                    <div ref={assistantSlot} className="size-11 shrink-0" />
+                ) : (
                     <button
                         type="button"
                         onClick={cycle}
                         aria-label={`Switch theme (${themeLabel})`}
-                        className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                        className="flex size-11 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                         <ThemeIcon className="h-4 w-4" />
                     </button>
-                </header>
-
-                {mobileOpen && (
-                    <div className="fixed inset-0 z-50 flex">
-                        <button
-                            type="button"
-                            aria-label="Close navigation overlay"
-                            onClick={() => setMobileOpen(false)}
-                            className="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px]"
-                        />
-                        <aside className="relative z-10 h-full w-72 max-w-[85vw] border-r border-slate-200 shadow-2xl dark:border-slate-800">
-                            {renderNavContent()}
-                        </aside>
-                    </div>
                 )}
-            </>
-        );
-    }
+            </header>
 
-    return (
-        <aside
-            className={`sticky top-0 h-screen shrink-0 border-r border-slate-200/80 transition-[width] duration-200 dark:border-slate-800/80 ${
-                collapsed ? 'w-[72px]' : 'w-64'
-            }`}
-        >
-            {renderNavContent()}
-        </aside>
+            {isCompactNav && mobileOpen && (
+                <div className="fixed inset-0 z-50 flex">
+                    <button
+                        type="button"
+                        aria-label="Close navigation overlay"
+                        onClick={() => setMobileOpen(false)}
+                        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px]"
+                    />
+                    <aside className="relative z-10 h-full w-72 max-w-[85vw] border-r border-slate-200 shadow-2xl dark:border-slate-800">
+                        {renderNavContent()}
+                    </aside>
+                </div>
+            )}
+        </>
     );
 }
