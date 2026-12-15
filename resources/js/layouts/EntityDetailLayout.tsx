@@ -70,7 +70,7 @@ export function EntityDetailLayout({
             </div>
 
             {/* Body: one column below lg, two at and above */}
-            <div className="flex min-h-0 w-full flex-1 items-stretch justify-center gap-6 overflow-hidden px-3 pb-4 sm:px-6 sm:pb-6">
+            <div className="@container/detail flex min-h-0 w-full flex-1 items-stretch justify-center gap-6 overflow-hidden px-3 pb-4 sm:px-6 sm:pb-6">
                 <div
                     className={
                         plain

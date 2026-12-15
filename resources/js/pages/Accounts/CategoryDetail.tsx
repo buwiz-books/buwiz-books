@@ -354,22 +354,15 @@ export default function CategoryDetailPage({
                                 />
                             </div>
 
-                            <div className="flex-1" />
-
-                            <div className="relative z-10 flex shrink-0 items-center gap-2">
-                                <button
-                                    type="button"
-                                    aria-label={isMaximized ? 'Restore width' : 'Maximize width'}
-                                    onClick={() => setIsMaximized((p) => !p)}
-                                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/10 hover:text-white"
-                                >
-                                    {isMaximized ? (
-                                        <Minimize2 className="h-4 w-4" />
-                                    ) : (
-                                        <Maximize2 className="h-4 w-4" />
-                                    )}
-                                </button>
-                            </div>
+                            {/* Expansion needs more than the 735px card, 24px gap and 360px sidebar. */}
+                            <button
+                                type="button"
+                                aria-label={isMaximized ? 'Restore width' : 'Maximize width'}
+                                onClick={() => setIsMaximized((p) => !p)}
+                                className="relative z-10 ml-auto hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white @min-[1120px]/detail:flex"
+                            >
+                                {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                            </button>
                         </div>
                     </div>
 
