@@ -1607,7 +1607,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         </div>
                     )}
 
-                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-[var(--assistant-space,0px)]">
                         <LedgerSearchBar
                             transactionCount={totalTransactionCount}
                             searchQuery={searchQuery}
@@ -1627,7 +1627,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                             showBalance={selectedAccountId !== null}
                         />
 
-                        <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--assistant-space,0px)]">
+                        <div className="min-h-0 flex-1 overflow-y-auto">
                             {selectedAccountId === null ? (
                                 <AccountGroupedList
                                     groups={mergedGroups}
