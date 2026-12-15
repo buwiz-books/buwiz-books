@@ -721,8 +721,8 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
             () => ({
                 scope: 'page',
                 commands: [
-                    { label: 'Search ledger', run: () => searchInputRef.current?.focus() },
-                    { label: 'Filter ledger', run: () => setFiltersOpen(true) },
+                    { access: 'read', label: 'Search ledger', run: () => searchInputRef.current?.focus() },
+                    { access: 'read', label: 'Filter ledger', run: () => setFiltersOpen(true) },
                 ],
                 items:
                     pageMode === 'edit'
@@ -1420,7 +1420,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         <>
             <Head title="Ledger" />
 
-            <div className="relative flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-white lg:h-dvh dark:bg-slate-900">
+            <div className="relative flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-white dark:bg-slate-900">
                 <LedgerHeader
                     mode={pageMode}
                     onModeChange={handleModeChange}
@@ -1607,7 +1607,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         </div>
                     )}
 
-                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-[min(var(--assistant-space,0px),10rem)]">
                         <LedgerSearchBar
                             transactionCount={totalTransactionCount}
                             searchQuery={searchQuery}
@@ -1627,7 +1627,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                             showBalance={selectedAccountId !== null}
                         />
 
-                        <div className="min-h-0 flex-1 overflow-y-auto pb-[var(--assistant-space,0px)]">
+                        <div className="min-h-0 flex-1 overflow-y-auto pb-[max(0px,calc(var(--assistant-space,0px)_-_10rem))]">
                             {selectedAccountId === null ? (
                                 <AccountGroupedList
                                     groups={mergedGroups}

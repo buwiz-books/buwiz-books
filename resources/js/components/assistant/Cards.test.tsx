@@ -1,0 +1,132 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { BooksCard } from './Cards';
+import { decide, enqueue, finish, newThread } from './threads';
+import { draftApproval, parseReply } from './catalog';
+
+const snapshots = [{ label: 'Cash', kind: 'Ledger row', data: { debit: '1.23000000', currency: 'PHP' } }];
+function parse(value: unknown) {
+    return parseReply('Check this\n```books\n' + JSON.stringify(value) + '\n```', snapshots);
+}
+
+describe('Books catalog', () => {
+    it('still shows the source row if a provider replies in prose alone', () => {
+        const row = { ...snapshots[0], kind: 'Journal entry · account view' };
+        expect(parseReply('Debit', [row]).card).toEqual({ type: 'Financial', index: 0 });
+        expect(parseReply('Debit', [row, row]).card).toBeUndefined();
+    });
+    it('displays the original snapshot data, not model-defined figures', () => {
+        const { text, card } = parse({ type: 'Financial', index: 0 });
+        expect(text).toBe('Check this');
+        const html = renderToStaticMarkup(<BooksCard card={card!} snapshots={snapshots} decide={vi.fn()} />);
+        expect(html).toContain('1.23000000');
+        expect(html).toContain('Cash');
+    });
+    it('restricts cards to the local schema and keeps invalid responses inert', () => {
+        for (const value of [
+            { type: 'Financial', index: 1 },
+            { type: 'Financial', index: 0, amount: 1 },
+            { type: 'Approval', field: 'Amount', value: '1' },
+            { type: 'Approval', field: 'Reference', value: 'x', run: 'post' },
+            { type: 'Choice', question: '?', multiple: false, options: ['a', 'a'] },
+            { type: 'Choice', question: '?', multiple: true, options: [{ $state: '/key' }, 'b'] },
+            { type: 'Button', on: { press: 'post' } },
+            null,
+        ])
+            expect(parse(value).card).toBeUndefined();
+    });
+    it.each([false, true])('renders selectable answers and a custom option (multiple=%s)', (multiple) => {
+        const { card } = parse({ type: 'Choice', question: 'Which?', multiple, options: ['a', 'b'] });
+        const html = renderToStaticMarkup(<BooksCard card={card!} decide={vi.fn()} />);
+        expect(html).toContain(multiple ? 'checkbox' : 'radio');
+        expect(html).toContain('Custom answer');
+        expect(html).toContain('Dismiss');
+    });
+    it('cannot run model-supplied instructions at render time', () => {
+        const run = vi.fn();
+        const html = renderToStaticMarkup(
+            <BooksCard
+                card={{ type: 'Approval' }}
+                approval={{ title: 'Open settings', detail: 'Admin', run }}
+                decide={vi.fn()}
+            />,
+        );
+        expect(html).toContain('Approve once');
+        expect(run).not.toHaveBeenCalled();
+    });
+});
+
+describe('Human review', () => {
+    it('never grants approval from an identical field attached to an earlier draft', () => {
+        const item = {
+            id: 'tx-reference',
+            kind: 'Draft field',
+            label: 'Reference',
+            data: { status: 'unsaved draft', value: 'Rent' },
+            revision: Symbol(),
+        };
+        const latest = { ...item, revision: Symbol() };
+        const available = new Map([[latest.id, latest]]);
+        const thread = { ...newThread(1), draft: 'Update reference', items: [item] };
+        expect(enqueue(thread, available)).toBe(thread);
+        const kept = enqueue({ ...thread, items: [{ ...item, keep: true }] }, available).queue[0];
+        const editor = { revision: latest.revision, Reference: 'Rent', Description: '', apply: vi.fn() };
+        const card = { type: 'Approval', field: 'Reference', value: 'RENT-2026' } as const;
+        expect(draftApproval(card, kept.context, kept.revisions, editor)).toBeUndefined();
+        const refreshed = enqueue({ ...thread, items: [latest] }, available).queue[0];
+        expect(draftApproval(card, refreshed.context, refreshed.revisions, editor)).toBeDefined();
+        expect(refreshed.context[0]).not.toHaveProperty('revision');
+    });
+    it('limits approval to the current field when the other attachment is kept', () => {
+        const editor = { revision: Symbol(), Description: 'Rent', Reference: 'Rent', apply: vi.fn() };
+        const field = {
+            kind: 'Draft field',
+            data: { status: 'unsaved draft', value: 'Rent' },
+            revision: editor.revision,
+        };
+        const description = { ...field, label: 'Description', id: 'tx-description', keep: true };
+        const reference = { ...field, label: 'Reference', id: 'tx-reference' };
+        const sent = enqueue(
+            { ...newThread(1), draft: 'Update reference', items: [description, reference] },
+            new Map([[reference.id, reference]]),
+        );
+        const [message] = finish(sent, sent.queue[0], {
+            answer: '```books\n{"type":"Approval","field":"Reference","value":"New"}\n```',
+        }).messages;
+        const { context, revisions } = message;
+        expect(
+            draftApproval({ type: 'Approval', field: 'Description', value: 'New' }, context, revisions, editor),
+        ).toBeUndefined();
+        draftApproval(message.card!, context, revisions, editor)?.run();
+        expect(editor.apply).toHaveBeenCalledWith('Reference', 'New');
+    });
+    it('binds a proposed change to one attached field and draft revision', () => {
+        const revision = Symbol();
+        const editor = { revision, Reference: 'Old', Description: '', apply: vi.fn() };
+        const fields = [{ kind: 'Draft field', label: 'Reference', data: { status: 'unsaved draft', value: 'Old' } }];
+        const { card, text } = parseReply(
+            'Review\n```books\n{"type":"Approval","field":"Reference","value":"New"}\n```\nNot posted.',
+            fields,
+        );
+        expect(text).toContain('Not posted.');
+        expect(draftApproval(card!, [], [revision], editor)).toBeUndefined();
+        expect(draftApproval(card!, fields, [Symbol()], editor)).toBeUndefined();
+        expect(draftApproval(card!, fields, [revision], { ...editor, Reference: 'Different' })).toBeUndefined();
+        const pending = draftApproval(card!, fields, [revision], editor);
+        expect(editor.apply).not.toHaveBeenCalled();
+        pending?.run();
+        expect(editor.apply).toHaveBeenCalledWith('Reference', 'New');
+    });
+    it('resolves a choice once and never sends the unrelated composer draft or files', () => {
+        const t = enqueue({ ...newThread(1), draft: 'Choose' }, new Map());
+        const result = finish(t, t.queue[0], {
+            answer: '```books\n{"type":"Choice","question":"Which?","multiple":true,"options":["One","Two"]}\n```',
+        });
+        const answered = decide({ ...result, draft: 'other', images: ['private'] }, 0, 'Answered', 'One; custom');
+        expect(answered.queue).toEqual([{ question: 'Which? One; custom', context: [], images: [] }]);
+        expect(answered.draft).toBe('other');
+        expect(decide(answered, 0, 'Answered', 'again')).toBe(answered);
+        const dismissed = decide(result, 0, 'Dismissed');
+        expect(decide(dismissed, 0, 'Answered', 'late').queue).toHaveLength(0);
+    });
+});

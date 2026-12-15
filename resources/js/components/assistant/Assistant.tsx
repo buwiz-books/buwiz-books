@@ -8,6 +8,7 @@ import {
     useState,
     type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
     ArrowUp,
     AtSign,
@@ -16,7 +17,6 @@ import {
     ChevronDown,
     ChevronsUpDown,
     Command,
-    EyeOff,
     Layers,
     LoaderCircle,
     Maximize2,
@@ -24,7 +24,6 @@ import {
     Minimize2,
     MousePointer2,
     Paperclip,
-    Pin,
     Plus,
     Search,
     Sparkles,
@@ -33,12 +32,23 @@ import {
     X,
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
-import { changed, type AssistantSource, type ContextItem } from './api';
-import { ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
+import { BooksCard } from './Cards';
+import { draftApproval } from './catalog';
+import {
+    changed,
+    editableField,
+    type AssistantCommand,
+    type DraftEditor,
+    type AssistantSource,
+    type ContextItem,
+} from './api';
+import { decide, ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
+import { HoverAttach } from './HoverAttach';
+import { Markdown } from './Markdown';
 import './assistant.css';
 
-type Panel = 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
+type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
 function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
@@ -97,7 +107,19 @@ function title(t: Thread) {
     return t.messages[0]?.question ?? t.queue[0]?.question ?? `New thread`;
 }
 
-function Conversation({ thread }: { thread: Thread }) {
+function Conversation({
+    thread,
+    slug,
+    navigate,
+    update,
+    editor,
+}: {
+    thread: Thread;
+    slug: string;
+    navigate: () => void;
+    update: Update;
+    editor?: DraftEditor;
+}) {
     const scroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -108,7 +130,7 @@ function Conversation({ thread }: { thread: Thread }) {
                 <div className="m-auto max-w-sm py-8 text-center">
                     <Sparkles className="mx-auto mb-3 text-violet-500" />
                     <h2 className="mb-1 text-lg font-semibold">What would you like to check?</h2>
-                    <p>Use @ to choose what to share. Books can explain entries, but can’t edit or post them.</p>
+                    <p>Use @ to choose what to share. Books asks before changing a draft and can’t post entries.</p>
                 </div>
             )}
             {thread.messages.map((message, index) => (
@@ -126,10 +148,31 @@ function Conversation({ thread }: { thread: Thread }) {
                         <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
                     ) : (
                         <div className="space-y-2">
-                            <p className="whitespace-pre-wrap">{message.answer}</p>
+                            {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
+                            {message.decision ? (
+                                <p className="ba-note" role="status">
+                                    {message.decision}
+                                </p>
+                            ) : (
+                                message.card && (
+                                    <BooksCard
+                                        card={message.card}
+                                        snapshots={message.context}
+                                        approval={draftApproval(
+                                            message.card,
+                                            message.context,
+                                            message.revisions,
+                                            editor,
+                                        )}
+                                        decide={(result, answer) =>
+                                            update(thread.id, (t) => decide(t, index, result, answer))
+                                        }
+                                    />
+                                )
+                            )}
                             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                                 {message.model}
-                                {message.answer && <ReadAloud text={message.answer} />}
+                                {message.text && <ReadAloud text={message.text} />}
                             </div>
                         </div>
                     )}
@@ -148,15 +191,20 @@ function Conversation({ thread }: { thread: Thread }) {
 interface Props {
     sources: AssistantSource[];
     slug: string;
-    preference: string;
+    slot: HTMLDivElement | null;
 }
 
-export function Assistant({ sources, slug, preference }: Props) {
+export function Assistant({ sources, slug, slot }: Props) {
     const { collapsed } = useSidebar();
-    const available = useMemo(
-        () => new Map(sources.flatMap((s) => (s.items ?? []).map((item) => [item.id, item] as const))),
-        [sources],
-    );
+    const available = useMemo(() => {
+        const items = new Map<string, ContextItem>();
+        for (const { items: entries, editor } of sources) {
+            for (const item of entries ?? []) {
+                items.set(item.id, editableField(item) ? { ...item, revision: editor?.revision } : item);
+            }
+        }
+        return items;
+    }, [sources]);
     const [threads, setThreads] = useState(() => [newThread(1)]);
     const next = useRef(2);
     const [selected, select] = useState(1);
@@ -165,7 +213,10 @@ export function Assistant({ sources, slug, preference }: Props) {
         (id, change) => setThreads((all) => all.map((t) => (t.id === id ? change(t) : t))),
         [],
     );
-    const [hidden, setHidden] = useState(false);
+    const editor = sources.find((s) => s.editor)?.editor;
+    const [pending, setPending] = useState<AssistantCommand>();
+    const [island, setIsland] = useState(false);
+    const launcher = useRef<HTMLButtonElement>(null);
     const [palette, setPalette] = useState(false);
     const [reading, setReading] = useState<'mini' | 'expanded' | 'full'>('mini');
     const [panel, setPanel] = useState<Panel>(null);
@@ -181,8 +232,8 @@ export function Assistant({ sources, slug, preference }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const box = useRef<HTMLElement>(null);
     const full = reading === 'full';
-    const visible = !hidden || palette || full;
     const modal = palette || full;
+    const visible = island || modal;
     const expanded = reading !== 'mini';
     const running = threads.filter((t) => t.queue.length).length;
     const ready = threads.filter((t) => t.unread).length;
@@ -196,25 +247,8 @@ export function Assistant({ sources, slug, preference }: Props) {
         if (!expanded) input.current?.scrollTo(0, 0);
     }, [expanded, selected]);
 
-    useEffect(() => {
-        try {
-            setHidden(localStorage.getItem(preference) === 'hidden');
-        } catch {
-            /* Optional preference */
-        }
-    }, [preference]);
-
-    function pin(show: boolean) {
-        setHidden(!show);
-        try {
-            localStorage.setItem(preference, show ? 'visible' : 'hidden');
-        } catch {
-            /* Optional preference */
-        }
-        close();
-    }
-
     function open(value: Panel) {
+        if (value !== 'approval') setPending(undefined);
         setPanel(value);
         setFilter('');
         setCursor(0);
@@ -223,6 +257,8 @@ export function Assistant({ sources, slug, preference }: Props) {
     }
 
     function close() {
+        if (island) launcher.current?.focus();
+        setIsland(false);
         setPalette(false);
         setReading('mini');
         open(null);
@@ -258,7 +294,7 @@ export function Assistant({ sources, slug, preference }: Props) {
     }
 
     function attach(item: ContextItem) {
-        if (hidden) setPalette(true);
+        if (!modal) setIsland(true);
         open(null);
         if (thread.items.some((entry) => entry.id === item.id)) {
             inspect(item.id);
@@ -287,6 +323,7 @@ export function Assistant({ sources, slug, preference }: Props) {
         }
         if (!canSend(thread.draft) || uploading) return;
         update(selected, (t) => enqueue(t, available));
+        if (!expanded) setReading('expanded');
         open(null);
         focus();
     }
@@ -319,13 +356,7 @@ export function Assistant({ sources, slug, preference }: Props) {
 
     useLayoutEffect(() => {
         const root = document.documentElement;
-        if (modal) return;
-        if (!visible || !box.current) {
-            root.style.setProperty('--assistant-space', '60px');
-            return () => {
-                root.style.removeProperty('--assistant-space');
-            };
-        }
+        if (modal || !visible || !box.current) return;
         const resize = new ResizeObserver(([entry]) => {
             root.style.setProperty('--assistant-space', `${entry.contentRect.height + 50}px`);
         });
@@ -387,8 +418,18 @@ export function Assistant({ sources, slug, preference }: Props) {
                   ...sources.flatMap((source) =>
                       (source.commands ?? []).map((command) => ({
                           label: command.label,
-                          hint: source.scope === 'page' ? 'This page' : 'Workspace',
+                          hint:
+                              command.access === 'read'
+                                  ? source.scope === 'page'
+                                      ? 'This page'
+                                      : 'Workspace'
+                                  : 'Approval required',
                           run: () => {
+                              if (command.access !== 'read') {
+                                  setPending(command);
+                                  open('approval');
+                                  return;
+                              }
                               close();
                               requestAnimationFrame(() => command.run());
                           },
@@ -397,7 +438,6 @@ export function Assistant({ sources, slug, preference }: Props) {
                   { label: 'Attach context', hint: '@', run: () => open('context') },
                   { label: 'New thread', hint: 'Assistant', run: addThread },
                   { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },
-                  { label: hidden ? 'Show Island' : 'Hide Island', hint: 'Preference', run: () => pin(hidden) },
                   { label: 'Dictate a message', hint: 'Voice', run: () => open('dictate') },
                   { label: 'Live voice', hint: 'Voice', run: () => open('live') },
               ]
@@ -460,24 +500,44 @@ export function Assistant({ sources, slug, preference }: Props) {
                 {expanded && (
                     <Tool
                         name={full ? 'Exit full screen' : 'Full screen'}
-                        onClick={() => setReading(full ? 'expanded' : 'full')}
+                        onClick={() => {
+                            open(null);
+                            setReading(full ? 'expanded' : 'full');
+                        }}
                     >
                         {full ? <Minimize2 /> : <Maximize2 />}
                     </Tool>
                 )}
-                {modal ? (
-                    <Tool name="Close assistant" onClick={close}>
-                        <X />
-                    </Tool>
-                ) : (
-                    <Tool name="Hide Island · reopen with ⌘/Ctrl K" onClick={() => pin(false)}>
-                        <EyeOff />
-                    </Tool>
-                )}
+                <Tool name="Close assistant" onClick={close}>
+                    <X />
+                </Tool>
             </header>
-            {expanded && <Conversation key={thread.id} thread={thread} />}
+            {expanded && (
+                <Conversation
+                    key={thread.id}
+                    thread={thread}
+                    slug={slug}
+                    navigate={close}
+                    update={update}
+                    editor={editor}
+                />
+            )}
             {panel && (
                 <div className="ba-panel">
+                    {panel === 'approval' &&
+                        pending &&
+                        pending.access !== 'read' &&
+                        (sources.some((source) => source.commands?.includes(pending)) ? (
+                            <BooksCard
+                                card={{ type: 'Approval' }}
+                                approval={{ title: pending.label + '?', detail: pending.detail, run: pending.run }}
+                                decide={close}
+                            />
+                        ) : (
+                            <button className="ba-row" onClick={close}>
+                                Command unavailable. Close
+                            </button>
+                        ))}
                     {(panel === 'commands' || panel === 'context') && (
                         <>
                             <div className="flex items-center gap-2 px-2">
@@ -522,6 +582,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                                     className="ba-row"
                                     onClick={() => {
                                         close();
+                                        setIsland(true);
                                         setPicking(true);
                                     }}
                                 >
@@ -595,9 +656,11 @@ export function Assistant({ sources, slug, preference }: Props) {
                             </dl>
                             {changed(picked, latest) && (
                                 <p>
-                                    {latest
-                                        ? 'Values changed. Choose which to send.'
-                                        : 'Not on this page. Keep this snapshot or remove it.'}
+                                    {!latest
+                                        ? 'Not on this page. Keep this snapshot or remove it.'
+                                        : picked.revision !== latest.revision
+                                          ? 'Draft changed. Use latest to allow edits, or keep this snapshot for reference only.'
+                                          : 'Values changed. Choose which to send.'}
                                 </p>
                             )}
                             <div className="flex flex-wrap gap-3 font-semibold">
@@ -748,7 +811,7 @@ export function Assistant({ sources, slug, preference }: Props) {
                                   (thread.items.length
                                       ? `${thread.items.length} attached · tap to inspect`
                                       : expanded
-                                        ? 'Read only · last 4 answers shared in this thread'
+                                        ? 'Draft changes require approval · Last 4 answers shared'
                                         : '⌘/Ctrl-click to attach · @ to browse'))}
                 </span>
                 {threads.length > 1 && (
@@ -767,6 +830,35 @@ export function Assistant({ sources, slug, preference }: Props) {
 
     return (
         <>
+            {slot &&
+                createPortal(
+                    <button
+                        ref={launcher}
+                        type="button"
+                        aria-label="Books assistant"
+                        aria-expanded={visible}
+                        title={visible ? 'Close Books assistant' : 'Open Books assistant'}
+                        className="relative flex size-11 cursor-pointer items-center justify-center rounded-lg text-violet-700 transition-colors hover:bg-violet-50 focus-visible:outline-2 focus-visible:outline-violet-600 aria-expanded:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-950 dark:aria-expanded:bg-violet-900"
+                        onClick={() => {
+                            if (visible) return close();
+                            setIsland(true);
+                            if (thread.messages.length || busy) setReading('expanded');
+                            focus();
+                        }}
+                    >
+                        <Sparkles aria-hidden size={20} />
+                        {(running > 0 || ready > 0) && (
+                            <span
+                                role="status"
+                                className="absolute top-1 right-1 size-2 rounded-full bg-teal-600 dark:bg-teal-400"
+                            >
+                                <span className="sr-only">{running ? `${running} running` : `${ready} ready`}</span>
+                            </span>
+                        )}
+                    </button>,
+                    slot,
+                )}
+            {!modal && !picking && <HoverAttach available={available} attach={attach} />}
             {threads.map((t) => (
                 <Worker key={t.id} thread={t} slug={slug} update={update} />
             ))}
@@ -785,22 +877,9 @@ export function Assistant({ sources, slug, preference }: Props) {
                 >
                     {content}
                 </dialog>
-            ) : visible ? (
+            ) : island ? (
                 <div className={`ba-island ${collapsed ? 'ba-narrow' : ''}`}>{content}</div>
-            ) : (
-                <div className="ba-hidden">
-                    <Tool name="Show Island" onClick={() => pin(true)}>
-                        <Pin />
-                    </Tool>
-                    <button
-                        onClick={commands}
-                        className="flex items-center gap-1 p-1"
-                        aria-label="Open command palette"
-                    >
-                        <Command size={14} />K {running ? `· ${running} running` : ready ? `· ${ready} ready` : ''}
-                    </button>
-                </div>
-            )}
+            ) : null}
         </>
     );
 }
