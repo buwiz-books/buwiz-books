@@ -13,6 +13,8 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CutoverPanel } from '@/components/migration/CutoverPanel';
+import type { CutoverBatchDetail } from '@/components/migration/cutover';
 import { ParallelRunPanel } from '@/components/migration/ParallelRunPanel';
 import {
     collisionCandidates,
@@ -106,7 +108,9 @@ interface MigrationBatchDetail {
         migration_interaction_mode: string;
         parallel_run_write_policy: string | null;
         comparison_epoch: number;
+        final_archive_batch_id: string | null;
     } | null;
+    cutover_evidence: CutoverBatchDetail['cutover_evidence'];
     inventory: {
         object_count: number;
         quarantined_count: number;
@@ -466,7 +470,7 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
     return (
         <AppLayout>
             <Head title="QuickBooks Migration" />
-            <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
+            <div className="@container mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
                 <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div className="max-w-3xl">
                         <div className="flex flex-wrap items-center gap-3">
@@ -504,7 +508,23 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                     </div>
                 )}
 
-                <div className="grid gap-5 xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
+                {detail && (
+                    <div className="mb-5">
+                        <CutoverPanel
+                            slug={slug}
+                            role={role}
+                            canManage={can_manage_migration}
+                            detail={detail}
+                            batches={batches}
+                            onSelectBatch={selectBatch}
+                            onBatchChanged={async () => {
+                                await Promise.all([loadBatchDetail(detail.batch.id), loadBatches()]);
+                            }}
+                        />
+                    </div>
+                )}
+
+                <div className="grid gap-5 @7xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
                     <div className="space-y-5">
                         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                             <div className="mb-4 flex items-start gap-3">
@@ -722,6 +742,8 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                         batchId={selectedBatchId}
                                         batchKind={detail.batch.batch_kind}
                                         workspaceAuthority={detail.workspace_authority}
+                                        canManage={can_manage_migration}
+                                        role={role}
                                     />
                                 )}
                                 <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
