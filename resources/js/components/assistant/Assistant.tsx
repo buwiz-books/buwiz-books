@@ -250,6 +250,7 @@ export function Assistant({ sources, slug, slot }: Props) {
     }, [expanded, selected]);
 
     function open(value: Panel) {
+        if (!value) setTooShort(false);
         if (value !== 'approval') setPending(undefined);
         setPanel(value);
         setFilter('');
@@ -261,7 +262,6 @@ export function Assistant({ sources, slug, slot }: Props) {
     function close() {
         dialog.current?.close();
         if (island) launcher.current?.focus();
-        setTooShort(false);
         setIsland(false);
         setPalette(false);
         setReading('mini');
@@ -366,6 +366,13 @@ export function Assistant({ sources, slug, slot }: Props) {
         if (panel === 'context' || panel === 'commands') search.current?.focus();
     }, [visible, modal, panel, palette]);
 
+    useEffect(() => {
+        if (!tooShort) return;
+        const retryInline = () => setTooShort(false);
+        window.addEventListener('resize', retryInline);
+        return () => window.removeEventListener('resize', retryInline);
+    }, [tooShort]);
+
     useLayoutEffect(() => {
         const root = document.documentElement;
         const assistant = box.current;
@@ -403,7 +410,7 @@ export function Assistant({ sources, slug, slot }: Props) {
         } else if (event.key === 'Escape' && (modal || picking || box.current?.contains(event.target as Node))) {
             event.preventDefault();
             event.stopPropagation();
-            if (panel && !(palette && panel === 'commands')) open(null);
+            if (panel && !tooShort && !(palette && panel === 'commands')) open(null);
             else close();
         }
     });
