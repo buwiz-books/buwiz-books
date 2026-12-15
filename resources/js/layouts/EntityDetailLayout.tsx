@@ -1,7 +1,8 @@
 import { Link } from '@inertiajs/react';
-import { ChevronLeft, PanelRight } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
-import { Modal } from '@/components/ui/Modal';
+import { ChevronLeft, PanelRight, X } from 'lucide-react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { useIsCompactNav } from '@/hooks/useBreakpoint';
+import { useEscapeKey, useFocusTrap, useScrollLock } from '@/hooks/useOverlayBehavior';
 
 export interface EntityDetailBack {
     label: string;
@@ -28,6 +29,18 @@ export function EntityDetailLayout({
     plain = false,
 }: EntityDetailLayoutProps) {
     const [sideOpen, setSideOpen] = useState(false);
+    const compact = useIsCompactNav();
+    const drawerOpen = !!side && compact && sideOpen;
+    const sideId = useId();
+    const sideRef = useRef<HTMLDivElement>(null);
+    const closeSide = () => setSideOpen(false);
+    useScrollLock(drawerOpen);
+    useFocusTrap(drawerOpen, sideRef);
+    useEscapeKey(drawerOpen, closeSide);
+
+    useEffect(() => {
+        if (!compact) setSideOpen(false);
+    }, [compact]);
 
     return (
         <div className="app-page-bg flex h-full flex-col overflow-hidden">
@@ -45,7 +58,8 @@ export function EntityDetailLayout({
                             type="button"
                             aria-label={sideTitle}
                             aria-haspopup="dialog"
-                            aria-expanded={sideOpen}
+                            aria-controls={sideId}
+                            aria-expanded={drawerOpen}
                             onClick={() => setSideOpen(true)}
                             className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
                         >
@@ -69,14 +83,43 @@ export function EntityDetailLayout({
                     {children}
                 </div>
 
-                {side && <div className="hidden w-[360px] min-w-[360px] max-w-[360px] shrink-0 lg:flex">{side}</div>}
+                {drawerOpen && (
+                    <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-label="Dismiss panel"
+                        onClick={closeSide}
+                        className="fixed inset-0 z-[99] cursor-default bg-slate-900/40"
+                    />
+                )}
+                {side && (
+                    <div
+                        id={sideId}
+                        ref={sideRef}
+                        role={drawerOpen ? 'dialog' : 'complementary'}
+                        aria-modal={drawerOpen || undefined}
+                        aria-label={sideTitle}
+                        className={`w-[360px] shrink-0 flex-col ${
+                            drawerOpen
+                                ? 'pt-safe pb-safe fixed inset-y-0 right-0 z-[100] flex max-w-[calc(100%-2rem)] bg-white shadow-2xl motion-safe:transition-transform motion-safe:duration-200 starting:translate-x-full dark:bg-slate-800'
+                                : 'hidden lg:flex'
+                        }`}
+                    >
+                        <header className="flex shrink-0 items-center justify-between gap-2 px-4 py-1.5 lg:hidden">
+                            <h2 className="truncate font-semibold text-slate-900 dark:text-white">{sideTitle}</h2>
+                            <button
+                                type="button"
+                                aria-label="Close"
+                                onClick={closeSide}
+                                className="-mr-2 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                            >
+                                <X size={18} />
+                            </button>
+                        </header>
+                        <div className="min-h-0 flex-1">{side}</div>
+                    </div>
+                )}
             </div>
-
-            {side && (
-                <Modal open={sideOpen} onClose={() => setSideOpen(false)} title={sideTitle} size="sm">
-                    <div className="h-[62dvh] min-h-[320px]">{side}</div>
-                </Modal>
-            )}
         </div>
     );
 }
