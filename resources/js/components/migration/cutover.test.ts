@@ -253,6 +253,65 @@ describe('cutover evidence helpers', () => {
         ).toBeNull();
     });
 
+    it('treats backend-valid structural signoffs without redundant report evidence as current', () => {
+        const nonredundant = attestation({
+            id: 'nonredundant-current',
+            bound_artifact_id: 'artifact-b',
+            bound_verification_report_id: 'report-b',
+            evidence_json: { archive_payload_sha256: 'payload-b' },
+        });
+        const detail = attestationDetail([nonredundant]);
+
+        expect(
+            currentArchiveAttestation(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-b'])?.id,
+        ).toBe('nonredundant-current');
+        expect(
+            staleArchiveAttestations(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-b']),
+        ).toEqual([]);
+    });
+
+    it('fails closed when redundant report evidence contradicts structural binding', () => {
+        const contradictory = attestation({
+            id: 'contradictory-redundant-key',
+            bound_artifact_id: 'artifact-b',
+            bound_verification_report_id: 'report-b',
+            evidence_json: { archive_payload_sha256: 'payload-b', final_archive_verification_report_id: 'report-c' },
+        });
+        const detail = attestationDetail([contradictory]);
+
+        expect(
+            currentArchiveAttestation(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', [
+                'report-b',
+                'report-c',
+            ]),
+        ).toBeNull();
+        expect(
+            staleArchiveAttestations(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', [
+                'report-b',
+                'report-c',
+            ]).map((row) => row.id),
+        ).toEqual(['contradictory-redundant-key']);
+    });
+
+    it('fails closed when redundant report evidence is malformed', () => {
+        const malformed = attestation({
+            id: 'malformed-redundant-key',
+            bound_artifact_id: 'artifact-b',
+            bound_verification_report_id: 'report-b',
+            evidence_json: { archive_payload_sha256: 'payload-b', final_archive_verification_report_id: 42 },
+        });
+        const detail = attestationDetail([malformed]);
+
+        expect(
+            currentArchiveAttestation(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-b']),
+        ).toBeNull();
+        expect(
+            staleArchiveAttestations(detail, 'tax_bir_currency_signoff', 'artifact-b', 'payload-b', ['report-b']).map(
+                (row) => row.id,
+            ),
+        ).toEqual(['malformed-redundant-key']);
+    });
+
     it('renders committed cutover attestations as read-only history instead of writable forms', () => {
         const legacyUnbound = attestation({
             id: 'legacy-unbound',

@@ -210,8 +210,11 @@ export function attestationMatchesCurrentArchive(
     ) {
         return false;
     }
+    if (!Object.prototype.hasOwnProperty.call(attestation.evidence_json, 'final_archive_verification_report_id')) {
+        return true;
+    }
     const evidenceReportId = attestationEvidenceReportId(attestation);
-    return evidenceReportId !== null && applicableReportIds.includes(evidenceReportId);
+    return evidenceReportId !== null && evidenceReportId === attestation.bound_verification_report_id;
 }
 
 export function currentArchiveAttestation(
