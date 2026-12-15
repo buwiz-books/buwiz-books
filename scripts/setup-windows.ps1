@@ -17,7 +17,9 @@ $DataDir = Join-Path $StateDir 'postgresql-18'
 $PasswordFile = Join-Path $DataDir '.books-db-password'
 $PasswordStage = Join-Path $StateDir '.books-db-password.new'
 $LogFile = Join-Path $StateDir 'postgresql-18.log'
-$PgBin = 'C:\Program Files\PostgreSQL\18\bin'
+$SystemPgBin = 'C:\Program Files\PostgreSQL\18\bin'
+$UserPgRoot = Join-Path $StateDir 'postgresql-18-tools'
+$UserPgBin = Join-Path $UserPgRoot 'bin'
 
 function Step([string]$Message) {
     Write-Output "`n==> $Message"
@@ -158,18 +160,26 @@ if (Test-Path .env) {
 }
 
 Step 'PostgreSQL 18'
+if (Test-Path (Join-Path $SystemPgBin 'initdb.exe')) {
+    $PgBin = $SystemPgBin
+} elseif (Test-Path (Join-Path $UserPgBin 'initdb.exe')) {
+    $PgBin = $UserPgBin
+} else {
+    if (-not (Test-Command 'winget')) {
+        Fail 'PostgreSQL 18 binaries were not found and winget is unavailable. Install PostgreSQL 18, then rerun scripts\setup-windows.ps1.'
+    }
+    New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+    $postgresInstallArgs = '--mode unattended --unattendedmodeui none --extract-only 1 --install_runtimes 1 --enable-components server,commandlinetools --prefix "' + $UserPgRoot + '"'
+    & winget install --id PostgreSQL.PostgreSQL.18 --exact --source winget --accept-package-agreements --accept-source-agreements --override $postgresInstallArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail 'Could not extract the PostgreSQL 18 binaries with winget.' }
+    $PgBin = $UserPgBin
+}
 $Initdb = Join-Path $PgBin 'initdb.exe'
 $PgCtl = Join-Path $PgBin 'pg_ctl.exe'
 $script:Psql = Join-Path $PgBin 'psql.exe'
 $script:Createdb = Join-Path $PgBin 'createdb.exe'
-if (-not (Test-Path $Initdb)) {
-    if (Test-Command 'winget') {
-        & winget install --id PostgreSQL.PostgreSQL.18 --exact --source winget --accept-package-agreements --accept-source-agreements | Out-Host
-        $env:Path = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) -join ';'
-    }
-}
 if (-not (Test-Path $Initdb) -or -not (Test-Path $PgCtl) -or -not (Test-Path $script:Psql) -or -not (Test-Path $script:Createdb)) {
-    Fail 'PostgreSQL 18 binaries were not found. Install with: winget install --id PostgreSQL.PostgreSQL.18 --exact; then rerun scripts\setup-windows.ps1.'
+    Fail 'PostgreSQL 18 binaries were not found. Install PostgreSQL 18 or allow winget extraction, then rerun scripts\setup-windows.ps1.'
 }
 
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
