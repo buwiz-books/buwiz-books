@@ -1,0 +1,171 @@
+import { z } from 'zod';
+import { workspacePath } from '@/types/books';
+import { getJsonHeaders } from '@/lib/csrf';
+import type { GuidedDraft } from './tokens';
+import type { TmpOperation } from './operations';
+
+const account = 'ledger.account_activity';
+const category = 'accounts.category_activity';
+const operation = z.enum([account, category]);
+const release = z
+    .strictObject({
+        id: operation,
+        metric_version: z.literal(1),
+        effect: z.literal('read_only'),
+        evidence: z.array(z.enum(['parity_test', 'human_review'])),
+        pilot: z.boolean(),
+    })
+    .refine((r) => r.evidence.includes('parity_test') && (r.pilot || r.evidence.includes('human_review')));
+const catalog = z.strictObject({ version: z.literal(2), operations: z.array(release).max(2) });
+
+export function runnableOperations(payload: unknown, previews: TmpOperation[]) {
+    const parsed = catalog.safeParse(payload);
+    if (!parsed.success) return [];
+    const { operations } = parsed.data;
+    if (new Set(operations.map((o) => o.id)).size !== operations.length) return [];
+    return operations
+        .filter((r) =>
+            previews.some(
+                (p) =>
+                    p.id === r.id &&
+                    p.metric_version === r.metric_version &&
+                    p.effect === 'read_only' &&
+                    p.risk === 'low' &&
+                    !p.requires_approval,
+            ),
+        )
+        .map((r) => r.id);
+}
+
+const amount = z.string().regex(/^-?\d{1,48}(?:\.\d{1,8})?$/);
+const journal = z.strictObject({ id: z.uuid(), number: z.string().min(1), date: z.iso.date() });
+const slice = z.strictObject({
+    from: z.iso.date(),
+    to: z.iso.date(),
+    count: z.int().nonnegative(),
+    omitted: z.int().nonnegative(),
+    journals: z.array(journal).max(10),
+    net: amount,
+});
+const balance = slice.extend({ debit: amount, credit: amount, opening: amount, closing: amount });
+const base = z.strictObject({
+    kind: z.enum(['result', 'empty']),
+    scope: z.uuid(),
+    as_of: z.iso.datetime(),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    metric_version: z.literal(1),
+    record: z.strictObject({ id: z.uuid(), label: z.string().min(1), detail: z.string() }),
+});
+export const metric = z
+    .discriminatedUnion('operation', [
+        base.extend({
+            operation: z.literal(account),
+            filter: z.strictObject({ status: z.enum(['posted', 'draft']) }),
+            metrics: z.array(balance).min(1).max(4),
+        }),
+        base.extend({
+            operation: z.literal(category),
+            filter: z.strictObject({ include_children: z.boolean() }),
+            metrics: z.array(slice).min(1).max(4),
+        }),
+    ])
+    .refine((r) => {
+        const refs = r.metrics.flatMap((m) => m.journals);
+        return (
+            refs.length <= 10 &&
+            new Set(refs.map((j) => j.id)).size === refs.length &&
+            (r.kind === 'empty') === r.metrics.every((m) => m.count === 0) &&
+            r.metrics.every(
+                (m) =>
+                    m.from <= m.to &&
+                    m.count === m.omitted + m.journals.length &&
+                    m.journals.every((j) => m.from <= j.date && j.date <= m.to),
+            )
+        );
+    });
+export type Metric = z.infer<typeof metric>;
+const choice = z.strictObject({
+    kind: z.literal('choose'),
+    operation,
+    draft: z.uuid(),
+    missing: z
+        .array(z.enum(['account', 'category', 'period']))
+        .min(1)
+        .max(2),
+    candidates: z
+        .array(z.strictObject({ value: z.uuid(), label: z.string(), detail: z.string(), version: z.string() }))
+        .max(20),
+});
+const envelope = z.strictObject({
+    version: z.literal(2),
+    thread: z.uuid(),
+    turn: z.uuid(),
+    invocation: z.uuid(),
+    elapsed_ms: z.int().nonnegative(),
+    result: z.union([metric, choice, z.strictObject({ kind: z.enum(['denied', 'unavailable']) })]),
+});
+export interface ActivityRequest {
+    thread: string;
+    turn: string;
+    draft: GuidedDraft;
+}
+export function checkedActivity(raw: unknown, { thread, turn, draft }: ActivityRequest) {
+    const parsed = envelope.safeParse(raw);
+    if (!parsed.success || parsed.data.thread !== thread || parsed.data.turn !== turn) return;
+    const { result } = parsed.data;
+    if ('operation' in result && result.operation !== draft.operation) return;
+    if ('record' in result) {
+        const key = result.operation === account ? 'account' : 'category';
+        const input = draft.tags.find((t) => t.name === key)?.value;
+        if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
+        const ranges = draft.tags.find((t) => t.name === 'period')?.ranges;
+        if (
+            !ranges ||
+            ranges.length !== result.metrics.length ||
+            ranges.some((r, i) => r.from !== result.metrics[i].from || r.to !== result.metrics[i].to)
+        )
+            return;
+        if (result.operation === account) {
+            if (result.filter.status !== (draft.tags.find((t) => t.name === 'status')?.value ?? 'posted')) return;
+        } else if (
+            result.filter.include_children !== (draft.tags.find((t) => t.name === 'include_children')?.value ?? true)
+        )
+            return;
+    }
+    return parsed.data;
+}
+
+export async function readActivity(slug: string, request: ActivityRequest, signal: AbortSignal) {
+    const { draft, thread, turn } = request;
+    const fields = Object.fromEntries(draft.tags.map((t) => [t.name, t.value]));
+    const response = await fetch(workspacePath(slug, '/assistant/messages'), {
+        method: 'POST',
+        signal,
+        headers: getJsonHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify({
+            version: 2,
+            thread,
+            turn,
+            message: { kind: 'operation', operation: draft.operation, metric_version: 1, fields },
+        }),
+    });
+    const data = response.ok ? checkedActivity(await response.json(), request) : undefined;
+    if (response.status === 403 || data?.result.kind === 'denied')
+        return { error: 'You no longer have access to this activity.' };
+    if (data?.result.kind === 'choose') return { error: 'Select the missing values in guided chat and try again.' };
+    if (!data || !('metrics' in data.result))
+        return { error: 'Books couldn’t verify this activity. Check the filters and try again.' };
+    return { metric: data.result, elapsed: data.elapsed_ms };
+}
+
+export function sourcePath(slug: string, result: Metric, index: number, journalIndex?: number) {
+    const range = result.metrics[index];
+    const id = result.record.id;
+    const path =
+        result.operation === account
+            ? `/transactions?account_id=${id}&date_from=${range.from}&date_to=${range.to}&statuses=${result.filter.status}`
+            : `/accounts/category/${id}?from=${range.from}&to=${range.to}&include_children=${result.filter.include_children}&tab=transactions`;
+    const ref = journalIndex === undefined ? undefined : range.journals[journalIndex];
+    return workspacePath(slug, path + (ref ? `#journal-${ref.id}` : ''));
+}

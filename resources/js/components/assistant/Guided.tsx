@@ -21,6 +21,9 @@ interface Props {
     input: RefObject<HTMLTextAreaElement | null>;
     calendar?: Calendar;
     operations: TmpOperation[];
+    runnable: string[];
+    attached: boolean;
+    run: (draft: GuidedDraft, label: string) => void;
     view?: AppliedView;
     draft?: GuidedDraft;
     initialQuery: string;
@@ -34,6 +37,7 @@ function message(error: unknown) {
 }
 function actionOptions(
     operations: TmpOperation[],
+    runnable: string[],
     query: string,
     page: AppliedView['page'] | undefined,
     select: (op: TmpOperation) => void,
@@ -42,7 +46,7 @@ function actionOptions(
     return operations
         .map((op) => ({
             label: op.label,
-            detail: op.requires_approval ? 'Approval required' : 'Preview',
+            detail: op.requires_approval ? 'Approval required' : runnable.includes(op.id) ? 'Read only' : 'Preview',
             select: () => select(op),
             local: op.id.split('.')[0] === scope,
             score: Math.min(rank(op.label, query), rank(op.slash.slice(1), query)),
@@ -51,9 +55,24 @@ function actionOptions(
         .sort((a, b) => a.score - b.score || Number(b.local) - Number(a.local));
 }
 
-export function Guided({ slug, input, calendar, operations, view, draft, initialQuery, change, exit, loading }: Props) {
+export function Guided({
+    slug,
+    input,
+    calendar,
+    operations,
+    runnable,
+    attached,
+    run,
+    view,
+    draft,
+    initialQuery,
+    change,
+    exit,
+    loading,
+}: Props) {
     const listId = useId();
     const op = operations.find((o) => o.id === draft?.operation);
+    const direct = !!op && runnable.includes(op.id);
     const tags =
         draft?.tags.filter(
             (t) =>
@@ -155,7 +174,7 @@ export function Guided({ slug, input, calendar, operations, view, draft, initial
 
     let options: PickerOption[] = [];
     if (!draft) {
-        options = actionOptions(operations, query, view?.page, (o) => {
+        options = actionOptions(operations, runnable, query, view?.page, (o) => {
             change({ operation: o.id, tags: [] });
             reset();
         });
@@ -288,7 +307,13 @@ export function Guided({ slug, input, calendar, operations, view, draft, initial
             )}
             {review && op && (
                 <div className="ba-strip" role="status">
-                    {op.requires_approval ? 'Approval required. ' : ''}Preview only. Nothing will run or be sent to AI.
+                    {direct
+                        ? attached
+                            ? 'Remove attachments before running a Books read.'
+                            : op.id === 'ledger.account_activity'
+                              ? `Ledger · ${tags.find((t) => t.name === 'status')?.label ?? 'posted'} · No AI`
+                              : `Posted · ${tags.find((t) => t.name === 'include_children')?.value === false ? 'This category only' : 'Includes children'} · No AI`
+                        : `${op.requires_approval ? 'Approval required. ' : ''}Preview only. Nothing will run or be sent to AI.`}
                 </div>
             )}
             {error && (
@@ -388,17 +413,32 @@ export function Guided({ slug, input, calendar, operations, view, draft, initial
                         {busy
                             ? 'Resolving…'
                             : !draft
-                              ? 'Guided chat · Preview'
+                              ? 'Guided chat'
                               : !op
                                 ? 'Unavailable'
                                 : missing.length
                                   ? `Needs ${missing.map((s) => fieldLabel(s.field)).join(', ')}`
-                                  : 'Preview only'}
+                                  : direct
+                                    ? 'Read only'
+                                    : 'Preview only'}
                     </small>
-                    {draft && (
-                        <button className="ba-apply" disabled={!canReview} onClick={() => setReview(!review)}>
-                            {review && <Check size={14} />} Review
-                        </button>
+                    {draft && review && direct && op ? (
+                        <>
+                            <button onClick={() => setReview(false)}>Edit</button>
+                            <button
+                                className="ba-apply"
+                                disabled={!canReview || attached}
+                                onClick={() => run(draft, op.label)}
+                            >
+                                Run
+                            </button>
+                        </>
+                    ) : (
+                        draft && (
+                            <button className="ba-apply" disabled={!canReview} onClick={() => setReview(!review)}>
+                                {review && <Check size={14} />} Review
+                            </button>
+                        )
                     )}
                 </div>
             )}

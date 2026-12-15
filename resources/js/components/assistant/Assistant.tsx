@@ -52,11 +52,13 @@ import {
     type TmpOperation,
 } from './operations';
 import { Guided } from './Guided';
+import { runnableOperations } from './activity';
 import {
     decide,
     ask,
     canSend,
     enqueue,
+    enqueueActivity,
     finish,
     isCommand,
     newThread,
@@ -165,8 +167,27 @@ function Conversation({
                             ].join(' · ')}
                         </small>
                     </div>
+                    {message.activity && (
+                        <details className="ba-note">
+                            <summary className="cursor-pointer">
+                                Books · {message.error ? 'Failed' : 'Done'}
+                                {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
+                            </summary>
+                            {message.activity.draft.tags.map((t) => (
+                                <div key={t.name}>
+                                    {t.name.replaceAll('_', ' ')}: {t.label}
+                                </div>
+                            ))}
+                        </details>
+                    )}
                     {message.error ? (
                         <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
+                    ) : message.metric ? (
+                        <BooksCard
+                            card={{ type: 'Metric', result: message.metric }}
+                            source={{ slug, navigate }}
+                            decide={() => {}}
+                        />
                     ) : (
                         <div className="space-y-2">
                             {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
@@ -202,7 +223,17 @@ function Conversation({
             {thread.queue.map((turn, index) => (
                 <div key={index} className="ba-question">
                     {turn.question}
-                    <small className="block">{index ? 'Queued' : 'Working…'}</small>
+                    <small className="block">
+                        {index ? (
+                            'Queued'
+                        ) : turn.activity ? (
+                            <>
+                                Reading Books · <Elapsed />
+                            </>
+                        ) : (
+                            'Working…'
+                        )}
+                    </small>
                 </div>
             ))}
         </div>
@@ -238,6 +269,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const editor = sources.find((s) => s.editor)?.editor;
     const [pending, setPending] = useState<AssistantCommand>();
     const [operations, setOperations] = useState<TmpOperation[]>([]);
+    const [runnable, setRunnable] = useState<string[]>([]);
     const [calendar, setCalendar] = useState<Calendar>();
     const [loadingOperations, setLoadingOperations] = useState(false);
     const guided = thread.draft.trimStart().startsWith('!');
@@ -433,22 +465,26 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }, []);
     useLayoutEffect(() => {
         setOperations([]);
+        setRunnable([]);
         setCalendar(undefined);
         if (panel !== 'commands' && !(visible && guided)) return;
         setLoadingOperations(true);
         const controller = new AbortController();
-        fetch(workspacePath(slug, '/assistant/operations'), {
-            headers: { Accept: 'application/json' },
-            cache: 'no-store',
-            signal: controller.signal,
-        })
-            .then((response) => (response.ok ? response.json() : null))
-            .then((payload) => {
+        const catalog = (suffix: string) =>
+            fetch(workspacePath(slug, `/assistant/operations${suffix}`), {
+                headers: { Accept: 'application/json' },
+                cache: 'no-store',
+                signal: controller.signal,
+            }).then((response) => (response.ok ? response.json() : null));
+        Promise.all([catalog(''), guided ? catalog('?version=2').catch(() => null) : null])
+            .then(([payload, release]) => {
                 if (!controller.signal.aborted) {
                     const clock = calendarSchema.safeParse(payload?.calendar);
                     if (clock.success) {
                         setCalendar(clock.data);
-                        setOperations(parseOperations(payload));
+                        const previews = parseOperations(payload);
+                        setOperations(previews);
+                        setRunnable(runnableOperations(release, previews));
                     }
                 }
             })
@@ -819,6 +855,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         input={input}
                         calendar={calendar}
                         operations={operations}
+                        runnable={runnable}
+                        attached={!!(thread.items.length || thread.images.length || uploading)}
+                        run={(draft, label) => {
+                            const reference = thread.reference ?? crypto.randomUUID();
+                            const turn = crypto.randomUUID();
+                            update(selected, (t) => enqueueActivity(t, draft, label, reference, turn));
+                            if (!expanded) setReading('expanded');
+                            focus();
+                        }}
                         view={view}
                         loading={loadingOperations}
                         draft={thread.guided}
@@ -911,7 +956,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                           (thread.items.length
                                               ? `${thread.items.length} attached · tap to inspect`
                                               : expanded
-                                                ? 'Draft changes require approval · Last 4 answers shared'
+                                                ? 'Draft changes require approval · Last 4 AI replies shared'
                                                 : '⌘/Ctrl-click to attach · @ to browse'))}
                         </span>
                         {threads.length > 1 && (

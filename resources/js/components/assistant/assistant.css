@@ -508,6 +508,15 @@
 .ba-card h3 svg {
     color: var(--accent);
 }
+.ba-metric a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+[data-journal-ref]:focus {
+    outline: 2px solid var(--color-app-header-teal);
+    outline-offset: -2px;
+}
 .ba-note {
     margin: 3px 0 8px;
     color: var(--muted);

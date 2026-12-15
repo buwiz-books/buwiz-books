@@ -5,10 +5,14 @@ import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
 import { ShieldCheck, ListChecks, ReceiptText } from 'lucide-react';
 import { choice, financial, type Card } from './catalog';
+import { metric, type Metric, sourcePath } from './activity';
+import { Link } from '@inertiajs/react';
+import { formatMoney } from '@/lib/money';
 import type { Snapshot } from './api';
 
 const catalog = defineCatalog(schema, {
     components: {
+        Metric: { props: z.strictObject({ result: metric }), description: 'Books activity from a typed read only' },
         Financial: { props: financial, description: 'A snapshot selected by the user' },
         Choice: { props: choice, description: 'One or several answers and optional free text' },
         Approval: { props: z.strictObject({}), description: 'A Books-controlled, one-time permission request' },
@@ -24,6 +28,7 @@ export interface Approval {
     run: () => void;
 }
 interface Interaction {
+    source?: { slug: string; navigate: () => void };
     snapshots?: Snapshot[];
     approval?: Approval;
     decide: (decision: string, answer?: string) => void;
@@ -158,15 +163,113 @@ function ApprovalCard() {
     );
 }
 
+function MetricCard({ result }: { result: Metric }) {
+    const source = useContext(InteractionContext)?.source;
+    if (!source) return null;
+    const { slug, navigate } = source;
+    const value = (amount: string) => formatMoney(amount, result.currency);
+    const ledger = result.operation === 'ledger.account_activity';
+    return (
+        <section className="ba-card ba-metric">
+            <h3>
+                <ReceiptText size={18} />
+                {result.record.label}
+            </h3>
+            <p className="ba-note">
+                {ledger
+                    ? `${result.filter.status} · Ledger`
+                    : result.filter.include_children
+                      ? 'Posted · Includes children'
+                      : 'Posted · This category only'}{' '}
+                · {result.currency}
+            </p>
+            {result.metrics.map((m, i) => (
+                <div key={m.from} className="mb-2">
+                    <div className="flex flex-wrap justify-between gap-x-3">
+                        <span>
+                            {m.from}
+                            {m.to !== m.from && ` – ${m.to}`}
+                        </span>
+                        <Link href={sourcePath(slug, result, i)} onClick={navigate}>
+                            Open {ledger ? 'Ledger' : 'category'}
+                        </Link>
+                    </div>
+                    {m.count === 0 ? (
+                        <p className="ba-note">No matching journals.</p>
+                    ) : (
+                        <>
+                            <p className="my-1 text-lg font-semibold tabular-nums">
+                                {value(m.net)}{' '}
+                                <span className="text-xs font-normal">{ledger ? 'Net change' : 'Category total'}</span>
+                            </p>
+                            {'debit' in m && (
+                                <dl>
+                                    <div>
+                                        <dt>Debit</dt>
+                                        <dd>{value(m.debit)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Credit</dt>
+                                        <dd>{value(m.credit)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Posted opening</dt>
+                                        <dd>{value(m.opening)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Posted closing</dt>
+                                        <dd>{value(m.closing)}</dd>
+                                    </div>
+                                </dl>
+                            )}
+                            <details>
+                                <summary className="cursor-pointer">
+                                    {m.count} {m.count === 1 ? 'journal' : 'journals'}
+                                </summary>
+                                {m.journals.map((j, k) => (
+                                    <Link
+                                        key={j.id}
+                                        href={sourcePath(slug, result, i, k)}
+                                        onClick={navigate}
+                                        className="flex justify-between gap-2 py-1"
+                                        onSuccess={() => {
+                                            requestAnimationFrame(() => {
+                                                const row = document.querySelector<HTMLElement>(
+                                                    `[data-journal-ref="${j.id}"]`,
+                                                );
+                                                row?.scrollIntoView({ block: 'center' });
+                                                row?.focus({ preventScroll: true });
+                                            });
+                                        }}
+                                    >
+                                        {j.number}
+                                        <span>{j.date}</span>
+                                    </Link>
+                                ))}
+                                {m.omitted > 0 && <small>{m.omitted} more on the source page</small>}
+                            </details>
+                        </>
+                    )}
+                </div>
+            ))}
+            <small className="ba-note">Books · As of {new Date(result.as_of).toLocaleString()}</small>
+        </section>
+    );
+}
+
 const { registry } = defineRegistry(catalog, {
     components: {
+        Metric: ({ props }) => <MetricCard {...props} />,
         Financial: ({ props }) => <Financial {...props} />,
         Choice: ({ props }) => <Choice {...props} />,
         Approval: ApprovalCard,
     },
 });
 
-export function BooksCard({ card, ...interaction }: Interaction & { card: Card | { type: 'Approval' } }) {
+export function BooksCard({
+    card,
+    ...interaction
+}: Interaction & { card: Card | { type: 'Approval' } | { type: 'Metric'; result: Metric } }) {
     const { type, ...values } = card;
     const props = type === 'Approval' ? {} : values;
     return (

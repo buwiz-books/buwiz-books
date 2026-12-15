@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { runnableOperations } from './activity';
 import { formatOperationHint, operationDraft, parseOperations, type TmpOperation } from './operations';
 
 const sampleOp: TmpOperation = {
@@ -26,6 +27,22 @@ const earnings = { ...sampleOp, id: 'reports.profit_and_loss', slash: '/earnings
 const operations = [sampleOp, earnings];
 
 describe('TMP operations client helpers', () => {
+    it('requires separate v2 evidence for runnable low-risk operations', () => {
+        const pilot = {
+            id: sampleOp.id,
+            metric_version: 1,
+            effect: 'read_only',
+            evidence: ['parity_test'],
+            pilot: true,
+        };
+        const project = (o: unknown) => runnableOperations({ version: 2, operations: [o] }, operations);
+        expect(project(pilot)).toEqual([sampleOp.id]);
+        expect(project({ ...pilot, pilot: false })).toEqual([]);
+        expect(project({ ...pilot, evidence: [] })).toEqual([]);
+        expect(project({ ...pilot, id: earnings.id })).toEqual([]);
+        expect(project({ ...pilot, effect: 'draft_write' })).toEqual([]);
+        expect(project({ ...pilot, metric_version: 2 })).toEqual([]);
+    });
     it('only accepts an unambiguous, explicitly preview-only catalog', () => {
         expect(parseOperations(null)).toEqual([]);
         expect(parseOperations({ version: 2, operations: [sampleOp] })).toEqual([]);

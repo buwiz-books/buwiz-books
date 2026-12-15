@@ -46,6 +46,13 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
+    if request.uri().query() == Some("version=2") {
+        user.authorize(WorkspacePolicy::view, &current.workspace).await?;
+        return Ok(super::assistant::private_json(json!({
+            "version":2,
+            "operations":crate::assistant::activity::catalog(current.role)
+        })));
+    }
 
     let operations: Vec<_> = books_registry()
         .previews_for_role(current.role)

@@ -18,7 +18,7 @@ const REPORTS: &[(&str, &str)] = &[
     ("tax-summary", "Tax Summary"),
 ];
 
-#[derive(Serialize, db::FromRow)]
+#[derive(Serialize, Deserialize, db::FromRow)]
 pub struct Candidate {
     pub value: String,
     pub label: String,
@@ -87,8 +87,8 @@ pub enum Token {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
-    operation: String,
-    field: String,
+    pub(crate) operation: String,
+    pub(crate) field: String,
 }
 
 impl Binding {

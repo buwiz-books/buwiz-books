@@ -235,15 +235,13 @@ export default function CategoryDetailPage({
 
                             {/* Column headers */}
                             {idx === 0 || items[idx - 1]?.type === 'noActivity' ? (
-                                <div className="grid grid-cols-12 items-center gap-3 border-b border-[#f1f5f9] px-5 py-2 text-[11px] font-medium uppercase tracking-wide text-[#94a3b8] sm:grid-cols-[58px_minmax(0,2.2fr)_56px_minmax(0,1.8fr)_minmax(0,1.2fr)_minmax(88px,auto)] dark:border-slate-800">
-                                    <span className="col-span-2 whitespace-nowrap sm:col-span-1">Date</span>
-                                    <span className="col-span-4 truncate sm:col-span-1">Party</span>
-                                    <span className="col-span-1 whitespace-nowrap">Source</span>
+                                <div className="grid grid-cols-[46px_minmax(0,1fr)_auto] items-center gap-3 border-b border-[#f1f5f9] px-5 py-2 text-[11px] font-medium uppercase tracking-wide text-slate-600 sm:grid-cols-[58px_minmax(0,2.2fr)_56px_minmax(0,1.8fr)_minmax(0,1.2fr)_minmax(88px,auto)] dark:border-slate-800 dark:text-slate-400">
+                                    <span>Date</span>
+                                    <span>Party</span>
+                                    <span className="hidden sm:block">Source</span>
                                     <span className="hidden truncate sm:col-span-1 sm:block">Category</span>
-                                    <span className="col-span-2 truncate sm:col-span-1">Department</span>
-                                    <span className="col-span-3 whitespace-nowrap text-right sm:col-span-1">
-                                        Amount
-                                    </span>
+                                    <span className="hidden truncate sm:block">Department</span>
+                                    <span className="text-right">Amount</span>
                                 </div>
                             ) : null}
 
@@ -262,17 +260,18 @@ export default function CategoryDetailPage({
                                 return (
                                     <Link
                                         key={tx.line_group_id || tx.id}
+                                        data-journal-ref={tx.id}
                                         href={workspacePath(slug, `/transactions/${tx.id}`)}
-                                        className="group grid grid-cols-12 items-center gap-3 border-b border-[#f8fafc] px-5 py-3 no-underline transition-colors hover:bg-[#f8fafc] sm:grid-cols-[58px_minmax(0,2.2fr)_56px_minmax(0,1.8fr)_minmax(0,1.2fr)_minmax(88px,auto)] dark:border-slate-800/30 dark:hover:bg-slate-800/50"
+                                        className="group grid grid-cols-[46px_minmax(0,1fr)_auto] items-center gap-3 border-b border-[#f8fafc] px-5 py-3 no-underline transition-colors hover:bg-[#f8fafc] sm:grid-cols-[58px_minmax(0,2.2fr)_56px_minmax(0,1.8fr)_minmax(0,1.2fr)_minmax(88px,auto)] dark:border-slate-800/30 dark:hover:bg-slate-800/50"
                                     >
                                         {/* Date */}
-                                        <span className="col-span-2 whitespace-nowrap text-xs text-[#64748b] sm:col-span-1 dark:text-slate-400">
+                                        <span className="whitespace-nowrap text-xs text-[#64748b] dark:text-slate-400">
                                             {formatShortDate(tx.entry_date)}
                                         </span>
 
                                         {/* Party */}
-                                        <div className="col-span-4 flex min-w-0 items-center gap-2 sm:col-span-1">
-                                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#d35400] text-xs font-bold text-white">
+                                        <div className="flex min-w-0 items-center gap-2">
+                                            <div className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#d35400] text-xs font-bold text-white sm:flex">
                                                 {displayParty.charAt(0).toUpperCase()}
                                             </div>
                                             <div className="min-w-0">
@@ -286,7 +285,7 @@ export default function CategoryDetailPage({
                                         </div>
 
                                         {/* Source (creator avatar + source label tooltip) */}
-                                        <div className="col-span-1 flex items-center" title={sourceTooltip}>
+                                        <div className="hidden items-center sm:flex" title={sourceTooltip}>
                                             <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-500 text-[10px] font-bold text-white">
                                                 {sourceInitials.slice(0, 2)}
                                             </div>
@@ -301,12 +300,12 @@ export default function CategoryDetailPage({
                                         </div>
 
                                         {/* Department */}
-                                        <span className="col-span-2 truncate text-xs text-[#64748b] sm:col-span-1 dark:text-slate-400">
+                                        <span className="hidden truncate text-xs text-[#64748b] sm:block dark:text-slate-400">
                                             {tx.department_name || '—'}
                                         </span>
 
                                         {/* Amount */}
-                                        <div className="col-span-3 flex items-center justify-end gap-1 sm:col-span-1">
+                                        <div className="flex items-center justify-end gap-1">
                                             <span
                                                 className={`tabular-figures whitespace-nowrap text-sm font-semibold ${
                                                     isNeg
@@ -317,6 +316,10 @@ export default function CategoryDetailPage({
                                                 {formatMoney(tx.total_amount, currency)}
                                             </span>
                                         </div>
+                                        <span className="col-span-full text-xs break-words text-slate-600 sm:hidden dark:text-slate-400">
+                                            {sourceTooltip}
+                                            {tx.department_name && ` · ${tx.department_name}`}
+                                        </span>
                                     </Link>
                                 );
                             })}
@@ -413,7 +416,7 @@ export default function CategoryDetailPage({
 
                     {/* Summary + Area Chart */}
                     <div className="max-h-[500px] overflow-hidden border-b border-[#e2e8f0] bg-white px-5 py-4 transition-all duration-300 dark:border-slate-700 dark:bg-[#1e293b]">
-                        <div className="mb-3 flex items-start justify-between">
+                        <div className="mb-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                             <div>
                                 <h2 className="text-base font-semibold text-[#1e293b] dark:text-white">
                                     {category.name}
