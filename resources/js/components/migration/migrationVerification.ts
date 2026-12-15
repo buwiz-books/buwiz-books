@@ -163,14 +163,38 @@ export interface CorrectiveDecisionSelectionScope {
 
 export type CorrectiveDecisionSelectionMap = Record<string, CorrectiveDecisionSelectionScope>;
 
+export function correctiveDecisionIsCurrentCandidate(
+    mapping: { status: string; mapping_version: number },
+    decision: {
+        mapping_version: number;
+        decision_type: string;
+        target_diff_json: Record<string, unknown> | null | undefined;
+    },
+    parentBatchId: string,
+    reportId: string,
+): boolean {
+    return (
+        mapping.status === 'approved' &&
+        decision.mapping_version === mapping.mapping_version &&
+        ['create_new', 'reuse_existing'].includes(decision.decision_type) &&
+        correctiveDecisionMatches(decision.target_diff_json, parentBatchId, reportId)
+    );
+}
+
 export function correctiveDecisionSelectionsForReport(
     selections: CorrectiveDecisionSelectionMap,
     parentBatchId: string,
     reportId: string | null,
+    loadedDecisionEligibility?: ReadonlyMap<string, boolean>,
 ): string[] {
     if (!reportId) return [];
     return Object.entries(selections)
-        .filter(([, scope]) => scope.parent_batch_id === parentBatchId && scope.report_id === reportId)
+        .filter(
+            ([decisionId, scope]) =>
+                scope.parent_batch_id === parentBatchId &&
+                scope.report_id === reportId &&
+                loadedDecisionEligibility?.get(decisionId) !== false,
+        )
         .map(([decisionId]) => decisionId)
         .sort();
 }

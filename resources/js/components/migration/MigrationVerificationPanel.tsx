@@ -5,7 +5,7 @@ import {
     bankRemediationCandidates,
     controlsByFamily,
     correctiveComparisonCandidates,
-    correctiveDecisionMatches,
+    correctiveDecisionIsCurrentCandidate,
     correctiveDecisionSelectionsForReport,
     correctiveRemediationCreationEnabled,
     correctiveSelectionsForReport,
@@ -373,14 +373,33 @@ export function MigrationVerificationPanel({
         return mappings.flatMap((mapping) =>
             (mapping.decisions ?? [])
                 .filter((decision) =>
-                    correctiveDecisionMatches(
-                        decision.target_diff_json,
+                    correctiveDecisionIsCurrentCandidate(
+                        mapping,
+                        decision,
                         correctiveContext.parentBatchId,
                         correctiveContext.reportId,
                     ),
                 )
                 .map((decision) => ({ mapping, decision })),
         );
+    }, [correctiveContext, mappings]);
+    const loadedCorrectiveDecisionEligibility = useMemo(() => {
+        const eligibility = new Map<string, boolean>();
+        if (!correctiveContext) return eligibility;
+        for (const mapping of mappings) {
+            for (const decision of mapping.decisions ?? []) {
+                eligibility.set(
+                    decision.id,
+                    correctiveDecisionIsCurrentCandidate(
+                        mapping,
+                        decision,
+                        correctiveContext.parentBatchId,
+                        correctiveContext.reportId,
+                    ),
+                );
+            }
+        }
+        return eligibility;
     }, [correctiveContext, mappings]);
     const approvedMappings = mappings.filter((mapping) => mapping.status === 'approved');
     const remediationReport = Boolean(
@@ -394,6 +413,7 @@ export function MigrationVerificationPanel({
         selectedDecisionScopes,
         batchId,
         report?.id ?? null,
+        loadedCorrectiveDecisionEligibility,
     );
     const correctiveEligibility = detail?.corrective_remediation_eligibility ?? null;
     const mayCreateRemediation = correctiveRemediationCreationEnabled(

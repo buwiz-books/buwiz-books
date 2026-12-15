@@ -4,6 +4,7 @@ import {
     bankRemediationCandidates,
     controlsByFamily,
     correctiveComparisonCandidates,
+    correctiveDecisionIsCurrentCandidate,
     correctiveDecisionMatches,
     correctiveDecisionSelectionsForReport,
     correctiveRemediationCreationEnabled,
@@ -71,13 +72,67 @@ describe('migration verification helpers', () => {
         const selections = {
             'decision-page-1': { parent_batch_id: 'parent', report_id: 'report-r' },
             'decision-page-2': { parent_batch_id: 'parent', report_id: 'report-r' },
+            'decision-page-3-offpage': { parent_batch_id: 'parent', report_id: 'report-r' },
+            'decision-superseded': { parent_batch_id: 'parent', report_id: 'report-r' },
             'decision-other-parent': { parent_batch_id: 'other-parent', report_id: 'report-r' },
         };
-        expect(correctiveDecisionSelectionsForReport(selections, 'parent', 'report-r')).toEqual([
+        const loadedEligibility = new Map([
+            ['decision-page-1', true],
+            ['decision-page-2', true],
+            ['decision-superseded', false],
+        ]);
+        expect(correctiveDecisionSelectionsForReport(selections, 'parent', 'report-r', loadedEligibility)).toEqual([
             'decision-page-1',
             'decision-page-2',
+            'decision-page-3-offpage',
         ]);
-        expect(correctiveDecisionSelectionsForReport(selections, 'parent', 'newer-report')).toEqual([]);
+        expect(correctiveDecisionSelectionsForReport(selections, 'parent', 'newer-report', loadedEligibility)).toEqual(
+            [],
+        );
+    });
+
+    it('offers only current approved corrective mapping decisions', () => {
+        const targetDiff = {
+            decision_evidence: {
+                corrective_remediation: {
+                    parent_batch_id: 'parent',
+                    remediates_verification_report_id: 'report-r',
+                },
+            },
+        };
+        const mapping = { status: 'approved', mapping_version: 3 };
+        expect(
+            correctiveDecisionIsCurrentCandidate(
+                mapping,
+                { mapping_version: 3, decision_type: 'reuse_existing', target_diff_json: targetDiff },
+                'parent',
+                'report-r',
+            ),
+        ).toBe(true);
+        expect(
+            correctiveDecisionIsCurrentCandidate(
+                mapping,
+                { mapping_version: 2, decision_type: 'reuse_existing', target_diff_json: targetDiff },
+                'parent',
+                'report-r',
+            ),
+        ).toBe(false);
+        expect(
+            correctiveDecisionIsCurrentCandidate(
+                { status: 'stale_requires_reapproval', mapping_version: 3 },
+                { mapping_version: 3, decision_type: 'reuse_existing', target_diff_json: targetDiff },
+                'parent',
+                'report-r',
+            ),
+        ).toBe(false);
+        expect(
+            correctiveDecisionIsCurrentCandidate(
+                mapping,
+                { mapping_version: 3, decision_type: 'reject', target_diff_json: targetDiff },
+                'parent',
+                'report-r',
+            ),
+        ).toBe(false);
     });
 
     it('groups control totals by backend report family in stable order', () => {
