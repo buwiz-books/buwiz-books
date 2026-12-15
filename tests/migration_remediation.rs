@@ -2639,8 +2639,8 @@ async fn stale_multi_hop_remediation_binding_is_rejected_and_latest_chain_can_cl
 async fn stale_verified_corrective_binding_recovers_to_latest_report_without_reverification(
     app: Application,
 ) -> laravel::Result<()> {
-    let (workspace_id, user, parent_batch_id) =
-        prepare_committed_journal_batch(&app, "stale-verified-corrective-recovery").await?;
+    let slug = "stale-verified-corrective-recovery";
+    let (workspace_id, user, parent_batch_id) = prepare_committed_journal_batch(&app, slug).await?;
     let original_id: Uuid = db::query!(
         "SELECT id FROM journal_headers
          WHERE workspace_id = {workspace_id} AND source = 'import' ORDER BY created_at ASC LIMIT 1"
@@ -2660,6 +2660,16 @@ async fn stale_verified_corrective_binding_recovers_to_latest_report_without_rev
     let original_failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
     assert_eq!(original_failed.overall_result, "failed");
     let original_report_id = original_failed.verification_report_id;
+    let initial_detail = app
+        .get(format!("/w/{slug}/migration/verification-reports/{original_report_id}"))
+        .acting_as(&user)
+        .await;
+    initial_detail.assert_status(200);
+    assert_eq!(
+        initial_detail.json()["corrective_remediation_eligibility"],
+        json!({ "create_allowed": true, "recovery_required": false }),
+        "a latest failed report in remediation_required must project normal creation eligibility"
+    );
     let (_corrected_mapping_id, corrective_decision_id) =
         corrective_account_signoff(workspace_id, &user, "10100", parent_batch_id, original_report_id).await?;
     let first_corrective = create_corrective(
@@ -2694,6 +2704,16 @@ async fn stale_verified_corrective_binding_recovers_to_latest_report_without_rev
     assert_eq!(
         duplicate_in_flight.unwrap_err().status(),
         laravel::http::StatusCode::CONFLICT
+    );
+    let current_detail = app
+        .get(format!("/w/{slug}/migration/verification-reports/{original_report_id}"))
+        .acting_as(&user)
+        .await;
+    current_detail.assert_status(200);
+    assert_eq!(
+        current_detail.json()["corrective_remediation_eligibility"],
+        json!({ "create_allowed": false, "recovery_required": false }),
+        "a verified corrective bound to the current latest report must not project replacement eligibility"
     );
 
     let newer_report_id = str::uuid();
@@ -2755,6 +2775,16 @@ async fn stale_verified_corrective_binding_recovers_to_latest_report_without_rev
     assert!(
         forged_recovery.is_err(),
         "the database must reject remediating-to-remediation-required recovery without exact stale-binding evidence"
+    );
+    let stale_detail = app
+        .get(format!("/w/{slug}/migration/verification-reports/{newer_report_id}"))
+        .acting_as(&user)
+        .await;
+    stale_detail.assert_status(200);
+    assert_eq!(
+        stale_detail.json()["corrective_remediation_eligibility"],
+        json!({ "create_allowed": true, "recovery_required": true }),
+        "the latest report must project server-computed stale-binding recovery eligibility"
     );
 
     let recovered_corrective = create_corrective(

@@ -6,6 +6,7 @@ import {
     controlsByFamily,
     correctiveComparisonCandidates,
     correctiveDecisionMatches,
+    correctiveRemediationCreationEnabled,
     exceptionMatches,
     exceptionResolutionEligibility,
     exceptionResolutionIdempotencyKey,
@@ -379,8 +380,13 @@ export function MigrationVerificationPanel({
         report.verification_type === 'post_commit_verification' &&
         ['failed', 'unresolved'].includes(report.overall_result),
     );
-    const mayCreateRemediation = Boolean(
-        remediationReport && batchStatus === 'remediation_required' && canManage && !detailLoading && detail,
+    const correctiveEligibility = detail?.corrective_remediation_eligibility ?? null;
+    const mayCreateRemediation = correctiveRemediationCreationEnabled(
+        remediationReport,
+        correctiveEligibility,
+        canManage,
+        detailLoading,
+        Boolean(detail),
     );
     const remediatesReportId =
         typeof batchConfig?.remediates_verification_report_id === 'string'
@@ -895,11 +901,18 @@ export function MigrationVerificationPanel({
                                             Terminal remediation rejection
                                         </button>
                                     </div>
+                                    {mayCreateRemediation && correctiveEligibility?.recovery_required && (
+                                        <p className="mt-2 text-xs text-red-800 dark:text-red-200">
+                                            Server evidence shows the prior verified corrective binding is stale.
+                                            Creating this replacement records exact recovery evidence before binding the
+                                            latest report.
+                                        </p>
+                                    )}
                                     {!mayCreateRemediation && (
                                         <p className="mt-2 text-xs text-red-800 dark:text-red-200">
-                                            Creation is enabled only while exact report evidence is loaded and the
-                                            parent batch is remediation_required. At least one explicit journal, bank,
-                                            or corrective mapping scope must be selected.
+                                            Creation is enabled only when the server determines this exact latest report
+                                            can be remediated. At least one explicit journal, bank, or corrective
+                                            mapping scope must be selected.
                                         </p>
                                     )}
                                 </div>

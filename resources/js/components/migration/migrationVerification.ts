@@ -136,6 +136,21 @@ export interface VerificationAcceptance {
     signer_capability: string;
 }
 
+export interface CorrectiveRemediationEligibility {
+    create_allowed: boolean;
+    recovery_required: boolean;
+}
+
+export function correctiveRemediationCreationEnabled(
+    remediationReport: boolean,
+    eligibility: CorrectiveRemediationEligibility | null | undefined,
+    canManage: boolean,
+    detailLoading: boolean,
+    detailLoaded: boolean,
+): boolean {
+    return Boolean(remediationReport && eligibility?.create_allowed && canManage && !detailLoading && detailLoaded);
+}
+
 export interface VerificationReportDetail {
     report: VerificationReportSummary & {
         input_snapshot_id: string | null;
@@ -143,6 +158,7 @@ export interface VerificationReportDetail {
         rules_version: string;
         summary: Record<string, unknown>;
     };
+    corrective_remediation_eligibility: CorrectiveRemediationEligibility;
     control_totals: VerificationControlTotal[];
     exceptions: VerificationException[];
     acceptances: VerificationAcceptance[];

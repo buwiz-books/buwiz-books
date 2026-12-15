@@ -1087,7 +1087,7 @@ async fn load_batch_for_update(workspace_id: Uuid, batch_id: Uuid) -> laravel::R
     .ok_or_else(|| laravel::abort_with(StatusCode::NOT_FOUND, "migration batch not found"))
 }
 
-async fn stale_verified_corrective_batch_ids(
+pub(crate) async fn stale_verified_corrective_batch_ids(
     workspace_id: Uuid,
     parent_batch_id: Uuid,
     latest_report_id: Uuid,

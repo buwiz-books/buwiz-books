@@ -5,6 +5,7 @@ import {
     controlsByFamily,
     correctiveComparisonCandidates,
     correctiveDecisionMatches,
+    correctiveRemediationCreationEnabled,
     exceptionMatches,
     exceptionResolutionEligibility,
     exceptionResolutionIdempotencyKey,
@@ -23,6 +24,37 @@ describe('migration verification helpers', () => {
         expect(acceptanceScopePayload('exceptions', ['b', 'a'], [])).toEqual({ exception_ids: ['a', 'b'] });
         expect(acceptanceScopePayload('controls', [], ['b', 'a'])).toEqual({ control_total_ids: ['a', 'b'] });
         expect(acceptanceScopePayload('exceptions', [], [])).toBeNull();
+    });
+
+    it('enables stale verified corrective recovery and keeps a current verified binding disabled', () => {
+        expect(
+            correctiveRemediationCreationEnabled(
+                true,
+                { create_allowed: true, recovery_required: true },
+                true,
+                false,
+                true,
+            ),
+        ).toBe(true);
+        expect(
+            correctiveRemediationCreationEnabled(
+                true,
+                { create_allowed: false, recovery_required: false },
+                true,
+                false,
+                true,
+            ),
+        ).toBe(false);
+        expect(
+            correctiveRemediationCreationEnabled(
+                true,
+                { create_allowed: true, recovery_required: true },
+                false,
+                false,
+                true,
+            ),
+        ).toBe(false);
+        expect(correctiveRemediationCreationEnabled(true, null, true, false, true)).toBe(false);
     });
 
     it('groups control totals by backend report family in stable order', () => {
