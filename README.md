@@ -19,16 +19,34 @@ Multi-workspace double-entry accounting built with **Laravel for Rust**, **Inert
 
 ## Getting Started (Development)
 
-### One-command setup (Ubuntu)
+### One-command setup
+
+Ubuntu:
 
 ```bash
 scripts/setup.sh          # PostgreSQL 18, Poppler, npm deps, .env, key, migrations, demo data
 scripts/setup.sh --start  # same, then start the dev stack and Reverb
 ```
 
-Requires Rust and Node as below. Run as your regular Ubuntu user with sudo access. The isolated PostgreSQL cluster (`18/books`, port 55432) grants that OS user database admin rights via Unix socket peer authentication, with no database password or TCP listener. Use this setup for local development only.
+macOS:
 
-Re-run as the same user; use the manual steps for a custom environment. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`).
+```bash
+scripts/setup-macos.sh
+scripts/setup-macos.sh --start
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 -Start
+```
+
+All three paths initialize `.env`, install npm dependencies, generate the app key, run migrations, and seed demo data. Rust `1.99+` and Node.js `24+` (or `22.18+`) are required before running them. Ubuntu additionally requires sudo access; macOS requires Homebrew; Windows requires PowerShell and winget, and the PostgreSQL/Poppler package installations may require administrator approval.
+
+The Ubuntu script creates an isolated PostgreSQL cluster (`18/books`, port 55432) that grants the invoking OS user database admin rights through Unix-socket peer authentication, with no database password or TCP listener. The macOS script creates a user-local PostgreSQL 18 cluster under `~/Library/Application Support/Books/postgresql-18`, listens only on its Unix socket, and uses a generated local SCRAM password. The Windows script creates a user-local PostgreSQL 18 cluster under `%LOCALAPPDATA%\Books\postgresql-18`, listens only on `127.0.0.1:55432`, and uses a generated local SCRAM password. Generated passwords are local development secrets stored in the user-local cluster state and `.env`; they are not committed or shared. These setups are for local development only.
+
+Re-run as the same user; use the manual steps for a custom environment. The scripts refuse preexisting custom `.env`/database configuration rather than replacing it. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`).
 
 ### Prerequisites
 
