@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { changed, type ContextItem } from './api';
-import { enqueue, finish, history, newThread, stop } from './threads';
+import { ask, canSend, enqueue, finish, history, newThread, stop } from './threads';
 import { ledgerItem } from '@/components/transactions/assistant';
 import type { LedgerRowData } from '@/types/books';
 
@@ -54,6 +54,23 @@ describe('Assistant snapshots', () => {
 });
 
 describe('Thread ownership', () => {
+    it('keeps slash drafts and attachments local, even without a catalog', async () => {
+        const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected chat request'));
+        try {
+            for (const draft of ['/activity Cash', '  /migration', '/unknown']) {
+                const t = { ...newThread(1), draft, items: [item], images: ['photo'] };
+                expect(canSend(draft)).toBe(false);
+                expect(enqueue(t, available)).toBe(t);
+                const queue = [{ question: draft, context: [item], images: t.images }];
+                expect(await ask('demo', { ...t, queue }, new AbortController().signal)).toHaveProperty('error');
+            }
+            expect(request).not.toHaveBeenCalled();
+            expect(canSend('Explain /activity')).toBe(true);
+        } finally {
+            request.mockRestore();
+        }
+    });
+
     it('preserves an oversized dictated draft and attachments until shortened', () => {
         const t = { ...newThread(1), draft: 'a'.repeat(4001), items: [item], images: ['photo'] };
         expect(enqueue(t, available)).toBe(t);
