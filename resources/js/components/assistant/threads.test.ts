@@ -23,6 +23,7 @@ describe('Assistant snapshots', () => {
         const sent = enqueue({ ...draft, items: [{ ...item, keep: true }] }, new Map());
         expect(sent.queue[0]).toEqual({
             question: 'Explain this',
+            revisions: [undefined],
             context: [{ kind: 'Field', label: 'Line 1 · debit', data: { value: '1.23456789' } }],
             images: [],
         });

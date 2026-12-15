@@ -27,7 +27,7 @@ export function AppLayout({ children, internalScroll }: AppLayoutProps) {
     }, [props.flash?.success, props.flash?.error, props.flash?.status, showToast]);
 
     return (
-        <div className="app-page-bg flex min-h-screen flex-col lg:flex-row">
+        <div className="app-page-bg grid min-h-screen grid-cols-[minmax(0,1fr)] grid-rows-[3.5rem_1fr] lg:grid-cols-[auto_minmax(0,1fr)]">
             <AppSidebar />
             <main className={`min-w-0 flex-1 ${internalScroll ? '' : 'pb-[var(--assistant-space,0px)]'}`}>
                 <AppErrorBoundary contextLabel="Workspace">{children}</AppErrorBoundary>

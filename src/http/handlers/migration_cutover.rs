@@ -45,6 +45,16 @@ pub struct FinalArchiveImportPayload {
 }
 
 #[derive(Deserialize)]
+pub struct FinalArchiveSupersessionPayload {
+    pub filename: String,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    pub content_base64: String,
+    pub superseded_final_archive_batch_id: Uuid,
+    pub idempotency_key: String,
+}
+
+#[derive(Deserialize)]
 pub struct CutoverAttestationPayload {
     pub attestation_type: String,
     pub statement: String,
@@ -151,6 +161,7 @@ pub async fn store_final_archive_import(
         content_type: payload.content_type,
         bytes,
         idempotency_key: payload.idempotency_key,
+        supersedes_final_archive_batch_id: None,
     };
     let workspace_id = workspace.id;
     let actor_user_id = user.id as i64;
@@ -166,6 +177,46 @@ pub async fn store_final_archive_import(
                 StatusCode::CREATED
             };
             Ok((status, Json(json!({ "final_archive_import": import }))).into_response())
+        }
+        Err(err) => service_error_response(err),
+    }
+}
+
+pub async fn store_final_archive_supersession(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceMigrationBatchParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let (user, workspace, role) = authorized_context(auth, &request).await?;
+    let payload: FinalArchiveSupersessionPayload = parse_json(&request)?;
+    let bytes = match BASE64.decode(payload.content_base64.as_bytes()) {
+        Ok(bytes) => bytes,
+        Err(_) => laravel::abort!(422, "content_base64 is not valid base64"),
+    };
+    let input = FinalArchiveImportInput {
+        workspace_id: workspace.id,
+        root_batch_id: params.batch_id,
+        actor_user_id: user.id as i64,
+        filename: payload.filename,
+        content_type: payload.content_type,
+        bytes,
+        idempotency_key: payload.idempotency_key,
+        supersedes_final_archive_batch_id: Some(payload.superseded_final_archive_batch_id),
+    };
+    let workspace_id = workspace.id;
+    let actor_user_id = user.id as i64;
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationCutoverService::import_final_archive(input).await
+    })
+    .await;
+    match result {
+        Ok(import) => {
+            let status = if import.idempotent_replay {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            Ok((status, Json(json!({ "final_archive_supersession": import }))).into_response())
         }
         Err(err) => service_error_response(err),
     }

@@ -190,9 +190,26 @@ export default function TransactionsCreate({
         useMemo<AssistantSource>(
             () => ({
                 scope: 'page',
+                editor: isSubmitting
+                    ? undefined
+                    : {
+                          revision: Symbol(),
+                          Description: description,
+                          Reference: reference,
+                          apply: (field, value) =>
+                              field === 'Description' ? setDescription(value) : setReference(value),
+                      },
                 commands: [
-                    { label: 'Focus transaction memo', run: () => document.getElementById('tx-description')?.focus() },
-                    { label: 'Focus reference', run: () => document.getElementById('tx-reference')?.focus() },
+                    {
+                        access: 'read',
+                        label: 'Focus transaction memo',
+                        run: () => document.getElementById('tx-description')?.focus(),
+                    },
+                    {
+                        access: 'read',
+                        label: 'Focus reference',
+                        run: () => document.getElementById('tx-reference')?.focus(),
+                    },
                 ],
                 items: draftItems({
                     activeTab,
@@ -216,6 +233,7 @@ export default function TransactionsCreate({
                 }),
             }),
             [
+                isSubmitting,
                 activeTab,
                 entryDate,
                 reference,

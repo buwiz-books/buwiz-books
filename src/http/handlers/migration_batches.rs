@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::migration::mapping_review::load_reference_target_snapshot_for_read;
+use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -199,7 +200,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
 
     let authority: Option<AuthorityRow> = laravel::db::query!(
         "SELECT current_authoritative_system, migration_interaction_mode, parallel_run_write_policy,
-                comparison_epoch
+                comparison_epoch, final_archive_batch_id
          FROM workspace_migration_states
          WHERE workspace_id = {workspace_id}"
     )
@@ -394,6 +395,22 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
         )
         .select_as()
         .await?;
+        let supersession_rows: Vec<FinalArchiveSupersessionRow> = laravel::db::query!(
+            "SELECT id, root_batch_id, superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+                    superseded_artifact_id, replacement_artifact_id,
+                    superseded_payload_sha256, replacement_payload_sha256,
+                    superseded_canonical_snapshot_sha256, replacement_canonical_snapshot_sha256,
+                    failure_verification_report_id, failure_verification_report_sha256,
+                    workspace_state_event_id, actor_type, actor_user_id, actor_capability, correlation_id,
+                    created_at::text AS created_at
+             FROM migration_final_archive_supersessions
+             WHERE workspace_id = {workspace_id}
+               AND (superseded_final_archive_batch_id = {batch_id}
+                    OR replacement_final_archive_batch_id = {batch_id})
+             ORDER BY created_at ASC, id ASC"
+        )
+        .select_as()
+        .await?;
         json!({
             "final_archive_members": member_rows.iter().map(|row| json!({
                 "member_ordinal": row.member_ordinal,
@@ -429,10 +446,30 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
                 "next_status": row.next_status,
                 "exact_exception_version": row.exact_exception_version,
                 "reason": row.reason,
-                "evidence_json": row.evidence_json,
+                "evidence_json": redact_internal_parallel_comparison_sequences(&row.evidence_json),
                 "actor_type": row.actor_type,
                 "actor_user_id": row.actor_user_id,
                 "signer_capability": row.signer_capability,
+                "created_at": row.created_at,
+            })).collect::<Vec<_>>(),
+            "final_archive_supersessions": supersession_rows.iter().map(|row| json!({
+                "id": row.id,
+                "root_batch_id": row.root_batch_id,
+                "superseded_final_archive_batch_id": row.superseded_final_archive_batch_id,
+                "replacement_final_archive_batch_id": row.replacement_final_archive_batch_id,
+                "superseded_artifact_id": row.superseded_artifact_id,
+                "replacement_artifact_id": row.replacement_artifact_id,
+                "superseded_payload_sha256": row.superseded_payload_sha256,
+                "replacement_payload_sha256": row.replacement_payload_sha256,
+                "superseded_canonical_snapshot_sha256": row.superseded_canonical_snapshot_sha256,
+                "replacement_canonical_snapshot_sha256": row.replacement_canonical_snapshot_sha256,
+                "failure_verification_report_id": row.failure_verification_report_id,
+                "failure_verification_report_sha256": row.failure_verification_report_sha256,
+                "workspace_state_event_id": row.workspace_state_event_id,
+                "actor_type": row.actor_type,
+                "actor_user_id": row.actor_user_id,
+                "actor_capability": row.actor_capability,
+                "correlation_id": row.correlation_id,
                 "created_at": row.created_at,
             })).collect::<Vec<_>>(),
         })
@@ -507,6 +544,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
             "migration_interaction_mode": authority.migration_interaction_mode,
             "parallel_run_write_policy": authority.parallel_run_write_policy,
             "comparison_epoch": authority.comparison_epoch,
+            "final_archive_batch_id": authority.final_archive_batch_id,
         })),
         "cutover_evidence": cutover_evidence,
         "inventory": {
@@ -728,6 +766,29 @@ struct AuthorityRow {
     migration_interaction_mode: String,
     parallel_run_write_policy: Option<String>,
     comparison_epoch: i64,
+    final_archive_batch_id: Option<Uuid>,
+}
+
+#[derive(laravel::db::FromRow)]
+struct FinalArchiveSupersessionRow {
+    id: Uuid,
+    root_batch_id: Uuid,
+    superseded_final_archive_batch_id: Uuid,
+    replacement_final_archive_batch_id: Uuid,
+    superseded_artifact_id: Uuid,
+    replacement_artifact_id: Uuid,
+    superseded_payload_sha256: String,
+    replacement_payload_sha256: String,
+    superseded_canonical_snapshot_sha256: String,
+    replacement_canonical_snapshot_sha256: String,
+    failure_verification_report_id: Uuid,
+    failure_verification_report_sha256: String,
+    workspace_state_event_id: Uuid,
+    actor_type: String,
+    actor_user_id: Option<i64>,
+    actor_capability: String,
+    correlation_id: Uuid,
+    created_at: String,
 }
 
 #[derive(laravel::db::FromRow)]

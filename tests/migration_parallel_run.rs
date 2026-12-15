@@ -23,6 +23,7 @@ use app::migration::cutover::{
     CommitCutoverInput, CutoverAttestationInput, ExceptionResolutionInput, FinalArchiveImportInput,
     MigrationCutoverService, StartCutoverInput,
 };
+use app::migration::dependency_input_sha256;
 use app::migration::journal_history::MigrationJournalHistoryService;
 use app::migration::mapping_review::{MappingSignoffInput, MigrationMappingReviewService};
 use app::migration::parallel_run::{
@@ -45,6 +46,8 @@ use laravel::testing::prelude::*;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
+
+type ImmutableExceptionIdentity = (Uuid, Option<Uuid>, Option<Uuid>, String, String, String);
 
 async fn create_user(email: &str) -> User {
     let password = Password::from("MigrationParallel!2026");
@@ -87,6 +90,26 @@ fn zip_files(files: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
         writer.finish().expect("finish zip");
     }
     cursor.into_inner()
+}
+
+fn assert_no_raw_parallel_comparison_sequences(value: &Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, nested) in object {
+                assert!(
+                    key != "comparison_sequence" && !key.ends_with("_comparison_sequence"),
+                    "client projection exposed internal comparison ordering key {key}"
+                );
+                assert_no_raw_parallel_comparison_sequences(nested);
+            }
+        }
+        Value::Array(values) => {
+            for nested in values {
+                assert_no_raw_parallel_comparison_sequences(nested);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn accounts_csv() -> &'static str {
@@ -1753,8 +1776,8 @@ async fn unmapped_delta_oracle_evidence_is_unresolved_not_absorbed(app: Applicat
     );
     let journal = concat!(
         "date,transaction_type,transaction_id,memo,account,debit,credit,vendor,tax_code,class,location,status,reversal_of\n",
-        "2026-11-01,Journal,T-1,Opening,Cash on Hand,100.12345678,,,,,,posted,\n",
-        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,100.12345678,,,,,posted,\n",
+        "2026-11-01,Journal,T-1,Opening,Cash on Hand,101.12345678,,,,,,posted,\n",
+        "2026-11-01,Journal,T-1,Opening,Sales Revenue - Vatable,,101.12345678,,,,,posted,\n",
         "2026-11-02,Journal,T-2,Unmapped,Other Income,10.00000000,,,,,,posted,\n",
         "2026-11-02,Journal,T-2,Unmapped,Other Income,,10.00000000,,,,,posted,\n"
     );
@@ -1787,6 +1810,50 @@ async fn unmapped_delta_oracle_evidence_is_unresolved_not_absorbed(app: Applicat
     .await?
     .unwrap_or(0);
     assert_eq!(unresolved_exceptions, 1);
+    let row_new_exceptions: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND reason_code = 'parallel_hash_rows_new'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(row_new_exceptions, 1);
+
+    let show = app
+        .get(format!(
+            "/w/parallel-unresolved/migration/parallel-comparisons/{}",
+            comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    show.assert_status(200);
+    let rows_new_exception = show.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions")
+        .iter()
+        .find(|exception| exception["reason_code"] == json!("parallel_hash_rows_new"))
+        .expect("service-generated rows-new exception projection")
+        .clone();
+    assert_eq!(rows_new_exception["acceptance_eligibility"]["eligible"], json!(false));
+    assert!(
+        rows_new_exception["acceptance_eligibility"]["blocking_reasons"]
+            .as_array()
+            .expect("acceptance blocking reasons")
+            .iter()
+            .any(|reason| reason == &json!("linked_parallel_evidence_not_exactly_acceptable"))
+    );
+    assert!(
+        rows_new_exception["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("linked comparison evidence")
+            .iter()
+            .any(|linked| {
+                linked["comparison_id"] == json!(comparison.comparison_id)
+                    && linked["drift_classification"] == json!("unresolved")
+                    && linked["acceptance_evidence_eligible"] == json!(false)
+            })
+    );
     Ok(())
 }
 
@@ -2405,6 +2472,7 @@ async fn import_final_archive(
         content_type: Some("application/zip".to_string()),
         bytes,
         idempotency_key: key.to_string(),
+        supersedes_final_archive_batch_id: None,
     };
     with_workspace_context(
         workspace_id,
@@ -2412,6 +2480,31 @@ async fn import_final_archive(
         WorkspaceRole::Owner,
         async move |_ctx| MigrationCutoverService::import_final_archive(input).await,
     )
+    .await
+}
+
+async fn supersede_final_archive(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    superseded_batch_id: Uuid,
+    user: &User,
+    role: WorkspaceRole,
+    key: &str,
+    bytes: Vec<u8>,
+) -> laravel::Result<app::migration::cutover::FinalArchiveImportResult> {
+    let input = FinalArchiveImportInput {
+        workspace_id,
+        root_batch_id,
+        actor_user_id: user.id as i64,
+        filename: "replacement-terminal-archive.zip".to_string(),
+        content_type: Some("application/zip".to_string()),
+        bytes,
+        idempotency_key: key.to_string(),
+        supersedes_final_archive_batch_id: Some(superseded_batch_id),
+    };
+    with_workspace_context(workspace_id, Some(user.id as i64), role, async move |_ctx| {
+        MigrationCutoverService::import_final_archive(input).await
+    })
     .await
 }
 
@@ -2447,21 +2540,30 @@ async fn attest_cutover(
     .await
 }
 
-async fn verify_final(
+fn verify_final<'a>(
     workspace_id: Uuid,
     batch_id: Uuid,
-    user: &User,
-    key: &str,
-) -> laravel::Result<app::migration::verification::VerificationRunResult> {
-    with_workspace_context(
-        workspace_id,
-        Some(user.id as i64),
-        WorkspaceRole::Owner,
-        async move |_ctx| {
-            MigrationCutoverService::verify_final_cutover(workspace_id, batch_id, user.id as i64, key.to_string()).await
-        },
-    )
-    .await
+    user: &'a User,
+    key: &'a str,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = laravel::Result<app::migration::verification::VerificationRunResult>>
+            + Send
+            + 'a,
+    >,
+> {
+    Box::pin(async move {
+        with_workspace_context(
+            workspace_id,
+            Some(user.id as i64),
+            WorkspaceRole::Owner,
+            async move |_ctx| {
+                MigrationCutoverService::verify_final_cutover(workspace_id, batch_id, user.id as i64, key.to_string())
+                    .await
+            },
+        )
+        .await
+    })
 }
 
 async fn commit_cutover(
@@ -2485,6 +2587,178 @@ async fn commit_cutover(
         async move |_ctx| MigrationCutoverService::commit_cutover(input).await,
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn complete_terminal_recovery_cutover(
+    workspace_id: Uuid,
+    cutover_batch_id: Uuid,
+    archive_batch_id: Uuid,
+    artifact_id: Uuid,
+    payload_sha256: String,
+    canonical_snapshot_sha256: String,
+    member_count: i64,
+    archive_verification_report_id: Uuid,
+    user: &User,
+    key_prefix: &str,
+) -> laravel::Result<()> {
+    let key = format!("{key_prefix}-inventory-attest");
+    attest_cutover(
+        workspace_id,
+        archive_batch_id,
+        user,
+        &key,
+        "terminal_inventory_owner",
+        "I attest this exact replacement terminal archive contains everything QuickBooks offered for export; no external totality is claimed by the system.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "canonical_snapshot_sha256": canonical_snapshot_sha256,
+            "member_count": member_count,
+        }),
+        Some(artifact_id),
+        None,
+    )
+    .await?;
+    let key = format!("{key_prefix}-runbook-attest");
+    attest_cutover(
+        workspace_id,
+        archive_batch_id,
+        user,
+        &key,
+        "archive_restore_runbook",
+        "I accept the archive-and-restore fallback runbook; there is no QuickBooks write-back.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "restore_owner": "owner@example.com",
+            "rollback_decision_authority": "owner@example.com",
+            "restore_steps": ["retain immutable archive", "restore QuickBooks Online company from backup", "compare archive hashes"],
+            "verification_checklist": ["verify archive payload hash", "verify member hashes", "verify opening balances"]
+        }),
+        Some(artifact_id),
+        None,
+    )
+    .await?;
+    let key = format!("{key_prefix}-cutoff-attest");
+    attest_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &key,
+        "cutoff_no_quickbooks_writes",
+        "I attest no further QuickBooks writes occurred after the cutoff bound to the replacement final archive verification evidence.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "cutoff_at": "2026-11-30T23:59:59+08:00",
+        }),
+        Some(artifact_id),
+        Some(archive_verification_report_id),
+    )
+    .await?;
+    let key = format!("{key_prefix}-tax-attest");
+    attest_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &key,
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the migrated tax, BIR, and currency treatment for cutover.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "tax_bir_currency": "reviewed_exact_evidence",
+        }),
+        Some(artifact_id),
+        Some(archive_verification_report_id),
+    )
+    .await?;
+    let key = format!("{key_prefix}-recon-attest");
+    attest_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &key,
+        "bank_reconciliation_report_only_signoff",
+        "I acknowledge bank reconciliation evidence is report-only/not-applicable and no historical matches were fabricated.",
+        json!({
+            "archive_payload_sha256": payload_sha256,
+            "bank_reconciliation": "report_only_not_applicable",
+        }),
+        Some(artifact_id),
+        Some(archive_verification_report_id),
+    )
+    .await?;
+
+    let key = format!("{key_prefix}-readiness-final");
+    let readiness = verify_final(workspace_id, cutover_batch_id, user, &key).await?;
+    assert_eq!(readiness.overall_result, "passed");
+    assert_eq!(readiness.batch_status, "cutover_ready");
+    let critical_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'critical_exceptions_closed' LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    assert_eq!(
+        critical_control
+            .as_ref()
+            .and_then(|control| control.get("detail"))
+            .and_then(|detail| detail.get("open_or_acknowledged_critical_exception_count"))
+            .and_then(Value::as_i64),
+        Some(0)
+    );
+    let nonce = format!("{key_prefix}-commit-nonce");
+    let commit = commit_cutover(
+        workspace_id,
+        cutover_batch_id,
+        user,
+        &nonce,
+        readiness.verification_report_id,
+    )
+    .await?;
+    assert_eq!(commit.batch_status, "cutover_committed");
+    assert_eq!(commit.authoritative_system, "books");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_historical_cutover_attestation(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    user: &User,
+    key: &str,
+    attestation_type: &str,
+    evidence_json: Value,
+    bound_artifact_id: Option<Uuid>,
+    bound_verification_report_id: Option<Uuid>,
+) -> laravel::Result<Uuid> {
+    let id = str::uuid();
+    let correlation_id = str::uuid();
+    let signer_user_id = user.id as i64;
+    let statement = format!("historical {attestation_type} evidence");
+    let exact_evidence_sha256 = format!("{:064x}", key.len());
+    let request_sha256 = dependency_input_sha256(&json!({
+        "attestation_type": attestation_type,
+        "batch_id": batch_id,
+        "bound_artifact_id": bound_artifact_id,
+        "bound_verification_report_id": bound_verification_report_id,
+        "evidence_json": evidence_json,
+        "statement": statement,
+    }));
+    db::query!(
+        "INSERT INTO migration_cutover_attestations (
+             id, workspace_id, batch_id, attestation_type, bound_artifact_id, bound_verification_report_id,
+             exact_evidence_sha256, statement, evidence_json, idempotency_key, request_sha256,
+             signer_user_id, signer_capability, correlation_id
+         ) VALUES (
+             {id}, {workspace_id}, {batch_id}, {attestation_type}, {bound_artifact_id}, {bound_verification_report_id},
+             {exact_evidence_sha256}, {statement}, {evidence_json}, {key}, {request_sha256},
+             {signer_user_id}, 'owner', {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(id)
 }
 
 async fn import_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, user: &User) -> laravel::Result<()> {
@@ -2798,8 +3072,11 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
         "pr31-cutoff-attest",
         "cutoff_no_quickbooks_writes",
         "I attest no further QuickBooks writes occurred after the cutoff bound to the final archive verification evidence.",
-        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
-        None,
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "cutoff_at": "2026-11-30T23:59:59+08:00",
+        }),
+        Some(archive.artifact_id),
         Some(archive_verification.verification_report_id),
     )
     .await?;
@@ -2810,9 +3087,12 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
         "pr31-tax-attest",
         "tax_bir_currency_signoff",
         "I explicitly sign off the migrated tax, BIR, and currency treatment for cutover.",
-        json!({"tax_bir_currency": "reviewed_exact_evidence"}),
-        None,
-        None,
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "tax_bir_currency": "reviewed_exact_evidence",
+        }),
+        Some(archive.artifact_id),
+        Some(archive_verification.verification_report_id),
     )
     .await?;
     attest_cutover(
@@ -2822,9 +3102,12 @@ async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: 
         "pr31-recon-attest",
         "bank_reconciliation_report_only_signoff",
         "I acknowledge bank reconciliation evidence is report-only/not-applicable and no historical matches were fabricated.",
-        json!({"bank_reconciliation": "report_only_not_applicable"}),
-        None,
-        None,
+        json!({
+            "archive_payload_sha256": archive.payload_sha256,
+            "bank_reconciliation": "report_only_not_applicable",
+        }),
+        Some(archive.artifact_id),
+        Some(archive_verification.verification_report_id),
     )
     .await?;
 
@@ -3260,6 +3543,7 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     assert_eq!(resolution.next_status, "acknowledged");
     let retry = verify_final(workspace_id, archive.batch_id, &user, "pr31-mismatch-verify-retry").await?;
     assert_eq!(retry.overall_result, "failed");
+    assert_eq!(retry.exception_count, 0);
     assert_ne!(retry.batch_status, "verified");
     let open_exceptions: Vec<(Uuid, i64)> = db::query!(
         "SELECT id, version FROM migration_exceptions
@@ -3270,7 +3554,7 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     )
     .select_as()
     .await?;
-    assert!(open_exceptions.len() >= 2);
+    assert_eq!(open_exceptions.len(), 1);
     for (index, (open_exception_id, current_version)) in open_exceptions.iter().enumerate() {
         let accepted = resolve_exception(
             workspace_id,
@@ -3307,6 +3591,1336 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     assert_eq!(accepted_retry.overall_result, "passed");
     assert_eq!(accepted_retry.batch_status, "verified");
     assert!(cutover.cutover_batch_id != archive.batch_id);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app: Application) -> laravel::Result<()> {
+    let slug = "pr32-archive-recovery";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr32-recovery-start").await?;
+
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-wrong-terminal-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let failed = verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-wrong-verify").await?;
+    assert_eq!(failed.overall_result, "failed");
+    assert!(failed.exception_count > 0);
+    let first_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let repeated = verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-wrong-verify-repeat").await?;
+    assert_eq!(repeated.overall_result, "failed");
+    assert_eq!(repeated.exception_count, 0);
+    let repeated_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(repeated_exception_count, first_exception_count);
+
+    let pre_recovery_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-pre-recovery-readiness",
+    )
+    .await?;
+    assert_eq!(pre_recovery_readiness.overall_result, "unresolved");
+    let pre_recovery_critical_control: Option<Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id}
+           AND verification_report_id = {pre_recovery_readiness.verification_report_id}
+           AND subject_key = 'critical_exceptions_closed' LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    assert_eq!(
+        pre_recovery_critical_control
+            .as_ref()
+            .and_then(|control| control.get("detail"))
+            .and_then(|detail| detail.get("open_or_acknowledged_critical_exception_count"))
+            .and_then(Value::as_i64),
+        Some(first_exception_count)
+    );
+    let pre_recovery_commit = commit_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-pre-recovery-commit-nonce",
+        pre_recovery_readiness.verification_report_id,
+    )
+    .await;
+    assert!(pre_recovery_commit.is_err());
+    assert_eq!(
+        pre_recovery_commit.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let wrong_artifact_rows: Vec<(Uuid, String)> = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let wrong_report_rows: Vec<(Uuid, String, String)> = db::query!(
+        "SELECT id, report_sha256, overall_result FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let wrong_exception_rows: Vec<ImmutableExceptionIdentity> = db::query!(
+        "SELECT id, verification_report_id, control_total_id, severity, reason_code, owner_explanation FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let wrong_member_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_members
+         WHERE workspace_id = {workspace_id} AND final_archive_batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+
+    let admin = create_user("pr32-archive-admin@example.com").await;
+    let admin_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({admin_member_id}, {workspace_id}, {admin.id}, 'admin')"
+    )
+    .insert()
+    .await?;
+    let replacement_bytes = full_fixture_zip();
+    let admin_response = app
+        .post(format!(
+            "/w/{slug}/migration/batches/{root_batch_id}/final-archive-supersession"
+        ))
+        .acting_as(&admin)
+        .json(json!({
+            "filename": "replacement-terminal-archive.zip",
+            "content_type": "application/zip",
+            "content_base64": BASE64.encode(&replacement_bytes),
+            "superseded_final_archive_batch_id": wrong_archive.batch_id,
+            "idempotency_key": "pr32-admin-supersession-denied",
+        }))
+        .await;
+    admin_response.assert_status(403);
+    let admin_direct = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &admin,
+        WorkspaceRole::Admin,
+        "pr32-admin-direct-supersession-denied",
+        replacement_bytes.clone(),
+    )
+    .await;
+    assert!(admin_direct.is_err());
+    assert_eq!(admin_direct.unwrap_err().status(), laravel::http::StatusCode::FORBIDDEN);
+
+    let accountant = create_user("pr32-archive-accountant@example.com").await;
+    let accountant_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({accountant_member_id}, {workspace_id}, {accountant.id}, 'accountant')"
+    )
+    .insert()
+    .await?;
+    let replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &accountant,
+        WorkspaceRole::Accountant,
+        "pr32-accountant-supersession",
+        replacement_bytes.clone(),
+    )
+    .await?;
+    assert_ne!(replacement.batch_id, wrong_archive.batch_id);
+    assert_eq!(replacement.status, "verifying");
+    assert_eq!(
+        replacement.superseded_final_archive_batch_id,
+        Some(wrong_archive.batch_id)
+    );
+    let supersession_id = replacement.supersession_id.expect("supersession id");
+    let supersession_event_id = replacement.supersession_event_id.expect("supersession event id");
+
+    let current_archive: Option<Uuid> =
+        db::query!("SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?;
+    assert_eq!(current_archive, Some(replacement.batch_id));
+
+    #[derive(db::FromRow)]
+    struct SupersessionAuditRow {
+        root_batch_id: Uuid,
+        superseded_final_archive_batch_id: Uuid,
+        replacement_final_archive_batch_id: Uuid,
+        superseded_artifact_id: Uuid,
+        replacement_artifact_id: Uuid,
+        superseded_payload_sha256: String,
+        replacement_payload_sha256: String,
+        failure_verification_report_id: Uuid,
+        workspace_state_event_id: Uuid,
+        actor_capability: String,
+    }
+    let audit: SupersessionAuditRow = db::query!(
+        "SELECT root_batch_id, superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+                superseded_artifact_id, replacement_artifact_id,
+                superseded_payload_sha256, replacement_payload_sha256,
+                failure_verification_report_id, workspace_state_event_id, actor_capability
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id} AND id = {supersession_id}"
+    )
+    .select_one_as()
+    .await?
+    .expect("supersession audit row");
+    assert_eq!(audit.root_batch_id, root_batch_id);
+    assert_eq!(audit.superseded_final_archive_batch_id, wrong_archive.batch_id);
+    assert_eq!(audit.replacement_final_archive_batch_id, replacement.batch_id);
+    assert_eq!(audit.superseded_artifact_id, wrong_archive.artifact_id);
+    assert_eq!(audit.replacement_artifact_id, replacement.artifact_id);
+    assert_eq!(audit.superseded_payload_sha256, wrong_archive.payload_sha256);
+    assert_eq!(audit.replacement_payload_sha256, replacement.payload_sha256);
+    assert_eq!(audit.failure_verification_report_id, failed.verification_report_id);
+    assert_eq!(audit.workspace_state_event_id, supersession_event_id);
+    assert_eq!(audit.actor_capability, "accountant");
+
+    #[derive(db::FromRow)]
+    struct WorkspaceEventRow {
+        event_type: String,
+        previous_final_archive_batch_id: Option<Uuid>,
+        next_final_archive_batch_id: Option<Uuid>,
+        metadata: Value,
+    }
+    let event: WorkspaceEventRow = db::query!(
+        "SELECT event_type, previous_final_archive_batch_id, next_final_archive_batch_id, metadata
+         FROM workspace_migration_state_events
+         WHERE workspace_id = {workspace_id} AND id = {supersession_event_id}"
+    )
+    .select_one_as()
+    .await?
+    .expect("supersession workspace event");
+    assert_eq!(event.event_type, "terminal_archive_superseded");
+    assert_eq!(event.previous_final_archive_batch_id, Some(wrong_archive.batch_id));
+    assert_eq!(event.next_final_archive_batch_id, Some(replacement.batch_id));
+    assert_eq!(event.metadata["supersession_id"], json!(supersession_id));
+    assert_eq!(event.metadata["actor_capability"], json!("accountant"));
+    assert_eq!(
+        event.metadata["superseded_payload_sha256"],
+        json!(wrong_archive.payload_sha256)
+    );
+    assert_eq!(
+        event.metadata["replacement_payload_sha256"],
+        json!(replacement.payload_sha256)
+    );
+
+    #[derive(db::FromRow)]
+    struct ClosedExceptionRow {
+        id: Uuid,
+        status: String,
+        version: i64,
+        resolution_evidence_json: Value,
+    }
+    let closed_exceptions: Vec<ClosedExceptionRow> = db::query!(
+        "SELECT id, status, version, resolution_evidence_json
+         FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(closed_exceptions.len(), wrong_exception_rows.len());
+    assert!(!closed_exceptions.is_empty());
+    for exception in &closed_exceptions {
+        assert_eq!(exception.status, "resolved");
+        assert_eq!(exception.version, 2);
+        let validated = &exception.resolution_evidence_json["validated_resolution_evidence"];
+        assert_eq!(validated["kind"], json!("terminal_archive_supersession"));
+        assert_eq!(
+            validated["lifecycle_closure"],
+            json!("system_terminal_archive_supersession")
+        );
+        assert_eq!(validated["terminal_archive_supersession_id"], json!(supersession_id));
+        assert_eq!(validated["workspace_state_event_id"], json!(supersession_event_id));
+        assert_eq!(validated["migration_exception_id"], json!(exception.id));
+        assert_eq!(
+            validated["failure_verification_report_id"],
+            json!(failed.verification_report_id)
+        );
+        assert_eq!(
+            validated["replacement_final_archive_batch_id"],
+            json!(replacement.batch_id)
+        );
+        assert_eq!(validated["actor_capability"], json!("accountant"));
+    }
+    let resolution_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exception_resolutions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND action = 'resolved' AND actor_type = 'system'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(resolution_count, closed_exceptions.len() as i64);
+    let valid_closure_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(valid_closure_count, closed_exceptions.len() as i64);
+    #[derive(db::FromRow)]
+    struct SystemClosureEvidenceRow {
+        migration_exception_id: Uuid,
+        validated_evidence: Value,
+        actor_user_id: i64,
+        signer_capability: String,
+        correlation_id: Uuid,
+    }
+    let system_closure: SystemClosureEvidenceRow = db::query!(
+        "SELECT migration_exception_id, evidence_json -> 'validated_resolution_evidence' AS validated_evidence,
+                actor_user_id, signer_capability, correlation_id
+         FROM migration_exception_resolutions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND action = 'resolved' AND actor_type = 'system'
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("system terminal closure evidence");
+    let exact_actor_valid: bool = db::query!(
+        "SELECT migration_terminal_archive_supersession_resolution_evidence_is_valid(
+             {workspace_id}, {system_closure.migration_exception_id}, {system_closure.validated_evidence},
+             {system_closure.actor_user_id}, {system_closure.signer_capability}, {system_closure.correlation_id}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    assert!(exact_actor_valid);
+    let wrong_actor_user_id = system_closure.actor_user_id + 1;
+    let wrong_actor_valid: bool = db::query!(
+        "SELECT migration_terminal_archive_supersession_resolution_evidence_is_valid(
+             {workspace_id}, {system_closure.migration_exception_id}, {system_closure.validated_evidence},
+             {wrong_actor_user_id}, {system_closure.signer_capability}, {system_closure.correlation_id}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(true);
+    assert!(!wrong_actor_valid);
+    let wrong_correlation_id = str::uuid();
+    let wrong_correlation_valid: bool = db::query!(
+        "SELECT migration_terminal_archive_supersession_resolution_evidence_is_valid(
+             {workspace_id}, {system_closure.migration_exception_id}, {system_closure.validated_evidence},
+             {system_closure.actor_user_id}, {system_closure.signer_capability}, {wrong_correlation_id}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(true);
+    assert!(!wrong_correlation_valid);
+    let chain_blocker_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_exceptions exceptions
+         JOIN migration_batches batches
+           ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(chain_blocker_count, 0);
+
+    let forged_event_id = str::uuid();
+    let forged_supersession_id = str::uuid();
+    let forged_correlation_id = str::uuid();
+    let mut forged_metadata = event.metadata.clone();
+    forged_metadata["supersession_id"] = json!(forged_supersession_id);
+    db::query!(
+        "INSERT INTO workspace_migration_state_events (
+             id, workspace_id, workspace_migration_state_id, event_type,
+             previous_authoritative_system, next_authoritative_system,
+             previous_interaction_mode, next_interaction_mode,
+             previous_write_policy, next_write_policy, comparison_epoch,
+             previous_cutover_candidate_batch_id, next_cutover_candidate_batch_id,
+             previous_final_archive_batch_id, next_final_archive_batch_id,
+             previous_cutover_batch_id, next_cutover_batch_id,
+             previous_verification_report_id, next_verification_report_id,
+             reason, metadata, actor_type, actor_user_id, correlation_id
+         )
+         SELECT {forged_event_id}, workspace_id, workspace_migration_state_id, event_type,
+                previous_authoritative_system, next_authoritative_system,
+                previous_interaction_mode, next_interaction_mode,
+                previous_write_policy, next_write_policy, comparison_epoch,
+                previous_cutover_candidate_batch_id, next_cutover_candidate_batch_id,
+                NULL, next_final_archive_batch_id,
+                previous_cutover_batch_id, next_cutover_batch_id,
+                previous_verification_report_id, next_verification_report_id,
+                reason, {forged_metadata}, actor_type, actor_user_id, correlation_id
+         FROM workspace_migration_state_events
+         WHERE workspace_id = {workspace_id} AND id = {supersession_event_id}"
+    )
+    .insert()
+    .await?;
+    let forged_supersession = db::query!(
+        "INSERT INTO migration_final_archive_supersessions (
+             id, workspace_id, root_batch_id,
+             superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+             superseded_artifact_id, replacement_artifact_id,
+             superseded_payload_sha256, replacement_payload_sha256,
+             superseded_canonical_snapshot_sha256, replacement_canonical_snapshot_sha256,
+             failure_verification_report_id, failure_verification_report_sha256,
+             workspace_state_event_id, idempotency_key, request_sha256,
+             actor_type, actor_user_id, actor_capability, correlation_id
+         )
+         SELECT {forged_supersession_id}, workspace_id, root_batch_id,
+                superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+                superseded_artifact_id, replacement_artifact_id,
+                superseded_payload_sha256, replacement_payload_sha256,
+                superseded_canonical_snapshot_sha256, replacement_canonical_snapshot_sha256,
+                failure_verification_report_id, failure_verification_report_sha256,
+                {forged_event_id}, idempotency_key || '-forged-event', request_sha256,
+                actor_type, actor_user_id, actor_capability, {forged_correlation_id}
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id} AND id = {supersession_id}"
+    )
+    .insert()
+    .await;
+    assert!(forged_supersession.is_err());
+    let forged_supersession_error = forged_supersession.unwrap_err().to_string();
+    assert!(
+        forged_supersession_error.contains("exact workspace-state supersession event evidence")
+            || forged_supersession_error.contains("active critical prior failure evidence"),
+        "forged supersession evidence must fail closed, got: {forged_supersession_error}"
+    );
+
+    let wrong_detail_response = app
+        .get(format!("/w/{slug}/migration/batches/{}", wrong_archive.batch_id))
+        .acting_as(&user)
+        .await;
+    wrong_detail_response.assert_status(200);
+    let wrong_detail = wrong_detail_response.json();
+    let wrong_supersessions = wrong_detail["cutover_evidence"]["final_archive_supersessions"]
+        .as_array()
+        .expect("wrong archive supersession projection");
+    assert_eq!(wrong_supersessions.len(), 1);
+    assert_eq!(wrong_supersessions[0]["id"], json!(supersession_id));
+    assert_eq!(wrong_supersessions[0]["actor_capability"], json!("accountant"));
+    assert_eq!(
+        wrong_supersessions[0]["replacement_final_archive_batch_id"],
+        json!(replacement.batch_id)
+    );
+    assert_eq!(
+        wrong_detail["workspace_authority"]["final_archive_batch_id"],
+        json!(replacement.batch_id)
+    );
+    let wrong_resolution_projection = wrong_detail["cutover_evidence"]["exception_resolutions"]
+        .as_array()
+        .expect("wrong archive resolution projection");
+    assert_eq!(wrong_resolution_projection.len(), closed_exceptions.len());
+    assert!(wrong_resolution_projection.iter().all(|row| {
+        row["actor_type"] == json!("system")
+            && row["evidence_json"]["validated_resolution_evidence"]["terminal_archive_supersession_id"]
+                == json!(supersession_id)
+    }));
+    let wrong_report_response = app
+        .get(format!(
+            "/w/{slug}/migration/verification-reports/{}",
+            failed.verification_report_id
+        ))
+        .acting_as(&user)
+        .await;
+    wrong_report_response.assert_status(200);
+    let wrong_report_detail = wrong_report_response.json();
+    let wrong_report_exceptions = wrong_report_detail["exceptions"]
+        .as_array()
+        .expect("wrong report exception drilldown");
+    assert_eq!(wrong_report_exceptions.len(), closed_exceptions.len());
+    assert!(wrong_report_exceptions.iter().all(|row| {
+        row["status"] == json!("resolved")
+            && row["version"] == json!(2)
+            && row["closure_valid"] == json!(true)
+            && row["resolution_evidence"]["validated_resolution_evidence"]["terminal_archive_supersession_id"]
+                == json!(supersession_id)
+    }));
+    let replacement_detail_response = app
+        .get(format!("/w/{slug}/migration/batches/{}", replacement.batch_id))
+        .acting_as(&user)
+        .await;
+    replacement_detail_response.assert_status(200);
+    let replacement_detail = replacement_detail_response.json();
+    assert_eq!(
+        replacement_detail["cutover_evidence"]["final_archive_supersessions"][0]["superseded_final_archive_batch_id"],
+        json!(wrong_archive.batch_id)
+    );
+    assert_eq!(
+        replacement_detail["workspace_authority"]["final_archive_batch_id"],
+        json!(replacement.batch_id)
+    );
+
+    let replay_response = app
+        .post(format!(
+            "/w/{slug}/migration/batches/{root_batch_id}/final-archive-supersession"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "filename": "replacement-terminal-archive.zip",
+            "content_type": "application/zip",
+            "content_base64": BASE64.encode(&replacement_bytes),
+            "superseded_final_archive_batch_id": wrong_archive.batch_id,
+            "idempotency_key": "pr32-accountant-supersession",
+        }))
+        .await;
+    replay_response.assert_status(200);
+    let replay = replay_response.json();
+    let replay = &replay["final_archive_supersession"];
+    assert_eq!(replay["idempotent_replay"], json!(true));
+    assert_eq!(replay["batch_id"], json!(replacement.batch_id));
+    assert_eq!(replay["supersession_id"], json!(supersession_id));
+    assert_eq!(
+        replay["superseded_final_archive_batch_id"],
+        json!(wrong_archive.batch_id)
+    );
+
+    let conflicting_replay = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-accountant-supersession",
+        parallel_fixture_zip("125.00000000", "conflicting replacement"),
+    )
+    .await;
+    assert!(conflicting_replay.is_err());
+    assert_eq!(
+        conflicting_replay.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let stale_supersession = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-stale-supersession",
+        replacement_bytes.clone(),
+    )
+    .await;
+    assert!(stale_supersession.is_err());
+    assert_eq!(
+        stale_supersession.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    let preserved_artifact_rows: Vec<(Uuid, String)> = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let preserved_report_rows: Vec<(Uuid, String, String)> = db::query!(
+        "SELECT id, report_sha256, overall_result FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let preserved_exception_rows: Vec<ImmutableExceptionIdentity> = db::query!(
+        "SELECT id, verification_report_id, control_total_id, severity, reason_code, owner_explanation FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await?;
+    let preserved_member_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_members
+         WHERE workspace_id = {workspace_id} AND final_archive_batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(preserved_artifact_rows, wrong_artifact_rows);
+    assert_eq!(preserved_report_rows, wrong_report_rows);
+    assert_eq!(preserved_exception_rows, wrong_exception_rows);
+    assert_eq!(preserved_member_count, wrong_member_count);
+
+    let replacement_verification =
+        verify_final(workspace_id, replacement.batch_id, &user, "pr32-replacement-verify").await?;
+    assert_eq!(replacement_verification.overall_result, "passed");
+    assert_eq!(replacement_verification.batch_status, "verified");
+    assert_eq!(replacement_verification.exception_count, 0);
+
+    let superseded_exact_replay =
+        verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-wrong-verify").await?;
+    assert!(superseded_exact_replay.idempotent_replay);
+    assert_eq!(
+        superseded_exact_replay.verification_report_id,
+        failed.verification_report_id
+    );
+    let superseded_reverify = verify_final(
+        workspace_id,
+        wrong_archive.batch_id,
+        &user,
+        "pr32-superseded-wrong-reverify",
+    )
+    .await;
+    assert!(superseded_reverify.is_err());
+    assert_eq!(
+        superseded_reverify.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+    let wrong_report_count_after_reverify: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(wrong_report_count_after_reverify, preserved_report_rows.len() as i64);
+
+    let verified_replacement_attempt = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        replacement.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-verified-supersession-denied",
+        replacement_bytes,
+    )
+    .await;
+    assert!(verified_replacement_attempt.is_err());
+    assert_eq!(
+        verified_replacement_attempt.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    Box::pin(complete_terminal_recovery_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        replacement.batch_id,
+        replacement.artifact_id,
+        replacement.payload_sha256.clone(),
+        replacement.canonical_snapshot_sha256.clone(),
+        replacement.member_count,
+        replacement_verification.verification_report_id,
+        &user,
+        "pr32-recovery",
+    ))
+    .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_supersession_stale_cutover_signoffs_do_not_satisfy_replacement_readiness(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "pr32-stale-signoffs";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr32-stale-signoffs-start").await?;
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-stale-signoffs-wrong-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let failed = verify_final(
+        workspace_id,
+        wrong_archive.batch_id,
+        &user,
+        "pr32-stale-signoffs-wrong-verify",
+    )
+    .await?;
+    assert_eq!(failed.overall_result, "failed");
+
+    db::query!(
+        "ALTER TABLE migration_cutover_attestations
+         DISABLE TRIGGER migration_cutover_attestations_validate_scope"
+    )
+    .statement()
+    .await?;
+    let mut historical_ids = Vec::new();
+    let legacy_tax_evidence = json!({"legacy_unbound_signoff": true});
+    let legacy_tax_unbound_id = insert_historical_cutover_attestation(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-legacy-tax-unbound",
+        "tax_bir_currency_signoff",
+        legacy_tax_evidence.clone(),
+        None,
+        None,
+    )
+    .await?;
+    historical_ids.push(legacy_tax_unbound_id);
+    historical_ids.push(
+        insert_historical_cutover_attestation(
+            workspace_id,
+            cutover.cutover_batch_id,
+            &user,
+            "stale-misbound-tax-artifact",
+            "tax_bir_currency_signoff",
+            json!({"archive_payload_sha256": wrong_archive.payload_sha256}),
+            Some(wrong_archive.artifact_id),
+            None,
+        )
+        .await?,
+    );
+    historical_ids.push(
+        insert_historical_cutover_attestation(
+            workspace_id,
+            cutover.cutover_batch_id,
+            &user,
+            "stale-legacy-recon-unbound",
+            "bank_reconciliation_report_only_signoff",
+            json!({"legacy_unbound_signoff": true}),
+            None,
+            None,
+        )
+        .await?,
+    );
+    historical_ids.push(
+        insert_historical_cutover_attestation(
+            workspace_id,
+            cutover.cutover_batch_id,
+            &user,
+            "stale-misbound-cutoff",
+            "cutoff_no_quickbooks_writes",
+            json!({
+                "archive_payload_sha256": wrong_archive.payload_sha256,
+                "cutoff_at": "2026-11-30T23:59:59+08:00",
+            }),
+            Some(wrong_archive.artifact_id),
+            Some(failed.verification_report_id),
+        )
+        .await?,
+    );
+    db::query!(
+        "ALTER TABLE migration_cutover_attestations
+         ENABLE TRIGGER migration_cutover_attestations_validate_scope"
+    )
+    .statement()
+    .await?;
+    historical_ids.sort();
+    let preserved_attestation_rows: Vec<(Uuid, Value, Option<Uuid>, Option<Uuid>)> = db::query!(
+        "SELECT id, evidence_json, bound_artifact_id, bound_verification_report_id
+         FROM migration_cutover_attestations
+         WHERE workspace_id = {workspace_id} AND batch_id = {cutover.cutover_batch_id}
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(preserved_attestation_rows.len(), historical_ids.len());
+
+    let replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-stale-signoffs-supersession",
+        full_fixture_zip(),
+    )
+    .await?;
+    let replacement_verification = verify_final(
+        workspace_id,
+        replacement.batch_id,
+        &user,
+        "pr32-stale-signoffs-replacement-verify",
+    )
+    .await?;
+    assert_eq!(replacement_verification.overall_result, "passed");
+
+    let direct_stale_binding = insert_historical_cutover_attestation(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-direct-trigger-rejected",
+        "tax_bir_currency_signoff",
+        json!({"archive_payload_sha256": wrong_archive.payload_sha256}),
+        Some(wrong_archive.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(direct_stale_binding.is_err());
+    let direct_stale_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_cutover_attestations
+         WHERE workspace_id = {workspace_id} AND idempotency_key = 'stale-direct-trigger-rejected'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(direct_stale_count, 0);
+
+    let stale_exact_replay = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "stale-legacy-tax-unbound",
+        "tax_bir_currency_signoff",
+        "historical tax_bir_currency_signoff evidence",
+        legacy_tax_evidence,
+        None,
+        None,
+    )
+    .await?;
+    assert!(stale_exact_replay.idempotent_replay);
+    assert_eq!(stale_exact_replay.attestation_id, legacy_tax_unbound_id);
+
+    let stale_readiness = verify_final(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-readiness",
+    )
+    .await?;
+    assert_eq!(stale_readiness.overall_result, "unresolved");
+    for (subject_key, expected_historical_count) in [
+        ("cutoff_no_quickbooks_writes_attestation", 1_i64),
+        ("tax_bir_currency_signoff", 2_i64),
+        ("bank_reconciliation_report_only_signoff", 1_i64),
+    ] {
+        let control: Option<Value> = db::query!(
+            "SELECT tolerance_policy_json FROM migration_control_totals
+             WHERE workspace_id = {workspace_id}
+               AND verification_report_id = {stale_readiness.verification_report_id}
+               AND subject_key = {subject_key} LIMIT 1"
+        )
+        .select_one_as()
+        .await?;
+        let detail = control
+            .as_ref()
+            .and_then(|control| control.get("detail"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        assert_eq!(detail["exact_scope_attestation_count"], json!(0));
+        assert_eq!(detail["attestation_count"], json!(0));
+        assert_eq!(detail["historical_attestation_count"], json!(expected_historical_count));
+        assert_eq!(
+            detail["stale_or_misbound_attestation_count"],
+            json!(expected_historical_count)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["final_archive_batch_id"],
+            json!(replacement.batch_id)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["bound_artifact_id"],
+            json!(replacement.artifact_id)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["archive_payload_sha256"],
+            json!(replacement.payload_sha256)
+        );
+        assert_eq!(
+            detail["required_exact_scope"]["bound_verification_report_id"],
+            json!(replacement_verification.verification_report_id)
+        );
+    }
+    let stale_commit_response = app
+        .post(format!(
+            "/w/{slug}/migration/batches/{}/cutover-commit",
+            cutover.cutover_batch_id
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "nonce": "pr32-stale-signoffs-commit-nonce",
+            "final_verification_report_id": stale_readiness.verification_report_id,
+        }))
+        .await;
+    stale_commit_response.assert_status(409);
+
+    let missing_binding = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-missing-binding",
+        "tax_bir_currency_signoff",
+        "missing exact binding",
+        json!({"archive_payload_sha256": replacement.payload_sha256}),
+        None,
+        None,
+    )
+    .await;
+    assert!(missing_binding.is_err());
+    assert_eq!(
+        missing_binding.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let stale_archive_binding = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-stale-artifact-binding",
+        "tax_bir_currency_signoff",
+        "stale archive binding",
+        json!({"archive_payload_sha256": wrong_archive.payload_sha256}),
+        Some(wrong_archive.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(stale_archive_binding.is_err());
+    assert_eq!(
+        stale_archive_binding.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing_payload_hash = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-missing-payload-hash",
+        "cutoff_no_quickbooks_writes",
+        "missing exact payload hash",
+        json!({"cutoff_at": "2026-11-30T23:59:59+08:00"}),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(missing_payload_hash.is_err());
+    assert_eq!(
+        missing_payload_hash.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing_cutoff_date = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-missing-cutoff-date",
+        "cutoff_no_quickbooks_writes",
+        "missing cutoff date",
+        json!({"archive_payload_sha256": replacement.payload_sha256}),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(missing_cutoff_date.is_err());
+    assert_eq!(
+        missing_cutoff_date.unwrap_err().status(),
+        laravel::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let exact_tax_evidence = json!({
+        "archive_payload_sha256": replacement.payload_sha256,
+        "tax_bir_currency": "reviewed_exact_evidence",
+    });
+    let exact_tax = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-exact-tax",
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the exact replacement archive tax, BIR, and currency treatment.",
+        exact_tax_evidence.clone(),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await?;
+    assert!(!exact_tax.idempotent_replay);
+    let exact_tax_replay = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-exact-tax",
+        "tax_bir_currency_signoff",
+        "I explicitly sign off the exact replacement archive tax, BIR, and currency treatment.",
+        exact_tax_evidence,
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await?;
+    assert!(exact_tax_replay.idempotent_replay);
+    assert_eq!(exact_tax_replay.attestation_id, exact_tax.attestation_id);
+    let conflicting_tax_replay = attest_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        &user,
+        "pr32-stale-signoffs-exact-tax",
+        "tax_bir_currency_signoff",
+        "conflicting statement",
+        json!({"archive_payload_sha256": replacement.payload_sha256}),
+        Some(replacement.artifact_id),
+        Some(replacement_verification.verification_report_id),
+    )
+    .await;
+    assert!(conflicting_tax_replay.is_err());
+    assert_eq!(
+        conflicting_tax_replay.unwrap_err().status(),
+        laravel::http::StatusCode::CONFLICT
+    );
+
+    Box::pin(complete_terminal_recovery_cutover(
+        workspace_id,
+        cutover.cutover_batch_id,
+        replacement.batch_id,
+        replacement.artifact_id,
+        replacement.payload_sha256.clone(),
+        replacement.canonical_snapshot_sha256.clone(),
+        replacement.member_count,
+        replacement_verification.verification_report_id,
+        &user,
+        "pr32-stale-signoffs-fresh",
+    ))
+    .await?;
+
+    let preserved_after_commit: Vec<(Uuid, Value, Option<Uuid>, Option<Uuid>)> = db::query!(
+        "SELECT id, evidence_json, bound_artifact_id, bound_verification_report_id
+         FROM migration_cutover_attestations
+         WHERE workspace_id = {workspace_id} AND batch_id = {cutover.cutover_batch_id}
+           AND idempotency_key IN (
+               'stale-legacy-tax-unbound', 'stale-misbound-tax-artifact',
+               'stale-legacy-recon-unbound', 'stale-misbound-cutoff'
+           )
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(preserved_after_commit, preserved_attestation_rows);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_concurrent_terminal_archive_supersessions_are_serialized(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr32-concurrent-supersession").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr32-concurrent-start").await?;
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-concurrent-wrong-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let failed = verify_final(
+        workspace_id,
+        wrong_archive.batch_id,
+        &user,
+        "pr32-concurrent-wrong-verify",
+    )
+    .await?;
+    assert_eq!(failed.overall_result, "failed");
+
+    let first = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-concurrent-first",
+        full_fixture_zip(),
+    );
+    let second = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-concurrent-second",
+        full_fixture_zip(),
+    );
+    let (first, second) = tokio::join!(first, second);
+    let (success, failure) = match (first, second) {
+        (Ok(success), Err(failure)) | (Err(failure), Ok(success)) => (success, failure),
+        _ => return Err(laravel::Error::msg("exactly one concurrent supersession must succeed")),
+    };
+    assert_eq!(failure.status(), laravel::http::StatusCode::CONFLICT);
+    let current_archive: Option<Uuid> =
+        db::query!("SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?;
+    assert_eq!(current_archive, Some(success.batch_id));
+    let supersession_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_final_archive_supersessions WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(supersession_count, 1);
+    let final_archive_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_batches
+         WHERE workspace_id = {workspace_id} AND root_batch_id = {root_batch_id} AND batch_kind = 'final_archive'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(final_archive_count, 2);
+    let wrong_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let valid_closure_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND status = 'resolved' AND migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(wrong_exception_count > 0);
+    assert_eq!(valid_closure_count, wrong_exception_count);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_failed_replacement_terminal_archive_can_be_superseded_again(app: Application) -> laravel::Result<()> {
+    let slug = "pr32-archive-recovery-chain";
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    start_cutover(workspace_id, root_batch_id, &user, "pr32-chain-start").await?;
+
+    let wrong_archive = import_final_archive(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "pr32-chain-wrong-archive",
+        parallel_fixture_without_bank(),
+    )
+    .await?;
+    let wrong_verification =
+        verify_final(workspace_id, wrong_archive.batch_id, &user, "pr32-chain-wrong-verify").await?;
+    assert_eq!(wrong_verification.overall_result, "failed");
+
+    let accountant = create_user("pr32-chain-accountant@example.com").await;
+    let accountant_member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({accountant_member_id}, {workspace_id}, {accountant.id}, 'accountant')"
+    )
+    .insert()
+    .await?;
+    let altered_journal = journal_csv().replacen("Opening", "Incorrect opening", 1);
+    let wrong_replacement_bytes = zip_files(vec![
+        ("Journal.csv", altered_journal.as_bytes().to_vec()),
+        ("Accounts.csv", accounts_csv().as_bytes().to_vec()),
+    ]);
+    let wrong_replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_archive.batch_id,
+        &accountant,
+        WorkspaceRole::Accountant,
+        "pr32-chain-first-supersession",
+        wrong_replacement_bytes,
+    )
+    .await?;
+    let wrong_replacement_verification = verify_final(
+        workspace_id,
+        wrong_replacement.batch_id,
+        &user,
+        "pr32-chain-wrong-replacement-verify",
+    )
+    .await?;
+    assert_eq!(wrong_replacement_verification.overall_result, "failed");
+    assert!(wrong_replacement_verification.exception_count > 0);
+
+    let mut prior_closure_evidence: Value = db::query!(
+        "SELECT evidence_json FROM migration_exception_resolutions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_archive.batch_id}
+           AND action = 'resolved' AND actor_type = 'system'
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("prior terminal archive closure evidence");
+    prior_closure_evidence["reason"] = json!("forged terminal archive closure");
+    #[derive(db::FromRow)]
+    struct ActiveReplacementExceptionRow {
+        id: Uuid,
+        batch_id: Uuid,
+        status: String,
+        version: i64,
+    }
+    let active_replacement_exception: ActiveReplacementExceptionRow = db::query!(
+        "SELECT id, batch_id, status, version FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_replacement.batch_id}
+           AND severity = 'critical' AND status IN ('open', 'acknowledged')
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .expect("active wrong-replacement critical exception");
+    let forged_resolution_id = str::uuid();
+    let forged_resolution_key = format!("pr32-forged-closure-{}", str::uuid());
+    let forged_resolution_hash = "0000000000000000000000000000000000000000000000000000000000000000";
+    let forged_resolution_correlation_id = str::uuid();
+    let forged_closure = db::query!(
+        "INSERT INTO migration_exception_resolutions (
+             id, workspace_id, migration_exception_id, batch_id, action, previous_status, next_status,
+             exact_exception_version, reason, evidence_json, idempotency_key, request_sha256,
+             actor_type, actor_user_id, signer_capability, correlation_id
+         ) VALUES (
+             {forged_resolution_id}, {workspace_id}, {active_replacement_exception.id}, {active_replacement_exception.batch_id},
+             'resolved', {active_replacement_exception.status}, 'resolved', {active_replacement_exception.version},
+             'forged terminal archive closure', {prior_closure_evidence}, {forged_resolution_key}, {forged_resolution_hash},
+             'system', {user.id}, 'owner', {forged_resolution_correlation_id}
+         )"
+    )
+    .insert()
+    .await;
+    assert!(forged_closure.is_err());
+    assert!(
+        forged_closure
+            .unwrap_err()
+            .to_string()
+            .contains("terminal archive supersession closure must bind exact causal immutable replacement evidence"),
+        "unbound copied closure evidence must fail closed"
+    );
+    let pre_second_supersession_blockers: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_exceptions exceptions
+         JOIN migration_batches batches
+           ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    let active_middle_exception_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_replacement.batch_id}
+           AND severity = 'critical' AND status IN ('open', 'acknowledged')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(active_middle_exception_count > 0);
+    assert_eq!(pre_second_supersession_blockers, active_middle_exception_count);
+
+    let correct_replacement = supersede_final_archive(
+        workspace_id,
+        root_batch_id,
+        wrong_replacement.batch_id,
+        &user,
+        WorkspaceRole::Owner,
+        "pr32-chain-second-supersession",
+        full_fixture_zip(),
+    )
+    .await?;
+    assert_eq!(
+        correct_replacement.superseded_final_archive_batch_id,
+        Some(wrong_replacement.batch_id)
+    );
+    let current_archive: Option<Uuid> =
+        db::query!("SELECT final_archive_batch_id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?;
+    assert_eq!(current_archive, Some(correct_replacement.batch_id));
+
+    let chain_rows: Vec<(Uuid, Uuid, String)> = db::query!(
+        "SELECT superseded_final_archive_batch_id, replacement_final_archive_batch_id, actor_capability
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id}
+         ORDER BY created_at ASC, id ASC"
+    )
+    .select_as()
+    .await?;
+    let mut actual_chain_rows = chain_rows;
+    actual_chain_rows.sort();
+    let mut expected_chain_rows = vec![
+        (
+            wrong_archive.batch_id,
+            wrong_replacement.batch_id,
+            "accountant".to_string(),
+        ),
+        (
+            wrong_replacement.batch_id,
+            correct_replacement.batch_id,
+            "owner".to_string(),
+        ),
+    ];
+    expected_chain_rows.sort();
+    assert_eq!(actual_chain_rows, expected_chain_rows);
+
+    let middle_detail_response = app
+        .get(format!("/w/{slug}/migration/batches/{}", wrong_replacement.batch_id))
+        .acting_as(&user)
+        .await;
+    middle_detail_response.assert_status(200);
+    let middle_detail = middle_detail_response.json();
+    let projected_chain = middle_detail["cutover_evidence"]["final_archive_supersessions"]
+        .as_array()
+        .expect("middle archive supersession chain projection");
+    assert_eq!(projected_chain.len(), 2);
+    assert!(projected_chain.iter().any(|row| {
+        row["superseded_final_archive_batch_id"] == json!(wrong_archive.batch_id)
+            && row["replacement_final_archive_batch_id"] == json!(wrong_replacement.batch_id)
+    }));
+    assert!(projected_chain.iter().any(|row| {
+        row["superseded_final_archive_batch_id"] == json!(wrong_replacement.batch_id)
+            && row["replacement_final_archive_batch_id"] == json!(correct_replacement.batch_id)
+    }));
+
+    let correct_verification = verify_final(
+        workspace_id,
+        correct_replacement.batch_id,
+        &user,
+        "pr32-chain-correct-verify",
+    )
+    .await?;
+    assert_eq!(correct_verification.overall_result, "passed");
+    assert_eq!(correct_verification.batch_status, "verified");
+    let final_chain_blockers: i64 = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM migration_exceptions exceptions
+         JOIN migration_batches batches
+           ON batches.workspace_id = exceptions.workspace_id AND batches.id = exceptions.batch_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND batches.root_batch_id = {root_batch_id}
+           AND exceptions.severity = 'critical'
+           AND NOT migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(final_chain_blockers, 0);
+    let middle_closure_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {wrong_replacement.batch_id}
+           AND status = 'resolved'
+           AND migration_exception_closure_is_valid(workspace_id, id)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(middle_closure_count, active_middle_exception_count);
     Ok(())
 }
 
@@ -3446,8 +5060,93 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     .await?;
     assert!(exception_rows.len() >= 2);
 
+    let drift_hash: String = db::query!(
+        "SELECT canonical_comparison_sha256 FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {drift_comparison.comparison_id}"
+    )
+    .scalar()
+    .await?
+    .expect("drift comparison hash");
+    let detail = app
+        .get(format!(
+            "/w/pr31-drift-ack/migration/parallel-comparisons/{}",
+            drift_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let detail_comparison = &detail_json["parallel_comparison"];
+    assert_eq!(detail_comparison["root_batch_id"], json!(root_batch_id));
+    assert_eq!(detail_comparison["delta_batch_id"], json!(monthly.batch_id));
+    assert_eq!(detail_comparison["canonical_comparison_sha256"], json!(drift_hash));
+    assert!(
+        detail_comparison["root_chain_sequence"]
+            .as_i64()
+            .is_some_and(|sequence| sequence > 0)
+    );
+    let projected_exceptions = detail_comparison["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions");
+    assert!(projected_exceptions.len() >= 2);
+    let first_exception_id = exception_rows[0].0;
+    let projected_first = projected_exceptions
+        .iter()
+        .find(|exception| exception["id"] == json!(first_exception_id))
+        .expect("original comparison exception projection")
+        .clone();
+    assert_eq!(projected_first["batch_id"], json!(monthly.batch_id));
+    assert_eq!(projected_first["root_batch_id"], json!(root_batch_id));
+    assert!(projected_first["verification_report_id"].is_null());
+    assert!(projected_first["linked_exact_evidence"]["verification_report"].is_null());
+    assert_eq!(projected_first["version"], json!(exception_rows[0].1));
+    assert!(projected_first["resolution_evidence"].is_null());
+    let linked_comparisons = projected_first["linked_exact_evidence"]["parallel_comparisons"]
+        .as_array()
+        .expect("linked exact comparison evidence");
+    assert!(linked_comparisons.iter().any(|comparison| {
+        comparison["comparison_id"] == json!(drift_comparison.comparison_id)
+            && comparison["canonical_comparison_sha256"] == json!(drift_hash)
+            && comparison["root_chain_sequence"]
+                .as_i64()
+                .is_some_and(|sequence| sequence > 0)
+    }));
+    assert_eq!(projected_first["acceptance_eligibility"]["eligible"], json!(true));
+    assert_eq!(projected_first["acceptance_eligibility"]["blocking_reasons"], json!([]));
+    assert!(linked_comparisons.iter().any(|comparison| {
+        comparison["comparison_id"] == json!(drift_comparison.comparison_id)
+            && comparison["acceptance_evidence_eligible"] == json!(true)
+            && comparison["coverage_object_families_complete"] == json!(true)
+            && comparison["coverage_watermark_complete"] == json!(true)
+    }));
+
+    let projected_ack_version = projected_first["version"]
+        .as_i64()
+        .expect("projected original exception version");
+    let http_ack = app
+        .post(format!(
+            "/w/pr31-drift-ack/migration/exceptions/{first_exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "acknowledged",
+            "exact_exception_version": projected_ack_version,
+            "reason": "acknowledge original comparison exception using projected exact version",
+            "evidence_json": {},
+            "idempotency_key": "drift-ack-0"
+        }))
+        .await;
+    http_ack.assert_status(201);
+    assert_eq!(
+        http_ack.json()["exception_resolution"]["next_status"],
+        json!("acknowledged")
+    );
+
     let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-ack-start").await?;
     for (index, (exception_id, version, _)) in exception_rows.iter().enumerate() {
+        if index == 0 {
+            continue;
+        }
         let resolution = resolve_exception(
             workspace_id,
             *exception_id,
@@ -3501,6 +5200,55 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     assert_eq!(q4_after_ack["detail"]["full_calendar_month_comparison_id"], Value::Null);
 
     for (index, (exception_id, _, _)) in exception_rows.iter().enumerate() {
+        if index == 0 {
+            let refreshed_detail = app
+                .get(format!(
+                    "/w/pr31-drift-ack/migration/parallel-comparisons/{}",
+                    drift_comparison.comparison_id
+                ))
+                .acting_as(&user)
+                .await;
+            refreshed_detail.assert_status(200);
+            let refreshed = refreshed_detail.json()["parallel_comparison"]["exceptions"]
+                .as_array()
+                .expect("refreshed comparison exceptions")
+                .iter()
+                .find(|exception| exception["id"] == json!(*exception_id))
+                .expect("refreshed original exception")
+                .clone();
+            let current_version = refreshed["version"]
+                .as_i64()
+                .expect("refreshed projected exception version");
+            let payload = json!({
+                "action": "accepted",
+                "exact_exception_version": current_version,
+                "reason": "accept original comparison exception using projected exact immutable evidence",
+                "evidence_json": {},
+                "idempotency_key": format!("drift-accept-{index}")
+            });
+            let accepted = app
+                .post(format!(
+                    "/w/pr31-drift-ack/migration/exceptions/{exception_id}/resolutions"
+                ))
+                .acting_as(&user)
+                .json(payload.clone())
+                .await;
+            accepted.assert_status(201);
+            assert_eq!(
+                accepted.json()["exception_resolution"]["next_status"],
+                json!("accepted")
+            );
+            let replay = app
+                .post(format!(
+                    "/w/pr31-drift-ack/migration/exceptions/{exception_id}/resolutions"
+                ))
+                .acting_as(&user)
+                .json(payload)
+                .await;
+            replay.assert_status(200);
+            assert_eq!(replay.json()["exception_resolution"]["idempotent_replay"], json!(true));
+            continue;
+        }
         let current_version: i64 = db::query!(
             "SELECT version FROM migration_exceptions WHERE workspace_id = {workspace_id} AND id = {exception_id}"
         )
@@ -3547,6 +5295,123 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     assert_eq!(q4_after_accept["passed"], Value::Bool(true));
     assert!(q4_after_accept["detail"]["full_calendar_month_comparison_id"].is_string());
     assert_eq!(accepted_readiness.overall_result, "unresolved");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr32_target_correction_acceptance_evidence_is_projected_eligible(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_verified_parallel_root(&app, "pr32-target-acceptance-projection").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    let import = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "target-acceptance-weekly-clean",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(7),
+        Some("target-acceptance-weekly"),
+    )
+    .await?;
+    let clean_comparison = compare(workspace_id, import.batch_id, &user).await?;
+    assert_eq!(clean_comparison.drift_classification, "none");
+    assert_eq!(
+        clean_comparison.canonical_deltas_json["coverage_completeness"]["object_families"]["complete"],
+        json!(true)
+    );
+    assert_eq!(
+        clean_comparison.canonical_deltas_json["coverage_completeness"]["watermark"]["complete"],
+        json!(true)
+    );
+
+    let mut target_canonical = clean_comparison.canonical_deltas_json.clone();
+    target_canonical["controls"]["journal"]["difference_detected"] = json!(true);
+    target_canonical["controls"]["journal"]["count_delta"] = json!(1);
+    target_canonical["controls"]["journal"]["count_result"] = json!("documented_difference");
+    target_canonical["drift"]["classification"] = json!("target_correction");
+    target_canonical["drift"]["control_difference_detected"] = json!(true);
+    target_canonical["drift"]["corrective_remediation_activity_detected"] = json!(true);
+    let target_hash = dependency_input_sha256(&target_canonical);
+    let target_comparison_id = str::uuid();
+    let comparison_correlation_id = str::uuid();
+    db::query!(
+        "INSERT INTO migration_parallel_run_comparisons (
+             id, workspace_id, root_batch_id, comparison_period_start, comparison_period_end,
+             currency_code, financial_account_id, comparison_epoch, parallel_run_write_policy,
+             authority_transition_event_id, quickbooks_snapshot_artifact_id, books_snapshot_artifact_id,
+             quickbooks_snapshot_sha256, books_snapshot_sha256, quickbooks_compared_at, books_compared_at,
+             compared_at, balance_delta, journal_count_delta, bank_transaction_count_delta, tax_amount_delta,
+             reconciliation_match_count_delta, canonical_deltas_json, canonical_comparison_sha256,
+             drift_classification, actor_type, actor_user_id, correlation_id, created_at
+         )
+         SELECT {target_comparison_id}, workspace_id, root_batch_id, comparison_period_start, comparison_period_end,
+                currency_code, financial_account_id, comparison_epoch, parallel_run_write_policy,
+                authority_transition_event_id, quickbooks_snapshot_artifact_id, books_snapshot_artifact_id,
+                quickbooks_snapshot_sha256, books_snapshot_sha256, quickbooks_compared_at, books_compared_at,
+                compared_at, balance_delta, journal_count_delta, bank_transaction_count_delta, tax_amount_delta,
+                reconciliation_match_count_delta, {target_canonical}::jsonb, {target_hash},
+                'target_correction', actor_type, actor_user_id, {comparison_correlation_id}, now()
+         FROM migration_parallel_run_comparisons
+         WHERE workspace_id = {workspace_id} AND id = {clean_comparison.comparison_id}"
+    )
+    .statement()
+    .await?;
+
+    let exception_id = str::uuid();
+    let exception_correlation_id = str::uuid();
+    let actor_user_id = user.id as i64;
+    db::query!(
+        "INSERT INTO migration_exceptions (
+             id, workspace_id, batch_id, severity, reason_code, status, owner_explanation,
+             actor_type, actor_user_id, correlation_id
+         ) VALUES (
+             {exception_id}, {workspace_id}, {import.batch_id}, 'warning', 'parallel_target_correction_drift', 'open',
+             'target-correction projection regression evidence', 'user', {actor_user_id}, {exception_correlation_id}
+         )"
+    )
+    .statement()
+    .await?;
+    let link_id = str::uuid();
+    db::query!(
+        "INSERT INTO migration_parallel_comparison_exceptions (id, workspace_id, comparison_id, migration_exception_id)
+         VALUES ({link_id}, {workspace_id}, {target_comparison_id}, {exception_id})"
+    )
+    .statement()
+    .await?;
+
+    let detail = app
+        .get(format!(
+            "/w/pr32-target-acceptance-projection/migration/parallel-comparisons/{target_comparison_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let projected_exception = detail.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("target-correction comparison exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("target-correction exception projection")
+        .clone();
+    assert_eq!(projected_exception["acceptance_eligibility"]["eligible"], json!(true));
+    assert_eq!(
+        projected_exception["acceptance_eligibility"]["blocking_reasons"],
+        json!([])
+    );
+    assert!(
+        projected_exception["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("linked target-correction evidence")
+            .iter()
+            .any(|comparison| {
+                comparison["comparison_id"] == json!(target_comparison_id)
+                    && comparison["drift_classification"] == json!("target_correction")
+                    && comparison["acceptance_evidence_eligible"] == json!(true)
+                    && comparison["coverage_object_families_complete"] == json!(true)
+                    && comparison["coverage_watermark_complete"] == json!(true)
+            })
+    );
     Ok(())
 }
 
@@ -3615,8 +5480,184 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
     .select_as()
     .await?;
     assert!(exception_rows.len() >= 2);
+
+    let root_index = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/batches/{root_batch_id}/parallel-comparisons"
+        ))
+        .acting_as(&user)
+        .await;
+    root_index.assert_status(200);
+    let root_index_json = root_index.json();
+    assert_no_raw_parallel_comparison_sequences(&root_index_json);
+    let root_comparisons = root_index_json["parallel_comparisons"]
+        .as_array()
+        .expect("root-chain comparison list")
+        .clone();
+    assert!(root_comparisons.iter().any(|comparison| {
+        comparison["id"] == json!(drift_comparison.comparison_id)
+            && comparison["root_chain_sequence"]
+                .as_i64()
+                .is_some_and(|sequence| sequence > 0)
+    }));
+    let drift_root_chain_sequence = root_comparisons
+        .iter()
+        .find(|comparison| comparison["id"] == json!(drift_comparison.comparison_id))
+        .and_then(|comparison| comparison["root_chain_sequence"].as_i64())
+        .expect("drift comparison root-chain sequence");
+    let clean_root_chain_sequence = root_comparisons
+        .iter()
+        .find(|comparison| comparison["id"] == json!(clean_comparison.comparison_id))
+        .and_then(|comparison| comparison["root_chain_sequence"].as_i64())
+        .expect("clean comparison root-chain sequence");
+    assert!(clean_root_chain_sequence > drift_root_chain_sequence);
+    let delta_index = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/delta-refresh-batches/{}/parallel-comparisons",
+            drifted_monthly.batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    delta_index.assert_status(200);
+    let delta_index_json = delta_index.json();
+    let delta_comparisons = delta_index_json["parallel_comparisons"]
+        .as_array()
+        .expect("delta comparison list");
+    assert!(
+        delta_comparisons
+            .iter()
+            .any(|comparison| comparison["id"] == json!(drift_comparison.comparison_id))
+    );
+    assert!(
+        !delta_comparisons
+            .iter()
+            .any(|comparison| comparison["id"] == json!(clean_comparison.comparison_id))
+    );
+
+    let detail = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/parallel-comparisons/{}",
+            drift_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let first_exception_id = exception_rows[0].0;
+    let projected_first = detail_json["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(first_exception_id))
+        .expect("original comparison exception projection")
+        .clone();
+    assert_eq!(projected_first["root_batch_id"], json!(root_batch_id));
+    assert_eq!(projected_first["batch_id"], json!(drifted_monthly.batch_id));
+    assert!(
+        projected_first["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("linked original comparisons")
+            .iter()
+            .any(|comparison| comparison["comparison_id"] == json!(drift_comparison.comparison_id))
+    );
+    let clean_candidate = projected_first["resolution_candidates"]
+        .as_array()
+        .expect("backend-projected resolution candidates")
+        .iter()
+        .find(|candidate| candidate["comparison_id"] == json!(clean_comparison.comparison_id))
+        .expect("later clean comparison must be projected as a resolution candidate");
+    assert_eq!(clean_candidate["eligible"], json!(true));
+    assert_eq!(clean_candidate["blocking_reasons"], json!([]));
+    assert_eq!(clean_candidate["coverage_object_families_complete"], json!(true));
+    assert_eq!(clean_candidate["coverage_watermark_complete"], json!(true));
+    assert_eq!(clean_candidate["non_acceptance_eligible_exception_reasons"], json!([]));
+    let projected_version = projected_first["version"]
+        .as_i64()
+        .expect("projected original exception version");
+    let resolved = app
+        .post(format!(
+            "/w/pr31-drift-resolve/migration/exceptions/{first_exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "resolved",
+            "exact_exception_version": projected_version,
+            "reason": "corrective source state was re-exported and the exact clean monthly comparison is bound",
+            "evidence_json": {
+                "resolution_evidence": {
+                    "parallel_comparison_id": clean_comparison.comparison_id,
+                    "canonical_comparison_sha256": clean_hash,
+                }
+            },
+            "idempotency_key": "drift-resolve-0"
+        }))
+        .await;
+    resolved.assert_status(201);
+    assert_eq!(
+        resolved.json()["exception_resolution"]["next_status"],
+        json!("resolved")
+    );
+
+    let stored_resolution_evidence: Option<Value> = db::query!(
+        "SELECT resolution_evidence_json FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND id = {first_exception_id}"
+    )
+    .scalar()
+    .await?;
+    let stored_resolution_evidence = stored_resolution_evidence.expect("stored resolution evidence");
+    assert!(
+        stored_resolution_evidence["validated_resolution_evidence"]["comparison_sequence"].is_number(),
+        "immutable stored evidence retains the internal global ordering counter"
+    );
+    assert!(
+        stored_resolution_evidence["validated_resolution_evidence"]["superseded_drift_comparison_sequence"].is_number(),
+        "immutable stored evidence retains the superseded global ordering counter"
+    );
+
+    let post_resolution_detail = app
+        .get(format!(
+            "/w/pr31-drift-resolve/migration/parallel-comparisons/{}",
+            drift_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    post_resolution_detail.assert_status(200);
+    let post_resolution_json = post_resolution_detail.json();
+    assert_no_raw_parallel_comparison_sequences(&post_resolution_json);
+    let resolved_projection = post_resolution_json["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("post-resolution comparison exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(first_exception_id))
+        .expect("post-resolution original exception projection");
+    let validated_evidence = &resolved_projection["resolution_evidence"]["validated_resolution_evidence"];
+    assert_eq!(validated_evidence["kind"], json!("parallel_comparison"));
+    assert_eq!(
+        validated_evidence["parallel_comparison_id"],
+        json!(clean_comparison.comparison_id)
+    );
+    assert_eq!(validated_evidence["canonical_comparison_sha256"], json!(clean_hash));
+    assert!(validated_evidence.get("comparison_sequence").is_none());
+    assert!(validated_evidence.get("superseded_drift_comparison_sequence").is_none());
+    assert!(
+        resolved_projection["linked_exact_evidence"]["parallel_comparisons"]
+            .as_array()
+            .expect("post-resolution linked exact evidence")
+            .iter()
+            .any(|comparison| {
+                comparison["comparison_id"] == json!(drift_comparison.comparison_id)
+                    && comparison["canonical_comparison_sha256"].as_str().is_some()
+                    && comparison["root_chain_sequence"]
+                        .as_i64()
+                        .is_some_and(|sequence| sequence > 0)
+            })
+    );
+
     let cutover = start_cutover(workspace_id, root_batch_id, &user, "drift-resolve-start").await?;
     for (index, (exception_id, version)) in exception_rows.iter().enumerate() {
+        if index == 0 {
+            continue;
+        }
         let resolution = resolve_exception_with_evidence(
             workspace_id,
             &user,
@@ -4687,6 +6728,47 @@ async fn pr31_ordering_instability_evidence_cannot_resolve_prior_proof_failure(
         ordering_comparison.canonical_deltas_json["row_hash_evidence"]["ordering_instability"],
         Value::Bool(true)
     );
+
+    let detail = app
+        .get(format!(
+            "/w/pr31-ordering-resolution/migration/parallel-comparisons/{}",
+            unresolved_comparison.comparison_id
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let projected_exception = detail.json()["parallel_comparison"]["exceptions"]
+        .as_array()
+        .expect("comparison detail exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("original unresolved exception projection")
+        .clone();
+    let ordering_candidate = projected_exception["resolution_candidates"]
+        .as_array()
+        .expect("backend-projected resolution candidates")
+        .iter()
+        .find(|candidate| candidate["comparison_id"] == json!(ordering_comparison.comparison_id))
+        .expect("ordering-instability comparison must remain visible as an ineligible candidate");
+    assert_eq!(ordering_candidate["drift_classification"], json!("none"));
+    assert_eq!(ordering_candidate["coverage_object_families_complete"], json!(true));
+    assert_eq!(ordering_candidate["coverage_watermark_complete"], json!(true));
+    assert_eq!(ordering_candidate["eligible"], json!(false));
+    assert!(
+        ordering_candidate["non_acceptance_eligible_exception_reasons"]
+            .as_array()
+            .expect("candidate non-acceptance-eligible reason classes")
+            .iter()
+            .any(|reason| reason == &json!("parallel_hash_ordering_instability"))
+    );
+    assert!(
+        ordering_candidate["blocking_reasons"]
+            .as_array()
+            .expect("candidate blocking reasons")
+            .iter()
+            .any(|reason| reason == &json!("non_acceptance_eligible_exception_present"))
+    );
+
     let resolution = resolve_exception_with_comparison_evidence(
         workspace_id,
         &user,
@@ -5509,16 +7591,159 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
 
     let freeze = start_cutover(workspace_id, root_batch_id, &user, "feasible-acceptance-start").await?;
     assert_eq!(freeze.migration_interaction_mode, "cutover_frozen");
-    let accepted = resolve_exception(
+
+    let detail = app
+        .get(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/verification-reports/{report_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail_json = detail.json();
+    let projected = detail_json["exceptions"]
+        .as_array()
+        .expect("verification detail exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("projected exact exception")
+        .clone();
+    assert_eq!(projected["batch_id"], json!(root_batch_id));
+    assert_eq!(projected["root_batch_id"], json!(root_batch_id));
+    assert_eq!(projected["verification_report_id"], json!(report_id));
+    assert_eq!(projected["verification_report_sha256"], json!("9".repeat(64)));
+    assert_eq!(projected["version"], json!(1));
+    assert!(projected["resolution_evidence"].is_null());
+    assert_eq!(
+        projected["linked_exact_evidence"]["verification_report"]["report_sha256"],
+        json!("9".repeat(64))
+    );
+    assert_eq!(projected["linked_exact_evidence"]["parallel_comparisons"], json!([]));
+    let exact_exception_version = projected["version"]
+        .as_i64()
+        .expect("projected exact exception version");
+
+    let resolution = app
+        .post(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/exceptions/{exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "accepted",
+            "exact_exception_version": exact_exception_version,
+            "reason": "acceptance uses the exact projected exception version",
+            "evidence_json": {
+                "comparison_sequence": 12345,
+                "nested": {
+                    "superseded_drift_comparison_sequence": 12344
+                }
+            },
+            "idempotency_key": "feasible-acceptance-resolution"
+        }))
+        .await;
+    resolution.assert_status(201);
+    assert_eq!(
+        resolution.json()["exception_resolution"]["next_status"],
+        json!("accepted")
+    );
+
+    let post_resolution_detail = app
+        .get(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/verification-reports/{report_id}"
+        ))
+        .acting_as(&user)
+        .await;
+    post_resolution_detail.assert_status(200);
+    let post_resolution_json = post_resolution_detail.json();
+    assert_no_raw_parallel_comparison_sequences(&post_resolution_json);
+    let resolved_projection = post_resolution_json["exceptions"]
+        .as_array()
+        .expect("post-resolution verification exceptions")
+        .iter()
+        .find(|exception| exception["id"] == json!(exception_id))
+        .expect("post-resolution verification exception projection");
+    assert_eq!(
+        resolved_projection["resolution_evidence"]["linked_exact_evidence"]["verification_report"]["verification_report_id"],
+        json!(report_id)
+    );
+    assert_eq!(
+        resolved_projection["resolution_evidence"]["linked_exact_evidence"]["verification_report"]["report_sha256"],
+        json!("9".repeat(64))
+    );
+    assert!(resolved_projection["resolution_evidence"]["user_evidence"].is_object());
+
+    let cutover_report_id = insert_verification_report_fixture(
         workspace_id,
-        exception_id,
-        &user,
-        "accepted",
+        freeze.cutover_batch_id,
+        input_snapshot_id,
+        "documented_difference",
         1,
-        "feasible-acceptance-resolution",
+        "8".repeat(64),
     )
     .await?;
-    assert_eq!(accepted.next_status, "accepted");
+    let cutover_control_total_id = insert_verification_control_fixture(
+        workspace_id,
+        freeze.cutover_batch_id,
+        cutover_report_id,
+        "documented_difference",
+    )
+    .await?;
+    let cutover_exception_id = insert_verification_exception_fixture(
+        workspace_id,
+        freeze.cutover_batch_id,
+        cutover_report_id,
+        Some(cutover_control_total_id),
+        "critical",
+        "journal_sum_mismatch",
+        "cutover-batch exact documented journal mismatch",
+    )
+    .await?;
+    let cutover_resolution = app
+        .post(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/exceptions/{cutover_exception_id}/resolutions"
+        ))
+        .acting_as(&user)
+        .json(json!({
+            "action": "accepted",
+            "exact_exception_version": 1,
+            "reason": "acceptance evidence is projected through cutover batch detail",
+            "evidence_json": {
+                "nested": {
+                    "comparison_sequence": 12345,
+                    "superseded_drift_comparison_sequence": 12344
+                }
+            },
+            "idempotency_key": "feasible-acceptance-cutover-resolution"
+        }))
+        .await;
+    cutover_resolution.assert_status(201);
+
+    let cutover_batch_detail = app
+        .get(format!(
+            "/w/pr31-feasible-acceptance-recovery/migration/batches/{}",
+            freeze.cutover_batch_id
+        ))
+        .acting_as(&user)
+        .await;
+    cutover_batch_detail.assert_status(200);
+    let cutover_batch_json = cutover_batch_detail.json();
+    let exception_resolutions = &cutover_batch_json["cutover_evidence"]["exception_resolutions"];
+    assert_no_raw_parallel_comparison_sequences(exception_resolutions);
+    let projected_cutover_resolution = exception_resolutions
+        .as_array()
+        .expect("cutover exception resolutions")
+        .iter()
+        .find(|resolution| resolution["migration_exception_id"] == json!(cutover_exception_id))
+        .expect("projected cutover exception resolution");
+    assert_eq!(
+        projected_cutover_resolution["evidence_json"]["linked_exact_evidence"]["verification_report"]["verification_report_id"],
+        json!(cutover_report_id)
+    );
+    assert_eq!(
+        projected_cutover_resolution["evidence_json"]["linked_exact_evidence"]["verification_report"]["report_sha256"],
+        json!("8".repeat(64))
+    );
+    assert!(projected_cutover_resolution["evidence_json"]["user_evidence"]["nested"].is_object());
+
     assert!(exception_closure_valid(workspace_id, exception_id).await?);
     Ok(())
 }

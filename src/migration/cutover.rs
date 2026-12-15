@@ -54,6 +54,7 @@ pub struct FinalArchiveImportInput {
     pub content_type: Option<String>,
     pub bytes: Vec<u8>,
     pub idempotency_key: String,
+    pub supersedes_final_archive_batch_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +74,9 @@ pub struct FinalArchiveImportResult {
     pub canonical_snapshot_sha256: String,
     pub parser_version: String,
     pub normalization_version: String,
+    pub supersession_id: Option<Uuid>,
+    pub superseded_final_archive_batch_id: Option<Uuid>,
+    pub supersession_event_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -302,21 +306,40 @@ impl MigrationCutoverService {
     /// Must run inside `with_workspace_context`; terminal archive evidence is one immutable import transaction.
     pub async fn import_final_archive(input: FinalArchiveImportInput) -> laravel::Result<FinalArchiveImportResult> {
         validate_archive_input(&input)?;
-        validate_batch_actor(
-            input.workspace_id,
-            input.actor_user_id,
-            "import the terminal QuickBooks archive",
-        )
-        .await?;
+        let supersession_actor_capability = if input.supersedes_final_archive_batch_id.is_some() {
+            Some(
+                validate_owner_or_accountant(
+                    input.workspace_id,
+                    input.actor_user_id,
+                    "supersede failed terminal QuickBooks archive evidence",
+                )
+                .await?,
+            )
+        } else {
+            validate_batch_actor(
+                input.workspace_id,
+                input.actor_user_id,
+                "import the terminal QuickBooks archive",
+            )
+            .await?;
+            None
+        };
         let payload_sha256 = hex::encode(Sha256::digest(&input.bytes));
-        let lock_key = format!(
-            "migration-final-archive:{}:{}:{}",
-            input.workspace_id, input.root_batch_id, input.idempotency_key
+        let idempotency_lock_key = format!(
+            "migration-final-archive-idempotency:{}:{}",
+            input.workspace_id, input.idempotency_key
         );
-        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+        let root_lock_key = format!(
+            "migration-final-archive-root:{}:{}",
+            input.workspace_id, input.root_batch_id
+        );
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({idempotency_lock_key}, 0))")
             .statement()
             .await?;
-        let batch_config = json!({
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({root_lock_key}, 0))")
+            .statement()
+            .await?;
+        let mut batch_config = json!({
             "archive_scope": "terminal_quickbooks_export",
             "content_type": input.content_type,
             "external_totality": "not_claimed_hash_only_file_export",
@@ -324,6 +347,10 @@ impl MigrationCutoverService {
             "payload_sha256": payload_sha256,
             "root_batch_id": input.root_batch_id,
         });
+        if let Some(superseded_batch_id) = input.supersedes_final_archive_batch_id {
+            batch_config["superseded_final_archive_batch_id"] = json!(superseded_batch_id);
+            batch_config["terminal_archive_recovery"] = json!("supersession");
+        }
         let batch_config_sha256 = dependency_input_sha256(&batch_config);
         if let Some(existing) = find_batch_by_idempotency(input.workspace_id, &input.idempotency_key).await? {
             if existing.batch_config_sha256 != batch_config_sha256 {
@@ -339,12 +366,26 @@ impl MigrationCutoverService {
             || state.migration_interaction_mode != "cutover_frozen"
             || state.parallel_run_write_policy.as_deref() != Some("hard_read_only")
             || state.active_cutover_candidate_batch_id != Some(input.root_batch_id)
-            || state.final_archive_batch_id.is_some()
         {
             return Err(conflict(
-                "terminal archive import requires the workspace to be in the exact cutover freeze state for its active candidate and have no prior terminal archive",
+                "terminal archive import requires the workspace to be in the exact pre-commit cutover freeze state for its active candidate",
             ));
         }
+        let superseded_evidence = if let Some(superseded_batch_id) = input.supersedes_final_archive_batch_id {
+            if state.final_archive_batch_id != Some(superseded_batch_id) {
+                return Err(conflict(
+                    "terminal archive supersession requires the exact current failed pre-commit archive batch",
+                ));
+            }
+            Some(load_superseded_archive_evidence(input.workspace_id, input.root_batch_id, superseded_batch_id).await?)
+        } else {
+            if state.final_archive_batch_id.is_some() {
+                return Err(conflict(
+                    "terminal archive import requires no prior terminal archive unless using exact supersession recovery",
+                ));
+            }
+            None
+        };
         let root = load_cutover_batch(input.workspace_id, input.root_batch_id).await?;
         if root.batch_kind != "initial_migration" || root.status != "parallel_running" {
             return Err(conflict(
@@ -506,11 +547,41 @@ impl MigrationCutoverService {
         .await?;
         let archive_reference_event_id = str::uuid();
         let archive_reference_correlation_id = str::uuid();
-        let archive_reference_metadata = json!({
+        let supersession_id = superseded_evidence.as_ref().map(|_| str::uuid());
+        let event_type = if supersession_id.is_some() {
+            "terminal_archive_superseded"
+        } else {
+            "authority_transition"
+        };
+        let event_reason = if supersession_id.is_some() {
+            "failed terminal final archive evidence superseded by exact replacement"
+        } else {
+            "terminal final archive evidence imported"
+        };
+        let mut archive_reference_metadata = json!({
             "external_totality": "not_claimed_hash_only_file_export",
             "final_archive_batch_id": batch_id,
             "terminal_archive": true,
         });
+        if let (Some(supersession_id), Some(evidence)) = (supersession_id, superseded_evidence.as_ref()) {
+            let actor_capability = supersession_actor_capability
+                .as_deref()
+                .expect("supersession actor capability");
+            archive_reference_metadata["supersession_id"] = json!(supersession_id);
+            archive_reference_metadata["actor_capability"] = json!(actor_capability);
+            archive_reference_metadata["superseded_final_archive_batch_id"] = json!(evidence.batch_id);
+            archive_reference_metadata["superseded_artifact_id"] = json!(evidence.artifact_id);
+            archive_reference_metadata["superseded_payload_sha256"] = json!(evidence.payload_sha256);
+            archive_reference_metadata["superseded_canonical_snapshot_sha256"] =
+                json!(evidence.canonical_snapshot_sha256);
+            archive_reference_metadata["failure_verification_report_id"] = json!(evidence.verification_report_id);
+            archive_reference_metadata["failure_verification_report_sha256"] =
+                json!(evidence.verification_report_sha256);
+            archive_reference_metadata["replacement_final_archive_batch_id"] = json!(batch_id);
+            archive_reference_metadata["replacement_artifact_id"] = json!(artifact_id);
+            archive_reference_metadata["replacement_payload_sha256"] = json!(payload_sha256);
+            archive_reference_metadata["replacement_canonical_snapshot_sha256"] = json!(canonical_snapshot_sha256);
+        }
         db::query!(
             "INSERT INTO workspace_migration_state_events (
                  id, workspace_id, workspace_migration_state_id, event_type,
@@ -523,7 +594,7 @@ impl MigrationCutoverService {
                  previous_verification_report_id, next_verification_report_id,
                  reason, metadata, actor_type, actor_user_id, correlation_id
              ) VALUES (
-                 {archive_reference_event_id}, {input.workspace_id}, {state.id}, 'authority_transition',
+                 {archive_reference_event_id}, {input.workspace_id}, {state.id}, {event_type},
                  {state.current_authoritative_system}, {state.current_authoritative_system},
                  {state.migration_interaction_mode}, {state.migration_interaction_mode},
                  {state.parallel_run_write_policy}, {state.parallel_run_write_policy}, {state.comparison_epoch},
@@ -531,12 +602,60 @@ impl MigrationCutoverService {
                  {state.final_archive_batch_id}, {batch_id},
                  {state.cutover_batch_id}, {state.cutover_batch_id},
                  {state.last_verification_report_id}, {state.last_verification_report_id},
-                 'terminal final archive evidence imported', {archive_reference_metadata},
+                 {event_reason}, {archive_reference_metadata},
                  'user', {actor_user_id}, {archive_reference_correlation_id}
              )"
         )
         .insert()
         .await?;
+        if let (Some(supersession_id), Some(evidence)) = (supersession_id, superseded_evidence.as_ref()) {
+            let actor_capability = supersession_actor_capability
+                .as_deref()
+                .expect("supersession actor capability");
+            let request_sha256 = dependency_input_sha256(&json!({
+                "batch_config_sha256": batch_config_sha256,
+                "operation_type": "supersede_final_archive",
+                "replacement_final_archive_batch_id": batch_id,
+                "superseded_final_archive_batch_id": evidence.batch_id,
+            }));
+            db::query!(
+                "INSERT INTO migration_final_archive_supersessions (
+                     id, workspace_id, root_batch_id,
+                     superseded_final_archive_batch_id, replacement_final_archive_batch_id,
+                     superseded_artifact_id, replacement_artifact_id,
+                     superseded_payload_sha256, replacement_payload_sha256,
+                     superseded_canonical_snapshot_sha256, replacement_canonical_snapshot_sha256,
+                     failure_verification_report_id, failure_verification_report_sha256,
+                     workspace_state_event_id, idempotency_key, request_sha256,
+                     actor_type, actor_user_id, actor_capability, correlation_id
+                 ) VALUES (
+                     {supersession_id}, {input.workspace_id}, {input.root_batch_id},
+                     {evidence.batch_id}, {batch_id},
+                     {evidence.artifact_id}, {artifact_id},
+                     {evidence.payload_sha256}, {payload_sha256},
+                     {evidence.canonical_snapshot_sha256}, {canonical_snapshot_sha256},
+                     {evidence.verification_report_id}, {evidence.verification_report_sha256},
+                     {archive_reference_event_id}, {input.idempotency_key}, {request_sha256},
+                     'user', {actor_user_id}, {actor_capability}, {archive_reference_correlation_id}
+                 )"
+            )
+            .insert()
+            .await?;
+            close_superseded_terminal_archive_exceptions(TerminalArchiveSupersessionClosureInput {
+                workspace_id: input.workspace_id,
+                supersession_id,
+                evidence,
+                replacement_batch_id: batch_id,
+                replacement_artifact_id: artifact_id,
+                replacement_payload_sha256: &payload_sha256,
+                replacement_canonical_snapshot_sha256: &canonical_snapshot_sha256,
+                workspace_state_event_id: archive_reference_event_id,
+                actor_user_id,
+                actor_capability,
+                correlation_id: archive_reference_correlation_id,
+            })
+            .await?;
+        }
         db::query!(
             "UPDATE workspace_migration_states
              SET final_archive_batch_id = {batch_id}, version = version + 1,
@@ -577,29 +696,6 @@ impl MigrationCutoverService {
         {
             return Err(unprocessable("unsupported or wrongly scoped cutover attestation type"));
         }
-        if archive_scoped && input.bound_artifact_id.is_none() {
-            return Err(unprocessable(
-                "terminal inventory and restore-runbook attestations must bind the exact final-archive artifact",
-            ));
-        }
-        if let Some(bound_artifact_id) = input.bound_artifact_id {
-            validate_attestation_artifact_scope(input.workspace_id, &batch, bound_artifact_id, archive_scoped).await?;
-        }
-        if archive_scoped {
-            let artifact_hash = load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id)
-                .await?
-                .ok_or_else(|| unprocessable("bound final-archive artifact does not exist"))?;
-            if input
-                .evidence_json
-                .get("archive_payload_sha256")
-                .and_then(Value::as_str)
-                != Some(artifact_hash.as_str())
-            {
-                return Err(unprocessable(
-                    "archive-scoped attestation evidence must include the exact bound archive_payload_sha256",
-                ));
-            }
-        }
         if matches!(
             input.attestation_type.as_str(),
             "terminal_inventory_owner" | "cutoff_no_quickbooks_writes"
@@ -612,28 +708,6 @@ impl MigrationCutoverService {
         }
         if input.attestation_type == "archive_restore_runbook" {
             validate_runbook_evidence(&input.evidence_json)?;
-        }
-        if input.attestation_type == "cutoff_no_quickbooks_writes" {
-            if input.bound_verification_report_id.is_none() {
-                return Err(unprocessable(
-                    "cutoff acknowledgment must bind the exact final-archive verification report",
-                ));
-            }
-            validate_cutoff_report_binding(
-                input.workspace_id,
-                batch.root_batch_id,
-                input
-                    .bound_verification_report_id
-                    .expect("checked cutoff report binding"),
-            )
-            .await?;
-            if input.evidence_json.get("cutoff_at").and_then(Value::as_str).is_none()
-                && input.evidence_json.get("cutoff_date").and_then(Value::as_str).is_none()
-            {
-                return Err(unprocessable(
-                    "cutoff acknowledgment evidence must include cutoff_at or cutoff_date",
-                ));
-            }
         }
         let request_hash = dependency_input_sha256(&json!({
             "attestation_type": input.attestation_type,
@@ -666,17 +740,84 @@ impl MigrationCutoverService {
             });
         }
 
+        if archive_scoped && input.bound_artifact_id.is_none() {
+            return Err(unprocessable(
+                "terminal inventory and restore-runbook attestations must bind the exact final-archive artifact",
+            ));
+        }
+        if cutover_scoped && (input.bound_artifact_id.is_none() || input.bound_verification_report_id.is_none()) {
+            return Err(unprocessable(
+                "cutover signoffs must bind the exact current final-archive artifact and passed verification report",
+            ));
+        }
+        if let Some(bound_artifact_id) = input.bound_artifact_id {
+            validate_attestation_artifact_scope(input.workspace_id, &batch, bound_artifact_id, archive_scoped).await?;
+        }
+        if archive_scoped {
+            let artifact_hash = load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id)
+                .await?
+                .ok_or_else(|| unprocessable("bound final-archive artifact does not exist"))?;
+            if input
+                .evidence_json
+                .get("archive_payload_sha256")
+                .and_then(Value::as_str)
+                != Some(artifact_hash.as_str())
+            {
+                return Err(unprocessable(
+                    "archive-scoped attestation evidence must include the exact bound archive_payload_sha256",
+                ));
+            }
+        }
+        let signoff_archive_binding = if cutover_scoped {
+            Some(
+                validate_cutover_signoff_archive_binding(
+                    input.workspace_id,
+                    &batch,
+                    input.bound_artifact_id.expect("checked cutover artifact binding"),
+                    input
+                        .bound_verification_report_id
+                        .expect("checked cutover report binding"),
+                    &input.evidence_json,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        if input.attestation_type == "cutoff_no_quickbooks_writes"
+            && input.evidence_json.get("cutoff_at").and_then(Value::as_str).is_none()
+            && input.evidence_json.get("cutoff_date").and_then(Value::as_str).is_none()
+        {
+            return Err(unprocessable(
+                "cutoff acknowledgment evidence must include cutoff_at or cutoff_date",
+            ));
+        }
+
+        let evidence_archive_batch_id = signoff_archive_binding
+            .as_ref()
+            .map(|binding| binding.final_archive_batch_id)
+            .unwrap_or(input.batch_id);
         let bound_member_content_sha256 =
-            load_archive_member_hashes(input.workspace_id, input.batch_id, input.bound_artifact_id).await?;
+            load_archive_member_hashes(input.workspace_id, evidence_archive_batch_id, input.bound_artifact_id).await?;
+        let bound_artifact_payload_sha256 = if let Some(binding) = signoff_archive_binding.as_ref() {
+            Some(binding.artifact_payload_sha256.clone())
+        } else {
+            load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id).await?
+        };
+        let bound_verification_report_sha256 = if let Some(binding) = signoff_archive_binding.as_ref() {
+            Some(binding.verification_report_sha256.clone())
+        } else {
+            load_report_hash(input.workspace_id, input.bound_verification_report_id).await?
+        };
         let evidence_hash_input = json!({
             "attestation_type": input.attestation_type,
             "batch_id": input.batch_id,
             "batch_root_batch_id": batch.root_batch_id,
             "bound_artifact_id": input.bound_artifact_id,
-            "bound_artifact_payload_sha256": load_artifact_payload_hash(input.workspace_id, input.bound_artifact_id).await?,
+            "bound_artifact_payload_sha256": bound_artifact_payload_sha256,
             "bound_member_content_sha256": bound_member_content_sha256,
             "bound_verification_report_id": input.bound_verification_report_id,
-            "bound_verification_report_sha256": load_report_hash(input.workspace_id, input.bound_verification_report_id).await?,
+            "bound_verification_report_sha256": bound_verification_report_sha256,
             "evidence_json": input.evidence_json,
             "statement": input.statement,
         });
@@ -905,7 +1046,7 @@ impl MigrationCutoverService {
         validate_idempotency_key(&idempotency_key)?;
         validate_owner_or_accountant(workspace_id, actor_user_id, "run final cutover verification").await?;
         // Lock state before batch in the same order as cutover commit to avoid authority-flip deadlocks.
-        load_state_for_update(workspace_id).await?;
+        let state = load_state_for_update(workspace_id).await?;
         let batch = load_cutover_batch_for_update(workspace_id, batch_id).await?;
         if !matches!(batch.batch_kind.as_str(), "final_archive" | "cutover") {
             return Err(conflict(
@@ -938,6 +1079,11 @@ impl MigrationCutoverService {
             }
             return Err(conflict(
                 "final-cutover verification operation exists in a non-terminal state and cannot be replayed exactly",
+            ));
+        }
+        if batch.batch_kind == "final_archive" && state.final_archive_batch_id != Some(batch_id) {
+            return Err(conflict(
+                "non-current or superseded terminal archive evidence cannot be newly verified; use the exact current final-archive lifecycle evidence",
             ));
         }
 
@@ -1059,6 +1205,13 @@ impl MigrationCutoverService {
             input.workspace_id,
             input.cutover_batch_id,
             input.final_verification_report_id,
+        )
+        .await?;
+        validate_current_archive_signoff_scope(
+            input.workspace_id,
+            batch.id,
+            batch.root_batch_id,
+            final_archive_batch_id,
         )
         .await?;
         validate_no_open_cutover_blockers(input.workspace_id, batch.root_batch_id).await?;
@@ -1227,6 +1380,259 @@ impl MigrationCutoverService {
 fn verification_operation_key(idempotency_key: &str) -> String {
     let digest = hex::encode(Sha256::digest(idempotency_key.as_bytes()));
     format!("{VERIFY_OPERATION_KEY}:{}", &digest[..32])
+}
+
+struct SupersededArchiveEvidence {
+    batch_id: Uuid,
+    artifact_id: Uuid,
+    payload_sha256: String,
+    canonical_snapshot_sha256: String,
+    verification_report_id: Uuid,
+    verification_report_sha256: String,
+}
+
+#[derive(db::FromRow)]
+struct TerminalArchiveExceptionRow {
+    id: Uuid,
+    batch_id: Uuid,
+    verification_report_id: Option<Uuid>,
+    control_total_id: Option<Uuid>,
+    reason_code: String,
+    status: String,
+    version: i64,
+}
+
+struct TerminalArchiveSupersessionClosureInput<'a> {
+    workspace_id: Uuid,
+    supersession_id: Uuid,
+    evidence: &'a SupersededArchiveEvidence,
+    replacement_batch_id: Uuid,
+    replacement_artifact_id: Uuid,
+    replacement_payload_sha256: &'a str,
+    replacement_canonical_snapshot_sha256: &'a str,
+    workspace_state_event_id: Uuid,
+    actor_user_id: i64,
+    actor_capability: &'a str,
+    correlation_id: Uuid,
+}
+
+async fn close_superseded_terminal_archive_exceptions(
+    input: TerminalArchiveSupersessionClosureInput<'_>,
+) -> laravel::Result<()> {
+    let TerminalArchiveSupersessionClosureInput {
+        workspace_id,
+        supersession_id,
+        evidence,
+        replacement_batch_id,
+        replacement_artifact_id,
+        replacement_payload_sha256,
+        replacement_canonical_snapshot_sha256,
+        workspace_state_event_id,
+        actor_user_id,
+        actor_capability,
+        correlation_id,
+    } = input;
+    let exceptions: Vec<TerminalArchiveExceptionRow> = db::query!(
+        "SELECT exceptions.id, exceptions.batch_id, exceptions.verification_report_id,
+                exceptions.control_total_id, exceptions.reason_code, exceptions.status, exceptions.version
+         FROM migration_exceptions exceptions
+         JOIN migration_verification_reports reports
+           ON reports.workspace_id = exceptions.workspace_id
+          AND reports.id = exceptions.verification_report_id
+         WHERE exceptions.workspace_id = {workspace_id}
+           AND exceptions.batch_id = {evidence.batch_id}
+           AND exceptions.severity = 'critical'
+           AND exceptions.status IN ('open', 'acknowledged')
+           AND reports.verification_type = 'final_cutover_verification'
+         ORDER BY reports.verification_sequence ASC, exceptions.id ASC
+         FOR UPDATE OF exceptions"
+    )
+    .select_as()
+    .await?;
+
+    for exception in exceptions {
+        let closure_reason =
+            "terminal archive proof failure superseded by exact owner/accountant replacement evidence".to_string();
+        let validated_evidence = json!({
+            "kind": "terminal_archive_supersession",
+            "lifecycle_closure": "system_terminal_archive_supersession",
+            "terminal_archive_supersession_id": supersession_id,
+            "workspace_state_event_id": workspace_state_event_id,
+            "superseded_final_archive_batch_id": evidence.batch_id,
+            "replacement_final_archive_batch_id": replacement_batch_id,
+            "superseded_artifact_id": evidence.artifact_id,
+            "replacement_artifact_id": replacement_artifact_id,
+            "superseded_payload_sha256": evidence.payload_sha256,
+            "replacement_payload_sha256": replacement_payload_sha256,
+            "superseded_canonical_snapshot_sha256": evidence.canonical_snapshot_sha256,
+            "replacement_canonical_snapshot_sha256": replacement_canonical_snapshot_sha256,
+            "failure_verification_report_id": evidence.verification_report_id,
+            "failure_verification_report_sha256": evidence.verification_report_sha256,
+            "migration_exception_id": exception.id,
+            "exception_verification_report_id": exception.verification_report_id,
+            "exception_control_total_id": exception.control_total_id,
+            "exception_reason_code": exception.reason_code,
+            "terminal_archive_supersession_actor_type": "user",
+            "actor_user_id": actor_user_id,
+            "actor_capability": actor_capability,
+            "correlation_id": correlation_id,
+        });
+        let stored_evidence = json!({
+            "actor_user_id": actor_user_id,
+            "exact_exception_version": exception.version,
+            "lifecycle_closure": "system_terminal_archive_supersession",
+            "reason": closure_reason,
+            "terminal_archive_supersession_id": supersession_id,
+            "validated_resolution_evidence": validated_evidence,
+        });
+        let idempotency_key = format!("terminal-archive-supersession:{}:{}", supersession_id, exception.id);
+        let request_sha256 = dependency_input_sha256(&json!({
+            "action": "resolved",
+            "exact_exception_version": exception.version,
+            "migration_exception_id": exception.id,
+            "reason": closure_reason,
+            "validated_resolution_evidence": validated_evidence,
+        }));
+        let resolution_id = str::uuid();
+        db::query!(
+            "INSERT INTO migration_exception_resolutions (
+                 id, workspace_id, migration_exception_id, batch_id, action, previous_status, next_status,
+                 exact_exception_version, reason, evidence_json, idempotency_key, request_sha256,
+                 actor_type, actor_user_id, signer_capability, correlation_id
+             ) VALUES (
+                 {resolution_id}, {workspace_id}, {exception.id}, {exception.batch_id}, 'resolved', {exception.status}, 'resolved',
+                 {exception.version}, {closure_reason}, {stored_evidence}, {idempotency_key}, {request_sha256},
+                 'system', {actor_user_id}, {actor_capability}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "UPDATE migration_exceptions
+             SET status = 'resolved', resolution_evidence_json = {stored_evidence},
+                 version = version + 1, actor_type = 'system', actor_user_id = {actor_user_id},
+                 correlation_id = {correlation_id}, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND id = {exception.id}
+               AND version = {exception.version}"
+        )
+        .statement()
+        .await?;
+        let event_id = str::uuid();
+        let metadata = json!({
+            "migration_exception_id": exception.id,
+            "resolution_id": resolution_id,
+            "terminal_archive_supersession_id": supersession_id,
+            "previous_exception_status": exception.status,
+            "next_exception_status": "resolved",
+            "exact_exception_version": exception.version,
+            "lifecycle_closure": "system_terminal_archive_supersession",
+        });
+        db::query!(
+            "INSERT INTO migration_batch_events (
+                 id, workspace_id, batch_id, event_type, batch_version, reason, metadata,
+                 actor_type, actor_user_id, correlation_id
+             ) VALUES (
+                 {event_id}, {workspace_id}, {exception.batch_id}, 'exception_state_change',
+                 (SELECT version FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {exception.batch_id}),
+                 {closure_reason}, {metadata}, 'system', {actor_user_id}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+    }
+    Ok(())
+}
+
+async fn load_superseded_archive_evidence(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    batch_id: Uuid,
+) -> laravel::Result<SupersededArchiveEvidence> {
+    let batch = load_cutover_batch(workspace_id, batch_id).await?;
+    if batch.batch_kind != "final_archive" || batch.root_batch_id != root_batch_id || batch.status != "verifying" {
+        return Err(conflict(
+            "terminal archive supersession requires the exact current archive to be a non-verified final-archive batch in the active root chain",
+        ));
+    }
+
+    #[derive(db::FromRow)]
+    struct ArtifactRow {
+        id: Uuid,
+        payload_sha256: String,
+    }
+    let artifact: ArtifactRow = db::query!(
+        "SELECT id, payload_sha256 FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND metadata ->> 'terminal_archive' = 'true'
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| conflict("terminal archive supersession requires immutable prior artifact evidence"))?;
+
+    #[derive(db::FromRow)]
+    struct BatchEvidenceRow {
+        source_snapshot_sha256: Option<String>,
+    }
+    let batch_evidence: BatchEvidenceRow = db::query!(
+        "SELECT source_snapshot_sha256 FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {batch_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| conflict("terminal archive supersession requires immutable prior batch evidence"))?;
+    let canonical_snapshot_sha256 = batch_evidence
+        .source_snapshot_sha256
+        .ok_or_else(|| conflict("terminal archive supersession requires immutable prior canonical archive evidence"))?;
+
+    #[derive(db::FromRow)]
+    struct ReportRow {
+        id: Uuid,
+        report_sha256: String,
+    }
+    let report: ReportRow = db::query!(
+        "SELECT reports.id, reports.report_sha256
+         FROM migration_verification_reports reports
+         WHERE reports.workspace_id = {workspace_id} AND reports.batch_id = {batch_id}
+           AND reports.verification_type = 'final_cutover_verification'
+           AND reports.overall_result IN ('failed', 'unresolved')
+           AND EXISTS (
+               SELECT 1
+               FROM migration_exceptions exceptions
+               WHERE exceptions.workspace_id = {workspace_id}
+                 AND exceptions.batch_id = {batch_id}
+                 AND exceptions.verification_report_id = reports.id
+                 AND exceptions.severity = 'critical'
+                 AND exceptions.status IN ('open', 'acknowledged')
+           )
+         ORDER BY reports.verification_sequence DESC LIMIT 1"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| {
+        conflict("terminal archive supersession requires exact failed or unresolved pre-commit verification evidence")
+    })?;
+    let active_critical_exceptions: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id}
+           AND severity = 'critical' AND status IN ('open', 'acknowledged')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if active_critical_exceptions == 0 {
+        return Err(conflict(
+            "terminal archive supersession requires active failed pre-commit critical exception evidence",
+        ));
+    }
+
+    Ok(SupersededArchiveEvidence {
+        batch_id,
+        artifact_id: artifact.id,
+        payload_sha256: artifact.payload_sha256,
+        canonical_snapshot_sha256,
+        verification_report_id: report.id,
+        verification_report_sha256: report.report_sha256,
+    })
 }
 
 #[derive(db::FromRow)]
@@ -1463,9 +1869,10 @@ async fn load_archive_import_result(
     struct Row {
         root_batch_id: Uuid,
         source_snapshot_sha256: Option<String>,
+        batch_config_json: Value,
     }
     let batch: Row = db::query!(
-        "SELECT root_batch_id, source_snapshot_sha256 FROM migration_batches
+        "SELECT root_batch_id, source_snapshot_sha256, batch_config_json FROM migration_batches
          WHERE workspace_id = {workspace_id} AND id = {batch_id}"
     )
     .select_one_as()
@@ -1511,6 +1918,38 @@ async fn load_archive_import_result(
     .scalar()
     .await?
     .ok_or_else(|| laravel::Error::msg("final archive artifact metadata missing"))?;
+    #[derive(db::FromRow)]
+    struct SupersessionRow {
+        id: Uuid,
+        superseded_final_archive_batch_id: Uuid,
+        workspace_state_event_id: Uuid,
+    }
+    let supersession: Option<SupersessionRow> = db::query!(
+        "SELECT id, superseded_final_archive_batch_id, workspace_state_event_id
+         FROM migration_final_archive_supersessions
+         WHERE workspace_id = {workspace_id} AND replacement_final_archive_batch_id = {batch_id}"
+    )
+    .select_one_as()
+    .await?;
+    let expected_superseded_batch_id = batch
+        .batch_config_json
+        .get("superseded_final_archive_batch_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let (supersession_id, superseded_final_archive_batch_id, supersession_event_id) =
+        match (expected_superseded_batch_id, supersession) {
+            (Some(expected), Some(row)) if row.superseded_final_archive_batch_id.to_string() == expected => (
+                Some(row.id),
+                Some(row.superseded_final_archive_batch_id),
+                Some(row.workspace_state_event_id),
+            ),
+            (None, None) => (None, None, None),
+            _ => {
+                return Err(laravel::Error::msg(
+                    "final archive immutable batch configuration and supersession evidence do not match",
+                ));
+            }
+        };
     Ok(FinalArchiveImportResult {
         batch_id,
         root_batch_id: batch.root_batch_id,
@@ -1526,6 +1965,9 @@ async fn load_archive_import_result(
         canonical_snapshot_sha256: batch.source_snapshot_sha256.unwrap_or_default(),
         parser_version: QBO_FILE_PARSER_VERSION.to_string(),
         normalization_version: QBO_FILE_NORMALIZER_VERSION.to_string(),
+        supersession_id,
+        superseded_final_archive_batch_id,
+        supersession_event_id,
     })
 }
 
@@ -1677,7 +2119,7 @@ async fn validate_attestation_artifact_scope(
     };
     if scope.root_batch_id != batch.root_batch_id
         || (require_same_batch && scope.batch_id != batch.id)
-        || (require_same_batch && !scope.terminal_archive)
+        || !scope.terminal_archive
     {
         return Err(unprocessable(
             "cutover attestation artifact evidence must belong to the exact terminal archive artifact and migration root chain",
@@ -1686,39 +2128,107 @@ async fn validate_attestation_artifact_scope(
     Ok(())
 }
 
-async fn validate_cutoff_report_binding(
+struct CutoverSignoffArchiveBinding {
+    final_archive_batch_id: Uuid,
+    artifact_payload_sha256: String,
+    verification_report_sha256: String,
+}
+
+async fn validate_cutover_signoff_archive_binding(
     workspace_id: Uuid,
-    root_batch_id: Uuid,
+    batch: &CutoverBatchRow,
+    artifact_id: Uuid,
     report_id: Uuid,
-) -> laravel::Result<()> {
+    evidence_json: &Value,
+) -> laravel::Result<CutoverSignoffArchiveBinding> {
+    let state = load_state_for_update(workspace_id).await?;
+    let Some(current_archive_batch_id) = state.final_archive_batch_id else {
+        return Err(unprocessable(
+            "cutover signoffs require a current terminal final-archive batch",
+        ));
+    };
+
     #[derive(db::FromRow)]
-    struct ReportBindingRow {
-        verification_type: String,
-        overall_result: String,
+    struct ArtifactBindingRow {
+        batch_id: Uuid,
+        payload_sha256: String,
         batch_kind: String,
-        report_root_batch_id: Uuid,
+        root_batch_id: Uuid,
+        batch_status: String,
+        terminal_archive: bool,
     }
-    let report: Option<ReportBindingRow> = db::query!(
-        "SELECT reports.verification_type, reports.overall_result, batches.batch_kind, batches.root_batch_id AS report_root_batch_id
-         FROM migration_verification_reports reports
+    let artifact: Option<ArtifactBindingRow> = db::query!(
+        "SELECT artifacts.batch_id, artifacts.payload_sha256, batches.batch_kind, batches.root_batch_id,
+                batches.status AS batch_status,
+                COALESCE((artifacts.metadata ->> 'terminal_archive') = 'true', false) AS terminal_archive
+         FROM migration_source_artifacts artifacts
          JOIN migration_batches batches
-           ON batches.workspace_id = reports.workspace_id AND batches.id = reports.batch_id
-         WHERE reports.workspace_id = {workspace_id} AND reports.id = {report_id}"
+           ON batches.workspace_id = artifacts.workspace_id AND batches.id = artifacts.batch_id
+         WHERE artifacts.workspace_id = {workspace_id} AND artifacts.id = {artifact_id}"
     )
     .select_one_as()
     .await?;
-    let valid = report.is_some_and(|report| {
-        report.verification_type == "final_cutover_verification"
-            && report.overall_result == "passed"
-            && report.batch_kind == "final_archive"
-            && report.report_root_batch_id == root_batch_id
-    });
-    if !valid {
+    let Some(artifact) = artifact else {
+        return Err(unprocessable("bound cutover signoff artifact does not exist"));
+    };
+    if artifact.batch_id != current_archive_batch_id
+        || artifact.batch_kind != "final_archive"
+        || artifact.root_batch_id != batch.root_batch_id
+        || artifact.batch_status != "verified"
+        || !artifact.terminal_archive
+    {
         return Err(unprocessable(
-            "cutoff acknowledgment must bind a passed final-cutover verification report for the terminal final-archive batch",
+            "cutover signoffs must bind the exact current verified terminal final-archive artifact",
         ));
     }
-    Ok(())
+    if evidence_json.get("archive_payload_sha256").and_then(Value::as_str) != Some(artifact.payload_sha256.as_str()) {
+        return Err(unprocessable(
+            "cutover signoff evidence must include the exact current archive_payload_sha256",
+        ));
+    }
+
+    #[derive(db::FromRow)]
+    struct ReportBindingRow {
+        batch_id: Uuid,
+        verification_type: String,
+        overall_result: String,
+        report_sha256: String,
+    }
+    let report: Option<ReportBindingRow> = db::query!(
+        "SELECT batch_id, verification_type, overall_result, report_sha256
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND id = {report_id}"
+    )
+    .select_one_as()
+    .await?;
+    let Some(report) = report else {
+        return Err(unprocessable(
+            "bound cutover signoff verification report does not exist",
+        ));
+    };
+    if report.batch_id != current_archive_batch_id
+        || report.verification_type != "final_cutover_verification"
+        || report.overall_result != "passed"
+    {
+        return Err(unprocessable(
+            "cutover signoffs must bind the exact passed final-cutover verification report for the current terminal archive",
+        ));
+    }
+    let report_acceptable: Option<bool> =
+        db::query!("SELECT migration_verification_report_row_is_acceptable({workspace_id}, {report_id})")
+            .scalar()
+            .await?;
+    if report_acceptable != Some(true) {
+        return Err(unprocessable(
+            "cutover signoffs must bind an exact acceptable final-cutover verification report",
+        ));
+    }
+
+    Ok(CutoverSignoffArchiveBinding {
+        final_archive_batch_id: current_archive_batch_id,
+        artifact_payload_sha256: artifact.payload_sha256,
+        verification_report_sha256: report.report_sha256,
+    })
 }
 
 async fn load_archive_member_hashes(
@@ -2634,17 +3144,38 @@ async fn evaluate_cutover_readiness(
             } else {
                 Some(batch.id)
             };
-        let count = if let Some(scope_batch) = scope_batch {
-            attestation_count(workspace_id, scope_batch, attestation_type).await?
+        let require_report = !matches!(attestation_type, "terminal_inventory_owner" | "archive_restore_runbook");
+        let counts = if let (Some(scope_batch), Some(archive_id)) = (scope_batch, final_archive_id) {
+            signoff_scope_counts(
+                workspace_id,
+                scope_batch,
+                batch.root_batch_id,
+                archive_id,
+                attestation_type,
+                require_report,
+            )
+            .await?
         } else {
-            0
+            SignoffScopeCounts {
+                historical_count: 0,
+                exact_scope_count: 0,
+            }
+        };
+        let required_exact_scope = if let Some(archive_id) = final_archive_id {
+            load_current_archive_signoff_requirements(workspace_id, archive_id).await?
+        } else {
+            json!({"final_archive_batch_id": null})
         };
         let detail = json!({
             "attestation_type": attestation_type,
             "scope_batch_id": scope_batch,
-            "attestation_count": count,
+            "attestation_count": counts.exact_scope_count,
+            "exact_scope_attestation_count": counts.exact_scope_count,
+            "historical_attestation_count": counts.historical_count,
+            "stale_or_misbound_attestation_count": counts.historical_count - counts.exact_scope_count,
+            "required_exact_scope": required_exact_scope,
         });
-        if count > 0 {
+        if counts.exact_scope_count > 0 {
             criteria.push(FinalCriterion::pass(key, label, detail));
         } else {
             criteria.push(FinalCriterion::fail(
@@ -2839,14 +3370,132 @@ async fn evaluate_cutover_readiness(
     })
 }
 
-async fn attestation_count(workspace_id: Uuid, batch_id: Uuid, attestation_type: &str) -> laravel::Result<i64> {
+async fn validate_current_archive_signoff_scope(
+    workspace_id: Uuid,
+    cutover_batch_id: Uuid,
+    root_batch_id: Uuid,
+    current_archive_batch_id: Uuid,
+) -> laravel::Result<()> {
+    for (attestation_type, scope_batch_id, require_report) in [
+        ("terminal_inventory_owner", current_archive_batch_id, false),
+        ("archive_restore_runbook", current_archive_batch_id, false),
+        ("cutoff_no_quickbooks_writes", cutover_batch_id, true),
+        ("tax_bir_currency_signoff", cutover_batch_id, true),
+        ("bank_reconciliation_report_only_signoff", cutover_batch_id, true),
+    ] {
+        let counts = signoff_scope_counts(
+            workspace_id,
+            scope_batch_id,
+            root_batch_id,
+            current_archive_batch_id,
+            attestation_type,
+            require_report,
+        )
+        .await?;
+        if counts.exact_scope_count == 0 {
+            return Err(conflict(format!(
+                "cutover commit requires fresh {attestation_type} evidence exactly bound to the current terminal archive"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(db::FromRow)]
+struct SignoffScopeCounts {
+    historical_count: i64,
+    exact_scope_count: i64,
+}
+
+async fn signoff_scope_counts(
+    workspace_id: Uuid,
+    scope_batch_id: Uuid,
+    root_batch_id: Uuid,
+    current_archive_batch_id: Uuid,
+    attestation_type: &str,
+    require_report: bool,
+) -> laravel::Result<SignoffScopeCounts> {
     db::query!(
-        "SELECT COUNT(*)::bigint FROM migration_cutover_attestations
-         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND attestation_type = {attestation_type}"
+        "SELECT COUNT(*)::bigint AS historical_count,
+                (COUNT(*) FILTER (
+                    WHERE artifacts.id IS NOT NULL
+                      AND artifact_batches.id IS NOT NULL
+                      AND ({require_report} = false OR reports.id IS NOT NULL)
+                      AND (
+                          {attestation_type} != 'cutoff_no_quickbooks_writes'
+                          OR jsonb_typeof(attestations.evidence_json -> 'cutoff_at') = 'string'
+                          OR jsonb_typeof(attestations.evidence_json -> 'cutoff_date') = 'string'
+                      )
+                ))::bigint AS exact_scope_count
+         FROM migration_cutover_attestations attestations
+         LEFT JOIN migration_source_artifacts artifacts
+           ON artifacts.workspace_id = attestations.workspace_id
+          AND artifacts.id = attestations.bound_artifact_id
+          AND artifacts.batch_id = {current_archive_batch_id}
+          AND COALESCE((artifacts.metadata ->> 'terminal_archive') = 'true', false)
+          AND attestations.evidence_json ->> 'archive_payload_sha256' = artifacts.payload_sha256
+         LEFT JOIN migration_batches artifact_batches
+           ON artifact_batches.workspace_id = attestations.workspace_id
+          AND artifact_batches.id = artifacts.batch_id
+          AND artifact_batches.batch_kind = 'final_archive'
+          AND artifact_batches.status = 'verified'
+          AND artifact_batches.root_batch_id = {root_batch_id}
+         LEFT JOIN migration_verification_reports reports
+           ON reports.workspace_id = attestations.workspace_id
+          AND reports.id = attestations.bound_verification_report_id
+          AND reports.batch_id = {current_archive_batch_id}
+          AND reports.verification_type = 'final_cutover_verification'
+          AND reports.overall_result = 'passed'
+          AND migration_verification_report_row_is_acceptable(reports.workspace_id, reports.id)
+         WHERE attestations.workspace_id = {workspace_id}
+           AND attestations.batch_id = {scope_batch_id}
+           AND attestations.attestation_type = {attestation_type}"
     )
-    .scalar()
+    .select_one_as()
     .await?
-    .ok_or_else(|| laravel::Error::msg("attestation count query returned no row"))
+    .ok_or_else(|| laravel::Error::msg("signoff scope count query returned no row"))
+}
+
+async fn load_current_archive_signoff_requirements(workspace_id: Uuid, archive_id: Uuid) -> laravel::Result<Value> {
+    #[derive(db::FromRow)]
+    struct RequiredArtifactRow {
+        id: Uuid,
+        payload_sha256: String,
+    }
+    let artifact: Option<RequiredArtifactRow> = db::query!(
+        "SELECT id, payload_sha256
+         FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive_id}
+           AND COALESCE((metadata ->> 'terminal_archive') = 'true', false)
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+
+    #[derive(db::FromRow)]
+    struct RequiredReportRow {
+        id: Uuid,
+        report_sha256: String,
+    }
+    let report: Option<RequiredReportRow> = db::query!(
+        "SELECT id, report_sha256
+         FROM migration_verification_reports
+         WHERE workspace_id = {workspace_id} AND batch_id = {archive_id}
+           AND verification_type = 'final_cutover_verification'
+           AND overall_result = 'passed'
+         ORDER BY verification_sequence DESC, id DESC LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+
+    Ok(json!({
+        "final_archive_batch_id": archive_id,
+        "bound_artifact_id": artifact.as_ref().map(|artifact| artifact.id),
+        "archive_payload_sha256": artifact.as_ref().map(|artifact| artifact.payload_sha256.as_str()),
+        "bound_verification_report_id": report.as_ref().map(|report| report.id),
+        "verification_report_sha256": report.as_ref().map(|report| report.report_sha256.as_str()),
+        "required_binding": "current terminal archive artifact payload hash plus the exact passed final-cutover verification report for cutover-scoped signoffs",
+    }))
 }
 
 struct Q4Evaluation {
@@ -3428,14 +4077,35 @@ async fn write_final_verification_report(
     ))
     .await?;
 
+    let mut created_exception_count = 0_i64;
     for criterion in &evaluation.criteria {
         let control_id = str::uuid();
-        let canonical = json!({
+        let failure_identity_sha256 = if !criterion.passed && batch.batch_kind == "final_archive" {
+            let reason_code = criterion.exception_reason.unwrap_or("final_cutover_gate_failed");
+            let mismatch_fingerprint = criterion
+                .detail
+                .get("exact_mismatch_fingerprint")
+                .and_then(Value::as_str);
+            Some(mismatch_fingerprint.map(str::to_string).unwrap_or_else(|| {
+                dependency_input_sha256(&json!({
+                    "detail": criterion.detail,
+                    "key": criterion.key,
+                    "reason_code": reason_code,
+                }))
+            }))
+        } else {
+            None
+        };
+        let mut canonical = json!({
             "key": criterion.key,
             "label": criterion.label,
             "passed": criterion.passed,
             "detail": criterion.detail,
         });
+        let legacy_canonical_hash = dependency_input_sha256(&canonical);
+        if let Some(failure_identity_sha256) = failure_identity_sha256.as_ref() {
+            canonical["failure_identity_sha256"] = json!(failure_identity_sha256);
+        }
         let canonical_hash = dependency_input_sha256(&canonical);
         let result = if criterion.passed {
             "matched"
@@ -3466,17 +4136,44 @@ async fn write_final_verification_report(
                 .owner_explanation
                 .clone()
                 .unwrap_or_else(|| format!("final cutover gate {} failed", criterion.label));
-            db::query!(
-                "INSERT INTO migration_exceptions (
-                     id, workspace_id, batch_id, verification_report_id, control_total_id,
-                     severity, reason_code, status, owner_explanation, actor_type, actor_user_id, correlation_id
-                 ) VALUES (
-                     {exception_id}, {workspace_id}, {batch_id}, {report_id}, {control_id},
-                     'critical', {reason_code}, 'open', {owner_explanation}, 'system', {actor_user_id}, {correlation_id}
+            let failure_identity_sha256 = failure_identity_sha256.clone().unwrap_or_default();
+            let duplicate_active_failure: bool = db::query!(
+                "SELECT EXISTS(
+                     SELECT 1
+                     FROM migration_exceptions existing
+                     JOIN migration_control_totals existing_controls
+                       ON existing_controls.workspace_id = existing.workspace_id
+                      AND existing_controls.id = existing.control_total_id
+                     WHERE existing.workspace_id = {workspace_id}
+                       AND existing.batch_id = {batch_id}
+                       AND existing.reason_code = {reason_code}
+                       AND existing.status IN ('open', 'acknowledged')
+                       AND (
+                           COALESCE(
+                               existing_controls.tolerance_policy_json ->> 'failure_identity_sha256',
+                               existing_controls.tolerance_policy_json #>> '{{detail,exact_mismatch_fingerprint}}'
+                           ) = {failure_identity_sha256}
+                           OR existing_controls.canonical_comparison_sha256 = {legacy_canonical_hash}
+                       )
                  )"
             )
-            .insert()
-            .await?;
+            .scalar()
+            .await?
+            .unwrap_or(false);
+            if !duplicate_active_failure {
+                db::query!(
+                    "INSERT INTO migration_exceptions (
+                         id, workspace_id, batch_id, verification_report_id, control_total_id,
+                         severity, reason_code, status, owner_explanation, actor_type, actor_user_id, correlation_id
+                     ) VALUES (
+                         {exception_id}, {workspace_id}, {batch_id}, {report_id}, {control_id},
+                         'critical', {reason_code}, 'open', {owner_explanation}, 'system', {actor_user_id}, {correlation_id}
+                     )"
+                )
+                .insert()
+                .await?;
+                created_exception_count += 1;
+            }
         }
     }
 
@@ -3556,7 +4253,7 @@ async fn write_final_verification_report(
         blocking_count,
         control_total_count: evaluation.criteria.len() as i64,
         exception_count: if batch.batch_kind == "final_archive" {
-            failure_count as i64
+            created_exception_count
         } else {
             0
         },

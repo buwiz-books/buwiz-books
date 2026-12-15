@@ -212,6 +212,9 @@ async fn assistant_uses_selected_snapshots_and_workspace_models_without_tools(ap
         let messages = &body["messages"];
         body.get("tools").is_none()
             && messages[0]["role"] == "system"
+            && messages[0]["content"]
+                .as_str()
+                .is_some_and(|prompt| prompt.contains("```books") && prompt.contains("explicit in-app approval"))
             && messages[2]["role"] == "assistant"
             && messages[3]["content"].to_string().contains("1.23456789")
             && messages[3]["content"][1]["type"] == "image_url"

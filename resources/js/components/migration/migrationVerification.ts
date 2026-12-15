@@ -53,15 +53,74 @@ export interface VerificationControlTotal {
     result: string;
 }
 
-export interface VerificationException {
+export interface VerificationLinkedComparison {
+    comparison_id: string;
+    canonical_comparison_sha256: string;
+    root_chain_sequence: number;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    drift_classification: string;
+    coverage_object_families_complete?: boolean;
+    coverage_watermark_complete?: boolean;
+    acceptance_evidence_eligible?: boolean;
+}
+
+export interface VerificationLinkedExactEvidence {
+    parallel_comparisons: VerificationLinkedComparison[];
+    verification_report: {
+        verification_report_id: string;
+        report_sha256: string;
+        overall_result?: string;
+    } | null;
+}
+
+export interface ExceptionAcceptanceEligibility {
+    eligible: boolean;
+    blocking_reasons: string[];
+}
+
+export interface ExceptionResolutionCandidate {
+    comparison_id: string;
+    canonical_comparison_sha256: string;
+    root_chain_sequence: number;
+    comparison_period_start: string;
+    comparison_period_end: string;
+    currency_code: string;
+    financial_account_id: string | null;
+    drift_classification: string;
+    coverage_object_families_complete: boolean;
+    coverage_watermark_complete: boolean;
+    non_acceptance_eligible_exception_reasons: string[];
+    eligible: boolean;
+    blocking_reasons: string[];
+}
+
+export interface ExceptionRecoveryTarget {
     id: string;
-    control_total_id: string | null;
+    batch_id: string;
+    root_batch_id: string;
+    verification_report_id: string | null;
+    verification_report_sha256: string | null;
+    version: number;
+    resolution_evidence: Record<string, unknown> | null;
+    closure_valid?: boolean;
+    linked_exact_evidence: VerificationLinkedExactEvidence;
+    acceptance_eligibility?: ExceptionAcceptanceEligibility | null;
+    resolution_candidates?: ExceptionResolutionCandidate[] | null;
     object_identity_id: string | null;
     migration_object_id: string | null;
     severity: string;
     reason_code: string;
     status: string;
     owner_explanation: string;
+}
+
+export interface VerificationException extends ExceptionRecoveryTarget {
+    verification_report_id: string;
+    verification_report_sha256: string;
+    control_total_id: string | null;
     object_source_type: string | null;
     object_source_identity_key: string | null;
     object_identity_basis: string | null;
@@ -179,6 +238,206 @@ export function controlsByFamily(controls: VerificationControlTotal[]): Array<[s
         grouped.set(control.report_kind, rows);
     }
     return [...grouped.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
+export function utf8ByteLength(value: string): number {
+    return new TextEncoder().encode(value).length;
+}
+
+export type ExceptionResolutionAction = 'acknowledged' | 'resolved' | 'accepted';
+
+function humanizeBlockingReasons(reasons: string[] | null | undefined): string {
+    return (reasons ?? []).map((reason) => reason.replaceAll('_', ' ')).join(', ');
+}
+
+export function exceptionHasLinkedExactEvidence(exception: ExceptionRecoveryTarget): boolean {
+    return (
+        exception.linked_exact_evidence.parallel_comparisons.length > 0 ||
+        exception.linked_exact_evidence.verification_report !== null
+    );
+}
+
+export function exceptionResolutionEligibility(
+    exception: ExceptionRecoveryTarget,
+    action: ExceptionResolutionAction,
+    canManage: boolean,
+    ownerOrAccountant: boolean,
+): { eligible: boolean; reason: string } {
+    if (!canManage || !ownerOrAccountant) {
+        return {
+            eligible: false,
+            reason: 'Only an owner or accountant with migration management access can record exception recovery.',
+        };
+    }
+    if (exception.status !== 'open' && exception.status !== 'acknowledged') {
+        return {
+            eligible: false,
+            reason: `This exception is already ${exception.status}; recorded recovery evidence is immutable.`,
+        };
+    }
+    if (action === 'acknowledged' && exception.status !== 'open') {
+        return { eligible: false, reason: 'Acknowledgment is only the first open-to-visible step and is not closure.' };
+    }
+    if (!Number.isInteger(exception.version) || exception.version < 1) {
+        return {
+            eligible: false,
+            reason: 'Exact exception version evidence is unavailable; refresh before recording recovery.',
+        };
+    }
+    if (action === 'resolved' && exception.linked_exact_evidence.parallel_comparisons.length === 0) {
+        return {
+            eligible: false,
+            reason: 'Manual resolution requires exact linked parallel-comparison evidence; use backend-validated acceptance or the verification lifecycle instead.',
+        };
+    }
+    if (action === 'resolved' && !Array.isArray(exception.resolution_candidates)) {
+        return {
+            eligible: false,
+            reason: 'Backend-projected resolution candidates are unavailable; refresh exact evidence before recording recovery.',
+        };
+    }
+    if (action === 'accepted') {
+        const acceptance = exception.acceptance_eligibility;
+        if (!acceptance) {
+            return {
+                eligible: false,
+                reason: 'Backend acceptance eligibility evidence is unavailable; refresh exact evidence before signing.',
+            };
+        }
+        if (acceptance.eligible !== true) {
+            const blocking = humanizeBlockingReasons(acceptance.blocking_reasons);
+            return {
+                eligible: false,
+                reason: `Backend acceptance validation rejects this evidence${blocking ? `: ${blocking}` : ''}.`,
+            };
+        }
+    }
+    return { eligible: true, reason: 'Exact backend-projected version and immutable evidence are available.' };
+}
+
+export interface TerminalArchiveSupersessionClosure {
+    lifecycleClosure: string;
+    closureValid: boolean;
+    exactExceptionVersion: number | null;
+    supersessionId: string | null;
+    workspaceStateEventId: string | null;
+    supersededFinalArchiveBatchId: string | null;
+    replacementFinalArchiveBatchId: string | null;
+    supersededArtifactId: string | null;
+    replacementArtifactId: string | null;
+    supersededPayloadSha256: string | null;
+    replacementPayloadSha256: string | null;
+    supersededCanonicalSnapshotSha256: string | null;
+    replacementCanonicalSnapshotSha256: string | null;
+    failureVerificationReportId: string | null;
+    failureVerificationReportSha256: string | null;
+    actorType: string | null;
+    actorUserId: number | null;
+    actorCapability: string | null;
+    correlationId: string | null;
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function stringValue(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+}
+
+export function terminalArchiveSupersessionClosure(
+    exception: ExceptionRecoveryTarget,
+): TerminalArchiveSupersessionClosure | null {
+    const evidence = exception.resolution_evidence;
+    if (!evidence || evidence.lifecycle_closure !== 'system_terminal_archive_supersession') return null;
+    const validated = objectValue(evidence.validated_resolution_evidence);
+    return {
+        lifecycleClosure: 'system_terminal_archive_supersession',
+        closureValid: exception.closure_valid === true,
+        exactExceptionVersion:
+            typeof evidence.exact_exception_version === 'number' ? evidence.exact_exception_version : null,
+        supersessionId: stringValue(validated.terminal_archive_supersession_id),
+        workspaceStateEventId: stringValue(validated.workspace_state_event_id),
+        supersededFinalArchiveBatchId: stringValue(validated.superseded_final_archive_batch_id),
+        replacementFinalArchiveBatchId: stringValue(validated.replacement_final_archive_batch_id),
+        supersededArtifactId: stringValue(validated.superseded_artifact_id),
+        replacementArtifactId: stringValue(validated.replacement_artifact_id),
+        supersededPayloadSha256: stringValue(validated.superseded_payload_sha256),
+        replacementPayloadSha256: stringValue(validated.replacement_payload_sha256),
+        supersededCanonicalSnapshotSha256: stringValue(validated.superseded_canonical_snapshot_sha256),
+        replacementCanonicalSnapshotSha256: stringValue(validated.replacement_canonical_snapshot_sha256),
+        failureVerificationReportId: stringValue(validated.failure_verification_report_id),
+        failureVerificationReportSha256: stringValue(validated.failure_verification_report_sha256),
+        actorType: stringValue(validated.terminal_archive_supersession_actor_type),
+        actorUserId: typeof validated.actor_user_id === 'number' ? validated.actor_user_id : null,
+        actorCapability: stringValue(validated.actor_capability),
+        correlationId: stringValue(validated.correlation_id),
+    };
+}
+
+export function correctiveComparisonCandidates(exception: ExceptionRecoveryTarget): ExceptionResolutionCandidate[] {
+    return [...(exception.resolution_candidates ?? [])].sort(
+        (left, right) => left.root_chain_sequence - right.root_chain_sequence,
+    );
+}
+
+export function resolutionCandidateIsSelectable(candidate: ExceptionResolutionCandidate): boolean {
+    return candidate.eligible === true;
+}
+
+export function resolutionCandidateBlockingText(candidate: ExceptionResolutionCandidate): string {
+    return humanizeBlockingReasons(candidate.blocking_reasons);
+}
+
+export function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+        const entries = Object.entries(value as Record<string, unknown>)
+            .filter(([, item]) => item !== undefined)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`);
+        return `{${entries.join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+function fallbackHash(value: string): string {
+    const makeHash = (seed: number) => {
+        let hash = seed;
+        for (let index = 0; index < value.length; index += 1) {
+            hash ^= value.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+        return (hash >>> 0).toString(16).padStart(8, '0');
+    };
+    return `${makeHash(0x811c9dc5)}${makeHash(0x01000193)}${makeHash(0x9e3779b9)}${makeHash(0x85ebca6b)}`;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+    if (globalThis.crypto?.subtle) {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+        return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    }
+    return fallbackHash(value).repeat(2).slice(0, 64);
+}
+
+export async function exceptionResolutionIdempotencyKey(input: {
+    exceptionId: string;
+    action: ExceptionResolutionAction;
+    exactExceptionVersion: number;
+    reason: string;
+    evidenceJson: Record<string, unknown>;
+}): Promise<string> {
+    const digest = await sha256Hex(
+        canonicalJson({
+            action: input.action,
+            evidence_json: input.evidenceJson,
+            exact_exception_version: input.exactExceptionVersion,
+            migration_exception_id: input.exceptionId,
+            reason: input.reason,
+        }),
+    );
+    return `exception-resolution-${input.exceptionId}-${input.action}-${digest}`.slice(0, 256);
 }
 
 export function openExceptions(exceptions: VerificationException[]): VerificationException[] {
