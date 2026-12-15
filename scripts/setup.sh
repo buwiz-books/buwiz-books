@@ -33,6 +33,7 @@ if ! command -v /usr/lib/postgresql/18/bin/postgres >/dev/null 2>&1; then
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
 fi
 pg_hba_is_script_managed() {
+    local hba_file=$1
     sudo awk '
         /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
         $1 == "local" && $NF == "peer" {
@@ -46,7 +47,7 @@ pg_hba_is_script_managed() {
         }
         { bad = 1 }
         END { exit !(user_peer && host4_reject && host6_reject && !bad) }
-    ' /etc/postgresql/18/books/pg_hba.conf
+    ' "$hba_file"
 }
 
 if ! pg_lsclusters -h | grep -Eq '^18 +books '; then
@@ -58,7 +59,15 @@ else
         echo 'Existing 18/books cluster uses another port. Use manual setup.' >&2
         exit 1
     fi
-    if ! pg_hba_is_script_managed; then
+    if ! configured_hba=$(sudo pg_conftool 18 books show hba_file 2>/dev/null); then
+        echo 'Existing 18/books cluster authentication configuration cannot be inspected. Use manual setup.' >&2
+        exit 1
+    fi
+    if [[ $configured_hba != "hba_file = '/etc/postgresql/18/books/pg_hba.conf'" ]]; then
+        echo 'Existing 18/books cluster uses a custom hba_file. Use manual setup.' >&2
+        exit 1
+    fi
+    if ! pg_hba_is_script_managed /etc/postgresql/18/books/pg_hba.conf; then
         echo 'Existing 18/books cluster authentication is not the script-managed local peer/reject shape. Use manual setup.' >&2
         exit 1
     fi
@@ -77,6 +86,14 @@ else
     fi
     if [[ -n $listen_addresses ]]; then
         echo 'Existing 18/books cluster listens on unexpected addresses. Use manual setup.' >&2
+        exit 1
+    fi
+    if ! active_hba=$(sudo -u postgres psql -X -h "$socket_dir" -p 55432 -d postgres -tAc "SELECT setting FROM pg_settings WHERE name = 'hba_file'" 2>/dev/null); then
+        echo 'Existing 18/books cluster authentication file cannot be inspected through local postgres peer authentication. Use manual setup.' >&2
+        exit 1
+    fi
+    if [[ $active_hba != /etc/postgresql/18/books/pg_hba.conf ]] || ! pg_hba_is_script_managed "$active_hba"; then
+        echo 'Existing 18/books cluster active authentication file is not script-managed. Use manual setup.' >&2
         exit 1
     fi
 fi
