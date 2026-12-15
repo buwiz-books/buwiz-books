@@ -1607,7 +1607,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         </div>
                     )}
 
-                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-[var(--assistant-space,0px)]">
+                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-[min(var(--assistant-space,0px),35dvh)]">
                         <LedgerSearchBar
                             transactionCount={totalTransactionCount}
                             searchQuery={searchQuery}
