@@ -14,6 +14,7 @@ import {
     TERMINAL_ARCHIVE_RECOVERY_CONFIRMATION_TEXT,
     archiveFileSupported,
     archiveMemberCompleteness,
+    attestationFormMode,
     chainBatches,
     checklistRows,
     commitEligibility,
@@ -987,11 +988,32 @@ export function CutoverPanel({
             applicableReportIds,
         );
         const history = staleAttestationHistory(historicalAttestations);
-        if (currentAttestation) {
+        const mode = attestationFormMode({
+            hasCurrentAttestation: Boolean(currentAttestation),
+            isPostFlip,
+            batchStatuses: [batchDetail.batch.status, chain.cutover?.status, cutoverDetail?.batch.status],
+        });
+        if (mode === 'signed' && currentAttestation) {
             return (
                 <div className="space-y-3">
                     {signedAttestation(currentAttestation, label)}
                     {history}
+                </div>
+            );
+        }
+        if (mode === 'read_only') {
+            return (
+                <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                    <h4 className="text-sm font-semibold text-slate-950 dark:text-slate-50">{label}</h4>
+                    <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">
+                        Final cutover is already committed. Attestation evidence is immutable and read-only; no new
+                        signoff can be recorded here.
+                    </p>
+                    {history ?? (
+                        <p className="mt-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
+                            No immutable attestation of this type was recorded before commit.
+                        </p>
+                    )}
                 </div>
             );
         }

@@ -298,6 +298,16 @@ export function terminalArchiveReplacementKeyScope(input: {
     ].join('-');
 }
 
+export function attestationFormMode(input: {
+    hasCurrentAttestation: boolean;
+    isPostFlip: boolean;
+    batchStatuses: readonly (string | null | undefined)[];
+}): 'signed' | 'read_only' | 'form' {
+    if (input.hasCurrentAttestation) return 'signed';
+    if (input.isPostFlip || input.batchStatuses.includes('cutover_committed')) return 'read_only';
+    return 'form';
+}
+
 export async function cutoverAttestationIdempotencyKey(input: {
     batchId: string;
     attestationType: string;

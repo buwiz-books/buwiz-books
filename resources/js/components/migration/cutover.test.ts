@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     CUTOVER_CONFIRMATION_TEXT,
     archiveFileSupported,
+    attestationFormMode,
     chainBatches,
     checklistRows,
     archiveMemberCompleteness,
@@ -239,6 +240,60 @@ describe('cutover evidence helpers', () => {
         expect(
             currentArchiveAttestation(detail, 'cutoff_no_quickbooks_writes', 'artifact-b', 'payload-b', ['report-a']),
         ).toBeNull();
+    });
+
+    it('renders committed cutover attestations as read-only history instead of writable forms', () => {
+        const legacyUnbound = attestation({
+            id: 'legacy-unbound',
+            attestation_type: 'bank_reconciliation_report_only_signoff',
+            bound_verification_report_id: null,
+        });
+        const committedDetail = attestationDetail([legacyUnbound]);
+        const current = currentArchiveAttestation(
+            committedDetail,
+            'bank_reconciliation_report_only_signoff',
+            'artifact-b',
+            'payload-b',
+            ['report-b'],
+        );
+        expect(current).toBeNull();
+        expect(
+            attestationFormMode({
+                hasCurrentAttestation: Boolean(current),
+                isPostFlip: false,
+                batchStatuses: ['cutover_committed'],
+            }),
+        ).toBe('read_only');
+        expect(
+            staleArchiveAttestations(
+                committedDetail,
+                'bank_reconciliation_report_only_signoff',
+                'artifact-b',
+                'payload-b',
+                ['report-b'],
+            ).map((row) => row.id),
+        ).toEqual(['legacy-unbound']);
+        expect(
+            attestationFormMode({
+                hasCurrentAttestation: false,
+                isPostFlip: true,
+                batchStatuses: ['verified'],
+            }),
+        ).toBe('read_only');
+        expect(
+            attestationFormMode({
+                hasCurrentAttestation: true,
+                isPostFlip: true,
+                batchStatuses: ['cutover_committed'],
+            }),
+        ).toBe('signed');
+        expect(
+            attestationFormMode({
+                hasCurrentAttestation: false,
+                isPostFlip: false,
+                batchStatuses: ['verifying'],
+            }),
+        ).toBe('form');
     });
 
     it('builds exact deterministic attestation idempotency keys without truncating report bindings', async () => {
