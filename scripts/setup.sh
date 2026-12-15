@@ -32,18 +32,65 @@ if ! command -v /usr/lib/postgresql/18/bin/postgres >/dev/null 2>&1; then
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18
 fi
+pg_hba_is_script_managed() {
+    sudo awk '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        $1 == "local" && $NF == "peer" {
+            if ($2 == "all" && $3 == "all") user_peer = 1
+            next
+        }
+        $1 == "host" && $NF == "reject" {
+            if ($2 == "all" && $3 == "all" && $4 == "127.0.0.1/32") host4_reject = 1
+            if ($2 == "all" && $3 == "all" && $4 == "::1/128") host6_reject = 1
+            next
+        }
+        { bad = 1 }
+        END { exit !(user_peer && host4_reject && host6_reject && !bad) }
+    ' /etc/postgresql/18/books/pg_hba.conf
+}
+
 if ! pg_lsclusters -h | grep -Eq '^18 +books '; then
     sudo pg_createcluster 18 books --port 55432 -- --auth-local=peer --auth-host=reject
     sudo pg_conftool 18 books set listen_addresses ''
     sudo pg_ctlcluster 18 books start
-    # Local migrations and test databases require admin rights, restricted to this OS user.
-    sudo -u postgres createuser -h "$socket_dir" -p 55432 --superuser -- "$db_user"
 else
     if ! pg_lsclusters -h | grep -Eq '^18 +books +55432 '; then
         echo 'Existing 18/books cluster uses another port. Use manual setup.' >&2
         exit 1
     fi
+    if ! pg_hba_is_script_managed; then
+        echo 'Existing 18/books cluster authentication is not the script-managed local peer/reject shape. Use manual setup.' >&2
+        exit 1
+    fi
+    if ! configured_listen=$(sudo pg_conftool 18 books show listen_addresses 2>/dev/null); then
+        echo 'Existing 18/books cluster listen configuration cannot be inspected. Use manual setup.' >&2
+        exit 1
+    fi
+    if [[ $configured_listen != "listen_addresses = ''" ]]; then
+        echo 'Existing 18/books cluster listens on unexpected addresses. Use manual setup.' >&2
+        exit 1
+    fi
     sudo pg_ctlcluster 18 books status >/dev/null || sudo pg_ctlcluster 18 books start
+    if ! listen_addresses=$(sudo -u postgres psql -X -h "$socket_dir" -p 55432 -d postgres -tAc "SELECT setting FROM pg_settings WHERE name = 'listen_addresses'" 2>/dev/null); then
+        echo 'Existing 18/books cluster cannot be inspected through local postgres peer authentication. Use manual setup.' >&2
+        exit 1
+    fi
+    if [[ -n $listen_addresses ]]; then
+        echo 'Existing 18/books cluster listens on unexpected addresses. Use manual setup.' >&2
+        exit 1
+    fi
+fi
+db_user_sql=$(printf '%s' "$db_user" | sed "s/'/''/g")
+if ! role_state=$(sudo -u postgres psql -X -h "$socket_dir" -p 55432 -d postgres -tAc "SELECT rolcanlogin AND rolsuper FROM pg_roles WHERE rolname = '$db_user_sql'" 2>/dev/null); then
+    echo 'Existing 18/books cluster cannot inspect local roles through postgres peer authentication. Use manual setup.' >&2
+    exit 1
+fi
+if [[ -z $role_state ]]; then
+    # Local migrations and test databases require admin rights, restricted to this OS user.
+    sudo -u postgres createuser -h "$socket_dir" -p 55432 --superuser -- "$db_user"
+elif [[ $role_state != t ]]; then
+    echo "Existing PostgreSQL role '$db_user' lacks the script-managed login superuser shape. Use manual setup." >&2
+    exit 1
 fi
 pg_args=(-h "$socket_dir" -p 55432 -U "$db_user")
 exists=$(psql -X "${pg_args[@]}" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'books'")
