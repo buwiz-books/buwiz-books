@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use crate::http::handlers::workspaces::current_workspace;
 use crate::http::json::parse_json;
 use crate::migration::cutover::MigrationCutoverService;
+use crate::migration::recovery_projection::load_exception_recovery_projection;
+use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::migration::verification::{
     MigrationVerificationService, VerificationAcceptanceInput, VerificationRunResult,
 };
@@ -281,15 +283,21 @@ struct ControlTotalRow {
 #[derive(db::FromRow)]
 struct VerificationExceptionRow {
     id: Uuid,
+    batch_id: Uuid,
+    root_batch_id: Uuid,
+    verification_report_id: Uuid,
+    verification_report_sha256: String,
+    verification_report_overall_result: String,
+    version: i64,
+    resolution_evidence_json: Option<Value>,
+    closure_valid: bool,
+    linked_parallel_comparisons: Value,
     control_total_id: Option<Uuid>,
     object_identity_id: Option<Uuid>,
     migration_object_id: Option<Uuid>,
     severity: String,
     reason_code: String,
     status: String,
-    version: i64,
-    resolution_evidence_json: Option<Value>,
-    closure_valid: bool,
     owner_explanation: String,
     object_journal_group_key: Option<String>,
     object_source_type: Option<String>,
@@ -300,6 +308,8 @@ struct VerificationExceptionRow {
 #[derive(db::FromRow)]
 struct AcceptanceRow {
     id: Uuid,
+    verification_report_id: Uuid,
+    report_sha256: String,
     acceptance_scope_json: Value,
     reason: String,
     corrective_fallback_expectation: Option<String>,
@@ -352,26 +362,72 @@ pub async fn show(
         .select_as()
         .await?;
         let exceptions: Vec<VerificationExceptionRow> = db::query!(
-            "SELECT exceptions.id, exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
-                    exceptions.severity, exceptions.reason_code, exceptions.status, exceptions.version,
-                    exceptions.resolution_evidence_json,
+            "SELECT exceptions.id, exceptions.batch_id, batches.root_batch_id, exceptions.verification_report_id,
+                    reports.report_sha256 AS verification_report_sha256,
+                    reports.overall_result AS verification_report_overall_result,
+                    exceptions.version, exceptions.resolution_evidence_json,
                     migration_exception_closure_is_valid(exceptions.workspace_id, exceptions.id) AS closure_valid,
-                    exceptions.owner_explanation,
+                    COALESCE(linked.parallel_comparisons, '[]'::jsonb) AS linked_parallel_comparisons,
+                    exceptions.control_total_id, exceptions.object_identity_id, exceptions.migration_object_id,
+                    exceptions.severity, exceptions.reason_code, exceptions.status, exceptions.owner_explanation,
                     exceptions.object_journal_group_key,
                     identities.source_object_type AS object_source_type,
                     identities.source_object_identity_key AS object_source_identity_key,
                     identities.identity_basis AS object_identity_basis
              FROM migration_exceptions exceptions
+             JOIN migration_verification_reports reports
+               ON reports.workspace_id = exceptions.workspace_id
+              AND reports.id = exceptions.verification_report_id
+             JOIN migration_batches batches
+               ON batches.workspace_id = exceptions.workspace_id
+              AND batches.id = exceptions.batch_id
              LEFT JOIN migration_object_identities identities
                ON identities.workspace_id = exceptions.workspace_id
               AND identities.id = exceptions.object_identity_id
+             LEFT JOIN LATERAL (
+                 SELECT jsonb_agg(
+                     jsonb_build_object(
+                         'comparison_id', comparisons.id,
+                         'canonical_comparison_sha256', comparisons.canonical_comparison_sha256,
+                         'root_chain_sequence', comparison_ordinals.root_chain_sequence,
+                         'comparison_period_start', comparisons.comparison_period_start,
+                         'comparison_period_end', comparisons.comparison_period_end,
+                         'currency_code', comparisons.currency_code,
+                         'financial_account_id', comparisons.financial_account_id,
+                         'drift_classification', comparisons.drift_classification,
+                         'coverage_object_families_complete', COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE),
+                         'coverage_watermark_complete', COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE),
+                         'acceptance_evidence_eligible', (
+                             comparisons.drift_classification IN ('source_change', 'target_correction')
+                             AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'object_families' ->> 'complete')::boolean, FALSE)
+                             AND COALESCE((comparisons.canonical_deltas_json -> 'coverage_completeness' -> 'watermark' ->> 'complete')::boolean, FALSE)
+                         )
+                     ) ORDER BY comparison_ordinals.root_chain_sequence ASC, comparisons.id ASC
+                 ) AS parallel_comparisons
+                 FROM migration_parallel_comparison_exceptions links
+                 JOIN migration_parallel_run_comparisons comparisons
+                   ON comparisons.workspace_id = links.workspace_id
+                  AND comparisons.id = links.comparison_id
+                 JOIN (
+                     SELECT workspace_id, id,
+                            row_number() OVER (
+                                PARTITION BY workspace_id, root_batch_id
+                                ORDER BY comparison_sequence ASC, id ASC
+                            ) AS root_chain_sequence
+                     FROM migration_parallel_run_comparisons
+                 ) comparison_ordinals
+                   ON comparison_ordinals.workspace_id = comparisons.workspace_id
+                  AND comparison_ordinals.id = comparisons.id
+                 WHERE links.workspace_id = exceptions.workspace_id
+                   AND links.migration_exception_id = exceptions.id
+             ) linked ON TRUE
              WHERE exceptions.workspace_id = {workspace_id} AND exceptions.verification_report_id = {report_id}
              ORDER BY exceptions.severity ASC, exceptions.reason_code ASC, exceptions.id ASC"
         )
         .select_as()
         .await?;
         let acceptances: Vec<AcceptanceRow> = db::query!(
-            "SELECT id, acceptance_scope_json, reason, corrective_fallback_expectation,
+            "SELECT id, verification_report_id, report_sha256, acceptance_scope_json, reason, corrective_fallback_expectation,
                     signer_user_id, signer_capability
              FROM migration_verification_acceptances
              WHERE workspace_id = {workspace_id} AND verification_report_id = {report_id}
@@ -379,6 +435,19 @@ pub async fn show(
         )
         .select_as()
         .await?;
+        let mut exception_projections = Vec::with_capacity(exceptions.len());
+        for row in exceptions {
+            let linked_exact_evidence = json!({
+                "parallel_comparisons": row.linked_parallel_comparisons,
+                "verification_report": {
+                    "verification_report_id": row.verification_report_id,
+                    "report_sha256": row.verification_report_sha256.clone(),
+                    "overall_result": row.verification_report_overall_result.clone(),
+                },
+            });
+            let recovery = load_exception_recovery_projection(workspace_id, row.id, &linked_exact_evidence).await?;
+            exception_projections.push((row, linked_exact_evidence, recovery));
+        }
         Ok::<Value, laravel::Error>(json!({
             "report": {
                 "id": report.id,
@@ -414,18 +483,28 @@ pub async fn show(
                 "tolerance_policy": row.tolerance_policy_json,
                 "result": row.result,
             })).collect::<Vec<_>>(),
-            "exceptions": exceptions.into_iter().map(|row| {
+            "exceptions": exception_projections.into_iter().map(|(row, linked_exact_evidence, recovery)| {
                 json!({
                 "id": row.id,
+                "batch_id": row.batch_id,
+                "root_batch_id": row.root_batch_id,
+                "verification_report_id": row.verification_report_id,
+                "verification_report_sha256": row.verification_report_sha256,
+                "version": row.version,
+                "resolution_evidence": row
+                    .resolution_evidence_json
+                    .as_ref()
+                    .map(redact_internal_parallel_comparison_sequences),
+                "closure_valid": row.closure_valid,
+                "linked_exact_evidence": linked_exact_evidence,
+                "acceptance_eligibility": recovery.acceptance_eligibility,
+                "resolution_candidates": recovery.resolution_candidates,
                 "control_total_id": row.control_total_id,
                 "object_identity_id": row.object_identity_id,
                 "migration_object_id": row.migration_object_id,
                 "severity": row.severity,
                 "reason_code": row.reason_code,
                 "status": row.status,
-                "version": row.version,
-                "resolution_evidence": row.resolution_evidence_json,
-                "closure_valid": row.closure_valid,
                 "owner_explanation": row.owner_explanation,
                 "object_source_type": row.object_source_type,
                 "object_source_identity_key": row.object_source_identity_key,
@@ -435,6 +514,8 @@ pub async fn show(
             }).collect::<Vec<_>>(),
             "acceptances": acceptances.into_iter().map(|row| json!({
                 "id": row.id,
+                "verification_report_id": row.verification_report_id,
+                "report_sha256": row.report_sha256,
                 "acceptance_scope": row.acceptance_scope_json,
                 "reason": row.reason,
                 "corrective_fallback_expectation": row.corrective_fallback_expectation,

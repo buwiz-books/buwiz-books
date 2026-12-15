@@ -1,6 +1,6 @@
 # Books assistant extensions
 
-`AssistantLayout` is the persistent Inertia layout for signed-in workspace members who can draft journals. It keeps threads in memory across page visits, not reloads. A different user, workspace or lost access unmounts the session and aborts pending browser requests. Only Island visibility is saved locally.
+`AssistantLayout` is the persistent Inertia layout for signed-in workspace members who can draft journals. The assistant starts closed. Use the sparkle at the right end of the workspace navbar to toggle it, or ⌘/Ctrl K for commands. Closing keeps threads in memory across page visits, not reloads. A different user, workspace or lost access unmounts the session and aborts pending browser requests.
 
 ## Add a source
 
@@ -13,7 +13,7 @@ import { useAssistantSource, type AssistantSource } from '@/components/assistant
 const id = `invoice:${invoice.id}:total`;
 useAssistantSource(useMemo<AssistantSource>(() => ({
     scope: 'page',
-    commands: [{ label: 'Find invoice', run: () => search.current?.focus() }],
+    commands: [{ access: 'read', label: 'Find invoice', run: () => search.current?.focus() }],
     items: [{
         id, kind: 'Invoice total', label: invoice.number,
         data: { total: invoice.total, currency: invoice.currency },
@@ -27,7 +27,7 @@ useAssistantSource(useMemo<AssistantSource>(() => ({
 - Use `scope: 'global'` for workspace-wide actions or context. Scope labels commands; component lifetime controls availability.
 - Use unique, namespaced keys tied to record identity, never a row index. The closest marked element wins on ⌘/Ctrl-click or touch selection. `@` browses registered items without requiring DOM markers.
 - Include only explicitly shareable fields as strings. `id` and `hint` stay local. A changed or missing item blocks sending until refreshed, kept or removed. Submitted and queued turns are immutable snapshots.
-- Commands are client actions invoked by the user, not tools for the model. Avoid automatic mutations and preserve existing authorization.
+- Commands are client actions invoked by the user, not tools for the model. Only `access: 'read'` runs immediately. Use `mutation` or `elevated` with a concrete `detail` describing the effect. The palette requires approval once, provided the same command is still registered. Approval never grants a role: check workspace permissions when registering privileged commands and enforce policy independently on the server.
 
 ## Message contract
 
@@ -35,4 +35,13 @@ useAssistantSource(useMemo<AssistantSource>(() => ({
 
 Limits: 4,000 question characters, 12 snapshots, 32 fields each, 24,576 serialized bytes per question with context, 16,384 bytes per prior answer, and four PNG/JPEG data URLs totaling at most 1,500,000 bytes. Limits apply per user (20/min) and workspace (60/min). Workspace AI settings choose text or vision. Success returns `{answer, model, invocation_id}`; provider failures return `{error}`. Authorization, request validation and rate limits use HTTP errors.
 
-Stop cancels that thread’s browser request and queued questions. A provider may still complete and bill an already dispatched request. Voice transcription uses browser speech recognition with explicit start and transcript review; read-aloud requires an available local English voice.
+Stop cancels that thread’s browser request and queued questions. A provider may still complete and bill an already dispatched request. Voice transcription uses browser speech recognition starting on the mic tap, with review before sending. Live voice resumes after silence, pausing on repeated silence, tab hiding or errors. The browser may use a remote speech service; read-aloud requires an available local English voice.
+
+
+## Replies and review
+
+Render Markdown without HTML, remote images or arbitrary links. Only known Books pages and financial tabs resolve relative to the current workspace. The model may include one fenced `books` object, validated by the local catalog adapter. It cannot supply a render tree, bindings, handlers or routes. Invalid blocks remain inert text.
+
+- `Financial` selects an attached snapshot by index. A lone ledger row is also shown alongside prose-only replies. Figures come from the selected data, not model output.
+- `Choice` offers single or multiple selection plus free text. Send answer queues a follow-up without touching unrelated composer text or attachments. Dismiss is local. Neither is approval.
+- `Approval` proposes replacing only an attached unsaved Description or Reference. The client compares the current draft revision and field against the submitted snapshot. Approval applies to the form only, not a save or post. Dismissal and approval survive collapsing and reopening the in-memory thread. There is no model tool executor.

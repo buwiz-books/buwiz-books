@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronRight, FileSearch, Info, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     agingSummary,
     coverageAssessment,
@@ -9,6 +9,7 @@ import {
     effectiveDriftState,
     exactCountDelta,
     parallelAuthorityActive,
+    parallelAuthorityPostFlip,
     rowHashSummary,
     stringList,
     type CoverageAssessment,
@@ -18,6 +19,8 @@ import {
     type ParallelComparisonSummary,
     type ParallelWorkspaceAuthority,
 } from '@/components/migration/parallelRun';
+import { ExceptionRecoveryEvidence, ExceptionResolutionModal } from '@/components/migration/MigrationVerificationPanel';
+import type { ExceptionRecoveryTarget, ExceptionResolutionAction } from '@/components/migration/migrationVerification';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 
@@ -55,10 +58,10 @@ function formatAge(seconds: number | null | undefined) {
     if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return 'Unknown age';
     const days = Math.floor(seconds / 86_400);
     const hours = Math.floor((seconds % 86_400) / 3600);
-    if (days > 0) return `${days}d ${hours}h open`;
+    if (days > 0) return `${days}d ${hours}h old`;
     const minutes = Math.floor((seconds % 3600) / 60);
-    if (hours > 0) return `${hours}h ${minutes}m open`;
-    return `${Math.max(0, minutes)}m open`;
+    if (hours > 0) return `${hours}h ${minutes}m old`;
+    return `${Math.max(0, minutes)}m old`;
 }
 
 function evidenceStateTone(state: 'complete' | 'incomplete' | 'unknown') {
@@ -525,7 +528,17 @@ function ControlsDetail({ canonical }: { canonical: Record<string, any> }) {
     );
 }
 
-function ExceptionRows({ exceptions }: { exceptions: ParallelComparisonException[] }) {
+function ExceptionRows({
+    exceptions,
+    canManage,
+    ownerOrAccountant,
+    onResolutionAction,
+}: {
+    exceptions: ParallelComparisonException[];
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
+}) {
     if (exceptions.length === 0) {
         return (
             <div className="rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
@@ -565,6 +578,14 @@ function ExceptionRows({ exceptions }: { exceptions: ParallelComparisonException
                             mono
                         />
                     </dl>
+                    <div className="mt-3">
+                        <ExceptionRecoveryEvidence
+                            exception={exception}
+                            canManage={canManage}
+                            ownerOrAccountant={ownerOrAccountant}
+                            onResolutionAction={onResolutionAction}
+                        />
+                    </div>
                 </li>
             ))}
         </ul>
@@ -574,9 +595,15 @@ function ExceptionRows({ exceptions }: { exceptions: ParallelComparisonException
 function ComparisonDetailView({
     detail,
     summary,
+    canManage,
+    ownerOrAccountant,
+    onResolutionAction,
 }: {
     detail: ParallelComparisonDetail;
     summary: ParallelComparisonSummary;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
 }) {
     const canonical = detail.canonical_deltas_json;
     const drift = objectValue(canonical.drift);
@@ -633,6 +660,9 @@ function ComparisonDetailView({
                         label="Comparison epoch"
                         value={String(canonical.comparison_epoch ?? summary.comparison_epoch)}
                     />
+                    <Fact label="Root-chain position" value={`#${detail.root_chain_sequence}`} />
+                    <Fact label="Root batch evidence" value={detail.root_batch_id} mono />
+                    <Fact label="Delta batch evidence" value={detail.delta_batch_id} mono />
                     <Fact label="Report version" value={String(canonical.version ?? 'Unknown')} mono />
                 </dl>
             </div>
@@ -793,7 +823,7 @@ function ComparisonDetailView({
             <CoverageDetail canonical={canonical} />
             <ControlsDetail canonical={canonical} />
 
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+            <div className="grid gap-4">
                 <section
                     className="rounded-xl border border-slate-200 p-4 dark:border-slate-800"
                     aria-labelledby="aging-heading"
@@ -906,7 +936,12 @@ function ComparisonDetailView({
                         time from immutable creation timestamps.
                     </p>
                     <div className="mt-4">
-                        <ExceptionRows exceptions={detail.exceptions ?? []} />
+                        <ExceptionRows
+                            exceptions={detail.exceptions ?? []}
+                            canManage={canManage}
+                            ownerOrAccountant={ownerOrAccountant}
+                            onResolutionAction={onResolutionAction}
+                        />
                     </div>
                 </section>
             </div>
@@ -919,11 +954,15 @@ export function ParallelRunPanel({
     batchId,
     batchKind,
     workspaceAuthority,
+    canManage,
+    role,
 }: {
     slug: string;
     batchId: string;
     batchKind: string;
     workspaceAuthority: ParallelWorkspaceAuthority | null;
+    canManage: boolean;
+    role: string | null;
 }) {
     const [comparisons, setComparisons] = useState<ParallelComparisonSummary[]>([]);
     const [loading, setLoading] = useState(true);
@@ -932,6 +971,11 @@ export function ParallelRunPanel({
     const [detail, setDetail] = useState<ParallelComparisonDetail | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
     const [detailError, setDetailError] = useState<string | null>(null);
+    const [resolutionRequest, setResolutionRequest] = useState<{
+        exceptionId: string;
+        action: ExceptionResolutionAction;
+    } | null>(null);
+    const detailRequest = useRef(0);
 
     const listPath = useMemo(() => {
         const resource = batchKind === 'delta_refresh' ? 'delta-refresh-batches' : 'batches';
@@ -965,44 +1009,55 @@ export function ParallelRunPanel({
         void loadComparisons();
     }, [loadComparisons]);
 
+    const loadDetail = useCallback(
+        async (comparisonId: string) => {
+            const request = ++detailRequest.current;
+            setDetailLoading(true);
+            setDetailError(null);
+            try {
+                const response = await fetch(workspacePath(slug, `/migration/parallel-comparisons/${comparisonId}`), {
+                    credentials: 'same-origin',
+                    headers: getJsonHeaders(),
+                });
+                if (!response.ok)
+                    throw new Error(await parseError(response, 'Could not load parallel comparison evidence'));
+                const body = (await response.json()) as { parallel_comparison?: ParallelComparisonDetail };
+                if (request !== detailRequest.current) return;
+                setDetail(body.parallel_comparison ?? null);
+            } catch (loadError) {
+                if (request !== detailRequest.current) return;
+                setDetail(null);
+                setDetailError(
+                    loadError instanceof Error ? loadError.message : 'Could not load parallel comparison evidence',
+                );
+            } finally {
+                if (request === detailRequest.current) setDetailLoading(false);
+            }
+        },
+        [slug],
+    );
+
     useEffect(() => {
         if (!selectedComparisonId) {
+            detailRequest.current += 1;
             setDetail(null);
             setDetailError(null);
             return;
         }
-        let cancelled = false;
-        setDetailLoading(true);
-        setDetailError(null);
-        fetch(workspacePath(slug, `/migration/parallel-comparisons/${selectedComparisonId}`), {
-            credentials: 'same-origin',
-            headers: getJsonHeaders(),
-        })
-            .then(async (response) => {
-                if (!response.ok)
-                    throw new Error(await parseError(response, 'Could not load parallel comparison evidence'));
-                return (await response.json()) as { parallel_comparison?: ParallelComparisonDetail };
-            })
-            .then((body) => {
-                if (!cancelled) setDetail(body.parallel_comparison ?? null);
-            })
-            .catch((loadError) => {
-                if (!cancelled) {
-                    setDetail(null);
-                    setDetailError(
-                        loadError instanceof Error ? loadError.message : 'Could not load parallel comparison evidence',
-                    );
-                }
-            })
-            .finally(() => {
-                if (!cancelled) setDetailLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [selectedComparisonId, slug]);
+        void loadDetail(selectedComparisonId);
+    }, [selectedComparisonId, loadDetail]);
+
+    const refreshComparisonEvidence = useCallback(async () => {
+        await loadComparisons();
+        if (selectedComparisonId) await loadDetail(selectedComparisonId);
+    }, [loadComparisons, loadDetail, selectedComparisonId]);
+    const resolutionException = resolutionRequest
+        ? (detail?.exceptions.find((exception) => exception.id === resolutionRequest.exceptionId) ?? null)
+        : null;
+    const ownerOrAccountant = role === 'owner' || role === 'accountant';
 
     const active = parallelAuthorityActive(workspaceAuthority);
+    const postFlip = parallelAuthorityPostFlip(workspaceAuthority);
     const selectedSummary = comparisons.find((comparison) => comparison.id === selectedComparisonId) ?? null;
     const activationEventId =
         typeof detail?.canonical_deltas_json?.authority_transition_event_id === 'string'
@@ -1029,7 +1084,11 @@ export function ParallelRunPanel({
                             >
                                 Parallel-run comparison dashboard
                             </h2>
-                            {active ? (
+                            {postFlip ? (
+                                <Pill tone="border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                                    Cutover committed · Books authoritative
+                                </Pill>
+                            ) : active ? (
                                 <Pill tone="border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-900 dark:bg-teal-950/40 dark:text-teal-200">
                                     Shadow active · hard read-only
                                 </Pill>
@@ -1040,9 +1099,9 @@ export function ParallelRunPanel({
                             )}
                         </div>
                         <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                            QuickBooks remains authoritative during parallel run. Books is a frozen shadow: no
-                            write-back, no bidirectional synchronization, and no operational write workflow for migrated
-                            scope.
+                            {postFlip
+                                ? 'Books is now authoritative. Parallel-run comparisons below are immutable historical evidence only; they are not a write-back, synchronization, or shadow-write workflow.'
+                                : 'QuickBooks remains authoritative during parallel run. Books is a frozen shadow: no write-back, no bidirectional synchronization, and no operational write workflow for migrated scope.'}
                         </p>
                     </div>
                     <button
@@ -1061,20 +1120,33 @@ export function ParallelRunPanel({
                 <div
                     className={cx(
                         'mb-4 rounded-xl border p-3 text-sm',
-                        active
+                        active || postFlip
                             ? 'border-teal-200 bg-teal-50 text-teal-950 dark:border-teal-900 dark:bg-teal-950/25 dark:text-teal-100'
                             : 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900 dark:bg-amber-950/25 dark:text-amber-100',
                     )}
-                    role={active ? 'status' : 'alert'}
+                    role={active || postFlip ? 'status' : 'alert'}
                 >
                     <div className="flex gap-2">
-                        {active ? (
+                        {active || postFlip ? (
                             <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" />
                         ) : (
                             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
                         )}
                         <div>
-                            {active ? (
+                            {postFlip ? (
+                                <>
+                                    <div className="font-semibold">
+                                        Books is authoritative; parallel-run evidence is historical only.
+                                    </div>
+                                    <div className="mt-1 text-xs leading-5">
+                                        Authority epoch {workspaceAuthority?.comparison_epoch ?? 'unknown'} · authority{' '}
+                                        {workspaceAuthority?.current_authoritative_system ?? 'unknown'} · mode{' '}
+                                        {workspaceAuthority?.migration_interaction_mode ?? 'unknown'} · no active
+                                        hard-read-only shadow policy. These comparisons remain immutable pre-flip proof
+                                        and do not synchronize or write back to QuickBooks.
+                                    </div>
+                                </>
+                            ) : active ? (
                                 <>
                                     <div className="font-semibold">
                                         QuickBooks is authoritative; Books is hard read-only shadow evidence.
@@ -1222,7 +1294,10 @@ export function ParallelRunPanel({
                                                     </div>
                                                 </td>
                                                 <td className="px-3 py-3 text-slate-700 dark:text-slate-200">
-                                                    {comparison.comparison_epoch}
+                                                    <div>{comparison.comparison_epoch}</div>
+                                                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                                        root-chain {comparison.root_chain_sequence}
+                                                    </div>
                                                 </td>
                                                 <td className="px-3 py-3">
                                                     <CoveragePill coverage={coverage} />
@@ -1264,7 +1339,15 @@ export function ParallelRunPanel({
                                 {detailError}
                             </div>
                         ) : detail && selectedSummary ? (
-                            <ComparisonDetailView detail={detail} summary={selectedSummary} />
+                            <ComparisonDetailView
+                                detail={detail}
+                                summary={selectedSummary}
+                                canManage={canManage}
+                                ownerOrAccountant={ownerOrAccountant}
+                                onResolutionAction={(exception, action) =>
+                                    setResolutionRequest({ exceptionId: exception.id, action })
+                                }
+                            />
                         ) : (
                             <div className="mt-5 border-t border-slate-200 pt-5 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
                                 Select a comparison cycle to inspect exact evidence.
@@ -1273,6 +1356,21 @@ export function ParallelRunPanel({
                     </>
                 )}
             </div>
+            {resolutionRequest && resolutionException && (
+                <ExceptionResolutionModal
+                    slug={slug}
+                    exception={resolutionException}
+                    action={resolutionRequest.action}
+                    canManage={canManage}
+                    ownerOrAccountant={ownerOrAccountant}
+                    onClose={() => setResolutionRequest(null)}
+                    onRefreshEvidence={refreshComparisonEvidence}
+                    onComplete={async () => {
+                        setResolutionRequest(null);
+                        await refreshComparisonEvidence();
+                    }}
+                />
+            )}
         </section>
     );
 }

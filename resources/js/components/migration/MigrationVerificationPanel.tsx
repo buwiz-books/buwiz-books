@@ -4,16 +4,25 @@ import {
     acceptanceScopePayload,
     bankRemediationCandidates,
     controlsByFamily,
+    correctiveComparisonCandidates,
     correctiveDecisionMatches,
     exceptionMatches,
+    exceptionResolutionEligibility,
+    exceptionResolutionIdempotencyKey,
     journalRemediationCandidates,
     openExceptions,
     remediationEvidenceTargetLinks,
+    resolutionCandidateBlockingText,
+    resolutionCandidateIsSelectable,
+    terminalArchiveSupersessionClosure,
+    utf8ByteLength,
     verificationResultLabel,
     type MigrationBatchEvent,
     type MigrationCorrectiveChild,
     type MigrationOperationEvidence,
     type MigrationTargetLinkEvidence,
+    type ExceptionRecoveryTarget,
+    type ExceptionResolutionAction,
     type VerificationControlTotal,
     type VerificationException,
     type VerificationInventoryObject,
@@ -199,6 +208,10 @@ export function MigrationVerificationPanel({
     const [creatingRemediation, setCreatingRemediation] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [terminalOpen, setTerminalOpen] = useState(false);
+    const [resolutionRequest, setResolutionRequest] = useState<{
+        exceptionId: string;
+        action: ExceptionResolutionAction;
+    } | null>(null);
     const reportsRequest = useRef(0);
     const detailRequest = useRef(0);
 
@@ -264,7 +277,7 @@ export function MigrationVerificationPanel({
         setSelectedBankIds(new Set());
         setSelectedDecisionIds(new Set());
         void loadReports();
-    }, [loadReports]);
+    }, [loadReports, batchStatus, batchEventCount]);
 
     useEffect(() => {
         if (!selectedReportId) {
@@ -324,6 +337,14 @@ export function MigrationVerificationPanel({
         exceptionMatches(exception, severityFilter, statusFilter, query),
     );
     const openRows = openExceptions(exceptions);
+    const resolutionException = resolutionRequest
+        ? (exceptions.find((exception) => exception.id === resolutionRequest.exceptionId) ?? null)
+        : null;
+    const refreshReportEvidence = useCallback(async () => {
+        await onBatchChanged();
+        await loadReports();
+        if (selectedReportId) await loadDetail(selectedReportId);
+    }, [loadDetail, loadReports, onBatchChanged, selectedReportId]);
     const canAccept = Boolean(
         report &&
         report.overall_result === 'documented_difference' &&
@@ -435,10 +456,10 @@ export function MigrationVerificationPanel({
     return (
         <section
             id="migration-verification-panel"
-            className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+            className="@container overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
         >
             <div className="border-b border-slate-200 p-4 dark:border-slate-800">
-                <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+                <div className="flex flex-col gap-4 @lg:flex-row @lg:items-start @lg:justify-between">
                     <div>
                         <div className="flex flex-wrap items-center gap-2">
                             <h2 className="text-base font-semibold text-slate-950 dark:text-slate-50">
@@ -553,8 +574,8 @@ export function MigrationVerificationPanel({
                     )}
             </div>
 
-            <div className="grid min-w-0 gap-0 xl:grid-cols-[320px_minmax(0,1fr)]">
-                <aside className="border-b border-slate-200 p-4 xl:border-r xl:border-b-0 dark:border-slate-800">
+            <div className="grid min-w-0 gap-0">
+                <aside className="border-b border-slate-200 p-4 dark:border-slate-800">
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                         Immutable reports
                     </h3>
@@ -572,7 +593,10 @@ export function MigrationVerificationPanel({
                             truthful status.
                         </p>
                     ) : (
-                        <ul className="mt-3 space-y-2" aria-label="Verification reports">
+                        <ul
+                            className="mt-3 grid gap-2 @sm:grid-cols-2 @xl:grid-cols-3"
+                            aria-label="Verification reports"
+                        >
                             {reports.map((item) => (
                                 <li key={item.id}>
                                     <button
@@ -631,7 +655,7 @@ export function MigrationVerificationPanel({
                     ) : (
                         <div className="space-y-5">
                             <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-                                <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                                <div className="flex flex-col gap-3 @lg:flex-row @lg:items-start @lg:justify-between">
                                     <div>
                                         <div className="flex flex-wrap items-center gap-2">
                                             <h3 className="text-base font-semibold text-slate-950 dark:text-slate-50">
@@ -673,7 +697,7 @@ export function MigrationVerificationPanel({
                                         and the signer is an owner or accountant.
                                     </p>
                                 )}
-                                <dl className="mt-4 grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-4">
+                                <dl className="mt-4 grid gap-3 text-sm @sm:grid-cols-2 @3xl:grid-cols-4">
                                     <div>
                                         <dt className="text-xs text-slate-500">Report ID</dt>
                                         <dd className="break-all font-mono text-xs">{report.id}</dd>
@@ -726,6 +750,11 @@ export function MigrationVerificationPanel({
                                 setQuery={setQuery}
                                 expanded={expandedExceptions}
                                 toggle={(id) => toggleSet(setExpandedExceptions, id)}
+                                canManage={canManage}
+                                ownerOrAccountant={role === 'owner' || role === 'accountant'}
+                                onResolutionAction={(exception, action) =>
+                                    setResolutionRequest({ exceptionId: exception.id, action })
+                                }
                             />
 
                             <AcceptanceHistory detail={detail} />
@@ -746,7 +775,7 @@ export function MigrationVerificationPanel({
                                         are selectable. If that evidence is unavailable, remediation scope stays
                                         unavailable; healthy or unlinked journal groups are never inferred.
                                     </p>
-                                    <div className="mt-4 grid gap-4 xl:grid-cols-3">
+                                    <div className="mt-4 grid gap-4 @md:grid-cols-2 @3xl:grid-cols-3">
                                         <RemediationChecklist
                                             title={`Journal groups in exact report (${journalCandidates.length})`}
                                             empty="No exact failing or unresolved journal-group evidence is available; scope is unavailable rather than widened."
@@ -807,7 +836,7 @@ export function MigrationVerificationPanel({
                                                 Record corrective mapping redecision from approved mappings (
                                                 {approvedMappings.length})
                                             </summary>
-                                            <div className="mt-3 grid gap-2 lg:grid-cols-2">
+                                            <div className="mt-3 grid gap-2 @lg:grid-cols-2">
                                                 {approvedMappings.map((mapping) => (
                                                     <div
                                                         key={mapping.state_id}
@@ -912,6 +941,21 @@ export function MigrationVerificationPanel({
                         await onBatchChanged();
                         await loadReports();
                         await loadDetail(report.id);
+                    }}
+                />
+            )}
+            {resolutionRequest && resolutionException && (
+                <ExceptionResolutionModal
+                    slug={slug}
+                    exception={resolutionException}
+                    action={resolutionRequest.action}
+                    canManage={canManage}
+                    ownerOrAccountant={role === 'owner' || role === 'accountant'}
+                    onClose={() => setResolutionRequest(null)}
+                    onRefreshEvidence={refreshReportEvidence}
+                    onComplete={async () => {
+                        setResolutionRequest(null);
+                        await refreshReportEvidence();
                     }}
                 />
             )}
@@ -1094,6 +1138,9 @@ function ExceptionBrowser({
     setQuery,
     expanded,
     toggle,
+    canManage,
+    ownerOrAccountant,
+    onResolutionAction,
 }: {
     exceptions: VerificationException[];
     allCount: number;
@@ -1107,11 +1154,14 @@ function ExceptionBrowser({
     setQuery: (value: string) => void;
     expanded: Set<string>;
     toggle: (id: string) => void;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
 }) {
     return (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="@container rounded-xl border border-slate-200 dark:border-slate-800">
             <div className="border-b border-slate-200 p-4 dark:border-slate-800">
-                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                <div className="flex flex-col gap-3 @lg:flex-row @lg:items-end @lg:justify-between">
                     <div>
                         <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
                             Exception drill-down
@@ -1120,7 +1170,7 @@ function ExceptionBrowser({
                             {exceptions.length} of {allCount} exception rows shown. Filtering never alters evidence.
                         </p>
                     </div>
-                    <div className="grid gap-2 sm:grid-cols-3 lg:w-2/3">
+                    <div className="grid gap-2 @sm:grid-cols-3 @lg:w-2/3">
                         <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                             Severity
                             <select
@@ -1210,7 +1260,7 @@ function ExceptionBrowser({
                                     </span>
                                 </button>
                                 {open && (
-                                    <div className="grid gap-3 bg-slate-50 p-4 text-xs dark:bg-slate-950/40 lg:grid-cols-3">
+                                    <div className="grid gap-3 bg-slate-50 p-4 text-xs dark:bg-slate-950/40 @xl:grid-cols-2 @3xl:grid-cols-3">
                                         <div>
                                             <h4 className="font-semibold">Exception evidence</h4>
                                             <EvidenceTable
@@ -1226,6 +1276,9 @@ function ExceptionBrowser({
                                                     severity: exception.severity,
                                                     reason_code: exception.reason_code,
                                                     status: exception.status,
+                                                    exact_version: exception.version,
+                                                    verification_report_id: exception.verification_report_id,
+                                                    verification_report_sha256: exception.verification_report_sha256,
                                                 }}
                                                 caption="Exception immutable identifiers"
                                             />
@@ -1264,6 +1317,12 @@ function ExceptionBrowser({
                                                 </p>
                                             )}
                                         </div>
+                                        <ExceptionRecoveryEvidence
+                                            exception={exception}
+                                            canManage={canManage}
+                                            ownerOrAccountant={ownerOrAccountant}
+                                            onResolutionAction={onResolutionAction}
+                                        />
                                     </div>
                                 )}
                             </li>
@@ -1275,13 +1334,498 @@ function ExceptionBrowser({
     );
 }
 
+export function ExceptionRecoveryEvidence({
+    exception,
+    canManage,
+    ownerOrAccountant,
+    onResolutionAction,
+}: {
+    exception: ExceptionRecoveryTarget;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onResolutionAction: (exception: ExceptionRecoveryTarget, action: ExceptionResolutionAction) => void;
+}) {
+    const linked = exception.linked_exact_evidence;
+    const supersessionClosure = terminalArchiveSupersessionClosure(exception);
+    const actions: Array<{ action: ExceptionResolutionAction; label: string }> = [
+        { action: 'acknowledged', label: 'Acknowledge' },
+        { action: 'resolved', label: 'Resolve' },
+        { action: 'accepted', label: 'Accept' },
+    ];
+    return (
+        <div className="@container rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 @xl:col-span-2 @3xl:col-span-3">
+            <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between">
+                <div className="min-w-0 flex-1">
+                    <h4 className="font-semibold">Exact recovery evidence</h4>
+                    <p className="mt-1 text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+                        Backend-projected exception version {exception.version}; acknowledgments are visible review
+                        markers only and are not closure. Resolved/accepted transitions use the exact version and
+                        backend-validated immutable evidence.
+                    </p>
+                    <div className="mt-2 grid gap-2 text-[11px] @sm:grid-cols-2">
+                        <div className="rounded bg-slate-50 p-2 dark:bg-slate-950/50">
+                            <div className="font-semibold">Verification report</div>
+                            <div className="mt-1 break-all font-mono">
+                                {linked.verification_report?.verification_report_id ?? 'Unavailable'}
+                            </div>
+                            <div className="break-all font-mono text-slate-500">
+                                SHA-256 {linked.verification_report?.report_sha256 ?? 'Unavailable'}
+                            </div>
+                        </div>
+                        <div className="rounded bg-slate-50 p-2 dark:bg-slate-950/50">
+                            <div className="font-semibold">
+                                Linked parallel comparisons ({linked.parallel_comparisons.length})
+                            </div>
+                            {linked.parallel_comparisons.length === 0 ? (
+                                <div className="mt-1 text-slate-500">No linked comparison evidence.</div>
+                            ) : (
+                                linked.parallel_comparisons.map((comparison) => (
+                                    <div key={comparison.comparison_id} className="mt-1 break-all font-mono">
+                                        {comparison.comparison_id} · root-chain {comparison.root_chain_sequence}
+                                        <div className="text-slate-500">
+                                            SHA-256 {comparison.canonical_comparison_sha256}
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    </div>
+                    {supersessionClosure ? (
+                        <div
+                            className={cx(
+                                'mt-2 rounded border p-2 text-[11px]',
+                                supersessionClosure.closureValid
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100'
+                                    : 'border-red-200 bg-red-50 text-red-950 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100',
+                            )}
+                        >
+                            <div className="font-semibold">System terminal-archive supersession closure</div>
+                            <p className="mt-1 leading-5">
+                                Backend lifecycle closure {supersessionClosure.lifecycleClosure}; closure evidence is{' '}
+                                {supersessionClosure.closureValid ? 'valid' : 'not valid'}. The wrong archive remains
+                                immutable history and the replacement archive is new immutable evidence. Manual
+                                Accept/Resolve actions are not available for this closed exception.
+                            </p>
+                            <div className="mt-2">
+                                <EvidenceTable
+                                    value={{
+                                        exception_status: exception.status,
+                                        current_projected_exception_version: exception.version,
+                                        exact_submitted_exception_version: supersessionClosure.exactExceptionVersion,
+                                        closure_valid: supersessionClosure.closureValid,
+                                        terminal_archive_supersession_id: supersessionClosure.supersessionId,
+                                        superseded_final_archive_batch_id:
+                                            supersessionClosure.supersededFinalArchiveBatchId,
+                                        replacement_final_archive_batch_id:
+                                            supersessionClosure.replacementFinalArchiveBatchId,
+                                        superseded_artifact_id: supersessionClosure.supersededArtifactId,
+                                        replacement_artifact_id: supersessionClosure.replacementArtifactId,
+                                        superseded_payload_sha256: supersessionClosure.supersededPayloadSha256,
+                                        replacement_payload_sha256: supersessionClosure.replacementPayloadSha256,
+                                        superseded_canonical_snapshot_sha256:
+                                            supersessionClosure.supersededCanonicalSnapshotSha256,
+                                        replacement_canonical_snapshot_sha256:
+                                            supersessionClosure.replacementCanonicalSnapshotSha256,
+                                        failure_verification_report_id: supersessionClosure.failureVerificationReportId,
+                                        failure_verification_report_sha256:
+                                            supersessionClosure.failureVerificationReportSha256,
+                                        workspace_state_event_id: supersessionClosure.workspaceStateEventId,
+                                        actor_type: supersessionClosure.actorType,
+                                        actor_user_id: supersessionClosure.actorUserId,
+                                        actor_capability: supersessionClosure.actorCapability,
+                                        correlation_id: supersessionClosure.correlationId,
+                                    }}
+                                    caption="Exact terminal archive supersession closure evidence"
+                                />
+                            </div>
+                        </div>
+                    ) : (
+                        exception.resolution_evidence && (
+                            <div className="mt-2 rounded border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+                                <div className="font-semibold">Immutable exception recovery evidence</div>
+                                <div className="mt-1">
+                                    Exact submitted version:{' '}
+                                    {typeof exception.resolution_evidence.exact_exception_version === 'number'
+                                        ? exception.resolution_evidence.exact_exception_version
+                                        : 'Unavailable'}
+                                </div>
+                                <div className="mt-1 break-words">
+                                    Signed reason:{' '}
+                                    {typeof exception.resolution_evidence.reason === 'string'
+                                        ? exception.resolution_evidence.reason
+                                        : 'Unavailable'}
+                                </div>
+                                {typeof exception.resolution_evidence.validated_resolution_evidence === 'object' &&
+                                    exception.resolution_evidence.validated_resolution_evidence !== null && (
+                                        <div className="mt-1 break-all font-mono">
+                                            Validated resolution evidence:{' '}
+                                            {JSON.stringify(
+                                                exception.resolution_evidence.validated_resolution_evidence,
+                                            )}
+                                        </div>
+                                    )}
+                            </div>
+                        )
+                    )}
+                </div>
+                {!supersessionClosure && (
+                    <div className="grid gap-2 @sm:grid-cols-3 @2xl:w-64 @2xl:grid-cols-1">
+                        {actions.map(({ action, label }) => {
+                            const eligibility = exceptionResolutionEligibility(
+                                exception,
+                                action,
+                                canManage,
+                                ownerOrAccountant,
+                            );
+                            return (
+                                <div key={action}>
+                                    <button
+                                        type="button"
+                                        disabled={!eligibility.eligible}
+                                        onClick={() => onResolutionAction(exception, action)}
+                                        className={cx(buttonSecondary, 'min-h-9 w-full px-3 py-1.5 text-xs')}
+                                    >
+                                        {label}
+                                    </button>
+                                    {!eligibility.eligible && (
+                                        <p className="mt-1 text-[10px] leading-4 text-slate-500 dark:text-slate-400">
+                                            {eligibility.reason}
+                                        </p>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+export function ExceptionResolutionModal({
+    slug,
+    exception,
+    action,
+    canManage,
+    ownerOrAccountant,
+    onClose,
+    onRefreshEvidence,
+    onComplete,
+}: {
+    slug: string;
+    exception: ExceptionRecoveryTarget;
+    action: ExceptionResolutionAction;
+    canManage: boolean;
+    ownerOrAccountant: boolean;
+    onClose: () => void;
+    onRefreshEvidence: () => Promise<void>;
+    onComplete: () => Promise<void>;
+}) {
+    const { showToast } = useToast();
+    const [reason, setReason] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [comparisonId, setComparisonId] = useState('');
+    const eligibility = exceptionResolutionEligibility(exception, action, canManage, ownerOrAccountant);
+    const resolutionCandidates = useMemo(() => correctiveComparisonCandidates(exception), [exception]);
+    const selectedComparison =
+        resolutionCandidates.find((comparison) => comparison.comparison_id === comparisonId) ?? null;
+    const blockedResolutionCandidates = resolutionCandidates.filter(
+        (comparison) => !resolutionCandidateIsSelectable(comparison),
+    );
+
+    useEffect(() => {
+        setReason('');
+        setError(null);
+        setComparisonId('');
+    }, [action, exception.id]);
+
+    const actionTitle =
+        action === 'acknowledged'
+            ? 'Acknowledge exception'
+            : action === 'resolved'
+              ? 'Resolve exception'
+              : 'Accept exact difference';
+    const reasonByteLength = utf8ByteLength(reason.trim());
+    const reasonTooLong = reasonByteLength > 4096;
+    const submitDisabled =
+        submitting ||
+        !eligibility.eligible ||
+        reasonByteLength === 0 ||
+        reasonTooLong ||
+        (action === 'resolved' && (!selectedComparison || !resolutionCandidateIsSelectable(selectedComparison)));
+
+    const submit = async () => {
+        if (submitDisabled) return;
+        setSubmitting(true);
+        setError(null);
+        const evidenceJson =
+            action === 'resolved' && selectedComparison
+                ? {
+                      resolution_evidence: {
+                          parallel_comparison_id: selectedComparison.comparison_id,
+                          canonical_comparison_sha256: selectedComparison.canonical_comparison_sha256,
+                      },
+                  }
+                : {};
+        const idempotencyKey = await exceptionResolutionIdempotencyKey({
+            exceptionId: exception.id,
+            action,
+            exactExceptionVersion: exception.version,
+            reason: reason.trim(),
+            evidenceJson,
+        });
+        try {
+            const response = await fetch(workspacePath(slug, `/migration/exceptions/${exception.id}/resolutions`), {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: getJsonHeaders(),
+                body: JSON.stringify({
+                    action,
+                    exact_exception_version: exception.version,
+                    reason: reason.trim(),
+                    evidence_json: evidenceJson,
+                    idempotency_key: idempotencyKey,
+                }),
+            });
+            if (!response.ok) {
+                const message = await parseError(response, 'Exception recovery failed');
+                if (response.status === 409) {
+                    setError(`${message} Exact evidence was refreshed; review the current version before retrying.`);
+                    await onRefreshEvidence();
+                } else {
+                    setError(message);
+                }
+                return;
+            }
+            const payload = await response.json();
+            const result = payload?.exception_resolution;
+            if (
+                result?.migration_exception_id !== exception.id ||
+                result?.next_status !== action ||
+                result?.exact_exception_version !== exception.version
+            ) {
+                setError('Backend response did not match the exact exception recovery request; no success is claimed.');
+                await onRefreshEvidence();
+                return;
+            }
+            showToast(
+                result.idempotent_replay
+                    ? 'Exact exception recovery replay loaded; no duplicate evidence was created.'
+                    : `Exception ${action} with backend-validated exact evidence.`,
+                { icon: 'success' },
+            );
+            await onComplete();
+        } catch (submitError) {
+            setError(submitError instanceof Error ? submitError.message : 'Exception recovery failed');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    return (
+        <Modal
+            open
+            onClose={onClose}
+            title={actionTitle}
+            size="xl"
+            mobile="fullscreen"
+            footer={
+                <>
+                    <button type="button" className={buttonSecondary} onClick={onClose} disabled={submitting}>
+                        Cancel
+                    </button>
+                    <button type="button" className={buttonPrimary} onClick={submit} disabled={submitDisabled}>
+                        {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                        Record {action}
+                    </button>
+                </>
+            }
+        >
+            <div className="space-y-4">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                    {action === 'acknowledged'
+                        ? 'Acknowledgment only marks the exception as visibly reviewed. It is not closure and does not satisfy cutover by itself.'
+                        : action === 'resolved'
+                          ? 'Resolution must bind a later exact parallel comparison covering the original drift window. The backend revalidates exact scope, hash, completeness, and deterministic ordering.'
+                          : 'Acceptance is a signed exact-difference decision limited by the backend to genuine drift evidence. It is immutable once recorded.'}
+                </div>
+                {!eligibility.eligible && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                        {eligibility.reason}
+                    </div>
+                )}
+                {error && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
+                        {error}
+                    </div>
+                )}
+                <dl className="grid gap-3 text-xs md:grid-cols-2">
+                    <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/40">
+                        <dt className="font-semibold text-slate-500">Exception / exact version</dt>
+                        <dd className="mt-1 break-all font-mono text-slate-900 dark:text-slate-100">
+                            {exception.id} · v{exception.version}
+                        </dd>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/40">
+                        <dt className="font-semibold text-slate-500">Verification report / hash</dt>
+                        <dd className="mt-1 break-all font-mono text-slate-900 dark:text-slate-100">
+                            {exception.verification_report_id ?? 'No verification report — original parallel evidence'}
+                            <br />
+                            SHA-256 {exception.verification_report_sha256 ?? 'unavailable'}
+                        </dd>
+                    </div>
+                </dl>
+                <div>
+                    <h4 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
+                        Linked exact immutable evidence
+                    </h4>
+                    {exception.linked_exact_evidence.parallel_comparisons.length === 0 ? (
+                        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                            No parallel-comparison evidence is linked. Exact verification-report evidence is used when
+                            projected above; otherwise recovery remains limited by backend validation.
+                        </p>
+                    ) : (
+                        <ul className="mt-2 space-y-2">
+                            {exception.linked_exact_evidence.parallel_comparisons.map((comparison) => (
+                                <li
+                                    key={comparison.comparison_id}
+                                    className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                                >
+                                    <div className="break-all font-mono font-semibold">{comparison.comparison_id}</div>
+                                    <div className="mt-1 break-all font-mono text-slate-500">
+                                        SHA-256 {comparison.canonical_comparison_sha256}
+                                    </div>
+                                    <div className="mt-1 text-slate-600 dark:text-slate-300">
+                                        Root-chain {comparison.root_chain_sequence} ·{' '}
+                                        {comparison.comparison_period_start} to {comparison.comparison_period_end} ·{' '}
+                                        {comparison.currency_code} · {titleize(comparison.drift_classification)}
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </div>
+                {action === 'resolved' && (
+                    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                        <label htmlFor="resolution-comparison" className={labelClass}>
+                            Later exact comparison evidence
+                        </label>
+                        <select
+                            id="resolution-comparison"
+                            className={inputClass}
+                            value={comparisonId}
+                            onChange={(event) => setComparisonId(event.target.value)}
+                            aria-describedby={
+                                blockedResolutionCandidates.length > 0
+                                    ? 'resolution-comparison-help resolution-comparison-blocked'
+                                    : 'resolution-comparison-help'
+                            }
+                        >
+                            <option value="">Select a later comparison</option>
+                            {resolutionCandidates.map((comparison) => {
+                                const selectable = resolutionCandidateIsSelectable(comparison);
+                                const blocking = resolutionCandidateBlockingText(comparison);
+                                return (
+                                    <option
+                                        key={comparison.comparison_id}
+                                        value={comparison.comparison_id}
+                                        disabled={!selectable}
+                                    >
+                                        {comparison.comparison_period_start} to {comparison.comparison_period_end} ·
+                                        root-chain {comparison.root_chain_sequence} · {comparison.comparison_id}
+                                        {selectable ? '' : ` · blocked${blocking ? `: ${blocking}` : ''}`}
+                                    </option>
+                                );
+                            })}
+                        </select>
+                        <p
+                            id="resolution-comparison-help"
+                            className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400"
+                        >
+                            Backend-projected root-chain candidates are already later, non-original, exact-scope, and
+                            coverage-evaluated. Ineligible rows stay visible but cannot be selected; the backend still
+                            revalidates the exact comparison ID and hash on submit.
+                        </p>
+                        {resolutionCandidates.length === 0 && (
+                            <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                                No backend-projected later root-chain comparison evidence is available. Manual
+                                resolution stays disabled rather than inventing evidence.
+                            </p>
+                        )}
+                        {blockedResolutionCandidates.length > 0 && (
+                            <ul
+                                id="resolution-comparison-blocked"
+                                className="mt-2 space-y-1 rounded-lg bg-slate-50 p-2 text-xs text-slate-600 dark:bg-slate-950/40 dark:text-slate-300"
+                            >
+                                {blockedResolutionCandidates.map((comparison) => (
+                                    <li key={`blocked-${comparison.comparison_id}`}>
+                                        Root-chain {comparison.root_chain_sequence} blocked:{' '}
+                                        {resolutionCandidateBlockingText(comparison) || 'backend eligibility rejected'}
+                                        {comparison.non_acceptance_eligible_exception_reasons.length > 0
+                                            ? ` · exception classes ${comparison.non_acceptance_eligible_exception_reasons
+                                                  .map((reason) => titleize(reason))
+                                                  .join(', ')}`
+                                            : ''}
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        {selectedComparison && (
+                            <div className="mt-2 rounded-lg bg-slate-50 p-2 font-mono text-[11px] break-all dark:bg-slate-950/40">
+                                {selectedComparison.comparison_id}
+                                <br />
+                                SHA-256 {selectedComparison.canonical_comparison_sha256}
+                                <br />
+                                Coverage object families{' '}
+                                {selectedComparison.coverage_object_families_complete ? 'complete' : 'incomplete'} ·
+                                watermark {selectedComparison.coverage_watermark_complete ? 'complete' : 'incomplete'}
+                            </div>
+                        )}
+                    </div>
+                )}
+                <p className="rounded-lg bg-slate-50 p-2 text-xs leading-5 text-slate-500 dark:bg-slate-950/40 dark:text-slate-400">
+                    Retrying unchanged input after an uncertain network result reuses the same deterministic idempotency
+                    intent. Editing the reason, exact evidence, action, or exception version creates a new intent.
+                </p>
+                <div>
+                    <label htmlFor="exception-resolution-reason" className={labelClass}>
+                        Exact signed reason
+                    </label>
+                    <textarea
+                        id="exception-resolution-reason"
+                        className={cx(inputClass, 'min-h-28')}
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        maxLength={4096}
+                        placeholder="State the exact operational/accounting reason for this recovery decision."
+                    />
+                    <p
+                        className={cx(
+                            'mt-1 text-xs',
+                            reasonTooLong ? 'text-red-700 dark:text-red-300' : 'text-slate-500 dark:text-slate-400',
+                        )}
+                    >
+                        {reasonByteLength}/4096 UTF-8 bytes
+                        {reasonTooLong ? ' — reduce the reason before submitting.' : ''}
+                    </p>
+                </div>
+            </div>
+        </Modal>
+    );
+}
+
 function AcceptanceHistory({ detail }: { detail: VerificationReportDetail }) {
     return (
         <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-            <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">Immutable acceptance evidence</h3>
+            <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-50">
+                Immutable report-level acceptance evidence
+            </h3>
             {detail.acceptances.length === 0 ? (
                 <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-                    No documented-difference acceptance has been recorded for this exact report.
+                    No report-level documented-difference acceptance has been recorded for this exact report.
+                    Exception-level accepted/resolved recovery evidence remains visible in each exception drill-down and
+                    does not create a report-level acceptance row.
                 </p>
             ) : (
                 <div className="mt-3 space-y-3">

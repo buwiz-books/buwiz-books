@@ -614,7 +614,7 @@ export default function AccountsIndex({
     return (
         <AppLayout>
             <Head title="Chart of Accounts" />
-            <div className="h-[calc(100dvh-0px)]">
+            <div className="h-[calc(100dvh-3.5rem)]">
                 <CategoryManagerLayout
                     backHref={workspacePath(slug, '/dashboard')}
                     sidePanel={sidePanel}

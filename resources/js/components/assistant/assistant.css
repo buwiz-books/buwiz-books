@@ -13,8 +13,10 @@
         --ba-left: 72px;
     }
 }
-.ba-box,
-.ba-hidden {
+.ba-island .ba-box {
+    max-height: calc(100dvh - 3.5rem - max(14px, env(safe-area-inset-bottom)) - 8px);
+}
+.ba-box {
     --paper: #fff;
     --ink: #1b2033;
     --muted: #56627a;
@@ -34,22 +36,13 @@
     font-size: 13px;
     line-height: 1.45;
 }
-.dark :is(.ba-box, .ba-hidden) {
+.dark .ba-box {
     --paper: #171e2f;
     --ink: #f3f5fe;
     --muted: #b3bed5;
     --accent: #c3b5ff;
     --soft: #322a56;
     --rule: #313b50;
-}
-.ba-hidden {
-    position: fixed;
-    z-index: 29;
-    bottom: 10px;
-    right: 12px;
-    display: flex;
-    align-items: center;
-    padding: 2px 9px 2px 3px;
 }
 .ba-box {
     display: flex;
@@ -84,8 +77,7 @@
 .ba-full {
     padding: 16px max(12px, (100% - 800px) / 2);
 }
-.ba-box button,
-.ba-hidden button {
+.ba-box button {
     cursor: pointer;
 }
 .ba-box button:disabled {
@@ -96,8 +88,7 @@
 .ba-tool {
     flex-shrink: 0;
 }
-.ba-box button:focus-visible,
-.ba-hidden button:focus-visible {
+.ba-box button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
 }
@@ -280,8 +271,19 @@
     .ba-box {
         padding: 6px 7px;
     }
-    .ba-speech {
-        display: none;
+    .ba-compose {
+        flex-wrap: wrap;
+        justify-content: space-between;
+    }
+    .ba-compose:not(.ba-compose-expanded) textarea {
+        order: -1;
+        flex: 0 0 100%;
+        height: 38px;
+        padding-block: 8px;
+    }
+    .ba-compose .ba-tool {
+        min-height: 40px;
+        width: 40px;
     }
     .ba-title,
     .ba-expand {
@@ -299,5 +301,186 @@
     }
     .ba-dialog:not(.ba-screen) {
         margin-bottom: max(10px, env(safe-area-inset-bottom));
+    }
+}
+.ba-markdown > * + *,
+.ba-markdown li > * + * {
+    margin-top: 0.6em;
+}
+.ba-markdown :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 1.1em;
+    font-weight: 650;
+    line-height: 1.35;
+}
+.ba-markdown ul {
+    list-style: disc;
+}
+.ba-markdown ol {
+    list-style: decimal;
+}
+.ba-markdown :is(ul, ol) {
+    padding-left: 1.4em;
+}
+.ba-markdown a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.ba-markdown :is(pre, code, blockquote, th) {
+    background: var(--soft);
+}
+.ba-markdown :is(pre, blockquote) {
+    padding: 10px;
+    border-radius: 8px;
+    overflow: auto;
+}
+.ba-markdown table {
+    width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+.ba-markdown :is(th, td) {
+    padding: 5px 9px;
+    border-bottom: 1px solid var(--rule);
+}
+.ba-card {
+    min-width: 0;
+    width: min(100%, 32rem);
+    border: 1px solid var(--rule);
+    border-radius: 14px;
+    padding: 14px 16px;
+    font-size: 14px;
+}
+.ba-panel .ba-card {
+    margin: 4px auto;
+}
+.ba-card h3,
+.ba-card label,
+.ba-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.ba-card h3 {
+    font-weight: 650;
+}
+.ba-card h3 svg {
+    color: var(--accent);
+}
+.ba-note {
+    margin: 3px 0 8px;
+    color: var(--muted);
+    font-size: 13px;
+}
+.ba-card dl > div {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 10px;
+    border-top: 1px solid var(--rule);
+    padding-block: 6px;
+}
+.ba-card dt {
+    color: var(--muted);
+}
+.ba-card dt::first-letter {
+    text-transform: uppercase;
+}
+.ba-card dd {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    font-weight: 550;
+    white-space: pre-wrap;
+}
+.ba-card label {
+    cursor: pointer;
+    min-height: 38px;
+    border-radius: 8px;
+    padding: 5px 8px;
+}
+.ba-card label:hover,
+.ba-card label:has(:checked) {
+    background: var(--soft);
+}
+.ba-card input {
+    accent-color: var(--accent);
+    flex-shrink: 0;
+}
+.ba-card input[type='text'] {
+    margin-top: 6px;
+    border: 1px solid var(--rule);
+    padding: 8px 10px;
+    border-radius: 8px;
+    width: 100%;
+    font-size: 16px;
+}
+.ba-card input:focus-visible {
+    outline: 2px solid var(--accent);
+}
+.ba-actions {
+    justify-content: flex-end;
+    margin-top: 12px;
+    flex-wrap: wrap;
+}
+.ba-actions button {
+    min-height: 38px;
+    padding: 6px 12px;
+    color: var(--muted);
+    border-radius: 9px;
+    font-weight: 600;
+}
+.ba-actions button + button {
+    background: var(--accent);
+    color: var(--paper);
+}
+.ba-actions button:hover:not(:disabled) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.ba-actions button:focus-visible {
+    outline-color: currentColor;
+    outline-offset: -4px;
+}
+
+.ba-attach {
+    position: fixed;
+    z-index: 28;
+    display: grid;
+    place-items: center;
+    background: #6141c5;
+    color: white;
+    border-radius: 9px;
+    width: 30px;
+    height: 30px;
+    cursor: pointer;
+    box-shadow: 0 2px 6px #151c3921;
+}
+.ba-attach:hover {
+    background: #493095;
+}
+[data-assistant-slot] .ba-attach {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: auto;
+    border-radius: 50%;
+}
+@media (hover: hover) and (pointer: fine) {
+    .ba-tool:hover svg {
+        stroke-width: 2.4;
+    }
+    .ba-history > div:not(:last-child):not(:hover, :focus-within) .ba-read {
+        opacity: 0;
+    }
+}
+@media (max-width: 540px) {
+    .ba-history {
+        padding: 8px;
+    }
+    .ba-card label,
+    .ba-actions button {
+        min-height: 44px;
+    }
+    .ba-box header {
+        flex-wrap: wrap;
     }
 }
