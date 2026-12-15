@@ -11,6 +11,7 @@ import {
     cutoverAttestationIdempotencyKey,
     cutoverBatchActorRole,
     latestFinalVerification,
+    latestPassedFinalVerification,
     readyReportIdFromEvents,
     idempotencyKey,
     staleArchiveAttestations,
@@ -145,6 +146,16 @@ describe('cutover chain helpers', () => {
     it('chooses the latest final-cutover verification report only', () => {
         expect(latestFinalVerification([report('pre', 'pre_commit_validation'), report('final')])?.id).toBe('final');
         expect(latestFinalVerification([report('post', 'post_commit_verification')])).toBeNull();
+    });
+
+    it('chooses the newest passed final-cutover report even when a later rerun fails', () => {
+        expect(
+            latestPassedFinalVerification([
+                report('passed', 'final_cutover_verification', 'passed'),
+                report('failed', 'final_cutover_verification', 'failed'),
+            ])?.id,
+        ).toBe('passed');
+        expect(latestPassedFinalVerification([report('failed', 'final_cutover_verification', 'failed')])).toBeNull();
     });
 
     it('uses the exact evented report that transitioned the batch to cutover_ready', () => {

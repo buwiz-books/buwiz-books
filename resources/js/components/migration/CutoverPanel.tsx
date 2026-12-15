@@ -24,6 +24,7 @@ import {
     finalArchiveBatches,
     idempotencyKey,
     latestFinalVerification,
+    latestPassedFinalVerification,
     readyReportIdFromEvents,
     shortId,
     staleArchiveAttestations,
@@ -142,6 +143,74 @@ function EvidenceLine({ label, value, mono = false }: { label: string; value: Re
             >
                 {value}
             </dd>
+        </div>
+    );
+}
+
+function backendEvidenceValue(value: unknown): string {
+    return typeof value === 'string' && value.length > 0 ? value : 'Unavailable';
+}
+
+function SignoffScopeEvidence({ detail }: { detail: Record<string, unknown> }) {
+    const exactCount = detail.exact_scope_attestation_count;
+    const historicalCount = detail.historical_attestation_count;
+    const staleCount = detail.stale_or_misbound_attestation_count;
+    const scope =
+        detail.required_exact_scope &&
+        typeof detail.required_exact_scope === 'object' &&
+        !Array.isArray(detail.required_exact_scope)
+            ? (detail.required_exact_scope as Record<string, unknown>)
+            : null;
+    if (!scope && typeof exactCount !== 'number') return null;
+    return (
+        <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950/50">
+            <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                <StatusPill tone={exactCount === 0 ? 'red' : 'green'}>
+                    Exact current signoffs: {typeof exactCount === 'number' ? exactCount : 'unavailable'}
+                </StatusPill>
+                <StatusPill tone="slate">
+                    Immutable historical rows: {typeof historicalCount === 'number' ? historicalCount : 'unavailable'}
+                </StatusPill>
+                <StatusPill tone={staleCount === 0 ? 'green' : 'amber'}>
+                    Stale/misbound rows: {typeof staleCount === 'number' ? staleCount : 'unavailable'}
+                </StatusPill>
+            </div>
+            {scope && (
+                <>
+                    <dl className="mt-3 grid gap-3 md:grid-cols-2">
+                        <EvidenceLine
+                            label="Required final archive"
+                            value={backendEvidenceValue(scope.final_archive_batch_id)}
+                            mono
+                        />
+                        <EvidenceLine
+                            label="Required artifact"
+                            value={backendEvidenceValue(scope.bound_artifact_id)}
+                            mono
+                        />
+                        <EvidenceLine
+                            label="Required payload SHA-256"
+                            value={backendEvidenceValue(scope.archive_payload_sha256)}
+                            mono
+                        />
+                        <EvidenceLine
+                            label="Passed report for cutoff/tax/reconciliation"
+                            value={backendEvidenceValue(scope.bound_verification_report_id)}
+                            mono
+                        />
+                        <EvidenceLine
+                            label="Passed report SHA-256"
+                            value={backendEvidenceValue(scope.verification_report_sha256)}
+                            mono
+                        />
+                    </dl>
+                    {typeof scope.required_binding === 'string' && (
+                        <p className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-400">
+                            Backend binding rule: {scope.required_binding}
+                        </p>
+                    )}
+                </>
+            )}
         </div>
     );
 }
@@ -443,14 +512,13 @@ export function CutoverPanel({
     const archiveDetail = detailFor(chain.finalArchive?.id);
     const cutoverDetail = detailFor(chain.cutover?.id);
     const cutoverReadyReportId = cutoverDetail ? readyReportIdFromEvents(cutoverDetail.batch_events) : null;
-    const archiveReport = chain.finalArchive?.id
-        ? latestFinalVerification(reportLists[chain.finalArchive.id] ?? [])
+    const passedArchiveReport = chain.finalArchive?.id
+        ? latestPassedFinalVerification(reportLists[chain.finalArchive.id] ?? [])
         : null;
     const selectedArchiveReport =
         detail.batch.batch_kind === 'final_archive'
             ? latestFinalVerification(reportLists[detail.batch.id] ?? [])
             : null;
-    const passedArchiveReport = archiveReport?.overall_result === 'passed' ? archiveReport : null;
     const currentArchivePassedReportIds = chain.finalArchive?.id
         ? (reportLists[chain.finalArchive.id] ?? [])
               .filter(
@@ -1632,6 +1700,7 @@ export function CutoverPanel({
                                                             {scalarEvidence(row.detail).join(' · ')}
                                                         </p>
                                                     )}
+                                                    <SignoffScopeEvidence detail={row.detail} />
                                                 </div>
                                                 <span className="break-all font-mono text-[11px] text-slate-400">
                                                     {row.hash.slice(0, 16)}…

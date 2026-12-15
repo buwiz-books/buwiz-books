@@ -144,6 +144,17 @@ export function latestFinalVerification(reports: VerificationReportSummary[]): V
     return finals.at(-1) ?? null;
 }
 
+export function latestPassedFinalVerification(reports: VerificationReportSummary[]): VerificationReportSummary | null {
+    return (
+        reports
+            .filter(
+                (report) =>
+                    report.verification_type === 'final_cutover_verification' && report.overall_result === 'passed',
+            )
+            .at(-1) ?? null
+    );
+}
+
 export interface TerminalArchiveRecoveryEvidenceSelection {
     report: VerificationReportSummary;
     detail: VerificationReportDetail;
