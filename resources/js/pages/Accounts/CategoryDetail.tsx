@@ -354,13 +354,6 @@ export default function CategoryDetailPage({
                                 />
                             </div>
 
-                            <span
-                                data-testid="category-scope-label"
-                                className="rounded-full bg-white/10 px-2 py-1 text-[10px] font-medium whitespace-nowrap text-white/85"
-                            >
-                                {include_children ? 'Including children' : 'Excluding children'}
-                            </span>
-
                             <div className="flex-1" />
 
                             <div className="relative z-10 flex shrink-0 items-center gap-2">
@@ -394,12 +387,15 @@ export default function CategoryDetailPage({
 
                     {/* Summary + Area Chart */}
                     <div className="max-h-[500px] overflow-hidden border-b border-[#e2e8f0] bg-white px-5 py-4 transition-all duration-300 dark:border-slate-700 dark:bg-[#1e293b]">
-                        <div className="mb-3 flex items-start justify-between">
+                        <div className="mb-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                             <div>
                                 <h2 className="text-base font-semibold text-[#1e293b] dark:text-white">
                                     {category.name}
                                 </h2>
-                                <p className="text-xs text-[#94a3b8]">{yearDisplay}</p>
+                                <p className="text-xs text-slate-600 dark:text-slate-400">
+                                    {yearDisplay}
+                                    {!include_children && childTree.length > 0 && ' · This category only'}
+                                </p>
                             </div>
                             <span className="tabular-figures text-xl font-bold text-[#1e293b] dark:text-white">
                                 {formatMoney(totalAmount, currency)}
