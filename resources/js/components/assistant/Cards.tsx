@@ -5,7 +5,7 @@ import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
 import { ShieldCheck, ListChecks, ReceiptText } from 'lucide-react';
 import { choice, financial, type Card } from './catalog';
-import { metric, type Metric, sourcePath } from './activity';
+import { metric, type Metric, type ServerReview, sourcePath } from './activity';
 import { Link } from '@inertiajs/react';
 import { formatMoney } from '@/lib/money';
 import type { Snapshot } from './api';
@@ -110,6 +110,101 @@ function Choice({ question, options, multiple }: z.infer<typeof choice>) {
                 </button>
             </div>
         </fieldset>
+    );
+}
+
+const permissions = {
+    draft_journals: 'Draft journals',
+    post_journals: 'Post journals',
+    reconcile: 'Reconcile',
+    manage_settings: 'Manage settings',
+    manage_coa: 'Manage chart of accounts',
+    manage_migration: 'Manage migration',
+};
+
+// Only v2 Books responses can reach this component, never a model-authored card.
+export function ReviewCard({
+    review,
+    respond,
+    dismiss,
+}: {
+    review: ServerReview;
+    respond: (decision: 'approve' | 'revoke') => void;
+    dismiss: () => void;
+}) {
+    const title = useId();
+    const account = review.operation === 'ledger.account_activity';
+    const filter = account
+        ? review.filter.status === 'posted'
+            ? 'Posted entries'
+            : 'Draft entries'
+        : review.filter.include_children
+          ? 'Includes subcategories'
+          : 'This category only';
+    const expiry = new Date(review.expires_at);
+    return (
+        <section className="ba-card ba-review" aria-labelledby={title}>
+            <h3 id={title}>
+                <ShieldCheck size={18} aria-hidden />
+                {account ? 'Read account activity?' : 'Read category activity?'}
+            </h3>
+            <p className="ba-note">Not yet read. Approval shows the result here once. No records will change.</p>
+            <dl>
+                <div>
+                    <dt>{account ? 'Account' : 'Category'}</dt>
+                    <dd>
+                        <bdi>{review.record.label}</bdi>
+                        {review.record.detail && (
+                            <small className="block">
+                                <bdi>{review.record.detail}</bdi>
+                            </small>
+                        )}
+                    </dd>
+                </div>
+                <div>
+                    <dt>Period</dt>
+                    <dd>
+                        {review.ranges.map(({ from, to }, i) => (
+                            <span className="block" key={i}>
+                                {from === to ? from : `${from} – ${to}`}
+                            </span>
+                        ))}
+                    </dd>
+                </div>
+                <div>
+                    <dt>Filter</dt>
+                    <dd>{filter}</dd>
+                </div>
+                <div>
+                    <dt>Permission</dt>
+                    <dd>{permissions[review.permission]}</dd>
+                </div>
+                <div>
+                    <dt>Expires</dt>
+                    <dd>
+                        <time dateTime={review.expires_at}>
+                            {expiry.toLocaleTimeString(undefined, {
+                                hour: 'numeric',
+                                minute: '2-digit',
+                                second: '2-digit',
+                                timeZoneName: 'short',
+                            })}
+                        </time>
+                    </dd>
+                </div>
+            </dl>
+            <div className="ba-actions">
+                <button type="button" onClick={dismiss}>
+                    Dismiss
+                </button>
+                <button type="button" onClick={() => respond('revoke')}>
+                    Deny
+                </button>
+                <button type="button" onClick={() => respond('approve')}>
+                    Approve
+                </button>
+            </div>
+        </section>
     );
 }
 

@@ -609,6 +609,17 @@
     background: var(--accent);
     color: var(--paper);
 }
+.ba-review {
+    overflow-wrap: anywhere;
+}
+.ba-review .ba-actions button:nth-child(2) {
+    background: var(--soft);
+    color: var(--ink);
+    margin-inline-start: auto;
+}
+.ba-history:has(.ba-review) {
+    max-height: 60dvh;
+}
 .ba-actions button:hover:not(:disabled) {
     text-decoration: underline;
     text-underline-offset: 3px;

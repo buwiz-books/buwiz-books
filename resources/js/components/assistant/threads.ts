@@ -9,10 +9,12 @@ import {
     questionView,
     readActivity,
     readQuestion,
+    submitReview,
     type ActivityRequest,
     type Metric,
     type PendingChoice,
     type QuestionRequest,
+    type ServerReview,
 } from './activity';
 
 export const questionLimit = 4000;
@@ -30,6 +32,8 @@ interface Turn {
     activity?: ActivityRequest;
     request?: QuestionRequest;
     pending?: PendingChoice;
+    review?: ServerReview;
+    response?: 'approve' | 'revoke';
     view?: AppliedView;
     question: string;
     context: Snapshot[];
@@ -38,6 +42,7 @@ interface Turn {
 }
 
 interface Reply {
+    review?: ServerReview;
     retryable?: boolean;
     retryView?: AppliedView;
     fallback?: boolean;
@@ -224,6 +229,8 @@ function attachmentReply(turn: Turn, answer?: string) {
 
 export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     if (thread.queue[0] !== turn) return thread;
+    if (result.review && (turn.activity || turn.request) && !turn.review)
+        return { ...thread, queue: [{ ...turn, review: result.review }, ...thread.queue.slice(1)], unread: true };
     if (turn.request && result.pending)
         return { ...thread, queue: [{ ...turn, pending: result.pending }, ...thread.queue.slice(1)], unread: true };
     const message = {
@@ -247,6 +254,11 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
         queue: thread.queue.slice(1),
         unread: true,
     };
+}
+
+export function respond(thread: Thread, turn: Turn, response: 'approve' | 'revoke'): Thread {
+    if (thread.queue[0] !== turn || !turn.review || turn.response) return thread;
+    return { ...thread, queue: [{ ...turn, response }, ...thread.queue.slice(1)] };
 }
 
 type Message = Thread['messages'][number];
@@ -403,6 +415,11 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
     const turn = thread.queue[0];
     const { question, context, images, activity, request, pending, source } = turn;
+    if (turn.review) {
+        const ref = activity ?? request;
+        if (!ref || !turn.response) return { error: 'Waiting for your decision.' };
+        return submitReview(slug, ref, turn.review, turn.response, signal);
+    }
     if (pending || waitingForSource(turn)) return { error: 'Waiting for your choice.' };
     if (activity) return readActivity(slug, activity, signal);
     if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
