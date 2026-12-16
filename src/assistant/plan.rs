@@ -892,6 +892,11 @@ pub fn route_turn(
             .iter()
             .filter_map(|op| eligible_operation(op, role, local_pilot).map(|e| e.id))
             .collect();
+        if eligible_ids.is_empty() {
+            return RouteDecision::Unavailable {
+                reason: UnavailableReason::NoEligibleOperations,
+            };
+        }
         return RouteDecision::MultiIntent {
             candidates: eligible_ids,
         };

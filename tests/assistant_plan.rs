@@ -310,6 +310,21 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
     );
     assert!(matches!(single_category, RouteDecision::NeedsPlan { .. }));
 
+    let previews = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "Show profit and loss and compare periods",
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        previews,
+        RouteDecision::Unavailable {
+            reason: UnavailableReason::NoEligibleOperations
+        }
+    );
+
     let both_eligible = route_books_turn(
         WorkspaceRole::Owner,
         true,
