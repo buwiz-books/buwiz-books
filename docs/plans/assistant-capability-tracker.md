@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F6.1 verified on [PR #141][f6-pr] above [F5][f5-pr]. Next unchecked: F6.2, disabled write registration. No restricted operations enabled, UI changes or production release. See F5.8 below for live parity and intermittent Savant failures under the unchanged ten-second budget.
+**Last checkpoint:** F6.2 implemented on [PR #141][f6-pr] above [F5][f5-pr]. Full Rust verification, review and CI pending. No restricted operations enabled, UI changes or production release. See F5.8 below for live parity and intermittent Savant failures under the unchanged ten-second budget.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -274,7 +274,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
 | F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [x] | [x] | [x] | [x] | [#141][f6-pr] draft |
-| F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [x] | [ ] | [ ] | [ ] | [#141][f6-pr] draft |
 | F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ### F7 · More operations (Rev 2 P2.2, P3.2)
@@ -336,6 +336,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F6.2 registry checkpoint**. Reserved `journals.update_draft`, `journals.delete_draft`, `proposals.approve` and `proposals.reject` as disabled metadata only. No write handler, preview, picker binding, planner entry or approval challenge. Server registration rejects client-only `ui` actions and write activation; unsaved draft fields still use the local editor. Known write aliases in mixed questions stop before inference. Formatting, 78 focused Rust tests and 145 frontend tests passed, including stale consent, forged flags, model proposals and batches. Full Rust verification, review and CI pending.
 
 16 Dec 2026 · **F6.1 verified** ([PR #141][f6-pr], [7a0a9dd](https://github.com/buwiz-books/buwiz-books/commit/7a0a9dd831f2b8b5eef24a3bf11c6d6a3b6ebb43)). Rust formatting, Clippy with warnings denied, full Rust tests (791 passed, 3 ignored), frontend types/check/build and 145 frontend tests passed. CI passed. Devin Review reported no actionable findings: rolling back handler failure separately from consumption and audit is intentional to prevent replay. PostgreSQL owns one-use consumption; the competing-decisions test interleaves futures in a test transaction, not a distributed recovery proof. No new retry owner or multi-worker execution protocol. Test-only registry and disposable fixtures; no live inference, production activation or financial writes by the assistant.
 

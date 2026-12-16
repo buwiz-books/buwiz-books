@@ -143,7 +143,8 @@ async fn only_registered_permitted_restricted_reads_can_request_consent() -> lar
         effect: Effect::DraftWrite,
         ..restricted()
     };
-    for op in [ordinary, disabled, write] {
+    assert!(Registry::new(vec![write]).is_err());
+    for op in [ordinary, disabled] {
         let registry = Registry::new(vec![op]).unwrap();
         let gate = ApprovalGate {
             registry: &registry,
@@ -312,6 +313,10 @@ async fn edits_replacements_and_policy_changes_invalidate_reviews() -> laravel::
         Operation {
             enabled: false,
             ..restricted()
+        },
+        Operation {
+            id: restricted().id,
+            ..books_registry().get("journals.update_draft").unwrap().clone()
         },
     ] {
         let nonce = request(gate).await?;

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::activity::{Fields, IntentDraft, eligible_operation, eligible_operations};
 use super::periods::{Calendar, Period, Range};
-use super::tmp::{Operation, Parameter, TokenKind, books_registry};
+use super::tmp::{Effect, Operation, Parameter, TokenKind, books_registry};
 use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
 use crate::config::services::Assistant;
 use crate::models::{AiCapability, WorkspaceRole};
@@ -870,7 +870,7 @@ pub fn route_turn(
         return resolve_matched_operations(&exact_matches, role, local_pilot, MatchSource::ExactPhrase, input);
     }
 
-    // 2. Reject explicit mutating/elevated write requests before planning (F6 owns writes).
+    // 2. Reject known mutations before planning.
     if contains_mutation_phrase(&normalized) {
         return RouteDecision::Unavailable {
             reason: UnavailableReason::UnsupportedMutation,
@@ -887,6 +887,12 @@ pub fn route_turn(
         })
         .collect();
 
+    // Don't silently discard a disabled write when selecting the reads in a mixed request.
+    if embedded_matches.iter().any(|op| op.effect != Effect::ReadOnly) {
+        return RouteDecision::Unavailable {
+            reason: UnavailableReason::UnsupportedMutation,
+        };
+    }
     if embedded_matches.len() >= 2 {
         let permitted: Vec<&Operation> = embedded_matches
             .iter()
@@ -1087,7 +1093,9 @@ fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
     for (idx, _) in haystack.match_indices(needle) {
         let before_ok = idx == 0 || haystack.as_bytes()[idx - 1] == b' ';
         let end = idx + needle.len();
-        let after_ok = end == haystack.len() || haystack.as_bytes()[end] == b' ';
+        // A sentence-ending period is a boundary; a dot inside an operation ID isn't.
+        let rest = haystack[end..].trim_start_matches('.');
+        let after_ok = rest.is_empty() || rest.starts_with(' ');
         if before_ok && after_ok {
             return true;
         }
