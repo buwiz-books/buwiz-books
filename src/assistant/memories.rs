@@ -216,9 +216,8 @@ pub async fn approve_memory(
         let Some(memory) = db::query!(
             "INSERT INTO assistant_memories (id, workspace_id, actor_id, key, value, kind)
              VALUES ({id}, {workspace}, {actor}, {key}, {value}, {kind})
-             ON CONFLICT (workspace_id, actor_id, key) DO UPDATE SET
+             ON CONFLICT (workspace_id, actor_id, kind, key) DO UPDATE SET
                 value = EXCLUDED.value,
-                kind = EXCLUDED.kind,
                 updated_at = NOW()
              RETURNING id, key, value, kind, created_at, updated_at"
         )

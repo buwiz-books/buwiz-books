@@ -12,7 +12,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             kind TEXT NOT NULL DEFAULT 'preference' CHECK (kind IN ('preference', 'note')),
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (workspace_id, actor_id, key)
+            UNIQUE (workspace_id, actor_id, kind, key)
         )"
     )
     .statement()
