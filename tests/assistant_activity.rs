@@ -549,3 +549,100 @@ async fn largest_expense_preserves_ties_and_largest_journal_identifies_capital(
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn reversed_expense_in_same_period_does_not_win_largest_expense(app: Application) -> laravel::Result<()> {
+    use app::accounting::{AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+    use app::tenancy::with_workspace_context;
+    use laravel::str::Uuid;
+    use laravel::time::civil::Date;
+
+    let user = demo().await?;
+    let (ws_id, cash_id, rent_id): (Uuid, Uuid, Uuid) = with_admin_context(async move || {
+        let ws_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = 'manila-trading'")
+            .scalar()
+            .await?
+            .expect("demo workspace");
+        let cash_id: Uuid =
+            db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '10200'")
+                .scalar()
+                .await?
+                .expect("cash account");
+        let rent_id: Uuid = db::query!(
+            "SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_type = 'expense' AND parent_id IS NOT NULL ORDER BY account_number ASC LIMIT 1"
+        )
+        .scalar()
+        .await?
+        .expect("expense account");
+        Ok((ws_id, cash_id, rent_id))
+    })
+    .await?;
+
+    let actor_id = i64::try_from(user.id).expect("user id fits i64");
+    with_workspace_context(
+        ws_id,
+        Some(actor_id),
+        app::models::WorkspaceRole::Owner,
+        async move |_| {
+            let orig = JournalService::create_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                CreateJournalInput {
+                    entry_date: "2026-12-10".parse::<Date>().unwrap(),
+                    transaction_type: TransactionKind::PayOut,
+                    description: "Canceled duplicate wire".to_string(),
+                    reference: Some("DUP-WIRE".to_string()),
+                    currency_code: "PHP".to_string(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines: vec![
+                        JournalLineInput {
+                            account_id: rent_id,
+                            description: None,
+                            debit: Decimal::from(999999),
+                            credit: Decimal::from(0),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                        JournalLineInput {
+                            account_id: cash_id,
+                            description: None,
+                            debit: Decimal::from(0),
+                            credit: Decimal::from(999999),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                    ],
+                },
+                true,
+            )
+            .await?;
+
+            JournalService::amend_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                orig.header.id,
+                AmendJournalInput {
+                    amendment_date: "2026-12-11".parse::<Date>().unwrap(),
+                    reason: "Duplicate entry reversed".to_string(),
+                    replacement: None,
+                },
+            )
+            .await?;
+            Ok(())
+        },
+    )
+    .await?;
+
+    let dec = json!({"mode": "month", "year": 2026, "month": 12});
+    let dec_expense = send(&app, &user, operation("ledger.largest_expense", json!({"period": dec}))).await;
+    assert_eq!(dec_expense["kind"], "result");
+    assert_eq!(amount(&dec_expense["metrics"][0]["amount"]), Decimal::from(40000));
+    assert_eq!(dec_expense["metrics"][0]["entries"][0]["number"], "PO-000016");
+    Ok(())
+}

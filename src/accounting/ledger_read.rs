@@ -931,6 +931,15 @@ impl LedgerReadService {
                    AND jh.entry_date >= {from}
                    AND jh.entry_date <= {to}
                    AND a.account_type IN ('expense', 'cost_of_revenue', 'other_expense')
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM journal_headers rev
+                       WHERE rev.id = jh.reversed_by_journal_id
+                         AND rev.workspace_id = {ws}
+                         AND rev.status = 'posted'
+                         AND rev.entry_date >= {from}
+                         AND rev.entry_date <= {to}
+                   )
                  GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description
                  HAVING SUM(jl.debit - jl.credit) > 0
              ),
