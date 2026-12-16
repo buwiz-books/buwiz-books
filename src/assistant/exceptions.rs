@@ -197,7 +197,7 @@ pub async fn duplicate_ingestion_items(
                        ROUND(a.amount, 2)::text AS amount,
                        a.ingestion_state
                 FROM active a
-                WHERE a.duplicate_metadata <> '{{}}'::jsonb
+                WHERE COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
                    OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
             ),
             counted AS (
