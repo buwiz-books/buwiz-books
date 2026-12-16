@@ -70,6 +70,7 @@ interface Reply {
 export interface Thread {
     id: number;
     reference?: string;
+    customTitle?: string;
     guided?: GuidedDraft;
     draft: string;
     items: ContextItem[];

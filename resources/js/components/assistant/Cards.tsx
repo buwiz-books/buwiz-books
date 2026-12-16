@@ -3,8 +3,9 @@ import { defineCatalog } from '@json-render/core';
 import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
 import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
-import { ArrowLeftRight, ListChecks, PieChart, ReceiptText, ShieldCheck, Trophy } from 'lucide-react';
+import { ArrowLeftRight, BookmarkPlus, ListChecks, PieChart, ReceiptText, ShieldCheck, Trophy } from 'lucide-react';
 import { choice, financial, type Card } from './catalog';
+import type { MemoryProposal } from './persistence';
 import {
     metric,
     metricTitle,
@@ -910,6 +911,53 @@ export function WorkflowChecklist({
                     )}
                 </div>
             )}
+        </section>
+    );
+}
+
+export function RememberCard({
+    proposal,
+    saving,
+    onApprove,
+    onDismiss,
+}: {
+    proposal: MemoryProposal;
+    saving?: boolean;
+    onApprove: () => void;
+    onDismiss: () => void;
+}) {
+    return (
+        <section className="ba-card ba-remember" aria-label="Remember this?">
+            <header className="ba-workflow-head">
+                <div className="flex min-w-0 items-center gap-1.5">
+                    <BookmarkPlus size={14} className="shrink-0" />
+                    <strong className="truncate">Remember this?</strong>
+                </div>
+                <span className="ba-pill">{proposal.kind}</span>
+            </header>
+            <dl className="ba-remember-fields">
+                <div>
+                    <dt>Key</dt>
+                    <dd>
+                        <code>{proposal.key}</code>
+                    </dd>
+                </div>
+                <div>
+                    <dt>Value</dt>
+                    <dd>{proposal.value}</dd>
+                </div>
+            </dl>
+            <small className="block opacity-75">
+                Saved only if you approve. User preferences never override verified Books numbers.
+            </small>
+            <div className="ba-card-actions" role="group" aria-label="Memory approval actions">
+                <button type="button" className="ba-primary" disabled={saving} onClick={onApprove}>
+                    {saving ? 'Saving…' : 'Save memory'}
+                </button>
+                <button type="button" className="ba-card-btn" disabled={saving} onClick={onDismiss}>
+                    Dismiss
+                </button>
+            </div>
         </section>
     );
 }
