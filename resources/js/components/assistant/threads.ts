@@ -310,8 +310,8 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
         );
     if (edit && items.some((item) => editableField(item) && item.label.toLowerCase() === edit[1].toLowerCase())) return;
     const externalTarget =
-        /\b(?:books|workspace|ledger|posted|activity|in (?:the )?register|in cash|(?:bank|cash|account) balances?|spent|spending)\b/i;
-    const comparison = /\b(?:compare|verify|against|versus|match(?:es)?|agree|equal|differ|reconcile)\b/i;
+        /\b(?:books|workspace|ledger|posted|activity|register|accounts?|transactions?|journals?|in cash|(?:bank|cash) balances?|spent|spending)\b/i;
+    const comparison = /\b(?:compar(?:e|ing|ed)|verify|against|versus|vs|match(?:es)?|agree|equal|differ|reconcile)\b/i;
     const paymentLookup =
         /\b(?:did (?:i|we) pay|have (?:i|we) (?:already )?paid|pay .+ again|was .+ settled|has .+ cleared)\b/i;
     const document =

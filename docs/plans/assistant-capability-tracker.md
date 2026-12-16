@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.6 source choice built on [PR #140][f5-pr] above [F4][f4-pr]. Next: verify the inline choice in the browser and recheck review and CI before F5.7. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.6 source choice browser-verified on [PR #140][f5-pr] above [F4][f4-pr]. Next: finish review and CI before F5.7. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -336,7 +336,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 ## Continuation log
 
-16 Dec 2026 · **F5.6 source decision** ([PR #140][f5-pr]): Ask locally before sending unclear attachment questions. Books starts a permitted activity with no prose, attachment or history; attachment-only replies are unverified text. Explicit mixed comparisons stop. Same queue ownership; no durable workflow change. 142 frontend tests, typecheck, check and build passed. Browser evidence and review pending.
+16 Dec 2026 · **F5.6 source choice** ([PR #140][f5-pr]): [Desktop and 390 px recording](https://app.devin.ai/sessions/509968ea42824656a8662f289aa34048?testRecording=be9120ed-b93a-4dae-ab92-2684c6f7ddfa) on ace8161: no message before choice, simulated image reply, local v2 account picker without prose or attachment, dismissal and mixed posted-line guard. Used browser file input, not native chooser. Preserved revision-bound unsaved draft suggestions. Added unit cases for mixed account, transaction and journal comparisons. Same queue ownership; no durable workflow change. 143 frontend tests, typecheck, check and build passed. Next: review and CI before F5.7.
 
 16 Dec 2026 · **F5.6 built** ([PR #140][f5-pr], [3682a4a](https://github.com/buwiz-books/buwiz-books/commit/3682a4a12d4ade2d2a6832e00efae6ade791922f)): Frontend tests (141), check, typecheck and build passed after separating saved draft searches, dated statement extraction and invoice terms from payment verification. The invoice comparison recording above uses simulated vision; subsequent edge cases have unit coverage only. Wording-based routing remains heuristic. Next: review and CI, then F5.7 only if routing is settled.
 
