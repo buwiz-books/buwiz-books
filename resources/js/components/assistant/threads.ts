@@ -323,8 +323,16 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
     const local =
         /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts))[?.!]*$/i;
     if (local.test(question)) return;
+    // A source qualifier can apply to the entire question, not just its nearest operand.
+    const documentScope =
+        /\b(?:pages?|pp|sections?|columns?|rows?|lines?)\s+(?:\d+|one|two|three|four|[a-z])\b|\b(?:first|second|last|next|previous) (?:page|section|column|row)\b/i;
+    const explicitSource =
+        /\b(?:using|from|based on|according to|within) (?:only|just) (?:this |the |my )?(?:attached )?(?:statements?|receipts?|invoices?|documents?|images?|attachments?)\b/i;
     const sides = question.split(comparison).flatMap((part) => part.split(/\b(?:with|to|and|between|using)\b/i));
-    const separateRecord = document.test(question) && sides.some((side) => record.test(side) && !document.test(side));
+    const separateRecord =
+        document.test(question) &&
+        !explicitSource.test(question) &&
+        sides.some((side) => record.test(side) && !document.test(side) && !documentScope.test(side));
     if (
         (comparison.test(question) && (externalTarget.test(question) || separateRecord)) ||
         (document.test(question) &&
