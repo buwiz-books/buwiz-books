@@ -386,6 +386,70 @@ fn consume(id: Uuid, owner: Owner, answers: Option<Fields>) -> Option<IntentDraf
     Some(draft)
 }
 
+fn non_financial_result_meta(item: &Value) -> Value {
+    let mut meta = serde_json::Map::new();
+    if let Some(op) = item.get("operation").and_then(Value::as_str) {
+        meta.insert("operation".to_string(), json!(op));
+    }
+    if let Some(record) = item.get("record").and_then(Value::as_object) {
+        let mut rec = serde_json::Map::new();
+        for key in ["id", "label", "kind", "code"] {
+            if let Some(v) = record.get(key) {
+                rec.insert(key.to_string(), v.clone());
+            }
+        }
+        if !rec.is_empty() {
+            meta.insert("record".to_string(), Value::Object(rec));
+        }
+    }
+    if let Some(filter) = item.get("filter") {
+        meta.insert("filter".to_string(), filter.clone());
+    }
+    if let Some(metrics) = item.get("metrics").and_then(Value::as_array) {
+        let ranges: Vec<Value> = metrics
+            .iter()
+            .filter_map(|m| {
+                let from = m.get("from").and_then(Value::as_str)?;
+                let to = m.get("to").and_then(Value::as_str)?;
+                Some(json!({"from": from, "to": to}))
+            })
+            .collect();
+        if !ranges.is_empty() {
+            meta.insert("ranges".to_string(), Value::Array(ranges));
+        }
+    }
+    if let Some(scope) = item.get("scope").and_then(Value::as_str) {
+        meta.insert("scope".to_string(), json!(scope));
+    }
+    Value::Object(meta)
+}
+
+fn enrich_non_financial_tokens(result: &Value, mut base: Value) -> Value {
+    let Some(map) = base.as_object_mut() else {
+        return base;
+    };
+    let single = non_financial_result_meta(result);
+    if let Some(obj) = single.as_object()
+        && !obj.is_empty()
+    {
+        map.insert("resolved".to_string(), Value::Object(obj.clone()));
+    }
+    if let Some(items) = result.get("results").and_then(Value::as_array) {
+        let resolved_items: Vec<Value> = items.iter().map(non_financial_result_meta).collect();
+        map.insert("resolved_results".to_string(), Value::Array(resolved_items));
+    }
+    if let Some(steps) = result.get("steps").and_then(Value::as_array) {
+        let resolved_steps: Vec<Value> = steps
+            .iter()
+            .filter_map(|s| s.get("result").map(non_financial_result_meta))
+            .collect();
+        if !resolved_steps.is_empty() {
+            map.insert("resolved_steps".to_string(), Value::Array(resolved_steps));
+        }
+    }
+    base
+}
+
 fn unavailable() -> Value {
     json!({"kind":"unavailable"})
 }
@@ -570,7 +634,11 @@ async fn dispatch_using(
         Message::Question { question, .. } => Some((question.clone(), json!({"message_kind": "question"}))),
         Message::Operation(action) => Some((
             action.operation.clone(),
-            json!({"message_kind": "operation", "operation": action.operation}),
+            json!({
+                "message_kind": "operation",
+                "operation": action.operation,
+                "fields": action.fields,
+            }),
         )),
         Message::Batch { actions } => Some((
             actions
@@ -578,13 +646,23 @@ async fn dispatch_using(
                 .map(|a| a.operation.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
-            json!({"message_kind": "batch", "count": actions.len()}),
+            json!({
+                "message_kind": "batch",
+                "count": actions.len(),
+                "actions": actions
+                    .iter()
+                    .map(|a| json!({"operation": a.operation, "fields": a.fields}))
+                    .collect::<Vec<_>>(),
+            }),
         )),
         Message::Workflow { steps } => Some((
             format!("Workflow ({} steps)", steps.len()),
             json!({
                 "message_kind": "workflow",
-                "steps": steps.iter().map(|s| s.operation.as_str()).collect::<Vec<_>>(),
+                "steps": steps
+                    .iter()
+                    .map(|s| json!({"operation": s.operation, "fields": s.fields}))
+                    .collect::<Vec<_>>(),
             }),
         )),
         Message::FollowUp { scope } => Some((
@@ -750,6 +828,7 @@ async fn dispatch_using(
                             })
                     })
                 });
+            let tokens = enrich_non_financial_tokens(&result, tokens);
             let _ = super::threads::record_turn(
                 owner.workspace,
                 owner.actor,
