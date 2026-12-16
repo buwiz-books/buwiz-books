@@ -111,3 +111,15 @@ pub struct StatementExtractionUpdated {
     pub status: String,
     pub occurred_at: String,
 }
+
+#[derive(Debug, Clone, Serialize, Event)]
+#[event(broadcast(name = "assistant.run.updated", private = "workspaces.{workspace_id}"))]
+pub struct AssistantRunUpdated {
+    pub workspace_id: Uuid,
+    pub actor_id: i64,
+    pub run_id: Uuid,
+    pub kind: String,
+    pub status: String,
+    pub child_thread_id: Option<Uuid>,
+    pub occurred_at: String,
+}
