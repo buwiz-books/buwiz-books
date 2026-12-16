@@ -443,6 +443,24 @@ impl ScopeBinding {
     pub fn choice(&self) -> ScopeChoice {
         ScopeChoice::new(self.id.clone(), self.label.clone())
     }
+
+    fn supplies_filter(&self, field: &str) -> bool {
+        self.id == "last_scope" && matches!(field, "status" | "include_children")
+    }
+
+    pub(crate) fn bind_record(&self, draft: &mut IntentDraft, field: &str) {
+        draft.record_version.clone_from(&self.record_version);
+        let filter = match field {
+            "account" => "status",
+            "category" => "include_children",
+            _ => return,
+        };
+        if self.supplies_filter(filter)
+            && let Some(value) = self.fields.get(filter)
+        {
+            draft.fields.entry(filter.into()).or_insert_with(|| value.clone());
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -523,7 +541,7 @@ pub fn validate_model_plan(
 
     let mut seen_fields: BTreeSet<&str> = BTreeSet::new();
     let mut fields = Fields::new();
-    let mut record_version: Option<String> = None;
+    let mut record_scope = None;
 
     for hint in &plan.hints {
         let Some(param) = op.fields.iter().find(|f| f.name == hint.field) else {
@@ -552,7 +570,7 @@ pub fn validate_model_plan(
             let Some(scope) = scopes.iter().find(|s| s.id == hint.source) else {
                 return Err(PlanValidationError::InvalidSource(hint.source.clone()));
             };
-            if !param.accepts_scope {
+            if !param.accepts_scope && !scope.supplies_filter(&param.name) {
                 return Err(PlanValidationError::ScopeFieldUnavailable {
                     field: hint.field.clone(),
                     scope: hint.source.clone(),
@@ -564,17 +582,17 @@ pub fn validate_model_plan(
                     scope: hint.source.clone(),
                 });
             };
-            if matches!(param.kind, TokenKind::Account | TokenKind::Category)
-                && let Some(version) = &scope.record_version
-            {
-                record_version = Some(version.clone());
+            if matches!(param.kind, TokenKind::Account | TokenKind::Category) {
+                record_scope = Some((scope, &param.name));
             }
             fields.insert(param.name.clone(), value.clone());
         }
     }
 
     let mut draft = IntentDraft::new(op.id.clone(), op.metric_version, fields);
-    draft.record_version = record_version;
+    if let Some((scope, field)) = record_scope {
+        scope.bind_record(&mut draft, field);
+    }
     Ok(ValidatedPlan::Draft(draft))
 }
 

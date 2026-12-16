@@ -645,6 +645,61 @@ fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_perio
 }
 
 #[test]
+fn prior_record_keeps_its_filter_unless_the_question_overrides_it() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+    for (operation, record, filter, value, replacement) in [
+        ("ledger.account_activity", "account", "status", json!("draft"), "posted"),
+        (
+            "accounts.category_activity",
+            "category",
+            "include_children",
+            json!(false),
+            "true",
+        ),
+    ] {
+        let fields = Fields::from([
+            (record.into(), json!({"id":Uuid::nil()})),
+            (filter.into(), value.clone()),
+        ]);
+        let scopes = [ScopeBinding::new("last_scope", "Previous result", fields)];
+        let mut plan = ModelPlan {
+            kind: PlanKind::Propose,
+            operation: Some(operation.into()),
+            hints: vec![PlanHint {
+                field: record.into(),
+                source: "last_scope".into(),
+                text: "same".into(),
+            }],
+        };
+        let resolve = |plan: &ModelPlan| {
+            let ValidatedPlan::Draft(draft) =
+                validate_model_plan(plan, replacement, &catalog, &scopes, calendar).unwrap()
+            else {
+                panic!("expected draft")
+            };
+            draft.fields[filter].clone()
+        };
+        assert_eq!(resolve(&plan), value);
+        plan.hints.push(PlanHint {
+            field: filter.into(),
+            source: "last_scope".into(),
+            text: replacement.into(),
+        });
+        assert_eq!(resolve(&plan), value);
+        plan.hints[1].source = "question".into();
+        assert_eq!(
+            resolve(&plan),
+            if filter == "status" {
+                json!("posted")
+            } else {
+                json!(true)
+            }
+        );
+    }
+}
+
+#[test]
 fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_references() {
     let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
     let calendar = fixed_calendar(2026, 12, 15, 1);
