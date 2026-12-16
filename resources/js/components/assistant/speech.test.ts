@@ -224,4 +224,81 @@ describe('F12.3 first-line read-aloud and voice/rate preferences', () => {
         stopAllSpeech(speaker);
         expect(cancel).toHaveBeenCalled();
     });
+
+    it('never falls back to a remote voice when Default local voice is selected', () => {
+        const speak = vi.fn();
+        const remoteVoice = {
+            voiceURI: 'voice-remote-cloud',
+            name: 'Cloud EN',
+            lang: 'en-US',
+            localService: false,
+        } as SpeechSynthesisVoice;
+        const speaker = {
+            getVoices: () => [remoteVoice],
+            cancel: vi.fn(),
+            speak,
+        } as unknown as SpeechSynthesis;
+        class FakeUtterance {
+            text: string;
+            constructor(text: string) {
+                this.text = text;
+            }
+        }
+        const onError = vi.fn();
+        const handle = speakFirstLine(
+            'Confidential workspace total.',
+            { voiceURI: '', rate: 1 },
+            {
+                speaker,
+                Utterance: FakeUtterance as unknown as new (text: string) => SpeechSynthesisUtterance,
+                onError,
+            },
+        );
+        expect(speak).not.toHaveBeenCalled();
+        expect(handle.spoken).toBe('');
+        expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('rearms conversation mode after auto-send so follow-ups and barge-in keep working', () => {
+        vi.useFakeTimers();
+        try {
+            const sessions: Array<{
+                onresult: (e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
+                abort: () => void;
+            }> = [];
+            class FakeSpeech {
+                continuous = false;
+                interimResults = false;
+                onresult: (e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void = () => {};
+                onerror: (e: { error: string }) => void = () => {};
+                onend: () => void = () => {};
+                start() {
+                    sessions.push(this);
+                }
+                stop() {}
+                abort() {}
+            }
+            const onSend = vi.fn(() => true);
+            const conv = startConversation(FakeSpeech, {
+                pauseMs: 800,
+                speaker: { cancel: vi.fn() } as unknown as SpeechSynthesis,
+                onTranscript: vi.fn(),
+                onSend,
+                onEnd: vi.fn(),
+            });
+
+            sessions[0].onresult({ results: [[{ transcript: 'First question' }]] });
+            vi.advanceTimersByTime(800);
+            expect(onSend).toHaveBeenCalledWith('First question');
+            expect(sessions).toHaveLength(2);
+
+            sessions[1].onresult({ results: [[{ transcript: 'Follow-up question' }]] });
+            vi.advanceTimersByTime(800);
+            expect(onSend).toHaveBeenCalledWith('Follow-up question');
+
+            conv.stop();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

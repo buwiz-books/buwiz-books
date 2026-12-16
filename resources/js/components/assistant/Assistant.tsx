@@ -929,6 +929,12 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         stopAllSpeech();
         const cleaned = words.trim();
         if (!cleaned || isCommand(cleaned) || uploading) return false;
+        if (stale) {
+            inspect(stale.id);
+            open('inspect');
+            return false;
+        }
+        if (!canSend(cleaned)) return false;
         const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
         update(selected, (t) => {
             const next = enqueue({ ...t, draft: cleaned }, available, view, ids);
@@ -990,8 +996,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 readingSummary = `${title}: ${reading.currency} ${firstMetric.delta}`;
             } else if (firstMetric && 'total' in firstMetric && firstMetric.total) {
                 readingSummary = `${title}: ${reading.currency} ${firstMetric.total}`;
-            } else if (firstMetric && 'items' in firstMetric && firstMetric.items[0]) {
-                readingSummary = `${title}: ${firstMetric.items[0].label} (${reading.currency} ${firstMetric.items[0].amount})`;
+            } else if (
+                firstMetric &&
+                'items' in firstMetric &&
+                Array.isArray(firstMetric.items) &&
+                firstMetric.items[0]
+            ) {
+                const top = firstMetric.items[0] as { label?: string; amount?: string };
+                readingSummary =
+                    top.label && top.amount ? `${title}: ${top.label} (${reading.currency} ${top.amount})` : title;
             } else {
                 readingSummary = title;
             }

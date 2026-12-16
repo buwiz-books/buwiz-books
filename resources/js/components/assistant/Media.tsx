@@ -60,7 +60,7 @@ export function Voice({
     voicePrefs?: VoicePreferences;
     onVoicePrefsChange?: (next: VoicePreferences) => void;
     accept: (text: string) => void;
-    autoSend?: (text: string) => void;
+    autoSend?: (text: string) => boolean | void;
     close: () => void;
 }) {
     const active = useRef<{ stop(): void; abort?: () => void } | null>(null);
@@ -90,9 +90,13 @@ export function Voice({
                       pauseMs: 1600,
                       onTranscript: (text) => setWords(text),
                       onSend: (text) => {
-                          setListening(false);
-                          setSentNotice('Sent to Books resolver');
-                          autoSendRef.current?.(text);
+                          const ok = autoSendRef.current?.(text) !== false;
+                          if (ok) {
+                              setSentNotice('Sent to Books resolver');
+                          } else {
+                              setSentNotice('Blocked — review attachment before sending');
+                          }
+                          return ok;
                       },
                       onEnd: (problem) => {
                           setError(problem);
