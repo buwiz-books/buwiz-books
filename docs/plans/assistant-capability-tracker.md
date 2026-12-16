@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F10.2 (FE Tasks panel with `month_end_check` runner, status/cancel, linked child thread opening without replaying financial totals, and Sparkles launcher badge surviving navigation; desktop + 390px browser E2E with screenshots & recording) built and verified locally on `devin/1797441627-assistant-runs-fe` stacked above [PR #151][f10-1-pr] (`devin/1797441226-assistant-runs-be`), not main. **Next:** F11 (Exceptions: F11.1 BE `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` with full server counts; F11.2 FE catalog `Exceptions` card + Dashboard/Review strip). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F11.1 (BE `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` with single-snapshot full server counts, `source_id` grouping, and read-only `GET /w/{slug}/assistant/exceptions` zero-model overview) built and verified locally on `devin/1797442677-assistant-exceptions-be` stacked above [PR #152][f10-2-pr] (`devin/1797441627-assistant-runs-fe`), not main. **Next:** F11.2 (FE catalog `Exceptions` card + Dashboard/Review strip `≤3` with Review link, zero model calls on load, grouped by `source_id`, desktop + 390px browser E2E with screenshots & recording). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -280,6 +280,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f9-3-pr]: https://github.com/buwiz-books/buwiz-books/pull/149
 [f9-4-pr]: https://github.com/buwiz-books/buwiz-books/pull/150
 [f10-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/151
+[f10-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/152
 
 ### F6 · Operation gate (approval)
 
@@ -320,13 +321,13 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
 | F10.1 | BE | Async run mode on `ai` queue for long workflows (first: P5.3 month-end check); status, cancel, Reverb event | Retry/cancel/recovery tests; system-model note | [x] | [x] | [x] | [x] | [#151][f10-1-pr] |
-| F10.2 | FE | Tasks panel; result opens as child thread linked to parent turn; sparkle badge | Survives navigation | [x] | [ ] | [ ] | [x] | draft pending |
+| F10.2 | FE | Tasks panel; result opens as child thread linked to parent turn; sparkle badge | Survives navigation | [x] | [x] | [x] | [x] | [#152][f10-2-pr] |
 
 ### F11 · Exceptions (Rev 2 P5.1–P5.2)
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F11.1 | BE | Operations `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` | Full server counts | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F11.1 | BE | Operations `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` | Full server counts | [x] | [ ] | [ ] | [x] | draft pending |
 | F11.2 | FE | Catalog `Exceptions` card + Dashboard/Review strip (≤3, Review link), no model call on load | Grouped by source ID | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ### F12 · Voice
@@ -348,6 +349,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F11.1 built** (`devin/1797442677-assistant-exceptions-be`, stacked above [PR #152][f10-2-pr]). Added `src/assistant/exceptions.rs` implementing read-only single-snapshot CTE queries (`exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals`) returning exact full server `total_count` alongside bounded items (`MAX_EXCEPTION_ITEMS = 25`) grouped by `source_id`, registered all 4 preview-only `OutputMode::ExceptionsCard` operations in `src/assistant/tmp.rs` and `src/assistant/activity.rs` (`Box::pin`), and added zero-model `GET /w/{slug}/assistant/exceptions` in `src/http/handlers/assistant_exceptions.rs`. Verified `cargo fmt --check`, strict Clippy (`--all-targets -- -D warnings`), 27/27 `--lib assistant` unit tests, and `tests/assistant_exceptions.rs` (28+ seeded open reconciliation lines → exact `total_count`, `truncated: true`, `source_id` grouping, completed reconciliation exclusion, stale proposal detection, activity dispatch, viewer 403). PR/review/CI pending.
+
+16 Dec 2026 · **F10.2 review fixes & green CI** ([PR #152][f10-2-pr]). Fixed all 3 Devin Review findings (`e31a61e`, `df09e2e`, `d157a67`): gated `Run month-end check` on eligible runnable operations, refreshed `savedThreads` before linking `parent_thread_id`, and excluded runs without `child_thread_id` from `bgReady`. Frontend & Rust CI green.
 
 16 Dec 2026 · **F10.2 built** (`devin/1797441627-assistant-runs-fe`, stacked above [PR #151][f10-1-pr]). Added Zod-validated background-run transport (`listBackgroundRuns`, `startBackgroundRun`, `cancelBackgroundRun`) in `resources/js/components/assistant/persistence.ts`, **Tasks** header button & panel (`month_end_check` runner, status badges, Cancel, Open child thread), workspace-switch reset, active-run polling, and Sparkles launcher badge (`running`/`ready`) in `Assistant.tsx` & `assistant.css`, plus transport tests in `persistence.test.ts`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (158/158), `npm run build`, and desktop + 390px Chrome E2E (queued → survived navigation to Ledger with Sparkles badge → `ai` worker completed → Open child thread cleared badge & showed 3 non-financial expired-scope notices → Cancel worked → 0px overflow on 390px) with screenshots and screen recording. PR/review/CI pending.
 
