@@ -226,10 +226,11 @@ export function history(thread: Thread) {
 function needsSeparateRead(question: string) {
     // An attachment can be the source of a printed figure, never of a verified Books read.
     const read =
-        /\b(?:activity|posted|drafts?|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
+        /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
     if (read.test(question)) return true;
     const amount =
         /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
+    if (/\bdrafts?\b/i.test(question) && amount.test(question)) return true;
     const compare = /\b(?:compare|verify|check|against|versus)\b/i;
     if (!amount.test(question))
         return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);

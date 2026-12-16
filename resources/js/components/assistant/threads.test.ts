@@ -54,6 +54,23 @@ describe('Assistant snapshots', () => {
 });
 
 describe('Thread ownership', () => {
+    it('does not treat an unsaved description as a request for draft activity', async () => {
+        const field = { ...item, label: 'Description' };
+        const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ answer: 'Suggestion' }));
+        const send = (draft: string) =>
+            ask(
+                'demo',
+                enqueue({ ...newThread(1), draft, items: [field] }, new Map([[field.id, field]])),
+                new AbortController().signal,
+            );
+        try {
+            expect(await send('Change the draft description')).toHaveProperty('answer');
+            expect(await send('Show draft activity')).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(1);
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('permits reading printed amounts but keeps verified activity separate from vision', async () => {
         const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ answer: 'Invoice' }));
         const send = (draft: string) =>
