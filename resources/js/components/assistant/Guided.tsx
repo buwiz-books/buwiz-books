@@ -103,7 +103,10 @@ export function Guided({
     const checks = actions.map((action) => actionState(action, operations, view));
     const fallbackLabel = loading ? 'Loading…' : 'Unavailable';
     const { op, tags, states } = checks.at(current) ?? { op: undefined, tags: [], states: [] };
-    const direct = checks.every(({ op }) => op && runnable.includes(op.id) && !op.requires_approval);
+    const guidedRunnable = runnable.filter(
+        (id) => !operations.some((item) => item.id === id && item.parameters.some((p) => p.kind === 'view')),
+    );
+    const direct = checks.every(({ op }) => op && guidedRunnable.includes(op.id) && !op.requires_approval);
     const [search, setSearch] = useState(draft ? '' : initialQuery);
     const [editing, setEditing] = useState<{ field: Field; tag?: Tag }>();
     const [index, setIndex] = useState(0);
@@ -220,7 +223,7 @@ export function Guided({
 
     let options: PickerOption[] = [];
     if (adding) {
-        options = actionOptions(operations, runnable, query, view?.page, (o) => {
+        options = actionOptions(operations, guidedRunnable, query, view?.page, (o) => {
             change({ actions: [...actions, { operation: o.id, tags: [] }], active: actions.length });
             reset();
         });
@@ -401,8 +404,14 @@ export function Guided({
                                 {i + 1}. {op?.label ?? fallbackLabel}
                             </button>
                             <span>{preview(actions[i].operation, tags)}</span>
-                            {op && !runnable.includes(op.id) && (
-                                <small>{op.requires_approval ? 'Approval required' : 'Preview only'}</small>
+                            {op && !guidedRunnable.includes(op.id) && (
+                                <small>
+                                    {op.requires_approval
+                                        ? 'Approval required'
+                                        : op.parameters.some((p) => p.kind === 'view')
+                                          ? 'Run from a verified card'
+                                          : 'Preview only'}
+                                </small>
                             )}
                         </div>
                     ))}
