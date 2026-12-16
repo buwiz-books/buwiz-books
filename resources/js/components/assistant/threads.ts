@@ -209,18 +209,23 @@ export function history(thread: Thread) {
         .map(({ question, context, answer }) => ({ question, context, answer }));
 }
 
+function needsSeparateRead(question: string) {
+    if (/\b(?:activity|verify|compare|reconcile|calculate|sum)\b/i.test(question)) return true;
+    if (
+        /\b(?:printed|shown|listed|written|displayed|read|extract|transcribe|on this|in this)\b/i.test(question) &&
+        !/\b(?:and|then|also|ledger|books|our|my)\b/i.test(question)
+    )
+        return false;
+    return /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover)\b/i.test(question);
+}
+
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
     const { question, context, images, activity, request, pending } = thread.queue[0];
     if (pending) return { error: 'Waiting for your choice.' };
     if (activity) return readActivity(slug, activity, signal);
     if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
     if (request) return readQuestion(slug, request, signal);
-    if (
-        (context.length || images.length) &&
-        /\b(?:activity|totals?|balances?|how much|sum|calculate|spent|spending|net (?:change|movement)|turnover)\b/i.test(
-            question,
-        )
-    )
+    if ((context.length || images.length) && needsSeparateRead(question))
         return { error: 'Ask for activity separately from attachments.' };
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',

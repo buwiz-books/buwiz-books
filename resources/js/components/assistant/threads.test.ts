@@ -54,6 +54,22 @@ describe('Assistant snapshots', () => {
 });
 
 describe('Thread ownership', () => {
+    it('permits reading printed amounts but keeps verified activity separate from vision', async () => {
+        const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ answer: 'Invoice' }));
+        const send = (draft: string) =>
+            ask(
+                'demo',
+                enqueue({ ...newThread(1), draft, images: ['photo'] }, available),
+                new AbortController().signal,
+            );
+        try {
+            expect(await send('What total is printed on this invoice?')).toHaveProperty('answer');
+            expect(await send('Compare the printed total to account activity')).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(1);
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('keeps navigation help in chat, never falling back to chat for a calculation', () => {
         const route = (draft: string) => enqueue({ ...newThread(1), draft }, available).queue[0].request;
         expect(route('Where do I find the trial balance?')).toBeUndefined();
