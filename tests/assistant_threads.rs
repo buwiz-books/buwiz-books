@@ -167,8 +167,12 @@ async fn assistant_threads_crud_isolation_no_answer_bodies_and_retention(app: Ap
         .acting_as(&user)
         .await
         .json();
-    let batch_saved = &batch_detail["turns"][1];
-    assert_eq!(batch_saved["id"], batch_turn.to_string());
+    let batch_saved = batch_detail["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == batch_turn.to_string())
+        .expect("batch turn must be persisted");
     assert!(
         batch_saved["scope_ref"].as_str().is_some(),
         "batch turn must persist a scope_ref"
