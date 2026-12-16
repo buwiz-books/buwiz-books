@@ -803,213 +803,143 @@ async fn execute_workflow(
 ) -> laravel::Result<Value> {
     validate_workflow_steps(&steps)?;
     let currency = currency.to_owned();
-    with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |context| {
-        let ws = owner.workspace;
-        let actor = owner.actor;
-        let started = Instant::now();
-        let total = steps.len();
-        let mut step_scopes: Vec<Option<Uuid>> = vec![None; total];
-        let mut steps_out = Vec::with_capacity(total);
-        let mut workflow_status = "completed";
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let started = Instant::now();
+    let cap = Duration::from_millis(latency_cap_ms.min(u64::MAX as u128) as u64);
+    let total = steps.len();
+    let mut step_scopes: Vec<Option<Uuid>> = vec![None; total];
+    let mut steps_out = Vec::with_capacity(total);
+    let mut workflow_status = "completed";
 
-        for (idx, step) in steps.iter().enumerate() {
-            if is_turn_cancelled(owner) {
-                for (j, rem) in steps.iter().enumerate().skip(idx) {
-                    steps_out.push(json!({
-                        "index": j,
-                        "operation": rem.operation,
-                        "status": "cancelled",
-                    }));
-                }
-                workflow_status = "cancelled";
-                break;
-            }
-            let cap = Duration::from_millis(latency_cap_ms.min(u64::MAX as u128) as u64);
-            let remaining = cap.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
+    for (idx, step) in steps.iter().enumerate() {
+        if is_turn_cancelled(owner) {
+            for (j, rem) in steps.iter().enumerate().skip(idx) {
                 steps_out.push(json!({
-                    "index": idx,
-                    "operation": step.operation,
-                    "status": "failed",
-                    "reason": "latency_cap",
-                    "result": unavailable(),
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "cancelled",
                 }));
-                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                    steps_out.push(json!({
-                        "index": j,
-                        "operation": rem.operation,
-                        "status": "skipped",
-                    }));
-                }
-                workflow_status = "failed";
-                break;
             }
+            workflow_status = "cancelled";
+            break;
+        }
+        let remaining = cap.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": step.operation,
+                "status": "failed",
+                "reason": "latency_cap",
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        }
+        let Some(op) = registry
+            .get(&step.operation)
+            .and_then(|op| eligible_operation(op, owner.role, pilot()))
+            .filter(|op| {
+                op.metric_version == step.metric_version
+                    && check_invocation_gate(op, owner.role) == InvocationGate::Allowed
+            })
+        else {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": step.operation,
+                "status": "failed",
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        };
+
+        let mut fields = step.fields.clone();
+        let mut binding_ok = true;
+        for (field, binding) in &step.bind {
+            match binding.output {
+                StepOutput::Scope => {
+                    if let Some(scope_id) = step_scopes[binding.from_step] {
+                        fields.insert(field.clone(), json!(scope_id));
+                    } else {
+                        binding_ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !binding_ok {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": op.id,
+                "status": "failed",
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        }
+
+        let step_start = Instant::now();
+        let draft = IntentDraft {
+            operation: op.id.clone(),
+            metric_version: step.metric_version,
+            fields,
+            record_version: None,
+        };
+        let op_clone = op.clone();
+        let currency_clone = currency.clone();
+        enum StepOutcome {
+            Done(Value),
+            Failed(Value),
+            Cancelled,
+        }
+        let step_fut = with_workspace_context(ws, Some(actor), owner.role, async move |context| {
             let role: Option<String> =
                 db::query!("SELECT role FROM workspace_members WHERE workspace_id={ws} AND user_id={actor} FOR SHARE")
                     .scalar()
                     .await?;
             if role.as_deref() != Some(owner.role.as_str()) {
-                steps_out.push(json!({
-                    "index": idx,
-                    "operation": step.operation,
-                    "status": "failed",
-                    "result": {"kind": "denied"},
-                }));
-                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                    steps_out.push(json!({
-                        "index": j,
-                        "operation": rem.operation,
-                        "status": "skipped",
-                    }));
-                }
-                workflow_status = "failed";
-                break;
+                return Ok(StepOutcome::Failed(json!({"kind": "denied"})));
             }
-            let Some(op) = registry
-                .get(&step.operation)
-                .and_then(|op| eligible_operation(op, owner.role, pilot()))
-                .filter(|op| {
-                    op.metric_version == step.metric_version
-                        && check_invocation_gate(op, owner.role) == InvocationGate::Allowed
-                })
-            else {
-                steps_out.push(json!({
-                    "index": idx,
-                    "operation": step.operation,
-                    "status": "failed",
-                    "result": unavailable(),
-                }));
-                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                    steps_out.push(json!({
-                        "index": j,
-                        "operation": rem.operation,
-                        "status": "skipped",
-                    }));
-                }
-                workflow_status = "failed";
-                break;
+            let read = match prepare(context, owner, &op_clone, draft, calendar, false).await? {
+                Preflight::Ready(read) => read,
+                Preflight::Stop(stop) => return Ok(StepOutcome::Failed(bounded(stop, &op_clone))),
             };
-
-            let mut fields = step.fields.clone();
-            let mut binding_ok = true;
-            for (field, binding) in &step.bind {
-                match binding.output {
-                    StepOutput::Scope => {
-                        if let Some(scope_id) = step_scopes[binding.from_step] {
-                            fields.insert(field.clone(), json!(scope_id));
-                        } else {
-                            binding_ok = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !binding_ok {
-                steps_out.push(json!({
-                    "index": idx,
-                    "operation": op.id,
-                    "status": "failed",
-                    "result": unavailable(),
-                }));
-                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                    steps_out.push(json!({
-                        "index": j,
-                        "operation": rem.operation,
-                        "status": "skipped",
-                    }));
-                }
-                workflow_status = "failed";
-                break;
-            }
-
-            let step_start = Instant::now();
-            let draft = IntentDraft {
-                operation: op.id.clone(),
-                metric_version: step.metric_version,
-                fields,
-                record_version: None,
-            };
-            let remaining = cap.saturating_sub(started.elapsed());
-            let read =
-                match tokio::time::timeout(remaining, prepare(context.clone(), owner, &op, draft, calendar, false))
-                    .await
-                {
-                    Err(_) => {
-                        steps_out.push(json!({
-                            "index": idx,
-                            "operation": op.id,
-                            "status": "failed",
-                            "reason": "latency_cap",
-                            "elapsed_ms": step_start.elapsed().as_millis(),
-                            "result": unavailable(),
-                        }));
-                        for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                            steps_out.push(json!({
-                                "index": j,
-                                "operation": rem.operation,
-                                "status": "skipped",
-                            }));
-                        }
-                        workflow_status = "failed";
-                        break;
-                    }
-                    Ok(res) => match res? {
-                        Preflight::Ready(read) => read,
-                        Preflight::Stop(stop) => {
-                            steps_out.push(json!({
-                                "index": idx,
-                                "operation": op.id,
-                                "status": "failed",
-                                "elapsed_ms": step_start.elapsed().as_millis(),
-                                "result": bounded(stop, &op),
-                            }));
-                            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                                steps_out.push(json!({
-                                    "index": j,
-                                    "operation": rem.operation,
-                                    "status": "skipped",
-                                }));
-                            }
-                            workflow_status = "failed";
-                            break;
-                        }
-                    },
-                };
             if is_turn_cancelled(owner) {
-                for (j, rem) in steps.iter().enumerate().skip(idx) {
-                    steps_out.push(json!({
-                        "index": j,
-                        "operation": rem.operation,
-                        "status": "cancelled",
-                    }));
-                }
-                workflow_status = "cancelled";
-                break;
+                return Ok(StepOutcome::Cancelled);
             }
-            let remaining = cap.saturating_sub(started.elapsed());
-            let result = match tokio::time::timeout(remaining, run(owner, &op, read, &currency)).await {
-                Err(_) => {
-                    steps_out.push(json!({
-                        "index": idx,
-                        "operation": op.id,
-                        "status": "failed",
-                        "reason": "latency_cap",
-                        "elapsed_ms": step_start.elapsed().as_millis(),
-                        "result": unavailable(),
-                    }));
-                    for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                        steps_out.push(json!({
-                            "index": j,
-                            "operation": rem.operation,
-                            "status": "skipped",
-                        }));
-                    }
-                    workflow_status = "failed";
-                    break;
-                }
-                Ok(res) => bounded(res?, &op),
-            };
-            if started.elapsed() >= cap {
+            let result = bounded(run(owner, &op_clone, read, &currency_clone).await?, &op_clone);
+            if matches!(result["kind"].as_str(), Some("result" | "empty")) {
+                Ok(StepOutcome::Done(result))
+            } else {
+                Ok(StepOutcome::Failed(result))
+            }
+        });
+
+        let remaining = cap.saturating_sub(started.elapsed());
+        let outcome = match tokio::time::timeout(remaining, step_fut).await {
+            Err(_) => {
                 steps_out.push(json!({
                     "index": idx,
                     "operation": op.id,
@@ -1028,7 +958,31 @@ async fn execute_workflow(
                 workflow_status = "failed";
                 break;
             }
-            if matches!(result["kind"].as_str(), Some("result" | "empty")) {
+            Ok(res) => res?,
+        };
+
+        if started.elapsed() >= cap {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": op.id,
+                "status": "failed",
+                "reason": "latency_cap",
+                "elapsed_ms": step_start.elapsed().as_millis(),
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        }
+
+        match outcome {
+            StepOutcome::Done(result) => {
                 step_scopes[idx] = result
                     .get("scope")
                     .and_then(Value::as_str)
@@ -1040,7 +994,8 @@ async fn execute_workflow(
                     "elapsed_ms": step_start.elapsed().as_millis(),
                     "result": result,
                 }));
-            } else {
+            }
+            StepOutcome::Failed(result) => {
                 steps_out.push(json!({
                     "index": idx,
                     "operation": op.id,
@@ -1058,15 +1013,25 @@ async fn execute_workflow(
                 workflow_status = "failed";
                 break;
             }
+            StepOutcome::Cancelled => {
+                for (j, rem) in steps.iter().enumerate().skip(idx) {
+                    steps_out.push(json!({
+                        "index": j,
+                        "operation": rem.operation,
+                        "status": "cancelled",
+                    }));
+                }
+                workflow_status = "cancelled";
+                break;
+            }
         }
+    }
 
-        Ok(json!({
-            "kind": "workflow",
-            "status": workflow_status,
-            "steps": steps_out,
-        }))
-    })
-    .await
+    Ok(json!({
+        "kind": "workflow",
+        "status": workflow_status,
+        "steps": steps_out,
+    }))
 }
 
 fn take_review(id: Uuid, owner: Owner) -> Option<IntentDraft> {
