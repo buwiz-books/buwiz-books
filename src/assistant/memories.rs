@@ -213,6 +213,31 @@ pub async fn approve_memory(
     let kind = pending.kind;
 
     with_workspace_context(workspace, Some(actor), role, async move |_| {
+        let existing: Option<Uuid> = db::query!(
+            "SELECT id FROM assistant_memories
+             WHERE workspace_id = {workspace}
+               AND actor_id = {actor}
+               AND kind = {kind}
+               AND key = {key}"
+        )
+        .scalar()
+        .await?;
+        if existing.is_none() {
+            let count: i64 = db::query!(
+                "SELECT COUNT(*) FROM assistant_memories
+                 WHERE workspace_id = {workspace}
+                   AND actor_id = {actor}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if count >= MAX_MEMORIES {
+                laravel::abort!(
+                    422,
+                    "Memory limit reached (50). Delete an existing memory before saving a new one."
+                );
+            }
+        }
         let Some(memory) = db::query!(
             "INSERT INTO assistant_memories (id, workspace_id, actor_id, key, value, kind)
              VALUES ({id}, {workspace}, {actor}, {key}, {value}, {kind})
