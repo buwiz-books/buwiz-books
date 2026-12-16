@@ -89,7 +89,10 @@ function plainConversation(question: string) {
         /^(?:where (?:do i|can i|to) (?:find|see|open|locate)|how (?:do i|can i|to)|what does .+ mean|explain (?:how|what)|what is (?:a|an))\b/i;
     return (
         help.test(question) &&
-        !/\b(?:and|then|also|how much|calculate|sum|my|our|this month|last month)\b|[;?!].*\w/i.test(question)
+        /^[\p{L}\p{N} '-]+[?.!]*$/u.test(question) &&
+        !/\b(?:and|then|also|how much|calculate|sum|my|our|this month|last month|can you|could you|please show)\b/i.test(
+            question,
+        )
     );
 }
 

@@ -78,6 +78,7 @@ describe('Thread ownership', () => {
         expect(route('How do I export a report?')).toBeUndefined();
         expect(route('What is our trial balance?')).toBeDefined();
         expect(route('Where do I find the ledger and how much was spent?')).toBeDefined();
+        expect(route('Where can I find account activity, can you show category activity for Travel?')).toBeDefined();
     });
     it('keeps slash drafts and attachments local, even without a catalog', async () => {
         const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected chat request'));
