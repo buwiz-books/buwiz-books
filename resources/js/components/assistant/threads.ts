@@ -269,7 +269,8 @@ function needsSeparateRead(question: string) {
     // A date may qualify a printed figure, but the document cannot supply a date for a Books lookup.
     const printed =
         /\b(?:statement|invoice|receipt) (?:show|list|report|display)s?\b|\b(?:balance|total) (?:shown|printed|listed|displayed) (?:on|in)\b/i;
-    if (/\bas of\b/i.test(question) && !printed.test(question)) return true;
+    const date = question.search(/\bas of\b/i);
+    if (date >= 0 && !printed.test(question.slice(0, date))) return true;
     return (
         /\bfor\b/i.test(question.slice(source.index)) ||
         /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(question)
