@@ -302,7 +302,17 @@ pub async fn record_turn(workspace: Uuid, actor: i64, role: WorkspaceRole, turn:
              VALUES
                 ({turn_id}, {thread_id}, {workspace}, {actor}, {invocation_id}, {question},
                  {operation}, {result_kind}, {tokens}, {scope_ref}, {scope_expires_at}, {elapsed_ms})
-             ON CONFLICT (id) DO NOTHING"
+             ON CONFLICT (id) DO UPDATE SET
+                invocation_id = EXCLUDED.invocation_id,
+                operation = COALESCE(EXCLUDED.operation, assistant_turns.operation),
+                result_kind = EXCLUDED.result_kind,
+                tokens = EXCLUDED.tokens,
+                scope_ref = EXCLUDED.scope_ref,
+                scope_expires_at = EXCLUDED.scope_expires_at,
+                elapsed_ms = EXCLUDED.elapsed_ms
+             WHERE assistant_turns.thread_id = {thread_id}
+               AND assistant_turns.workspace_id = {workspace}
+               AND assistant_turns.actor_id = {actor}"
         )
         .insert()
         .await?;

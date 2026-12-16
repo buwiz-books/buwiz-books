@@ -591,11 +591,9 @@ async fn dispatch_using(
             "Follow-up".to_string(),
             json!({"message_kind": "follow_up", "from_scope": scope}),
         )),
-        Message::Approve { .. }
-        | Message::Revoke { .. }
-        | Message::Dismiss { .. }
-        | Message::Cancel
-        | Message::Resume { .. } => None,
+        Message::Resume { .. } => Some(("Resumed clarification".to_string(), json!({"message_kind": "resume"}))),
+        Message::Approve { .. } => Some(("Approved action".to_string(), json!({"message_kind": "approve"}))),
+        Message::Revoke { .. } | Message::Dismiss { .. } | Message::Cancel => None,
     };
 
     if !matches!(request.message, Message::Approve { .. } | Message::Revoke { .. })
