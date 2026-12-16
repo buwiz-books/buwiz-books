@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F6.1 approved and in progress above [F5][f5-pr]. No restricted operations enabled. F5.1–F5.8 verified, including live parity and intermittent Savant failures under the unchanged ten-second budget (see continuation log). No production release.
+**Last checkpoint:** F6.1 verified on [PR #141][f6-pr] above [F5][f5-pr]. Next unchecked: F6.2, disabled write registration. No restricted operations enabled, UI changes or production release. See F5.8 below for live parity and intermittent Savant failures under the unchanged ten-second budget.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -267,12 +267,13 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 
 [f5-pr]: https://github.com/buwiz-books/buwiz-books/pull/140
+[f6-pr]: https://github.com/buwiz-books/buwiz-books/pull/141
 
 ### F6 · Operation gate (approval)
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [x] | [x] | [x] | [x] | [#141][f6-pr] draft |
 | F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [ ] | [ ] | [ ] | [ ] | [ ] |
 
@@ -335,6 +336,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F6.1 verified** ([PR #141][f6-pr], [7a0a9dd](https://github.com/buwiz-books/buwiz-books/commit/7a0a9dd831f2b8b5eef24a3bf11c6d6a3b6ebb43)). Rust formatting, Clippy with warnings denied, full Rust tests (791 passed, 3 ignored), frontend types/check/build and 145 frontend tests passed. CI passed. Devin Review reported no actionable findings: rolling back handler failure separately from consumption and audit is intentional to prevent replay. PostgreSQL owns one-use consumption; the competing-decisions test interleaves futures in a test transaction, not a distributed recovery proof. No new retry owner or multi-worker execution protocol. Test-only registry and disposable fixtures; no live inference, production activation or financial writes by the assistant.
 
 16 Dec 2026 · **F6.1 dispatcher checkpoint**. The authenticated v2 endpoint returns `approval_required` only for an eligible single restricted read after F2 resolution. `approve` and `revoke` take only the returned action ID and nonce in the original thread/turn. Approval locks and re-resolves the record, compares the exact canonical draft and invokes the same F3 handler. The draft stays in the bounded worker cache, distinct from pickers and result scopes; cache loss or a different worker fails closed. Same-turn replacement, dismissal or Stop retires the challenge. No restricted operation is registered as executable, no writes or UI changes. Formatting, strict Clippy, 22 assistant unit tests and six HTTP activity tests passed. Full suite, review and CI pending.
 
