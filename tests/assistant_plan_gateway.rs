@@ -314,6 +314,31 @@ async fn shared_budget_counts_prose_rejection_and_repair_and_stops_at_two_http_s
 }
 
 #[laravel::test]
+async fn gateway_timeout_retries_once_and_records_timeout_usage(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "plan-504").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let planner = model(ws_id, conn, "gpt-4o-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[planner]).await?;
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(client::response().status(504))
+                .push(openai_reply(valid_propose_json())),
+        )
+        .prevent_stray_requests();
+    let plan = plan_question(ws_id, None, WorkspaceRole::Owner, true, "Cash in Bank this month", &[])
+        .await?
+        .unwrap();
+    assert_eq!(plan.http_attempts, 2);
+    http.assert_sent_count(2);
+    let rows = invocations(ws_id).await?;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row.error_class.as_deref() == Some("timeout")));
+    Ok(())
+}
+
+#[laravel::test]
 async fn shared_budget_counts_compatible_schema_fallback_and_transport_retries(
     app: Application,
 ) -> laravel::Result<()> {

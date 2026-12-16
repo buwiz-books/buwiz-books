@@ -203,6 +203,10 @@ pub(crate) async fn send(
             .total_timeout(remaining)
             .await
             .map_err(AiError::from_client)?;
+        // Preserve the transient HTTP status until the gateway decides whether to retry.
+        if response.status().as_u16() == 504 {
+            return Err(AiError::Provider(504));
+        }
         if matches!(response.status().as_u16(), 429 | 503)
             && let Some(delay) = response.headers().get("retry-after")
             && budget.can_attempt()

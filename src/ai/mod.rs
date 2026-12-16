@@ -190,7 +190,11 @@ impl Ai {
                         }
                     }
                     None => {
-                        let error = reply.err().unwrap_or(AiError::Unsupported);
+                        let transport_error = reply.err().unwrap_or(AiError::Unsupported);
+                        let error = match transport_error {
+                            AiError::Provider(status) => AiError::from_status(status),
+                            ref other => other.clone(),
+                        };
                         self.finalize_invocation(invocation_id, Some(&error), None, None, elapsed)
                             .await?;
                         if error == AiError::Auth {
@@ -202,7 +206,7 @@ impl Ai {
                             return Ok(Err(last_error));
                         }
                         if attempt == 0 {
-                            match last_error {
+                            match transport_error {
                                 AiError::Unsupported
                                     if candidate.supports_json_schema
                                         && matches!(
