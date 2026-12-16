@@ -12,6 +12,14 @@ interface StripEntry {
     group: ExceptionGroup;
 }
 
+export function exceptionReviewHref(slug: string, group: Pick<ExceptionGroup, 'source_id' | 'review_path'>): string {
+    const path =
+        group.review_path === '/review'
+            ? `/review?proposal_id=${encodeURIComponent(group.source_id)}`
+            : group.review_path;
+    return workspacePath(slug, path);
+}
+
 export function selectTopExceptions(overview: ExceptionsOverview, maxItems = 3): StripEntry[] {
     const entries: StripEntry[] = [];
     for (const report of overview.reports) {
@@ -97,7 +105,7 @@ export function ExceptionsStrip({ slug, enabled }: { slug: string; enabled: bool
                         </div>
                         <div className="flex items-center justify-end">
                             <Link
-                                href={workspacePath(slug, entry.group.review_path)}
+                                href={exceptionReviewHref(slug, entry.group)}
                                 className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-app-header-teal)] hover:underline"
                             >
                                 Review

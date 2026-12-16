@@ -844,7 +844,12 @@ function ExceptionsCard({ report }: { report: ExceptionReport }) {
                                     {group.item_count === 1 ? '' : 's'}
                                 </span>
                                 <Link
-                                    href={workspacePath(slug, group.review_path)}
+                                    href={workspacePath(
+                                        slug,
+                                        group.review_path === '/review'
+                                            ? `/review?proposal_id=${encodeURIComponent(group.source_id)}`
+                                            : group.review_path,
+                                    )}
                                     className="font-semibold text-[var(--color-app-header-teal)] hover:underline"
                                 >
                                     Review →
