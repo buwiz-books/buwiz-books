@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F7.2 (`ledger.largest_expense`, `ledger.largest_journal` with ties) implemented, reviewed, and locally verified on [PR #143][f7-2-pr] (`devin/1797430398-assistant-largest-reads`) stacked above [PR #142][f7-1-pr] (`devin/1797427728-assistant-profit-and-loss`), not main. **Next:** F7.3 (`analysis.compare`, `analysis.breakdown` on scope token; "Why lower?" −₱68,970), then F7.4 (FE cards & buttons with browser screenshots/recordings). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F7.3 (`analysis.compare`, `analysis.breakdown` on verified scope; "Why lower?" −₱68,970) implemented, reviewed, and locally verified on [PR #144][f7-3-pr] (`devin/1797432638-assistant-compare-breakdown`) stacked above [PR #143][f7-2-pr] (`devin/1797430398-assistant-largest-reads`), not main. **Next:** F7.4 (FE `Comparison`, `Breakdown`, `Ranking` cards & Compare / Break down / Open source / Include drafts buttons with browser screenshots/recordings), then F8+. Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -272,6 +272,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f6-pr]: https://github.com/buwiz-books/buwiz-books/pull/141
 [f7-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/142
 [f7-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/143
+[f7-3-pr]: https://github.com/buwiz-books/buwiz-books/pull/144
 
 ### F6 · Operation gate (approval)
 
@@ -287,7 +288,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 |---|---|---|---|---|---|---|---|---|
 | F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [x] | [x] | [x] | [x] | [#142][f7-1-pr] |
 | F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [x] | [x] | [x] | [x] | [#143][f7-2-pr] |
-| F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [x] | [ ] | [ ] | [x] | pending |
+| F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [x] | [x] | [x] | [x] | [#144][f7-3-pr] |
 | F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ### F8 · Workflow surface (safe codemode) — D1
@@ -340,6 +341,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F7.3 review fixes** ([PR #144][f7-3-pr]). Fixed all 3 Devin Review findings: (1) `LedgerReadService::breakdown_account` now joins `accounts` and signs amounts via `signed_balance` so credit-normal accounts (`40100`, liabilities, equity, revenue, other income) match `LedgerReadService::activity` (`a9b350a`); (2) `LedgerReadService::breakdown_category` now excludes reversed originals, reversals, and zero-net internal transfers within `(journal_id, account_type)` to match `CategoryActivityService::summary_with_refs`, verified by `category_breakdown_excludes_reversals_and_zero_net_transfers` (`18024dd`); (3) replaced dual-query comparisons with single-snapshot SQL queries (`compare_account`, `compare_category`, `compare_profit_and_loss`) so concurrent amendments cannot skew current vs previous period deltas (`104c807`). Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and all 98 focused Rust assistant/lib tests.
 
 16 Dec 2026 · **F7.3 built** (`devin/1797432638-assistant-compare-breakdown`, stacked above [PR #143][f7-2-pr]). Added `prior_range` in `src/assistant/periods.rs` (full month → previous full month, MTD → same day window in previous month capped to month length, full multi-month → previous equal-month span, custom → immediately preceding equal-length span), single-snapshot breakdown queries (`breakdown_account`, `breakdown_category`, `breakdown_profit_and_loss`) in `src/accounting/ledger_read.rs`, `"why lower"` alias on `analysis.compare` in `src/assistant/tmp.rs`, and full scope-token resolution & dispatch for `analysis.compare` (`ComparisonCard`) and `analysis.breakdown` (`BreakdownCard`) in `src/assistant/activity.rs` (staying preview-only in production, read-only under `OperationPolicy::DraftJournals`, preserving the underlying verified target scope for compare → breakdown chaining, and failing closed on missing/foreign/cross-thread/malformed/non-target scopes). Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and the full Rust test suite (`0 failed`): Cash in Bank (`10200`) Dec 1–14 (₱106,550) vs Nov 1–14 (₱175,520) returns exact delta **−₱68,970** on both direct `analysis.compare` and exact-question `"Why lower?"` with 0 provider calls; account & P&L breakdowns satisfy `SUM(contributors) + remainder == total`. Pending: stacked draft PR, Devin Review, CI, and any review fixes before F7.4.
 
