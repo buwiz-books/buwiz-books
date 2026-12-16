@@ -852,10 +852,12 @@ const workflowStatusLabel: Record<WorkflowSummary['status'], string> = {
 
 export function WorkflowChecklist({
     workflow,
+    cancelling,
     onStart,
     onCancel,
 }: {
     workflow: WorkflowSummary;
+    cancelling?: boolean;
     onStart?: () => void;
     onCancel?: () => void;
 }) {
@@ -869,7 +871,7 @@ export function WorkflowChecklist({
                     </strong>
                 </span>
                 <span className={`ba-pill ba-wf-status ba-wf-${workflow.status}`}>
-                    {workflowStatusLabel[workflow.status]}
+                    {cancelling ? 'Cancelling…' : workflowStatusLabel[workflow.status]}
                 </span>
             </header>
             <ol className="ba-workflow-steps">
@@ -902,8 +904,8 @@ export function WorkflowChecklist({
                         </button>
                     )}
                     {onCancel && (
-                        <button type="button" className="ba-card-btn" onClick={onCancel}>
-                            Cancel
+                        <button type="button" className="ba-card-btn" disabled={cancelling} onClick={onCancel}>
+                            {cancelling ? 'Cancelling…' : 'Cancel'}
                         </button>
                     )}
                 </div>

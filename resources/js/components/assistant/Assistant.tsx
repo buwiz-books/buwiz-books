@@ -184,6 +184,7 @@ function Conversation({
     catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
 }) {
     const scroll = useRef<HTMLDivElement>(null);
+    const [cancellingTurn, setCancellingTurn] = useState<string | null>(null);
     useLayoutEffect(() => {
         const log = scroll.current;
         if (!log) return;
@@ -354,14 +355,19 @@ function Conversation({
                                     status: turn.workflow?.started ? 'running' : 'pending',
                                 })),
                             }}
+                            cancelling={cancellingTurn === turn.workflow.turn}
                             onStart={
                                 !turn.workflow.started
                                     ? () => update(thread.id, (t) => startWorkflow(t, turn))
                                     : undefined
                             }
                             onCancel={() => {
-                                if (turn.workflow?.started) cancelWorkflow(slug, turn.workflow);
-                                update(thread.id, (t) => cancelWorkflowTurn(t, turn));
+                                if (turn.workflow?.started) {
+                                    setCancellingTurn(turn.workflow.turn);
+                                    cancelWorkflow(slug, turn.workflow);
+                                } else {
+                                    update(thread.id, (t) => cancelWorkflowTurn(t, turn));
+                                }
                             }}
                         />
                     )}
