@@ -90,7 +90,7 @@ function plainConversation(question: string) {
         return true;
     const help =
         /^(?:where (?:do i|can i|to) (?:find|see|open|locate)|how (?:do i|can i|to)|explain how to|what is (?:a|an))\b/i;
-    const definition = /^(?:what does .+ mean|explain what .+ means)[?.!]*$/i;
+    const definition = /^(?:what does .+ mean|explain what .+ (?:means|is)|explain how .+ works)[?.!]*$/i;
     return (
         (help.test(single) || definition.test(single)) &&
         /^[\p{L}\p{N} '-]+[?.!]*$/u.test(single) &&
