@@ -997,6 +997,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 readingSummary = `${title}: ${reading.currency} ${firstMetric.delta}`;
             } else if (firstMetric && 'total' in firstMetric && firstMetric.total) {
                 readingSummary = `${title}: ${reading.currency} ${firstMetric.total}`;
+            } else if (firstMetric && 'amount' in firstMetric && firstMetric.amount) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.amount}`;
             } else if (
                 firstMetric &&
                 'items' in firstMetric &&
