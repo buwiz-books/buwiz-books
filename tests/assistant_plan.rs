@@ -125,12 +125,15 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     );
     assert_eq!(hint_item["properties"]["source"]["enum"], json!(["question"]));
 
-    // With opaque scope choices, source allows "scope" without leaking raw IDs or filters.
-    let scope = [ScopeChoice::new("view:current", "Current view")];
+    let scope = [
+        ScopeChoice::new("view_scope", "Current view"),
+        ScopeChoice::new("last_scope", "Previous result"),
+        ScopeChoice::new(" ", "Invalid"),
+    ];
     let with_scope = catalog.json_schema(&scope).expect("eligible catalog builds schema");
     assert_eq!(
         with_scope["properties"]["hints"]["items"]["properties"]["source"]["enum"],
-        json!(["question", "scope"])
+        json!(["question", "view_scope", "last_scope"])
     );
 
     // Schema must never allow model-supplied totals, links, permissions, or approvals.

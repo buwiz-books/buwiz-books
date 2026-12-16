@@ -177,12 +177,12 @@ impl PlanningCatalog {
             .unwrap_or(0)
             .max(1);
 
-        let has_valid_scope = scope_choices.iter().any(|s| !s.id.trim().is_empty());
-        let source_enum = if has_valid_scope {
-            json!(["question", "scope"])
-        } else {
-            json!(["question"])
-        };
+        let mut source_enum = vec!["question"];
+        for scope in scope_choices {
+            if !scope.id.trim().is_empty() && !source_enum.contains(&scope.id.as_str()) {
+                source_enum.push(&scope.id);
+            }
+        }
 
         Some(json!({
             "type": "object",
