@@ -661,6 +661,7 @@ describe('Books activity', () => {
         expect(sourcePath('manila-trading', pnl, 0)).toBe(
             '/w/manila-trading/financials?tab=profit-loss&from=2026-12-01&to=2026-12-14',
         );
+        expect(sourcePath('manila-trading', pnl, 0, 0)).toBe(`/w/manila-trading/transactions/${j1}`);
 
         const cmp = metric.parse({
             kind: 'result',

@@ -725,10 +725,10 @@ export function sourcePath(slug: string, result: Metric, index: number, journalI
         const includeChildren = 'include_children' in result.filter ? result.filter.include_children : true;
         path = `/accounts/category/${result.record.id}?from=${from}&to=${to}&include_children=${includeChildren}&tab=transactions`;
     } else if (targetOp === profitAndLoss) {
-        path = ref
-            ? `/transactions?date_from=${from}&date_to=${to}&statuses=posted`
-            : `/financials?tab=profit-loss&from=${from}&to=${to}`;
+        if (ref) return workspacePath(slug, `/transactions/${ref.id}`);
+        path = `/financials?tab=profit-loss&from=${from}&to=${to}`;
     } else {
+        if (ref) return workspacePath(slug, `/transactions/${ref.id}`);
         path = `/transactions?date_from=${from}&date_to=${to}&statuses=posted`;
     }
     return workspacePath(slug, path + (ref ? `#journal-${ref.id}` : ''));
