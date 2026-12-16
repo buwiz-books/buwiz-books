@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.6 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: CI and review before F5.7. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.6 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: review and CI, then F5.7 only if routing is settled. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.6 built** ([PR #140][f5-pr], [3682a4a](https://github.com/buwiz-books/buwiz-books/commit/3682a4a12d4ade2d2a6832e00efae6ade791922f)): Frontend tests (141), check, typecheck and build passed after separating saved draft searches, dated statement extraction and invoice terms from payment verification. The invoice comparison recording above uses simulated vision; subsequent edge cases have unit coverage only. Wording-based routing remains heuristic. Next: review and CI, then F5.7 only if routing is settled.
 
 16 Dec 2026 · **F5.6 built** ([PR #140][f5-pr], [f286c2a](https://github.com/buwiz-books/buwiz-books/commit/f286c2adc4c0c815c9744888f2f59b4e462e1b47)): 141 frontend tests, check, typecheck and build passed, including navigation help, dated statements and draft proofreading. [Desktop and 390 px recording](https://app.devin.ai/sessions/509968ea42824656a8662f289aa34048?testRecording=99d4992a-1e9d-486b-9831-99fe4a654e3c): invoice-only comparison sent the original image and question to simulated vision chat; posted-line comparisons sent nothing. Local account picker dismissed at 390 px. No live calls or financial changes. Next: CI and review before F5.7.
 
