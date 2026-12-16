@@ -52,12 +52,14 @@ import {
     type TmpOperation,
 } from './operations';
 import { Guided } from './Guided';
-import { runnableOperations } from './activity';
+import { cancelQuestion, runnableOperations } from './activity';
+import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
     ask,
     canSend,
     enqueue,
+    answerChoice,
     enqueueActivity,
     finish,
     isCommand,
@@ -81,7 +83,7 @@ function Worker({ thread, slug, update }: { thread: Thread; slug: string; update
         if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
     });
     useEffect(() => {
-        if (!turn) return;
+        if (!turn || turn.pending) return;
         const controller = new AbortController();
         void run(controller.signal);
         return () => controller.abort();
@@ -136,12 +138,14 @@ function Conversation({
     navigate,
     update,
     editor,
+    catalog,
 }: {
     thread: Thread;
     slug: string;
     navigate: () => void;
     update: Update;
     editor?: DraftEditor;
+    catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
@@ -227,19 +231,36 @@ function Conversation({
                 </div>
             ))}
             {thread.queue.map((turn, index) => (
-                <div key={index} className="ba-question">
-                    {turn.question}
-                    <small className="block">
-                        {index ? (
-                            'Queued'
-                        ) : turn.activity ? (
-                            <>
-                                Reading Books · <Elapsed />
-                            </>
-                        ) : (
-                            'Working…'
-                        )}
-                    </small>
+                <div key={turn.request?.turn ?? index}>
+                    <div className="ba-question">
+                        {turn.question}
+                        <small className="block">
+                            {index ? (
+                                'Queued'
+                            ) : turn.pending ? (
+                                'Waiting for your choice'
+                            ) : turn.activity || turn.request ? (
+                                <>
+                                    Reading Books · <Elapsed />
+                                </>
+                            ) : (
+                                'Working…'
+                            )}
+                        </small>
+                    </div>
+                    {turn.pending && turn.request && (
+                        <QuestionPicker
+                            key={'draft' in turn.pending ? turn.pending.draft : turn.request.turn}
+                            {...catalog}
+                            slug={slug}
+                            choice={turn.pending}
+                            answer={(value) => update(thread.id, (t) => answerChoice(t, turn, value))}
+                            dismiss={() => {
+                                if (turn.request) cancelQuestion(slug, turn.request, turn.pending);
+                                update(thread.id, (t) => finish(t, turn, { error: 'Dismissed' }));
+                            }}
+                        />
+                    )}
                 </div>
             ))}
         </div>
@@ -352,7 +373,14 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         activate(id);
     }
 
+    function stopThread(t: Thread) {
+        const active = t.queue[0];
+        if (active?.request) cancelQuestion(slug, active.request, active.pending);
+        update(t.id, stop);
+    }
     function removeThread(id: number) {
+        const removed = threads.find((t) => t.id === id);
+        if (removed) stopThread(removed);
         const others = threads.filter((t) => t.id !== id);
         if (!others.length) others.push(newThread(next.current++));
         setThreads(others);
@@ -389,7 +417,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             return;
         }
         if (!canSend(thread.draft) || uploading) return;
-        update(selected, (t) => enqueue(t, available, view));
+        const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
+        update(selected, (t) => enqueue(t, available, view, ids));
         if (!expanded) setReading('expanded');
         open(null);
         focus();
@@ -474,7 +503,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         setOperations([]);
         setRunnable([]);
         setCalendar(undefined);
-        if (panel !== 'commands' && !(visible && guided)) return;
+        if (!visible) return;
         setLoadingOperations(true);
         const controller = new AbortController();
         const catalog = (suffix: string) =>
@@ -483,7 +512,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 cache: 'no-store',
                 signal: controller.signal,
             }).then((response) => (response.ok ? response.json() : null));
-        Promise.all([catalog(''), guided ? catalog('?version=2').catch(() => null) : null])
+        Promise.all([catalog(''), catalog('?version=2').catch(() => null)])
             .then(([payload, release]) => {
                 if (!controller.signal.aborted) {
                     const clock = calendarSchema.safeParse(payload?.calendar);
@@ -502,7 +531,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 if (!controller.signal.aborted) setLoadingOperations(false);
             });
         return () => controller.abort();
-    }, [slug, role, panel, visible, guided]);
+    }, [slug, role, visible]);
 
     useEffect(() => {
         document.body.classList.toggle('ba-picking', picking);
@@ -560,7 +589,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
               ]
     ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
     const position = Math.min(cursor, Math.max(0, options.length - 1));
-    const status = busy ? (
+    const status = thread.queue[0]?.pending ? (
+        'Waiting for your choice'
+    ) : busy ? (
         <>
             <LoaderCircle className="motion-safe:animate-spin" size={14} />
             Working <Elapsed key={thread.messages.length} />
@@ -598,7 +629,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 </Tool>
                 <div className="ml-auto" />
                 {busy && (
-                    <Tool name="Stop this thread and its queue" onClick={() => update(selected, stop)}>
+                    <Tool name="Stop this thread and its queue" onClick={() => stopThread(thread)}>
                         <Square fill="currentColor" />
                     </Tool>
                 )}
@@ -631,6 +662,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             </header>
             {expanded && (
                 <Conversation
+                    catalog={{ operations, runnable, calendar, loading: loadingOperations }}
                     key={thread.id}
                     thread={thread}
                     slug={slug}
@@ -744,7 +776,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     </small>
                                 </button>
                                 {t.queue.length ? (
-                                    <Tool name={`Stop thread ${t.id}`} onClick={() => update(t.id, stop)}>
+                                    <Tool name={`Stop thread ${t.id}`} onClick={() => stopThread(t)}>
                                         <Square />
                                     </Tool>
                                 ) : (

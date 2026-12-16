@@ -2,8 +2,16 @@ import { parseReply, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 import { changed, snapshot, type ContextItem, type Snapshot } from './api';
-import type { AppliedView, GuidedDraft } from './tokens';
-import { readActivity, type ActivityRequest, type Metric } from './activity';
+import type { AppliedView, GuidedDraft, Tag } from './tokens';
+import {
+    questionView,
+    readActivity,
+    readQuestion,
+    type ActivityRequest,
+    type Metric,
+    type PendingChoice,
+    type QuestionRequest,
+} from './activity';
 
 export const questionLimit = 4000;
 
@@ -17,6 +25,8 @@ export function canSend(draft: string) {
 
 interface Turn {
     activity?: ActivityRequest;
+    request?: QuestionRequest;
+    pending?: PendingChoice;
     view?: AppliedView;
     question: string;
     context: Snapshot[];
@@ -25,6 +35,7 @@ interface Turn {
 }
 
 interface Reply {
+    pending?: PendingChoice;
     readings?: Metric[];
     elapsed?: number;
     answer?: string;
@@ -70,26 +81,76 @@ export function enqueueActivity(
     };
 }
 
-export function enqueue(thread: Thread, available: Map<string, ContextItem>, view?: AppliedView): Thread {
+export function enqueue(
+    thread: Thread,
+    available: Map<string, ContextItem>,
+    view?: AppliedView,
+    ids: { thread: string; turn: string } = { thread: crypto.randomUUID(), turn: crypto.randomUUID() },
+): Thread {
     const question = thread.draft.trim();
     if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
     const revisions = thread.items.map((item) => (item.keep ? undefined : item.revision));
-    const turn = {
+    const attached = thread.items.length || thread.images.length;
+    const conversation = /^(?:hi|hello|hey|thanks|thank you|help|choose|what can you do|how are you)[!.? ]*$/i.test(
+        question,
+    );
+    const reference = thread.reference ?? ids.thread;
+    const previous = thread.messages.at(-1)?.readings;
+    const hint = questionView(view && structuredClone(view));
+    const scope =
+        !thread.queue.length && previous?.length === 1 && /\b(?:same|previous|that|it|those)\b/i.test(question)
+            ? previous[0].scope
+            : undefined;
+    const request: QuestionRequest | undefined =
+        !attached && !conversation
+            ? {
+                  thread: reference,
+                  turn: ids.turn,
+                  message: { kind: 'question', question, view: hint, scope },
+              }
+            : undefined;
+    const turn: Turn = {
+        request,
         revisions,
         question,
         context: thread.items.map(snapshot),
         images: thread.images,
         view: view && structuredClone(view),
     };
-    return { ...thread, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
+    return { ...thread, reference, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
+}
+
+export function answerChoice(thread: Thread, turn: Turn, answer: Tag | string): Thread {
+    const { request, pending } = turn;
+    if (thread.queue[0] !== turn || !request || !pending) return thread;
+    let next: QuestionRequest;
+    if ('operations' in pending) {
+        if (typeof answer !== 'string' || !pending.operations.some((id) => id === answer)) return thread;
+        next = {
+            ...request,
+            expected: answer,
+            message: { kind: 'operation', operation: answer, metric_version: 1, fields: {} },
+        };
+    } else {
+        if (typeof answer === 'string' || !pending.missing.some((field) => field === answer.name)) return thread;
+        next = {
+            ...request,
+            expected: pending.operation,
+            selected: [...(request.selected ?? []).filter((t) => t.name !== answer.name), answer],
+            message: { kind: 'resume', draft: pending.draft, fields: { [answer.name]: answer.value } },
+        };
+    }
+    return { ...thread, queue: [{ ...turn, request: next, pending: undefined }, ...thread.queue.slice(1)] };
 }
 
 export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     if (thread.queue[0] !== turn) return thread;
+    if (turn.request && result.pending)
+        return { ...thread, queue: [{ ...turn, pending: result.pending }, ...thread.queue.slice(1)], unread: true };
     const message = {
         ...result,
         activity: turn.activity,
-        ...(!turn.activity && result.answer ? parseReply(result.answer, turn.context) : {}),
+        ...(!turn.activity && !turn.request && result.answer ? parseReply(result.answer, turn.context) : {}),
         revisions: turn.revisions,
         question: turn.question,
         context: turn.context,
@@ -141,9 +202,18 @@ export function history(thread: Thread) {
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
-    const { question, context, images, activity } = thread.queue[0];
+    const { question, context, images, activity, request, pending } = thread.queue[0];
+    if (pending) return { error: 'Waiting for your choice.' };
     if (activity) return readActivity(slug, activity, signal);
     if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
+    if (request) return readQuestion(slug, request, signal);
+    if (
+        (context.length || images.length) &&
+        /\b(?:activity|totals?|balances?|how much|sum|calculate|spent|spending|net (?:change|movement)|turnover)\b/i.test(
+            question,
+        )
+    )
+        return { error: 'Ask for activity separately from attachments.' };
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',
         signal,

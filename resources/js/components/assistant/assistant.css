@@ -301,6 +301,20 @@
     color: var(--muted);
     font-size: 12px;
 }
+.ba-answer input[type='search'] {
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    min-width: 0;
+    font-size: 16px;
+}
+.ba-answer .ba-options {
+    flex-direction: column;
+}
+.ba-answer .ba-options button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    gap: 8px;
+}
 .ba-guided .ba-invalid {
     color: #af2141;
 }

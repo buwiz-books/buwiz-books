@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { checkedActivity, metric, sourcePath, type ActivityRequest } from './activity';
+import { cancelQuestion, checkedActivity, metric, sourcePath, type ActivityRequest } from './activity';
 import { parseReply } from './catalog';
-import { newThread, ask, enqueueActivity, enqueue, finish, history } from './threads';
+import { newThread, ask, enqueueActivity, enqueue, finish, history, answerChoice, stop } from './threads';
 
 const id = crypto.randomUUID();
 const period = { from: '2026-12-01', to: '2026-12-31' };
@@ -59,6 +59,86 @@ const response = {
 };
 
 describe('Books activity', () => {
+    it('binds a typed question to the applied view, then resumes only the missing value on the same turn', async () => {
+        const signal = new AbortController().signal;
+        const draft = crypto.randomUUID();
+        const pending = { kind: 'choose', operation: result.operation, draft, missing: ['period'], candidates: [] };
+        const post = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(Response.json({ ...response, result: pending }))
+            .mockResolvedValueOnce(Response.json(response));
+        try {
+            const filter = { account_id: id };
+            const initial = enqueue(
+                { ...newThread(1), draft: 'Account activity' },
+                new Map(),
+                { page: 'ledger', filter },
+                req,
+            );
+            filter.account_id = crypto.randomUUID();
+            const waiting = finish(initial, initial.queue[0], await ask('demo', initial, signal));
+            const turn = waiting.queue[0];
+            expect(turn.pending).toEqual(pending);
+            expect(answerChoice(waiting, turn, req.draft.actions[0].tags[0])).toBe(waiting);
+            const resumed = answerChoice(waiting, turn, req.draft.actions[0].tags[1]);
+            expect(answerChoice(resumed, turn, req.draft.actions[0].tags[1])).toBe(resumed);
+            const done = finish(resumed, resumed.queue[0], await ask('demo', resumed, signal));
+            expect(done.messages[0].readings).toEqual([result]);
+            expect(history(done)).toEqual([]);
+            const base = { thread: req.thread, turn: req.turn, version: 2 };
+            expect(post.mock.calls.map((c) => JSON.parse(c[1]?.body as string))).toEqual([
+                { ...base, message: { kind: 'question', question: 'Account activity', view: { account: id } } },
+                { ...base, message: { kind: 'resume', draft, fields: { period: req.draft.actions[0].tags[1].value } } },
+            ]);
+        } finally {
+            post.mockRestore();
+        }
+    });
+    it('sends choices as operations, not prose, and refuses stale, cancelled or unverified answers', async () => {
+        const signal = new AbortController().signal;
+        const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+        try {
+            const initial = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), undefined, req);
+            const waiting = finish(initial, initial.queue[0], {
+                pending: {
+                    kind: 'choose',
+                    missing: ['operation'],
+                    operations: ['ledger.account_activity'],
+                    candidates: [],
+                },
+            });
+            const active = answerChoice(waiting, waiting.queue[0], result.operation);
+            const turn = active.queue[0];
+            expect(turn.request?.message).toEqual({
+                kind: 'operation',
+                operation: result.operation,
+                metric_version: 1,
+                fields: {},
+            });
+            const draft = crypto.randomUUID();
+            cancelQuestion('demo', turn.request!, {
+                kind: 'choose',
+                operation: 'ledger.account_activity',
+                draft,
+                missing: ['account'],
+                candidates: [],
+            });
+            expect(JSON.parse(post.mock.calls[0][1]?.body as string).message).toEqual({ kind: 'dismiss', draft });
+            for (const reply of [
+                { ...response, turn: crypto.randomUUID() },
+                { ...response, thread: crypto.randomUUID() },
+                { answer: '123' },
+                { ...response, result: { kind: 'denied' } },
+            ]) {
+                post.mockResolvedValueOnce(Response.json(reply));
+                expect(await ask('demo', active, signal)).toHaveProperty('error');
+            }
+            const stopped = stop(active);
+            expect(finish(stopped, turn, { readings: [metric.parse(result)] })).toBe(stopped);
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('binds typed results to the exact read and builds source links locally', () => {
         expect(checkedActivity(response, req)).toEqual(response);
         expect(checkedActivity({ ...response, thread: crypto.randomUUID() }, req)).toBeUndefined();
