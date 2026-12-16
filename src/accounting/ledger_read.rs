@@ -1290,6 +1290,345 @@ impl LedgerReadService {
         let refs: Vec<JournalRefRow> = distinct_journals.into_values().collect();
         Self::assemble_breakdown(groups, refs, total_journals, top_n, ref_limit)
     }
+
+    /// Single-snapshot comparison of an account across `[from, to]` and `[prev_from, prev_to]`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn compare_account(
+        ws: Uuid,
+        account: Uuid,
+        from: Date,
+        to: Date,
+        prev_from: Date,
+        prev_to: Date,
+        status: &str,
+        cur_limit: u32,
+        prev_limit: u32,
+    ) -> laravel::Result<(AccountActivity, AccountActivity)> {
+        #[derive(FromRow)]
+        struct Row {
+            account_type: String,
+            cur_opening_debit: Decimal,
+            cur_opening_credit: Decimal,
+            cur_closing_debit: Decimal,
+            cur_closing_credit: Decimal,
+            cur_debit: Decimal,
+            cur_credit: Decimal,
+            cur_count: i64,
+            prev_opening_debit: Decimal,
+            prev_opening_credit: Decimal,
+            prev_closing_debit: Decimal,
+            prev_closing_credit: Decimal,
+            prev_debit: Decimal,
+            prev_credit: Decimal,
+            prev_count: i64,
+            bucket: Option<String>,
+            journal_id: Option<Uuid>,
+            entry_number: Option<String>,
+            entry_date: Option<Date>,
+        }
+        let max_to = to.max(prev_to);
+        let cur_lim = i64::from(cur_limit.max(1));
+        let prev_lim = i64::from(prev_limit.max(1));
+        let rows: Vec<Row> = db::query!(
+            "WITH journals AS (
+                SELECT h.id, h.entry_number, h.entry_date, h.status, SUM(l.debit) AS debit, SUM(l.credit) AS credit
+                FROM journal_lines l
+                JOIN journal_headers h ON h.id = l.journal_header_id
+                WHERE l.workspace_id = {ws} AND h.workspace_id = {ws} AND l.account_id = {account}
+                  AND h.entry_date <= {max_to}
+                  AND (h.status = 'posted'
+                       OR (h.status = {status}
+                           AND ((h.entry_date >= {from} AND h.entry_date <= {to})
+                             OR (h.entry_date >= {prev_from} AND h.entry_date <= {prev_to}))))
+                GROUP BY h.id
+            ), totals AS (
+                SELECT
+                    COALESCE(SUM(debit) FILTER (WHERE status = 'posted' AND entry_date < {from}), 0) AS cur_opening_debit,
+                    COALESCE(SUM(credit) FILTER (WHERE status = 'posted' AND entry_date < {from}), 0) AS cur_opening_credit,
+                    COALESCE(SUM(debit) FILTER (WHERE status = 'posted' AND entry_date <= {to}), 0) AS cur_closing_debit,
+                    COALESCE(SUM(credit) FILTER (WHERE status = 'posted' AND entry_date <= {to}), 0) AS cur_closing_credit,
+                    COALESCE(SUM(debit) FILTER (WHERE status = {status} AND entry_date >= {from} AND entry_date <= {to}), 0) AS cur_debit,
+                    COALESCE(SUM(credit) FILTER (WHERE status = {status} AND entry_date >= {from} AND entry_date <= {to}), 0) AS cur_credit,
+                    COUNT(*) FILTER (WHERE status = {status} AND entry_date >= {from} AND entry_date <= {to}) AS cur_count,
+                    COALESCE(SUM(debit) FILTER (WHERE status = 'posted' AND entry_date < {prev_from}), 0) AS prev_opening_debit,
+                    COALESCE(SUM(credit) FILTER (WHERE status = 'posted' AND entry_date < {prev_from}), 0) AS prev_opening_credit,
+                    COALESCE(SUM(debit) FILTER (WHERE status = 'posted' AND entry_date <= {prev_to}), 0) AS prev_closing_debit,
+                    COALESCE(SUM(credit) FILTER (WHERE status = 'posted' AND entry_date <= {prev_to}), 0) AS prev_closing_credit,
+                    COALESCE(SUM(debit) FILTER (WHERE status = {status} AND entry_date >= {prev_from} AND entry_date <= {prev_to}), 0) AS prev_debit,
+                    COALESCE(SUM(credit) FILTER (WHERE status = {status} AND entry_date >= {prev_from} AND entry_date <= {prev_to}), 0) AS prev_credit,
+                    COUNT(*) FILTER (WHERE status = {status} AND entry_date >= {prev_from} AND entry_date <= {prev_to}) AS prev_count
+                FROM journals
+            ), cur_refs AS (
+                SELECT 'cur'::text AS bucket, id AS journal_id, entry_number, entry_date
+                FROM journals
+                WHERE status = {status} AND entry_date >= {from} AND entry_date <= {to}
+                ORDER BY entry_date DESC, id DESC
+                LIMIT {cur_lim}
+            ), prev_refs AS (
+                SELECT 'prev'::text AS bucket, id AS journal_id, entry_number, entry_date
+                FROM journals
+                WHERE status = {status} AND entry_date >= {prev_from} AND entry_date <= {prev_to}
+                ORDER BY entry_date DESC, id DESC
+                LIMIT {prev_lim}
+            ), refs AS (
+                SELECT * FROM cur_refs
+                UNION ALL
+                SELECT * FROM prev_refs
+            )
+            SELECT a.account_type, t.*, r.bucket, r.journal_id, r.entry_number, r.entry_date
+            FROM accounts a
+            CROSS JOIN totals t
+            LEFT JOIN refs r ON true
+            WHERE a.workspace_id = {ws} AND a.id = {account}
+            ORDER BY r.bucket ASC, r.entry_date DESC, r.journal_id DESC"
+        )
+        .select_as()
+        .await?;
+
+        let Some(first) = rows.first() else {
+            laravel::abort!(403, "Account unavailable")
+        };
+        let account_type = first.account_type.clone();
+        let signed = |d: &Decimal, c: &Decimal| signed_balance(&account_type, d, c);
+        let mut cur_journals = Vec::new();
+        let mut prev_journals = Vec::new();
+        for r in &rows {
+            if let (Some(bucket), Some(id), Some(number), Some(date)) =
+                (&r.bucket, r.journal_id, &r.entry_number, r.entry_date)
+            {
+                let jr = JournalRef {
+                    id,
+                    number: number.clone(),
+                    date,
+                };
+                if bucket == "cur" && cur_journals.len() < cur_limit as usize {
+                    cur_journals.push(jr);
+                } else if bucket == "prev" && prev_journals.len() < prev_limit as usize {
+                    prev_journals.push(jr);
+                }
+            }
+        }
+        Ok((
+            AccountActivity {
+                opening: signed(&first.cur_opening_debit, &first.cur_opening_credit),
+                closing: signed(&first.cur_closing_debit, &first.cur_closing_credit),
+                net: signed(&first.cur_debit, &first.cur_credit),
+                debit: first.cur_debit.clone(),
+                credit: first.cur_credit.clone(),
+                count: first.cur_count as usize,
+                journals: cur_journals,
+            },
+            AccountActivity {
+                opening: signed(&first.prev_opening_debit, &first.prev_opening_credit),
+                closing: signed(&first.prev_closing_debit, &first.prev_closing_credit),
+                net: signed(&first.prev_debit, &first.prev_credit),
+                debit: first.prev_debit.clone(),
+                credit: first.prev_credit.clone(),
+                count: first.prev_count as usize,
+                journals: prev_journals,
+            },
+        ))
+    }
+
+    /// Single-snapshot comparison of a category subtree across `[from, to]` and `[prev_from, prev_to]`,
+    /// using the exact exclusion and sign rules of `CategoryActivityService::summary_with_refs`.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub async fn compare_category(
+        ws: Uuid,
+        category_id: Uuid,
+        from: Date,
+        to: Date,
+        prev_from: Date,
+        prev_to: Date,
+        include_children: bool,
+        cur_limit: usize,
+        prev_limit: usize,
+    ) -> laravel::Result<((Decimal, usize, Vec<JournalRef>), (Decimal, usize, Vec<JournalRef>))> {
+        #[derive(FromRow)]
+        struct Row {
+            entry_date: Date,
+            journal_id: Uuid,
+            entry_number: String,
+            account_type: String,
+            total_debit: Decimal,
+            total_credit: Decimal,
+        }
+        let rows: Vec<Row> = db::query!(
+            "WITH RECURSIVE scope AS (
+                 SELECT id
+                 FROM accounts
+                 WHERE workspace_id = {ws} AND id = {category_id}
+                 UNION ALL
+                 SELECT a.id
+                 FROM accounts a
+                 INNER JOIN scope s ON a.parent_id = s.id
+                 WHERE {include_children} AND a.workspace_id = {ws}
+             )
+             SELECT jh.entry_date,
+                    jh.id AS journal_id,
+                    jh.entry_number,
+                    a.account_type,
+                    COALESCE(SUM(jl.debit), 0) AS total_debit,
+                    COALESCE(SUM(jl.credit), 0) AS total_credit
+             FROM journal_lines jl
+             INNER JOIN scope sc ON sc.id = jl.account_id
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             INNER JOIN accounts a ON a.id = jl.account_id
+             WHERE jh.workspace_id = {ws}
+               AND jl.workspace_id = {ws}
+               AND jh.status = 'posted'
+               AND jh.reversed_by_journal_id IS NULL
+               AND jh.reverses_journal_id IS NULL
+               AND ((jh.entry_date >= {from} AND jh.entry_date <= {to})
+                 OR (jh.entry_date >= {prev_from} AND jh.entry_date <= {prev_to}))
+             GROUP BY jh.entry_date, jh.id, jh.entry_number, a.account_type
+             ORDER BY jh.entry_date DESC, jh.id DESC"
+        )
+        .select_as()
+        .await?;
+
+        let mut cur_net = Decimal::from(0);
+        let mut prev_net = Decimal::from(0);
+        let mut cur_ids = std::collections::HashSet::new();
+        let mut prev_ids = std::collections::HashSet::new();
+        let mut cur_refs = Vec::new();
+        let mut prev_refs = Vec::new();
+        for row in rows {
+            let signed = signed_balance(&row.account_type, &row.total_debit, &row.total_credit);
+            if signed == Decimal::from(0) {
+                continue;
+            }
+            if row.entry_date >= from && row.entry_date <= to {
+                cur_net += &signed;
+                if cur_ids.insert(row.journal_id) && cur_refs.len() < cur_limit {
+                    cur_refs.push(JournalRef {
+                        id: row.journal_id,
+                        number: row.entry_number.clone(),
+                        date: row.entry_date,
+                    });
+                }
+            }
+            if row.entry_date >= prev_from && row.entry_date <= prev_to {
+                prev_net += &signed;
+                if prev_ids.insert(row.journal_id) && prev_refs.len() < prev_limit {
+                    prev_refs.push(JournalRef {
+                        id: row.journal_id,
+                        number: row.entry_number,
+                        date: row.entry_date,
+                    });
+                }
+            }
+        }
+        Ok((
+            (cur_net, cur_ids.len(), cur_refs),
+            (prev_net, prev_ids.len(), prev_refs),
+        ))
+    }
+
+    /// Single-snapshot comparison of posted P&L across `[from, to]` and `[prev_from, prev_to]`.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub async fn compare_profit_and_loss(
+        ws: Uuid,
+        from: Date,
+        to: Date,
+        prev_from: Date,
+        prev_to: Date,
+        cur_limit: usize,
+        prev_limit: usize,
+    ) -> laravel::Result<(
+        (PnlPeriodSummary, usize, Vec<JournalRef>),
+        (PnlPeriodSummary, usize, Vec<JournalRef>),
+    )> {
+        #[derive(FromRow)]
+        struct Row {
+            entry_date: Date,
+            journal_id: Uuid,
+            entry_number: String,
+            account_type: String,
+            total_debit: Decimal,
+            total_credit: Decimal,
+        }
+        let rows: Vec<Row> = db::query!(
+            "SELECT jh.entry_date,
+                    jh.id AS journal_id,
+                    jh.entry_number,
+                    a.account_type,
+                    COALESCE(SUM(jl.debit), 0) AS total_debit,
+                    COALESCE(SUM(jl.credit), 0) AS total_credit
+             FROM journal_headers jh
+             INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {ws}
+             INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+             WHERE jh.workspace_id = {ws}
+               AND jh.status = 'posted'
+               AND a.account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense')
+               AND ((jh.entry_date >= {from} AND jh.entry_date <= {to})
+                 OR (jh.entry_date >= {prev_from} AND jh.entry_date <= {prev_to}))
+             GROUP BY jh.entry_date, jh.id, jh.entry_number, a.account_type
+             ORDER BY jh.entry_date DESC, jh.id DESC"
+        )
+        .select_as()
+        .await?;
+
+        let mut cur = PnlPeriodSummary::default();
+        let mut prev = PnlPeriodSummary::default();
+        let mut cur_ids = std::collections::HashSet::new();
+        let mut prev_ids = std::collections::HashSet::new();
+        let mut cur_refs = Vec::new();
+        let mut prev_refs = Vec::new();
+        let accumulate = |sum: &mut PnlPeriodSummary, account_type: &str, d: &Decimal, c: &Decimal| match account_type {
+            "revenue" => sum.revenue += c.clone() - d.clone(),
+            "cost_of_revenue" => sum.cost_of_revenue += d.clone() - c.clone(),
+            "expense" => sum.expenses += d.clone() - c.clone(),
+            "other_income" => sum.other_income += c.clone() - d.clone(),
+            "other_expense" => sum.other_expenses += d.clone() - c.clone(),
+            _ => {}
+        };
+        for row in rows {
+            if row.entry_date >= from && row.entry_date <= to {
+                accumulate(&mut cur, &row.account_type, &row.total_debit, &row.total_credit);
+                if cur_ids.insert(row.journal_id) && cur_refs.len() < cur_limit {
+                    cur_refs.push(JournalRef {
+                        id: row.journal_id,
+                        number: row.entry_number.clone(),
+                        date: row.entry_date,
+                    });
+                }
+            }
+            if row.entry_date >= prev_from && row.entry_date <= prev_to {
+                accumulate(&mut prev, &row.account_type, &row.total_debit, &row.total_credit);
+                if prev_ids.insert(row.journal_id) && prev_refs.len() < prev_limit {
+                    prev_refs.push(JournalRef {
+                        id: row.journal_id,
+                        number: row.entry_number,
+                        date: row.entry_date,
+                    });
+                }
+            }
+        }
+        cur.finish();
+        prev.finish();
+        Ok(((cur, cur_ids.len(), cur_refs), (prev, prev_ids.len(), prev_refs)))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PnlPeriodSummary {
+    pub revenue: Decimal,
+    pub cost_of_revenue: Decimal,
+    pub gross_profit: Decimal,
+    pub expenses: Decimal,
+    pub operating_income: Decimal,
+    pub other_income: Decimal,
+    pub other_expenses: Decimal,
+    pub net_income: Decimal,
+}
+
+impl PnlPeriodSummary {
+    fn finish(&mut self) {
+        self.gross_profit = self.revenue.clone() - self.cost_of_revenue.clone();
+        self.operating_income = self.gross_profit.clone() - self.expenses.clone();
+        self.net_income = self.operating_income.clone() + self.other_income.clone() - self.other_expenses.clone();
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

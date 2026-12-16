@@ -1137,7 +1137,6 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                 )
             }
             COMPARE => {
-                use laravel::numeric::Decimal;
                 use std::collections::HashSet;
 
                 let Some(prev) = prior_range(Range { from, to }) else {
@@ -1149,10 +1148,18 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                 let (mut cmp_metric, cur_count, prev_count, cur_refs, prev_refs) = match target_op {
                     ACCOUNT => {
                         let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved account"))?;
-                        let cur_a = LedgerReadService::activity(owner.workspace, id, from, to, status, cur_cap).await?;
-                        let prev_a =
-                            LedgerReadService::activity(owner.workspace, id, prev.from, prev.to, status, prev_cap)
-                                .await?;
+                        let (cur_a, prev_a) = LedgerReadService::compare_account(
+                            owner.workspace,
+                            id,
+                            from,
+                            to,
+                            prev.from,
+                            prev.to,
+                            status,
+                            cur_cap,
+                            prev_cap,
+                        )
+                        .await?;
                         let delta = cur_a.net.clone() - prev_a.net.clone();
                         let debit_delta = cur_a.debit.clone() - prev_a.debit.clone();
                         let credit_delta = cur_a.credit.clone() - prev_a.credit.clone();
@@ -1194,28 +1201,19 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                     }
                     CATEGORY => {
                         let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved category"))?;
-                        let (cur_s, cur_refs) = CategoryActivityService::summary_with_refs(
-                            owner.workspace,
-                            id,
-                            from,
-                            to,
-                            children,
-                            cur_cap as usize,
-                        )
-                        .await?;
-                        let (prev_s, prev_refs) = CategoryActivityService::summary_with_refs(
-                            owner.workspace,
-                            id,
-                            prev.from,
-                            prev.to,
-                            children,
-                            prev_cap as usize,
-                        )
-                        .await?;
-                        let cur_net: Decimal = cur_s.total_amount.parse().unwrap_or_else(|_| Decimal::from(0));
-                        let prev_net: Decimal = prev_s.total_amount.parse().unwrap_or_else(|_| Decimal::from(0));
-                        let cur_count: usize = cur_s.buckets.iter().map(|b| b.transaction_count).sum();
-                        let prev_count: usize = prev_s.buckets.iter().map(|b| b.transaction_count).sum();
+                        let ((cur_net, cur_count, cur_refs), (prev_net, prev_count, prev_refs)) =
+                            LedgerReadService::compare_category(
+                                owner.workspace,
+                                id,
+                                from,
+                                to,
+                                prev.from,
+                                prev.to,
+                                children,
+                                cur_cap as usize,
+                                prev_cap as usize,
+                            )
+                            .await?;
                         let delta = cur_net.clone() - prev_net.clone();
                         let pct = percent_change(&delta, &prev_net);
                         (
@@ -1244,14 +1242,20 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                         )
                     }
                     PROFIT_AND_LOSS => {
-                        let (cur_r, cur_count, cur_refs) =
-                            ReportService::profit_and_loss_with_refs(owner.workspace, from, to, cur_cap).await?;
-                        let (prev_r, prev_count, prev_refs) =
-                            ReportService::profit_and_loss_with_refs(owner.workspace, prev.from, prev.to, prev_cap)
-                                .await?;
+                        let ((cur_r, cur_count, cur_refs), (prev_r, prev_count, prev_refs)) =
+                            LedgerReadService::compare_profit_and_loss(
+                                owner.workspace,
+                                from,
+                                to,
+                                prev.from,
+                                prev.to,
+                                cur_cap as usize,
+                                prev_cap as usize,
+                            )
+                            .await?;
                         let delta = cur_r.net_income.clone() - prev_r.net_income.clone();
-                        let rev_delta = cur_r.total_revenue.clone() - prev_r.total_revenue.clone();
-                        let exp_delta = cur_r.total_expenses.clone() - prev_r.total_expenses.clone();
+                        let rev_delta = cur_r.revenue.clone() - prev_r.revenue.clone();
+                        let exp_delta = cur_r.expenses.clone() - prev_r.expenses.clone();
                         let pct = percent_change(&delta, &prev_r.net_income);
                         (
                             json!({
@@ -1260,16 +1264,16 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                                 "current": {
                                     "from": from,
                                     "to": to,
-                                    "revenue": cur_r.total_revenue.to_string(),
-                                    "expenses": cur_r.total_expenses.to_string(),
+                                    "revenue": cur_r.revenue.to_string(),
+                                    "expenses": cur_r.expenses.to_string(),
                                     "net": cur_r.net_income.to_string(),
                                     "count": cur_count,
                                 },
                                 "previous": {
                                     "from": prev.from,
                                     "to": prev.to,
-                                    "revenue": prev_r.total_revenue.to_string(),
-                                    "expenses": prev_r.total_expenses.to_string(),
+                                    "revenue": prev_r.revenue.to_string(),
+                                    "expenses": prev_r.expenses.to_string(),
                                     "net": prev_r.net_income.to_string(),
                                     "count": prev_count,
                                 },
