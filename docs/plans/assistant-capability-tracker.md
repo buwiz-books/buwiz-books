@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.1–F5.4 and two review rounds implemented on [PR #140][f5-pr] (`devin/1797346123-tmp-ordinary-chat`, stacked on [F4 guided chat][f4-pr]). Confirm review and CI before [F5.5](#f5--minimal-books-ai-harness-rev-2-p23) parity fixtures. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.1–F5.4 and three review rounds implemented on [PR #140][f5-pr] (`devin/1797346123-tmp-ordinary-chat`, stacked on [F4 guided chat][f4-pr]). The third round keeps “Utilities and Communications” together unless a new request starts after the conjunction. Formatting, strict Clippy, 15 router tests and 777 full Rust tests passed (3 ignored). Confirm review and CI before [F5.5](#f5--minimal-books-ai-harness-rev-2-p23) parity fixtures. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 

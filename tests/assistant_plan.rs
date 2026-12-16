@@ -300,15 +300,20 @@ fn ambiguous_queries_return_only_eligible_candidates_without_calling_provider() 
 
 #[test]
 fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
-    let single_category = route_books_turn(
-        WorkspaceRole::Owner,
-        true,
-        &TurnInput {
-            question: "How much in category activity for Utilities this month?",
-            ..Default::default()
-        },
-    );
-    assert!(matches!(single_category, RouteDecision::NeedsPlan { .. }));
+    for question in [
+        "How much in category activity for Utilities this month?",
+        "How much in Utilities and Communications category activity this month?",
+    ] {
+        let single_category = route_books_turn(
+            WorkspaceRole::Owner,
+            true,
+            &TurnInput {
+                question,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(single_category, RouteDecision::NeedsPlan { .. }));
+    }
 
     let previews = route_books_turn(
         WorkspaceRole::Owner,
@@ -337,6 +342,7 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
     for question in [
         "Show category activity for Utilities and how much in Savings?",
         "How much in Savings and category activity for Utilities?",
+        "How much in Utilities and Communications category activity and how much in Savings?",
     ] {
         assert_eq!(
             route_books_turn(

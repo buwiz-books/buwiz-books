@@ -1091,28 +1091,40 @@ fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
     false
 }
 
+fn specific_phrases(op: &Operation) -> impl Iterator<Item = String> + '_ {
+    [&op.label, &op.id, &op.slash]
+        .into_iter()
+        .chain(&op.intent)
+        .filter(|phrase| phrase.as_str() != "how much in")
+        .map(|phrase| normalize_phrase(phrase))
+        .filter(|phrase| !phrase.is_empty())
+}
+
 fn embedded_operation_match(op: &Operation, normalized: &str) -> bool {
-    contains_word_phrase(normalized, &normalize_phrase(&op.id))
-        || contains_word_phrase(normalized, &normalize_phrase(&op.label))
-        || contains_word_phrase(normalized, &normalize_phrase(&op.slash))
-        || op
-            .intent
-            .iter()
-            .filter(|phrase| phrase.as_str() != "how much in")
-            .any(|phrase| contains_word_phrase(normalized, &normalize_phrase(phrase)))
+    specific_phrases(op).any(|phrase| contains_word_phrase(normalized, &phrase))
 }
 
 fn separate_amount_clause(operations: &[Operation], normalized: &str) -> bool {
     if !contains_word_phrase(normalized, "how much in") {
         return false;
     }
-    // A generic prefix on an explicit operation isn't a second request.
+    // A conjunction inside a name is not a boundary unless a new request starts after it.
     let explicit = |clause: &str| operations.iter().any(|op| embedded_operation_match(op, clause));
     [" and ", " plus ", " then ", " also ", " or "].iter().any(|separator| {
-        normalized.split_once(separator).is_some_and(|(left, right)| {
-            [(left, right), (right, left)].iter().any(|(amount, other)| {
-                contains_word_phrase(amount, "how much in") && !explicit(amount) && explicit(other)
-            })
+        normalized.match_indices(separator).any(|(index, sep)| {
+            let left = &normalized[..index];
+            let right = &normalized[index + sep.len()..];
+            let right = right.strip_prefix("show ").unwrap_or(right);
+            if right.starts_with("how much in ") {
+                return explicit(left) && !explicit(right);
+            }
+            contains_word_phrase(left, "how much in")
+                && operations.iter().flat_map(specific_phrases).any(|phrase| {
+                    right
+                        .strip_prefix(&phrase)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                })
+                && !explicit(left)
         })
     })
 }
