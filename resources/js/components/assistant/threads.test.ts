@@ -134,6 +134,7 @@ describe('Thread ownership', () => {
             expect(await send('Compare these two invoices')).toHaveProperty('answer');
             expect(await send('Read the January closing balance for Cash')).toHaveProperty('error');
             expect(await send('List draft transactions for Cash')).toHaveProperty('error');
+            expect(await send('Find the draft for this invoice.')).toHaveProperty('error');
             expect(await send('Read the account balance shown on this statement')).toHaveProperty('answer');
             expect(await send('Compare this invoice with what we spent last month')).toHaveProperty('error');
             expect(await send('Does the balance on this statement match the Cash account balance?')).toHaveProperty(
