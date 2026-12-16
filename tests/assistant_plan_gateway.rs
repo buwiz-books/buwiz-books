@@ -231,6 +231,7 @@ async fn assistant_plan_uses_strict_schema_task_override_and_records_usage(app: 
             && body["response_format"]["type"] == "json_schema"
             && body["response_format"]["json_schema"]["name"] == "assistant_plan"
             && body["response_format"]["json_schema"]["strict"] == true
+            && body.get("reasoning_effort").is_none()
             && body.get("tools").is_none()
             && body["max_completion_tokens"] == 256
     });
@@ -241,6 +242,43 @@ async fn assistant_plan_uses_strict_schema_task_override_and_records_usage(app: 
     assert_eq!(rows[0].status, "ok");
     assert_eq!(rows[0].error_class, None);
     assert_eq!((rows[0].tokens_in, rows[0].tokens_out), (Some(180), Some(42)));
+    Ok(())
+}
+
+#[laravel::test]
+async fn savant_plans_partial_inputs_with_low_effort_and_the_same_schema_budget(
+    app: Application,
+) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "plan-savant").await?;
+    let conn = connection(ws_id, "subq", None, true).await?;
+    let savant = model(ws_id, conn, "subq-savant-1.4", json!(["text"])).await?;
+    set_task_override(ws_id, ASSISTANT_PLAN.name, &[savant]).await?;
+    let partial = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"Cash in Bank"}]}"#;
+    let http = client::fake()
+        .with("api.subq.ai/v1/chat/completions", openai_reply(partial))
+        .prevent_stray_requests();
+
+    let outcome = plan_question(
+        ws_id,
+        None,
+        WorkspaceRole::Accountant,
+        true,
+        "Show account activity for Cash in Bank",
+        &[],
+    )
+    .await?
+    .expect("partial plan");
+    assert_eq!(outcome.http_attempts, 1);
+    assert_eq!(outcome.plan, serde_json::from_str::<ModelPlan>(partial).unwrap());
+    http.assert_sent_count(1);
+    http.assert_sent(|request: &Request| {
+        let body = request.data();
+        body["reasoning_effort"] == "low"
+            && body["max_tokens"] == 256
+            && body["response_format"]["json_schema"]["strict"] == true
+            && body.get("temperature").is_none()
+            && body.get("tools").is_none()
+    });
     Ok(())
 }
 

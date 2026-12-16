@@ -345,10 +345,14 @@ pub fn build_plan_request(
         "scope_choices": scope_choices,
     });
     let system = concat!(
-        "You are Books' narrow intent planner. Select at most one operation from allowed_operations, ",
-        "or return kind \"clarify\" or \"unsupported\". ",
+        "You are Books' narrow intent planner. For one clear operation return kind \"propose\" ",
+        "and its exact id from allowed_operations in operation. Omit hints for missing fields, ",
+        "even required ones: Books asks for them later. Do not supply defaults. ",
+        "If the operation itself is ambiguous use kind \"clarify\"; if unsupported use \"unsupported\". ",
+        "In either case set operation to null and hints to []. ",
         "Never invent IDs, totals, dates, links, permissions, or approvals. ",
-        "Every hint must set source to \"question\" with literal words copied from the question, ",
+        "Use each selected operation field at most once. Set source to \"question\" with text copied ",
+        "literally from the question (just the value, not the surrounding instructions), ",
         "or to an id from scope_choices. ",
         "Reply with a single JSON object matching the schema and nothing else."
     );
