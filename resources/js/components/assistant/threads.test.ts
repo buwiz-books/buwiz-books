@@ -62,7 +62,9 @@ describe('Thread ownership', () => {
             revision: Symbol(),
             data: { status: 'unsaved draft', value: 'Rent' },
         };
-        const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ answer: 'Suggestion' }));
+        const post = vi
+            .spyOn(globalThis, 'fetch')
+            .mockImplementation(async () => Response.json({ answer: 'Suggestion' }));
         const send = (draft: string) =>
             ask(
                 'demo',
@@ -71,8 +73,12 @@ describe('Thread ownership', () => {
             );
         try {
             expect(await send('Change the draft description')).toHaveProperty('answer');
+            expect(await send('Find typos in this draft description and suggest a replacement.')).toHaveProperty(
+                'answer',
+            );
             expect(await send('Show draft activity')).toHaveProperty('error');
-            expect(post).toHaveBeenCalledTimes(1);
+            expect(await send('Find drafts for Cash')).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(2);
         } finally {
             post.mockRestore();
         }

@@ -254,11 +254,8 @@ function needsSeparateRead(question: string) {
     if (comparesInvoiceLines(question)) return false;
     const amount =
         /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
-    if (
-        /\bdrafts?\b/i.test(question) &&
-        (amount.test(question) || /\b(?:list|find|transactions?|entries|journals?)\b/i.test(question))
-    )
-        return true;
+    const savedDraft = /\bdrafts\b|\bdraft (?:transactions?|entries|entry|journals?)\b/i;
+    if (savedDraft.test(question) || (/\bdraft\b/i.test(question) && amount.test(question))) return true;
     const compare = /\b(?:compare|verify|check|against|versus|match(?:es)?|agree|equal|differ)\b/i;
     if (!amount.test(question))
         return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);
