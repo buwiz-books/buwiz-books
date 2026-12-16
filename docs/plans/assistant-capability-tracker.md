@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.6 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: recheck attachment routing in the browser, review and CI before F5.7. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.6 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: CI and review before F5.7. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -262,7 +262,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F5.3 | BE | Convert one validated proposal to the same F4 draft. Reject invented source words, unknown fields, multiple proposals and out-of-scope references. | Prose or malformed output never becomes a verified answer. Books resolves actual dates, entities and filters. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.4 | BE | Connect v2 questions to F2 resolve and F3 dispatch. Resume only missing inputs using the bound draft. Recheck policy and cancellation before execution. | No inference on resume. Dismiss, stale view, role change, replay, preview and elevated operation tests. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
-| F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [x] | [ ] | [ ] | [ ] | [#140][f5-pr] draft |
+| F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
 | F5.7 | FE | Reuse F3 steps, cards and evidence. Show resolved scope, Edit, retry or guided fallback only when allowed. | Same card for both paths. No fabricated totals, no automatic navigation, no approval from a model card. | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.6 built** ([PR #140][f5-pr], [f286c2a](https://github.com/buwiz-books/buwiz-books/commit/f286c2adc4c0c815c9744888f2f59b4e462e1b47)): 141 frontend tests, check, typecheck and build passed, including navigation help, dated statements and draft proofreading. [Desktop and 390 px recording](https://app.devin.ai/sessions/509968ea42824656a8662f289aa34048?testRecording=99d4992a-1e9d-486b-9831-99fe4a654e3c): invoice-only comparison sent the original image and question to simulated vision chat; posted-line comparisons sent nothing. Local account picker dismissed at 390 px. No live calls or financial changes. Next: CI and review before F5.7.
 
 16 Dec 2026 · **F5.6 fix** ([PR #140][f5-pr], [0e707ee](https://github.com/buwiz-books/buwiz-books/commit/0e707eeaf7929fb7c8714b1ba33df91047fd3b66)): Invoice total vs. its line items stays in unverified attachment chat, not a Books calculation. Three document comparisons preserve the attachment body; four mixed cases stop before transport. All 141 frontend tests, typecheck, check and build passed. No execution, persistence or workflow change. Browser recheck, review and CI pending.
 
