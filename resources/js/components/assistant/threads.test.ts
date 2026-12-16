@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { changed, type ContextItem } from './api';
-import { ask, canSend, enqueue, finish, history, newThread, stop } from './threads';
+import { ask, canSend, chooseRead, chooseSource, enqueue, finish, history, newThread, stop } from './threads';
 import { ledgerItem } from '@/components/transactions/assistant';
 import type { LedgerRowData } from '@/types/books';
 
@@ -125,14 +125,70 @@ describe('Thread ownership', () => {
             post.mockRestore();
         }
     });
+    it('holds unclear sources on the original turn and strips all context before a Books read', async () => {
+        const post = vi
+            .spyOn(globalThis, 'fetch')
+            .mockImplementation(async () => Response.json({ answer: 'Unverified' }));
+        const operation = 'ledger.account_activity';
+        try {
+            for (const draft of [
+                'Which deposits are marked as cleared in the bank account?',
+                'As of December 31, what is the balance on this statement?',
+                'As of the month on this statement, what balance did Cash have?',
+                'Which transactions are listed in this register screenshot?',
+                'What is the balance?',
+                'Did it go through?',
+                'What did we earn in March?',
+            ]) {
+                const thread = enqueue({ ...newThread(1), draft, images: ['photo'], items: [item] }, available);
+                const turn = thread.queue[0];
+                expect(turn.source?.kind).toBe('choose');
+                expect(await ask('demo', thread, new AbortController().signal)).toHaveProperty('error');
+                expect(chooseSource(stop(thread), turn, 'attachment').queue).toEqual([]);
+                expect(chooseSource(newThread(2), turn, 'books').queue).toEqual([]);
+                expect(post).not.toHaveBeenCalled();
+
+                const books = chooseSource(thread, turn, 'books');
+                expect(chooseRead(books, books.queue[0], operation, [])).toBe(books);
+                expect(chooseSource(books, turn, 'attachment')).toBe(books);
+                const ready = chooseRead(books, books.queue[0], operation, [operation]);
+                expect(ready.queue[0]).toMatchObject({ context: [], images: [] });
+                await ask('demo', ready, new AbortController().signal);
+                expect(JSON.parse(post.mock.calls[0][1]?.body as string)).toEqual({
+                    version: 2,
+                    thread: thread.reference,
+                    turn: turn.source?.id,
+                    message: { kind: 'operation', operation, metric_version: 1, fields: {} },
+                });
+                post.mockClear();
+
+                const attachment = chooseSource(thread, turn, 'attachment');
+                const reply = await ask('demo', attachment, new AbortController().signal);
+                expect(JSON.parse(post.mock.calls[0][1]?.body as string)).toEqual({
+                    question: draft,
+                    context: turn.context,
+                    images: ['photo'],
+                    history: [],
+                });
+                const done = finish(attachment, attachment.queue[0], reply);
+                expect(done.messages[0].card).toBeUndefined();
+                expect(history(done)).toEqual([]);
+                post.mockClear();
+            }
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('permits reading printed amounts but keeps verified activity separate from vision', async () => {
         const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ answer: 'Invoice' }));
-        const send = (draft: string) =>
-            ask(
+        const send = (draft: string, readAttachment = false) => {
+            const t = enqueue({ ...newThread(1), draft, images: ['photo'] }, available);
+            return ask(
                 'demo',
-                enqueue({ ...newThread(1), draft, images: ['photo'] }, available),
+                readAttachment ? chooseSource(t, t.queue[0], 'attachment') : t,
                 new AbortController().signal,
             );
+        };
         try {
             expect(await send('What total is printed on this invoice?')).toHaveProperty('answer');
             expect(await send('Compare the printed total to account activity')).toHaveProperty('error');
@@ -140,49 +196,48 @@ describe('Thread ownership', () => {
             expect(await send('Read the January closing balance for Cash')).toHaveProperty('error');
             expect(await send('List draft transactions for Cash')).toHaveProperty('error');
             expect(await send('Find the draft for this invoice.')).toHaveProperty('error');
-            expect(await send('Read the account balance shown on this statement')).toHaveProperty('answer');
+            expect(await send('Read the account balance shown on this statement', true)).toHaveProperty('answer');
             expect(await send('Compare this invoice with what we spent last month')).toHaveProperty('error');
             expect(await send('Does the balance on this statement match the Cash account balance?')).toHaveProperty(
                 'error',
             );
             expect(await send('Show posted account activity on this statement')).toHaveProperty('error');
-            expect(await send('What is the total on the invoice I attached?')).toHaveProperty('answer');
-            expect(await send('What is the total with tax on this invoice?')).toHaveProperty('answer');
-            expect(await send('What is the total for parts on this invoice?')).toHaveProperty('answer');
-            expect(await send('What is the total balance shown on this statement?')).toHaveProperty('answer');
+            for (const question of [
+                'What is the total on the invoice I attached?',
+                'What is the total with tax on this invoice?',
+                'What is the total for parts on this invoice?',
+                'What is the total balance shown on this statement?',
+                'What balance does this statement show as of December 31?',
+                'As of December 31 what balance does this statement show?',
+                'As of December 31, what balance does this statement show?',
+                'What is the balance this statement shows as of December 31?',
+                'Is this invoice marked paid?',
+                'What balance does this statement show as of 31 December 2025?',
+                'Is this invoice marked as paid?',
+                'What date do I need to pay this invoice by?',
+                'What is this invoice’s total?',
+                'What is the printed total excluding VAT on this invoice?',
+                'On this statement as of December 31, 2025, what balance is shown?',
+                'When do we need to pay this invoice?',
+                'Which checks are marked as cleared on this statement?',
+                'As of month-end, what balance does this statement show?',
+            ])
+                expect(await send(question, true)).toHaveProperty('answer');
             expect(await send('What is the closing balance for Cash as of the date on this invoice?')).toHaveProperty(
                 'error',
             );
-            expect(await send('What balance does this statement show as of December 31?')).toHaveProperty('answer');
             expect(await send('What is the balance as of the date on this statement?')).toHaveProperty('error');
             expect(await send('What is the balance as of the date printed on this invoice?')).toHaveProperty('error');
             expect(await send('What was the Cash balance as of the date this statement shows?')).toHaveProperty(
                 'error',
             );
-            expect(await send('As of December 31 what balance does this statement show?')).toHaveProperty('answer');
-            expect(await send('As of December 31, what balance does this statement show?')).toHaveProperty('answer');
             expect(await send('As of the date this statement shows, what is the Cash balance?')).toHaveProperty(
                 'error',
-            );
-            expect(await send('What is the balance this statement shows as of December 31?')).toHaveProperty('answer');
-            expect(await send('Is this invoice marked paid?')).toHaveProperty('answer');
-            expect(await send('What balance does this statement show as of 31 December 2025?')).toHaveProperty(
-                'answer',
             );
             expect(await send('What was the Cash balance as of December 31 excluding this invoice?')).toHaveProperty(
                 'error',
             );
-            expect(await send('Is this invoice marked as paid?')).toHaveProperty('answer');
-            expect(await send('What date do I need to pay this invoice by?')).toHaveProperty('answer');
             expect(await send('Is this invoice marked as paid and did I pay it?')).toHaveProperty('error');
-            expect(await send('What is this invoice’s total?')).toHaveProperty('answer');
-            expect(await send('What is the printed total excluding VAT on this invoice?')).toHaveProperty('answer');
-            expect(await send('On this statement as of December 31, 2025, what balance is shown?')).toHaveProperty(
-                'answer',
-            );
-            expect(await send('When do we need to pay this invoice?')).toHaveProperty('answer');
-            expect(await send('Which checks are marked as cleared on this statement?')).toHaveProperty('answer');
-            expect(await send('As of month-end, what balance does this statement show?')).toHaveProperty('answer');
             expect(
                 await send('Read the balance on this statement as of December 31, find it in the register.'),
             ).toHaveProperty('error');

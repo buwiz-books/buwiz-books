@@ -25,6 +25,7 @@ export function canSend(draft: string) {
 }
 
 interface Turn {
+    source?: { kind: 'choose' | 'books' | 'attachment' | 'mixed'; id: string };
     activity?: ActivityRequest;
     request?: QuestionRequest;
     pending?: PendingChoice;
@@ -134,7 +135,38 @@ export function enqueue(
         images: thread.images,
         view: view && structuredClone(view),
     };
+    if (attached) {
+        const kind = attachmentRoute(question);
+        if (kind) turn.source = { kind, id: ids.turn };
+    }
     return { ...thread, reference, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
+}
+
+export function waitingForSource(turn: Turn) {
+    return turn.source?.kind === 'choose' || turn.source?.kind === 'books';
+}
+
+export function chooseSource(thread: Thread, turn: Turn, source: 'attachment' | 'books'): Thread {
+    if (thread.queue[0] !== turn || turn.source?.kind !== 'choose') return thread;
+    const next: Turn = {
+        question: turn.question,
+        source: { kind: source, id: turn.source.id },
+        context: source === 'attachment' ? turn.context : [],
+        images: source === 'attachment' ? turn.images : [],
+    };
+    return { ...thread, queue: [next, ...thread.queue.slice(1)] };
+}
+
+export function chooseRead(thread: Thread, turn: Turn, operation: string, runnable: string[]): Thread {
+    if (thread.queue[0] !== turn || turn.source?.kind !== 'books' || !thread.reference || !runnable.includes(operation))
+        return thread;
+    const request: QuestionRequest = {
+        thread: thread.reference,
+        turn: turn.source.id,
+        expected: operation,
+        message: { kind: 'operation', operation, metric_version: 1, fields: {} },
+    };
+    return { ...thread, queue: [{ ...turn, source: undefined, request }, ...thread.queue.slice(1)] };
 }
 
 export function answerChoice(thread: Thread, turn: Turn, answer: Tag | string): Thread {
@@ -173,7 +205,11 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     const message = {
         ...result,
         activity: turn.activity,
-        ...(!turn.activity && !turn.request && result.answer ? parseReply(result.answer, turn.context) : {}),
+        ...(turn.source?.kind === 'attachment'
+            ? { text: result.answer, source: turn.source }
+            : !turn.activity && !turn.request && result.answer
+              ? parseReply(result.answer, turn.context)
+              : {}),
         revisions: turn.revisions,
         question: turn.question,
         context: turn.context,
@@ -217,8 +253,8 @@ export function stop(thread: Thread): Thread {
 export function history(thread: Thread) {
     return thread.messages
         .filter(
-            ({ answer, activity, readings }) =>
-                !activity && !readings && answer && new TextEncoder().encode(answer).length <= 16_384,
+            ({ answer, activity, readings, source }) =>
+                !activity && !readings && !source && answer && new TextEncoder().encode(answer).length <= 16_384,
         )
         .slice(-4)
         .map(({ question, context, answer }) => ({ question, context, answer }));
@@ -246,60 +282,46 @@ function comparesInvoiceLines(question: string) {
     return (total.test(left) && lines.test(right)) || (lines.test(left) && total.test(right));
 }
 
-function needsSeparateRead(question: string) {
-    // An attachment can be the source of a printed figure, never of a verified Books read.
-    const read =
-        /\b(?:activity|posted|ledger|register|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
-    const payment = /\b(?:pay|paid|settle|settled|payment received|cleared|clearing)\b/i;
-    const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed|amount)(?: as)? (?:paid|settled|cleared)\b/gi;
-    const dueDate =
-        /^(?:what date|when|by when) (?:do (?:i|we) (?:need|have) to|(?:must|should) (?:i|we)) pay (?:this|the attached) invoice(?: by)?[?.!]*$/i;
-    if (read.test(question) || (payment.test(question.replace(printedStatus, '')) && !dueDate.test(question)))
-        return true;
-    if (comparesInvoiceLines(question)) return false;
-    const amount =
-        /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
-    const savedDraft =
-        /\bdrafts\b|\bdraft (?:for|transactions?|entries|entry|journals?)\b|\b(?:find|locate|look up|show|open|get|list) (?:the |a |my |our )?draft\b/i;
-    if (savedDraft.test(question) || (/\bdraft\b/i.test(question) && amount.test(question))) return true;
-    const compare = /\b(?:compare|verify|check|against|versus|match(?:es)?|agree|equal|differ)\b/i;
-    if (!amount.test(question))
-        return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);
+function attachmentRoute(question: string): 'mixed' | 'choose' | undefined {
+    if (comparesInvoiceLines(question)) return;
+    const workspace =
+        /\b(?:books|workspace|ledger|register|posted|activity|accounts?|categor(?:y|ies)|journals?|drafts|transactions?)\b/i;
+    const comparison = /\b(?:compare|verify|against|versus|match(?:es)?|agree|equal|differ|reconcile)\b/i;
+    const paymentLookup =
+        /\b(?:did (?:i|we) pay|have (?:i|we) (?:already )?paid|pay .+ again|was .+ settled|has .+ cleared)\b/i;
     const document =
-        /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
-    if (amount.test(question.replace(amount, '')) || /\bbalance for\b/i.test(question)) return true;
-    const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
-    const single = question
-        .replace(/(\d), (?=\d{4}\b)/g, '$1 ')
-        .replace(/(\bas of [\w /-]+),\s*(?=what (?:\w+ )?(?:balance|total)\b)/i, '$1 ')
-        .replace(/['’]s\b/gi, '')
-        .replace(/\bprinted total (?:excluding|without) (?:vat|tax)\b/gi, 'printed total');
-    const source = document.exec(single);
-    if (!source || compare.test(single) || otherSource.test(single)) return true;
-    // Require the document to be the source, not just a date reference or an excluded invoice.
-    const before = single.slice(0, source.index).trimEnd();
-    const after = single.slice(source.index + source[0].length).trimStart();
-    const fromDocument = /\b(?:on|in|from|of|per)(?: (?:this|the|that))?(?: attached)?$/i.test(before);
-    const documentReports = /^(?:shows?|lists?|reports?|displays?|totals?|balances?)\b/i.test(after);
-    if (!fromDocument && !documentReports) return true;
-    if (/\b(?:as of (?:the )?(?:date|day)|except|exclude|excluding|ignore|ignoring|without)\b/i.test(single))
-        return true;
-    return /\bfor\b/i.test(after) || /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(single);
+        /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|statements?)\b/i;
+    const local =
+        /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts)|(?:change|edit|proofread|find typos in) (?:the|this) draft description(?: and suggest a replacement)?)[?.!]*$/i;
+    if (local.test(question)) return;
+    if (
+        (comparison.test(question) && (workspace.test(question) || /\b(?:cash|spent|spending)\b/i.test(question))) ||
+        (document.test(question) &&
+            (paymentLookup.test(question) ||
+                /\b(?:posted|workspace|books|activity|excluding this|find .+ in the register)\b/i.test(question)))
+    )
+        return 'mixed';
+
+    // Only self-contained document prompts bypass the choice. Do not infer the source from dates or punctuation.
+    const printed =
+        /^(?:what(?: is)?|read|show) (?:the )?(?:printed )?(?:total|balance|amount) (?:is )?(?:(?:printed|shown) )?(?:on|in) (?:this|the|the attached) (?:invoice|receipt|statement|image|screenshot)[?.!]*$/i;
+    if (printed.test(question)) return;
+    return 'choose';
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
-    const { question, context, images, activity, request, pending } = thread.queue[0];
-    if (pending) return { error: 'Waiting for your choice.' };
+    const turn = thread.queue[0];
+    const { question, context, images, activity, request, pending, source } = turn;
+    if (pending || waitingForSource(turn)) return { error: 'Waiting for your choice.' };
     if (activity) return readActivity(slug, activity, signal);
     if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
     if (request) return readQuestion(slug, request, signal);
-    if ((context.length || images.length) && needsSeparateRead(question))
-        return { error: 'Ask for activity separately from attachments.' };
+    if (source?.kind === 'mixed') return { error: 'Ask for activity separately from attachments.' };
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',
         signal,
         headers: getJsonHeaders(),
-        body: JSON.stringify({ question, context, images, history: history(thread) }),
+        body: JSON.stringify({ question, context, images, history: source ? [] : history(thread) }),
     });
     if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
     if (response.status === 422) return { error: 'Check the question and attachment sizes, then try again.' };

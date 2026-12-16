@@ -58,6 +58,8 @@ import {
     decide,
     ask,
     canSend,
+    chooseRead,
+    chooseSource,
     enqueue,
     answerChoice,
     enqueueActivity,
@@ -66,6 +68,7 @@ import {
     newThread,
     questionLimit,
     stop,
+    waitingForSource,
     type Thread,
 } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
@@ -83,7 +86,7 @@ function Worker({ thread, slug, update }: { thread: Thread; slug: string; update
         if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
     });
     useEffect(() => {
-        if (!turn || turn.pending) return;
+        if (!turn || turn.pending || waitingForSource(turn)) return;
         const controller = new AbortController();
         void run(controller.signal);
         return () => controller.abort();
@@ -171,6 +174,9 @@ function Conversation({
                             ].join(' · ')}
                         </small>
                     </div>
+                    {message.source?.kind === 'attachment' && (
+                        <small className="ba-note">Attachment only · Not verified by Books</small>
+                    )}
                     {message.activity && (
                         <details className="ba-note">
                             <summary className="cursor-pointer">
@@ -237,7 +243,7 @@ function Conversation({
                         <small className="block">
                             {index ? (
                                 'Queued'
-                            ) : turn.pending ? (
+                            ) : turn.pending || waitingForSource(turn) ? (
                                 'Waiting for your choice'
                             ) : turn.activity || turn.request ? (
                                 <>
@@ -248,6 +254,63 @@ function Conversation({
                             )}
                         </small>
                     </div>
+                    {index === 0 && waitingForSource(turn) && (
+                        <section className="ba-guided ba-answer" aria-label="Choose a source">
+                            <div className="flex items-center justify-between">
+                                <strong>
+                                    {turn.source?.kind === 'books'
+                                        ? 'Which activity should Books check?'
+                                        : 'Which source should I use?'}
+                                </strong>
+                                <button
+                                    onClick={() => update(thread.id, (t) => finish(t, turn, { error: 'Dismissed' }))}
+                                >
+                                    Dismiss
+                                </button>
+                            </div>
+                            {turn.source?.kind === 'choose' && (
+                                <button
+                                    className="text-left"
+                                    onClick={() => update(thread.id, (t) => chooseSource(t, turn, 'attachment'))}
+                                >
+                                    <Paperclip size={16} aria-hidden />
+                                    <span>
+                                        Read attachment only
+                                        <small className="block">Send to AI without checking Books.</small>
+                                    </span>
+                                </button>
+                            )}
+                            {catalog.loading ? (
+                                <small role="status">Loading activities…</small>
+                            ) : !catalog.runnable.length ? (
+                                <small>Books activity isn’t available here.</small>
+                            ) : turn.source?.kind === 'choose' ? (
+                                <button
+                                    className="text-left"
+                                    onClick={() => update(thread.id, (t) => chooseSource(t, turn, 'books'))}
+                                >
+                                    <Layers size={16} aria-hidden />
+                                    <span>
+                                        Check Books
+                                        <small className="block">Choose activity and dates. No attachment sent.</small>
+                                    </span>
+                                </button>
+                            ) : (
+                                catalog.operations
+                                    .filter((op) => catalog.runnable.includes(op.id))
+                                    .map((op) => (
+                                        <button
+                                            key={op.id}
+                                            onClick={() =>
+                                                update(thread.id, (t) => chooseRead(t, turn, op.id, catalog.runnable))
+                                            }
+                                        >
+                                            {op.label}
+                                        </button>
+                                    ))
+                            )}
+                        </section>
+                    )}
                     {turn.pending && turn.request && (
                         <QuestionPicker
                             key={'draft' in turn.pending ? turn.pending.draft : turn.request.turn}
@@ -589,19 +652,20 @@ export function Assistant({ sources, slug, role, slot }: Props) {
               ]
     ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
     const position = Math.min(cursor, Math.max(0, options.length - 1));
-    const status = thread.queue[0]?.pending ? (
-        'Waiting for your choice'
-    ) : busy ? (
-        <>
-            <LoaderCircle className="motion-safe:animate-spin" size={14} />
-            Working <Elapsed key={thread.messages.length} />
-            {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
-        </>
-    ) : thread.unread && !lastError ? (
-        'Reply ready'
-    ) : (
-        lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
-    );
+    const status =
+        thread.queue[0] && (thread.queue[0].pending || waitingForSource(thread.queue[0])) ? (
+            'Waiting for your choice'
+        ) : busy ? (
+            <>
+                <LoaderCircle className="motion-safe:animate-spin" size={14} />
+                Working <Elapsed key={thread.messages.length} />
+                {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
+            </>
+        ) : thread.unread && !lastError ? (
+            'Reply ready'
+        ) : (
+            lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
+        );
 
     const content = (
         <section
