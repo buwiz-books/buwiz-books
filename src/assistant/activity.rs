@@ -1546,8 +1546,11 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         .map(|r| Uuid::parse_str(&r.value).map_err(|_| laravel::Error::msg("Invalid resolved record")))
         .transpose()?;
     let as_of = laravel::now().timestamp().to_string();
-    if let Some(report) =
-        Box::pin(crate::assistant::exceptions::run_operation_in_context(&op.id, owner.workspace)).await?
+    if let Some(report) = Box::pin(crate::assistant::exceptions::run_operation_in_context(
+        &op.id,
+        owner.workspace,
+    ))
+    .await?
     {
         if report.total_count == 0 {
             return Ok(json!({

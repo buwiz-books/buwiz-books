@@ -340,7 +340,7 @@ async fn activity_pilot_rechecks_identity_role_and_tenant_on_resume(app: Applica
             .assert_status(403);
     }
     let allowed = app.get(catalog).acting_as(&owner).await;
-    assert_eq!(allowed.json()["operations"].as_array().unwrap().len(), 7);
+    assert_eq!(allowed.json()["operations"].as_array().unwrap().len(), 11);
     let denied = app.post(path).acting_as(&owner).json(request.clone()).await;
     assert_eq!(denied.json()["result"], json!({"kind":"denied"}));
     let local = str::uuid();
@@ -398,7 +398,7 @@ async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Appl
     let bk_body = bk_res.json();
     assert_eq!(bk_body["version"], 1);
     let bk_ops = bk_body["operations"].as_array().expect("operations array");
-    assert_eq!(bk_ops.len(), 8);
+    assert_eq!(bk_ops.len(), 12);
     let bk_ids: Vec<&str> = bk_ops.iter().filter_map(|o| o["id"].as_str()).collect();
     assert!(bk_ids.contains(&"ledger.account_activity"));
     assert!(bk_ids.contains(&"accounts.category_activity"));
@@ -416,7 +416,7 @@ async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Appl
         let res = app.get(path).acting_as(user).await;
         res.assert_status(200);
         let ops = res.json()["operations"].as_array().expect("operations array").clone();
-        assert_eq!(ops.len(), 9);
+        assert_eq!(ops.len(), 13);
         let ids: Vec<&str> = ops.iter().filter_map(|o| o["id"].as_str()).collect();
         assert!(ids.contains(&"ledger.account_activity"));
         assert!(ids.contains(&"migration.blockers"));
