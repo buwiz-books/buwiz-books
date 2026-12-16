@@ -566,6 +566,38 @@ async fn dispatch_using(
     let start = Instant::now();
     let calendar = Calendar::for_workspace(&current.workspace);
 
+    let turn_meta = match &request.message {
+        Message::Question { question, .. } => Some((question.clone(), json!({"message_kind": "question"}))),
+        Message::Operation(action) => Some((
+            action.operation.clone(),
+            json!({"message_kind": "operation", "operation": action.operation}),
+        )),
+        Message::Batch { actions } => Some((
+            actions
+                .iter()
+                .map(|a| a.operation.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            json!({"message_kind": "batch", "count": actions.len()}),
+        )),
+        Message::Workflow { steps } => Some((
+            format!("Workflow ({} steps)", steps.len()),
+            json!({
+                "message_kind": "workflow",
+                "steps": steps.iter().map(|s| s.operation.as_str()).collect::<Vec<_>>(),
+            }),
+        )),
+        Message::FollowUp { scope } => Some((
+            "Follow-up".to_string(),
+            json!({"message_kind": "follow_up", "from_scope": scope}),
+        )),
+        Message::Approve { .. }
+        | Message::Revoke { .. }
+        | Message::Dismiss { .. }
+        | Message::Cancel
+        | Message::Resume { .. } => None,
+    };
+
     if !matches!(request.message, Message::Approve { .. } | Message::Revoke { .. })
         && registry.all().iter().any(|op| reviewable(op, owner.role))
         && let Some(id) = owner.gate(registry, Uuid::nil()).invalidate_turn().await?
@@ -691,9 +723,59 @@ async fn dispatch_using(
         }
     };
 
+    let invocation = str::uuid();
+    let elapsed_ms = start.elapsed().as_millis();
+
+    if let Some((question, tokens)) = turn_meta {
+        let result_kind = result.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
+        if result_kind.as_deref() != Some("denied") {
+            let operation = result
+                .get("operation")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| (result_kind.as_deref() == Some("workflow")).then(|| "workflow".to_string()));
+            let scope_ref = result
+                .get("scope")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Uuid>().ok())
+                .or_else(|| {
+                    result.get("steps").and_then(Value::as_array).and_then(|steps| {
+                        steps
+                            .iter()
+                            .rev()
+                            .filter(|s| s.get("status").and_then(Value::as_str) == Some("done"))
+                            .find_map(|s| {
+                                s.get("result")
+                                    .and_then(|r| r.get("scope"))
+                                    .and_then(Value::as_str)
+                                    .and_then(|id| id.parse::<Uuid>().ok())
+                            })
+                    })
+                });
+            let _ = super::threads::record_turn(
+                owner.workspace,
+                owner.actor,
+                owner.role,
+                super::threads::RecordTurn {
+                    thread_id: owner.thread,
+                    turn_id: owner.turn,
+                    invocation_id: Some(invocation),
+                    question,
+                    operation,
+                    result_kind,
+                    tokens,
+                    scope_ref,
+                    scope_ttl_secs: scope_ref.map(|_| TTL),
+                    elapsed_ms: i32::try_from(elapsed_ms).ok(),
+                },
+            )
+            .await;
+        }
+    }
+
     Ok(
-        json!({"version":2,"thread":owner.thread,"turn":owner.turn,"invocation":str::uuid(),
-        "elapsed_ms":start.elapsed().as_millis(),"result":result}),
+        json!({"version":2,"thread":owner.thread,"turn":owner.turn,"invocation":invocation,
+        "elapsed_ms":elapsed_ms,"result":result}),
     )
 }
 

@@ -95,6 +95,20 @@ pub fn routes(route: &mut Router) {
                 crate::http::handlers::assistant_operations::index,
             );
             route.post("/assistant/messages", crate::http::handlers::assistant::store);
+            route.get("/assistant/threads", crate::http::handlers::assistant_threads::index);
+            route.post("/assistant/threads", crate::http::handlers::assistant_threads::store);
+            route.get(
+                "/assistant/threads/{thread_id}",
+                crate::http::handlers::assistant_threads::show,
+            );
+            route.patch(
+                "/assistant/threads/{thread_id}",
+                crate::http::handlers::assistant_threads::update,
+            );
+            route.delete(
+                "/assistant/threads/{thread_id}",
+                crate::http::handlers::assistant_threads::destroy,
+            );
             route.post("/assistant/tokens", crate::http::handlers::assistant_tokens::store);
             route.post(
                 "/assistant/tokens/resolve",
