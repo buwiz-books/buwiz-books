@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.5 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: review and CI before F5.6. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.5 reviewed on [PR #140][f5-pr] above [F4][f4-pr]. Next: F5.6 inline typed questions. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -261,7 +261,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F5.2 | BE | Add `assistant_plan` via the existing gateway with a planner-only strict parser and shared attempt/deadline budget. Integrate existing quota reservations. | Count retries, repairs and fallback HTTP sends. No mixed tools/schema, new credentials or open DB transaction. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.3 | BE | Convert one validated proposal to the same F4 draft. Reject invented source words, unknown fields, multiple proposals and out-of-scope references. | Prose or malformed output never becomes a verified answer. Books resolves actual dates, entities and filters. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.4 | BE | Connect v2 questions to F2 resolve and F3 dispatch. Resume only missing inputs using the bound draft. Recheck policy and cancellation before execution. | No inference on resume. Dismiss, stale view, role change, replay, preview and elevated operation tests. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
-| F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
+| F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F5.7 | FE | Reuse F3 steps, cards and evidence. Show resolved scope, Edit, retry or guided fallback only when allowed. | Same card for both paths. No fabricated totals, no automatic navigation, no approval from a model card. | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [ ] | [ ] | [ ] | [ ] | [ ] |
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.5 reviewed** ([PR #140][f5-pr], [019a5de](https://github.com/buwiz-books/buwiz-books/commit/019a5dec98de98bf9f0eda29c5ab6394ebbbcd4a)): Rust, Frontend and Devin Review passed at this revision. No new findings; the prior ambiguous-name chooser decision stands. Fixed-clock parity includes live resolver output, filters and citations, excluding only the unique result handle. Next: F5.6 inline typed questions.
 
 16 Dec 2026 · **F5.5 built** ([PR #140][f5-pr], [d9cb928](https://github.com/buwiz-books/buwiz-books/commit/d9cb928b01400953c923d4310adb8a448a5feabe)): Account and category parity at a frozen clock, including normalized period, amounts and journal evidence. Fake provider payload, no model, timeout, foreign draft/scope and forced denial covered. Formatting, strict Clippy, 10 dispatch and 780 full Rust tests passed (3 ignored). No live calls. Next: review and CI before F5.6.
 
