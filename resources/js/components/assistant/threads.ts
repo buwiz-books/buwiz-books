@@ -89,9 +89,10 @@ function plainConversation(question: string) {
     if (/^(?:hi|hello|hey|thanks|thank you|help|choose|what can you do|how are you)[!.? ]*$/i.test(question))
         return true;
     const help =
-        /^(?:where (?:do i|can i|to) (?:find|see|open|locate)|how (?:do i|can i|to)|what does .+ mean|explain (?:how|what)|what is (?:a|an))\b/i;
+        /^(?:where (?:do i|can i|to) (?:find|see|open|locate)|how (?:do i|can i|to)|explain how to|what is (?:a|an))\b/i;
+    const definition = /^(?:what does .+ mean|explain what .+ means)[?.!]*$/i;
     return (
-        help.test(single) &&
+        (help.test(single) || definition.test(single)) &&
         /^[\p{L}\p{N} '-]+[?.!]*$/u.test(single) &&
         !/\b(?:and|then|also|how much|calculate|sum|my|our|this month|last month|can you|could you|please show)\b/i.test(
             question,
