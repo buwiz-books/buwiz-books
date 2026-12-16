@@ -925,13 +925,17 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         saveVoicePreferences(nextPrefs);
     }
 
-    function sendSpoken(words: string) {
+    function sendSpoken(words: string): boolean {
         stopAllSpeech();
         const cleaned = words.trim();
-        if (!cleaned || isCommand(cleaned) || uploading) return;
+        if (!cleaned || isCommand(cleaned) || uploading) return false;
         const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
-        update(selected, (t) => enqueue({ ...t, draft: cleaned }, available, view, ids));
+        update(selected, (t) => {
+            const next = enqueue({ ...t, draft: cleaned }, available, view, ids);
+            return { ...next, draft: t.draft };
+        });
         if (!expanded) setReading('expanded');
+        return true;
     }
 
     function send() {
