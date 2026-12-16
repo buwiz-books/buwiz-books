@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { BooksCard, ReviewCard } from './Cards';
-import { decide, enqueue, finish, newThread } from './threads';
+import { cardActionRequest, cardForMetric, metric } from './activity';
+import { decide, enqueue, enqueueCardAction, finish, newThread } from './threads';
 import { draftApproval, parseReply } from './catalog';
 
 const snapshots = [{ label: 'Cash', kind: 'Ledger row', data: { debit: '1.23000000', currency: 'PHP' } }];
@@ -85,6 +86,242 @@ describe('Books catalog', () => {
         );
         expect(html).toContain('Approve once');
         expect(run).not.toHaveBeenCalled();
+    });
+
+    it('renders Comparison, Breakdown, Ranking, and P&L cards with real action buttons (not Markdown)', () => {
+        const runnable = [
+            'ledger.account_activity',
+            'accounts.category_activity',
+            'reports.profit_and_loss',
+            'ledger.largest_expense',
+            'ledger.largest_journal',
+            'analysis.compare',
+            'analysis.breakdown',
+        ];
+        const source = { slug: 'manila-trading', navigate: vi.fn() };
+        const onAction = vi.fn();
+        const accountId = crypto.randomUUID();
+        const j1 = crypto.randomUUID();
+        const j2 = crypto.randomUUID();
+
+        const accountMetric = metric.parse({
+            kind: 'result',
+            operation: 'ledger.account_activity',
+            metric_version: 1,
+            scope: crypto.randomUUID(),
+            as_of: '2026-12-16T00:00:00Z',
+            currency: 'PHP',
+            record: { id: accountId, label: '10200 Cash in Bank', detail: 'Asset' },
+            filter: { status: 'posted' },
+            metrics: [
+                {
+                    from: '2026-12-01',
+                    to: '2026-12-14',
+                    count: 1,
+                    omitted: 0,
+                    journals: [{ id: j1, number: 'INV-000010', date: '2026-12-10' }],
+                    net: '106550',
+                    debit: '178500',
+                    credit: '71950',
+                    opening: '0',
+                    closing: '106550',
+                },
+            ],
+        });
+        const acctHtml = renderToStaticMarkup(
+            <BooksCard
+                card={cardForMetric(accountMetric)}
+                source={source}
+                runnable={runnable}
+                onAction={onAction}
+                decide={vi.fn()}
+            />,
+        );
+        expect(acctHtml).toContain('>Compare</button>');
+        expect(acctHtml).toContain('>Break down</button>');
+        expect(acctHtml).toContain('>Include drafts</button>');
+        expect(acctHtml).toContain('>Open source</a>');
+
+        const cmpMetric = metric.parse({
+            kind: 'result',
+            operation: 'analysis.compare',
+            target_operation: 'ledger.account_activity',
+            metric_version: 1,
+            scope: crypto.randomUUID(),
+            as_of: '2026-12-16T00:00:00Z',
+            currency: 'PHP',
+            record: { id: accountId, label: '10200 Cash in Bank', detail: 'Asset' },
+            filter: { status: 'posted' },
+            metrics: [
+                {
+                    from: '2026-12-01',
+                    to: '2026-12-14',
+                    prior_from: '2026-11-01',
+                    prior_to: '2026-11-14',
+                    count: 2,
+                    omitted: 0,
+                    journals: [
+                        { id: j1, number: 'INV-000010', date: '2026-12-10' },
+                        { id: j2, number: 'INV-000005', date: '2026-11-08' },
+                    ],
+                    current: {
+                        from: '2026-12-01',
+                        to: '2026-12-14',
+                        net: '106550',
+                        debit: '178500',
+                        credit: '71950',
+                        opening: '0',
+                        closing: '106550',
+                        count: 1,
+                    },
+                    previous: {
+                        from: '2026-11-01',
+                        to: '2026-11-14',
+                        net: '175520',
+                        debit: '200000',
+                        credit: '24480',
+                        opening: '0',
+                        closing: '175520',
+                        count: 1,
+                    },
+                    delta: '-68970',
+                    debit_delta: '-21500',
+                    credit_delta: '47470',
+                    percent: '-39.29',
+                    current_count: 1,
+                    previous_count: 1,
+                },
+            ],
+        });
+        const cmpHtml = renderToStaticMarkup(
+            <BooksCard
+                card={cardForMetric(cmpMetric)}
+                source={source}
+                runnable={runnable}
+                onAction={onAction}
+                decide={vi.fn()}
+            />,
+        );
+        expect(cmpHtml).toContain('ba-comparison');
+        expect(cmpHtml).toContain('68,970');
+        expect(cmpHtml).toContain('-39.29%');
+        expect(cmpHtml).toContain('>Break down</button>');
+        expect(cmpHtml).toContain('>Include drafts</button>');
+        expect(cmpHtml).toContain('>Open source</a>');
+
+        const bdMetric = metric.parse({
+            kind: 'result',
+            operation: 'analysis.breakdown',
+            target_operation: 'reports.profit_and_loss',
+            metric_version: 1,
+            scope: crypto.randomUUID(),
+            as_of: '2026-12-16T00:00:00Z',
+            currency: 'PHP',
+            filter: { status: 'posted' },
+            metrics: [
+                {
+                    from: '2026-12-01',
+                    to: '2026-12-14',
+                    count: 2,
+                    omitted: 1,
+                    journals: [{ id: j1, number: 'INV-000010', date: '2026-12-10' }],
+                    total: '98500',
+                    contributors: [
+                        {
+                            id: crypto.randomUUID(),
+                            label: '40100 Sales Revenue',
+                            detail: 'revenue',
+                            amount: '178500',
+                            count: 1,
+                        },
+                    ],
+                    remainder: '-80000',
+                    remainder_count: 1,
+                },
+            ],
+        });
+        const bdHtml = renderToStaticMarkup(
+            <BooksCard
+                card={cardForMetric(bdMetric)}
+                source={source}
+                runnable={runnable}
+                onAction={onAction}
+                decide={vi.fn()}
+            />,
+        );
+        expect(bdHtml).toContain('ba-breakdown');
+        expect(bdHtml).toContain('40100 Sales Revenue');
+        expect(bdHtml).toContain('Remainder (1 more)');
+        expect(bdHtml).toContain('>Open source</a>');
+
+        const rankMetric = metric.parse({
+            kind: 'result',
+            operation: 'ledger.largest_expense',
+            metric_version: 1,
+            scope: crypto.randomUUID(),
+            as_of: '2026-12-16T00:00:00Z',
+            currency: 'PHP',
+            filter: { status: 'posted' },
+            metrics: [
+                {
+                    from: '2026-12-01',
+                    to: '2026-12-31',
+                    count: 2,
+                    omitted: 0,
+                    journals: [
+                        { id: j1, number: 'PO-000014', date: '2026-12-05' },
+                        { id: j2, number: 'PO-000015', date: '2026-12-06' },
+                    ],
+                    amount: '85000',
+                    tied: true,
+                    entries: [
+                        {
+                            id: j1,
+                            number: 'PO-000014',
+                            date: '2026-12-05',
+                            transaction_type: 'purchase_order',
+                            description: 'Inventory restock',
+                            account_types: ['expense'],
+                            amount: '85000',
+                        },
+                        {
+                            id: j2,
+                            number: 'PO-000015',
+                            date: '2026-12-06',
+                            transaction_type: 'purchase_order',
+                            description: 'Inventory restock B',
+                            account_types: ['expense'],
+                            amount: '85000',
+                        },
+                    ],
+                },
+            ],
+        });
+        const rankHtml = renderToStaticMarkup(
+            <BooksCard
+                card={cardForMetric(rankMetric)}
+                source={source}
+                runnable={runnable}
+                onAction={onAction}
+                decide={vi.fn()}
+            />,
+        );
+        expect(rankHtml).toContain('ba-ranking');
+        expect(rankHtml).toContain('Tied · 2 entries');
+        expect(rankHtml).toContain('PO-000014');
+        expect(rankHtml).toContain('PO-000015');
+        expect(rankHtml).toContain('>Open source</a>');
+
+        const req = cardActionRequest(accountMetric, 'compare', crypto.randomUUID(), crypto.randomUUID());
+        expect(req?.request.message).toEqual({
+            kind: 'operation',
+            operation: 'analysis.compare',
+            metric_version: 1,
+            fields: { scope: accountMetric.scope },
+        });
+        const queued = enqueueCardAction(newThread(1), accountMetric, 'include_drafts');
+        expect(queued.queue).toHaveLength(1);
+        expect(queued.queue[0].request?.expected).toBe('ledger.account_activity');
     });
 });
 

@@ -6,7 +6,13 @@ import type { TmpOperation } from './operations';
 
 const account = 'ledger.account_activity';
 const category = 'accounts.category_activity';
-const operation = z.enum([account, category]);
+const profitAndLoss = 'reports.profit_and_loss';
+const largestExpense = 'ledger.largest_expense';
+const largestJournal = 'ledger.largest_journal';
+const compare = 'analysis.compare';
+const breakdown = 'analysis.breakdown';
+const operation = z.enum([account, category, profitAndLoss, largestExpense, largestJournal, compare, breakdown]);
+const targetOperation = z.enum([account, category, profitAndLoss]);
 const release = z
     .strictObject({
         id: z.string().min(1),
@@ -41,36 +47,158 @@ export function runnableOperations(payload: unknown, previews: TmpOperation[]) {
 
 const amount = z.string().regex(/^-?\d{1,48}(?:\.\d{1,8})?$/);
 const journal = z.strictObject({ id: z.uuid(), number: z.string().min(1), date: z.iso.date() });
-const slice = z.strictObject({
+const recordSchema = z.strictObject({ id: z.uuid(), label: z.string().min(1), detail: z.string() });
+const baseSlice = z.strictObject({
     from: z.iso.date(),
     to: z.iso.date(),
     count: z.int().nonnegative(),
     omitted: z.int().nonnegative(),
     journals: z.array(journal).max(10),
-    net: amount,
 });
+const slice = baseSlice.extend({ net: amount });
 const balance = slice.extend({ debit: amount, credit: amount, opening: amount, closing: amount });
+const pnlSlice = slice.extend({
+    revenue: amount,
+    cost_of_revenue: amount,
+    gross_profit: amount,
+    expenses: amount,
+    operating_income: amount,
+    other_income: amount,
+    other_expenses: amount,
+    net_other_income: amount,
+});
+const rankingEntry = z.strictObject({
+    id: z.uuid(),
+    number: z.string().min(1),
+    date: z.iso.date(),
+    transaction_type: z.string(),
+    description: z.string(),
+    account_types: z.array(z.string()),
+    amount,
+});
+const rankingSlice = baseSlice.extend({
+    amount,
+    tied: z.boolean(),
+    entries: z.array(rankingEntry).max(10),
+});
+const comparePeriodBase = z.strictObject({
+    from: z.iso.date(),
+    to: z.iso.date(),
+    net: amount,
+    count: z.int().nonnegative(),
+});
+const compareAccountPeriod = comparePeriodBase.extend({
+    debit: amount,
+    credit: amount,
+    opening: amount,
+    closing: amount,
+});
+const comparePnlPeriod = comparePeriodBase.extend({
+    revenue: amount,
+    expenses: amount,
+});
+const compareSlice = z.union([
+    baseSlice.extend({
+        prior_from: z.iso.date(),
+        prior_to: z.iso.date(),
+        current: compareAccountPeriod,
+        previous: compareAccountPeriod,
+        delta: amount,
+        debit_delta: amount,
+        credit_delta: amount,
+        percent: amount.nullable(),
+        current_count: z.int().nonnegative(),
+        previous_count: z.int().nonnegative(),
+    }),
+    baseSlice.extend({
+        prior_from: z.iso.date(),
+        prior_to: z.iso.date(),
+        current: comparePnlPeriod,
+        previous: comparePnlPeriod,
+        delta: amount,
+        revenue_delta: amount,
+        expenses_delta: amount,
+        percent: amount.nullable(),
+        current_count: z.int().nonnegative(),
+        previous_count: z.int().nonnegative(),
+    }),
+    baseSlice.extend({
+        prior_from: z.iso.date(),
+        prior_to: z.iso.date(),
+        current: comparePeriodBase,
+        previous: comparePeriodBase,
+        delta: amount,
+        percent: amount.nullable(),
+        current_count: z.int().nonnegative(),
+        previous_count: z.int().nonnegative(),
+    }),
+]);
+const contributor = z.strictObject({
+    id: z.uuid(),
+    label: z.string().min(1),
+    detail: z.string(),
+    amount,
+    count: z.int().nonnegative(),
+});
+const breakdownSlice = baseSlice.extend({
+    total: amount,
+    contributors: z.array(contributor).max(10),
+    remainder: amount,
+    remainder_count: z.int().nonnegative(),
+});
 const accountFilter = z.strictObject({ status: z.enum(['posted', 'draft']) });
+const postedFilter = z.strictObject({ status: z.literal('posted') });
 const categoryFilter = z.strictObject({ include_children: z.boolean() });
+const scopeFilter = z.union([accountFilter, categoryFilter]);
 const base = z.strictObject({
     kind: z.enum(['result', 'empty']),
     scope: z.uuid(),
     as_of: z.iso.datetime(),
     currency: z.string().regex(/^[A-Z]{3}$/),
     metric_version: z.literal(1),
-    record: z.strictObject({ id: z.uuid(), label: z.string().min(1), detail: z.string() }),
 });
+const baseWithRecord = base.extend({ record: recordSchema });
+
 export const metric = z
     .discriminatedUnion('operation', [
-        base.extend({
+        baseWithRecord.extend({
             operation: z.literal(account),
             filter: accountFilter,
             metrics: z.array(balance).min(1).max(4),
         }),
-        base.extend({
+        baseWithRecord.extend({
             operation: z.literal(category),
             filter: categoryFilter,
             metrics: z.array(slice).min(1).max(4),
+        }),
+        base.extend({
+            operation: z.literal(profitAndLoss),
+            filter: postedFilter,
+            metrics: z.array(pnlSlice).min(1).max(4),
+        }),
+        base.extend({
+            operation: z.literal(largestExpense),
+            filter: postedFilter,
+            metrics: z.array(rankingSlice).min(1).max(4),
+        }),
+        base.extend({
+            operation: z.literal(largestJournal),
+            filter: postedFilter,
+            metrics: z.array(rankingSlice).min(1).max(4),
+        }),
+        base.extend({
+            operation: z.literal(compare),
+            target_operation: targetOperation,
+            record: recordSchema.optional(),
+            filter: scopeFilter,
+            metrics: z.array(compareSlice).min(1).max(4),
+        }),
+        base.extend({
+            operation: z.literal(breakdown),
+            target_operation: targetOperation,
+            record: recordSchema.optional(),
+            filter: scopeFilter,
+            metrics: z.array(breakdownSlice).min(1).max(4),
         }),
     ])
     .refine((r) => {
@@ -79,15 +207,119 @@ export const metric = z
             refs.length <= 10 &&
             new Set(refs.map((j) => j.id)).size === refs.length &&
             (r.kind === 'empty') === r.metrics.every((m) => m.count === 0) &&
-            r.metrics.every(
-                (m) =>
-                    m.from <= m.to &&
-                    m.count === m.omitted + m.journals.length &&
-                    m.journals.every((j) => m.from <= j.date && j.date <= m.to),
-            )
+            r.metrics.every((m) => {
+                if (m.from > m.to || m.count !== m.omitted + m.journals.length) return false;
+                if ('prior_from' in m) {
+                    return (
+                        m.prior_from <= m.prior_to &&
+                        m.journals.every(
+                            (j) =>
+                                (m.from <= j.date && j.date <= m.to) ||
+                                (m.prior_from <= j.date && j.date <= m.prior_to),
+                        )
+                    );
+                }
+                return m.journals.every((j) => m.from <= j.date && j.date <= m.to);
+            })
         );
     });
 export type Metric = z.infer<typeof metric>;
+export type ComparisonMetric = Extract<Metric, { operation: typeof compare }>;
+export type BreakdownMetric = Extract<Metric, { operation: typeof breakdown }>;
+export type RankingMetric = Extract<Metric, { operation: typeof largestExpense | typeof largestJournal }>;
+export type StandardMetric = Extract<Metric, { operation: typeof account | typeof category | typeof profitAndLoss }>;
+
+export function metricTitle(result: Metric) {
+    if ('record' in result && result.record) return result.record.label;
+    if (result.operation === profitAndLoss) return 'Profit & Loss';
+    if (result.operation === largestExpense) return 'Largest expense';
+    if (result.operation === largestJournal) return 'Largest journal';
+    if ((result.operation === compare || result.operation === breakdown) && result.target_operation === profitAndLoss)
+        return 'Profit & Loss';
+    return 'Books activity';
+}
+
+export function cardForMetric(
+    result: Metric,
+):
+    | { type: 'Metric'; result: StandardMetric }
+    | { type: 'Comparison'; result: ComparisonMetric }
+    | { type: 'Breakdown'; result: BreakdownMetric }
+    | { type: 'Ranking'; result: RankingMetric } {
+    if (result.operation === compare) return { type: 'Comparison', result };
+    if (result.operation === breakdown) return { type: 'Breakdown', result };
+    if (result.operation === largestExpense || result.operation === largestJournal) return { type: 'Ranking', result };
+    return { type: 'Metric', result };
+}
+
+export type CardAction = 'compare' | 'breakdown' | 'include_drafts';
+
+export function cardActionRequest(
+    result: Metric,
+    action: CardAction,
+    thread: string,
+    turn: string,
+): { question: string; request: QuestionRequest } | undefined {
+    const label = metricTitle(result);
+    if (action === 'compare') {
+        if (result.operation !== account && result.operation !== category && result.operation !== profitAndLoss) return;
+        return {
+            question: `Compare ${label} with prior period`,
+            request: {
+                thread,
+                turn,
+                expected: compare,
+                message: { kind: 'operation', operation: compare, metric_version: 1, fields: { scope: result.scope } },
+            },
+        };
+    }
+    if (action === 'breakdown') {
+        if (
+            result.operation !== account &&
+            result.operation !== category &&
+            result.operation !== profitAndLoss &&
+            result.operation !== compare
+        )
+            return;
+        return {
+            question: `Break down ${label}`,
+            request: {
+                thread,
+                turn,
+                expected: breakdown,
+                message: {
+                    kind: 'operation',
+                    operation: breakdown,
+                    metric_version: 1,
+                    fields: { scope: result.scope },
+                },
+            },
+        };
+    }
+    const targetOp =
+        result.operation === compare || result.operation === breakdown ? result.target_operation : result.operation;
+    if (targetOp !== account || !('record' in result) || !result.record) return;
+    if (!('status' in result.filter) || result.filter.status !== 'posted') return;
+    const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
+    return {
+        question: `Include drafts for ${label}`,
+        request: {
+            thread,
+            turn,
+            expected: account,
+            message: {
+                kind: 'operation',
+                operation: account,
+                metric_version: 1,
+                fields: {
+                    account: { id: result.record.id },
+                    period: { mode: 'ranges', ranges },
+                    status: 'draft',
+                },
+            },
+        },
+    };
+}
 
 const challenge = z.strictObject({
     kind: z.literal('approval_required'),
@@ -104,9 +336,9 @@ const challenge = z.strictObject({
         'manage_coa',
         'manage_migration',
     ]),
-    record: base.shape.record,
+    record: recordSchema,
     ranges: z
-        .array(slice.pick({ from: true, to: true }).refine((r) => r.from <= r.to))
+        .array(baseSlice.pick({ from: true, to: true }).refine((r) => r.from <= r.to))
         .min(1)
         .max(4),
 });
@@ -123,23 +355,38 @@ function pendingReview(card: ServerReview) {
     return reviewExpired(card) ? { error: expiredReview } : { review: card };
 }
 
-export function editRead(result: Metric): GuidedAction {
+export function editRead(result: Metric): GuidedAction | undefined {
+    if (result.operation === compare || result.operation === breakdown) return;
     const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
     const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
-    const ledger = result.operation === account;
+    const periodTag: Tag = { name: 'period', label, value: { mode: 'ranges', ranges }, ranges };
+    if (result.operation === account) {
+        return {
+            operation: result.operation,
+            tags: [
+                { name: 'account', label: result.record.label, value: { id: result.record.id } },
+                periodTag,
+                { name: 'status', label: result.filter.status, value: result.filter.status },
+            ],
+        };
+    }
+    if (result.operation === category) {
+        return {
+            operation: result.operation,
+            tags: [
+                { name: 'category', label: result.record.label, value: { id: result.record.id } },
+                periodTag,
+                {
+                    name: 'include_children',
+                    label: result.filter.include_children ? 'Includes children' : 'This category only',
+                    value: result.filter.include_children,
+                },
+            ],
+        };
+    }
     return {
         operation: result.operation,
-        tags: [
-            { name: ledger ? 'account' : 'category', label: result.record.label, value: { id: result.record.id } },
-            { name: 'period', label, value: { mode: 'ranges', ranges }, ranges },
-            ledger
-                ? { name: 'status', label: result.filter.status, value: result.filter.status }
-                : {
-                      name: 'include_children',
-                      label: result.filter.include_children ? 'Includes children' : 'This category only',
-                      value: result.filter.include_children,
-                  },
-        ],
+        tags: [periodTag],
     };
 }
 const choice = z
@@ -156,12 +403,18 @@ const choice = z
             .max(20),
     })
     .refine(({ missing, operation: op, candidates }) => {
-        const key = op === account ? 'account' : 'category';
-        return (
-            new Set(missing).size === missing.length &&
-            missing.every((f) => f === key || f === 'period') &&
-            (!candidates.length || missing.includes(key))
-        );
+        if (new Set(missing).size !== missing.length) return false;
+        if (op === account)
+            return (
+                missing.every((f) => f === 'account' || f === 'period') &&
+                (!candidates.length || missing.includes('account'))
+            );
+        if (op === category)
+            return (
+                missing.every((f) => f === 'category' || f === 'period') &&
+                (!candidates.length || missing.includes('category'))
+            );
+        return missing.every((f) => f === 'period') && candidates.length === 0;
     });
 const operationChoice = z
     .strictObject({
@@ -208,7 +461,12 @@ export interface QuestionRequest {
 
 export function choiceFields(operationId: string, view?: AppliedView) {
     const values = appliedValues(view);
-    const keys = operationId === account ? ['account', 'status', 'period'] : ['category', 'include_children', 'period'];
+    const keys =
+        operationId === account
+            ? ['account', 'status', 'period']
+            : operationId === category
+              ? ['category', 'include_children', 'period']
+              : ['period'];
     return Object.fromEntries(keys.flatMap((key) => (values[key] === undefined ? [] : [[key, values[key]] as const])));
 }
 
@@ -306,6 +564,8 @@ export async function submitReview(
         if (
             result.kind === 'revoked' ||
             result.operation !== card.operation ||
+            !('record' in result) ||
+            !result.record ||
             result.record.id !== card.record.id ||
             !sameRanges(card.ranges, result.metrics) ||
             (card.operation === account
@@ -355,11 +615,13 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     if (request.expected && (!('operation' in result) || result.operation !== request.expected))
         return { error: 'Books couldn’t verify this request.' };
     if (result.kind === 'choose') return { pending: result };
-    if (!('record' in result)) return { error: 'Unexpected response from Books.' };
+    if (result.kind !== 'approval_required' && !('metrics' in result))
+        return { error: 'Unexpected response from Books.' };
     const ranges = result.kind === 'approval_required' ? result.ranges : result.metrics;
+    const recordId = 'record' in result ? result.record?.id : undefined;
     for (const tag of request.selected ?? []) {
         if (
-            (typeof tag.value === 'object' && 'id' in tag.value && result.record.id !== tag.value.id) ||
+            (typeof tag.value === 'object' && 'id' in tag.value && recordId !== tag.value.id) ||
             (tag.ranges && !sameRanges(tag.ranges, ranges))
         )
             return { error: 'The result doesn’t match your selection.' };
@@ -386,24 +648,29 @@ export function checkedActivity(raw: unknown, { thread, turn, draft }: ActivityR
             return;
     } else if ('operation' in result) {
         if (actions.length !== 1 || actions[0].operation !== result.operation) return;
-        if ('record' in result && !matchesAction(result, actions[0])) return;
+        if (result.kind !== 'choose' && !matchesAction(result, actions[0])) return;
     }
     return parsed.data;
 }
 
 function matchesAction(result: Metric | ServerReview, draft: GuidedAction) {
     if (result.operation !== draft.operation) return false;
-    const key = result.operation === account ? 'account' : 'category';
-    const input = draft.tags.find((t) => t.name === key)?.value;
-    if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
+    if (result.operation === compare || result.operation === breakdown) return true;
     const ranges = draft.tags.find((t) => t.name === 'period')?.ranges;
     if (!ranges || !sameRanges(ranges, result.kind === 'approval_required' ? result.ranges : result.metrics)) return;
     if (result.operation === account) {
+        const input = draft.tags.find((t) => t.name === 'account')?.value;
+        if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
         if (result.filter.status !== (draft.tags.find((t) => t.name === 'status')?.value ?? 'posted')) return;
-    } else if (
-        result.filter.include_children !== (draft.tags.find((t) => t.name === 'include_children')?.value ?? true)
-    )
-        return;
+        return true;
+    }
+    if (result.operation === category) {
+        const input = draft.tags.find((t) => t.name === 'category')?.value;
+        if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
+        if (result.filter.include_children !== (draft.tags.find((t) => t.name === 'include_children')?.value ?? true))
+            return;
+        return true;
+    }
     return true;
 }
 
@@ -446,11 +713,24 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
 
 export function sourcePath(slug: string, result: Metric, index: number, journalIndex?: number) {
     const range = result.metrics[index];
-    const id = result.record.id;
-    const path =
-        result.operation === account
-            ? `/transactions?account_id=${id}&date_from=${range.from}&date_to=${range.to}&statuses=${result.filter.status}`
-            : `/accounts/category/${id}?from=${range.from}&to=${range.to}&include_children=${result.filter.include_children}&tab=transactions`;
     const ref = journalIndex === undefined ? undefined : range.journals[journalIndex];
+    const from = 'prior_from' in range && ref && ref.date < range.from ? range.prior_from : range.from;
+    const to = 'prior_to' in range && ref && ref.date < range.from ? range.prior_to : range.to;
+    const targetOp =
+        result.operation === compare || result.operation === breakdown ? result.target_operation : result.operation;
+    let path: string;
+    if (targetOp === account && 'record' in result && result.record) {
+        const status = 'status' in result.filter ? result.filter.status : 'posted';
+        path = `/transactions?account_id=${result.record.id}&date_from=${from}&date_to=${to}&statuses=${status}`;
+    } else if (targetOp === category && 'record' in result && result.record) {
+        const includeChildren = 'include_children' in result.filter ? result.filter.include_children : true;
+        path = `/accounts/category/${result.record.id}?from=${from}&to=${to}&include_children=${includeChildren}&tab=transactions`;
+    } else if (targetOp === profitAndLoss) {
+        path = ref
+            ? `/transactions?date_from=${from}&date_to=${to}&statuses=posted`
+            : `/financials?tab=profit-loss&from=${from}&to=${to}`;
+    } else {
+        path = `/transactions?date_from=${from}&date_to=${to}&statuses=posted`;
+    }
     return workspacePath(slug, path + (ref ? `#journal-${ref.id}` : ''));
 }

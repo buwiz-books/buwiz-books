@@ -52,7 +52,7 @@ import {
     type TmpOperation,
 } from './operations';
 import { Guided } from './Guided';
-import { cancelQuestion, expiredReview, runnableOperations } from './activity';
+import { cancelQuestion, cardForMetric, expiredReview, metricTitle, runnableOperations } from './activity';
 import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
@@ -63,6 +63,7 @@ import {
     enqueue,
     answerChoice,
     enqueueActivity,
+    enqueueCardAction,
     finish,
     isCommand,
     newThread,
@@ -230,7 +231,7 @@ function Conversation({
                                 {message.request &&
                                     message.readings?.map((r) => (
                                         <div key={r.scope}>
-                                            {r.record.label} · {r.metrics.map((m) => `${m.from} – ${m.to}`).join(', ')}
+                                            {metricTitle(r)} · {r.metrics.map((m) => `${m.from} – ${m.to}`).join(', ')}
                                         </div>
                                     ))}
                                 {message.request && !message.readings && <span>No verified result.</span>}
@@ -243,8 +244,13 @@ function Conversation({
                                 <div key={result.scope} className="space-y-1">
                                     {message.readings!.length > 1 && <small>Action {i + 1}</small>}
                                     <BooksCard
-                                        card={{ type: 'Metric', result }}
+                                        card={cardForMetric(result)}
                                         source={{ slug, navigate }}
+                                        runnable={catalog.runnable}
+                                        actionsDisabled={thread.queue.length > 0}
+                                        onAction={(target, action) =>
+                                            update(thread.id, (t) => enqueueCardAction(t, target, action))
+                                        }
                                         decide={() => {}}
                                     />
                                 </div>
