@@ -77,6 +77,43 @@ describe('Thread ownership', () => {
             post.mockRestore();
         }
     });
+    it('sends only document-local comparisons of invoice totals and lines to vision', async () => {
+        const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ answer: 'Invoice' }));
+        const send = (draft: string) =>
+            ask(
+                'demo',
+                enqueue({ ...newThread(1), draft, images: ['photo'] }, available),
+                new AbortController().signal,
+            );
+        try {
+            for (const question of [
+                'Does the total shown on this invoice match the line items?',
+                'Do the line items match the printed invoice total?',
+                'Compare the invoice total against its line items.',
+            ]) {
+                expect(await send(question)).toHaveProperty('answer', 'Invoice');
+                const body = post.mock.lastCall?.[1]?.body;
+                expect(typeof body === 'string' && JSON.parse(body)).toEqual({
+                    question,
+                    images: ['photo'],
+                    context: [],
+                    history: [],
+                });
+            }
+            post.mockClear();
+            for (const question of [
+                'Does the total shown on this invoice match the line items in Cash?',
+                'Does the invoice total match the posted line items?',
+                'Compare the invoice total against its line items and the account balance.',
+                'Do the line items in the ledger match the invoice total?',
+            ]) {
+                expect(await send(question)).toEqual({ error: 'Ask for activity separately from attachments.' });
+            }
+            expect(post).not.toHaveBeenCalled();
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('permits reading printed amounts but keeps verified activity separate from vision', async () => {
         const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ answer: 'Invoice' }));
         const send = (draft: string) =>

@@ -225,11 +225,34 @@ export function history(thread: Thread) {
         .map(({ question, context, answer }) => ({ question, context, answer }));
 }
 
+function comparesInvoiceLines(question: string) {
+    // Both operands must be on the document. Never discard an unknown qualifier or extra clause.
+    if (!/\b(?:invoice|receipt)\b/i.test(question)) return false;
+    const operands = question
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .replace(/^(?:please )?(?:does|do|compare|check|verify) (?:if |whether )?/, '')
+        .replace(/[?.!]+$/, '')
+        .split(/ (?:match(?:es)?|equal|agree with|against|with|to|versus) /);
+    if (operands.length !== 2) return false;
+    const [left, right] = operands.map((part) =>
+        part
+            .replace(/\b(?:on |in |of )?(?:the |this )?(?:attached )?(?:invoice|receipt)\b/g, '')
+            .replace(/\b(?:the|its|printed|shown|listed)\b/g, '')
+            .replace(/\s+/g, ' ')
+            .trim(),
+    );
+    const total = /^(?:grand )?total$/;
+    const lines = /^line[ -]items$/;
+    return (total.test(left) && lines.test(right)) || (lines.test(left) && total.test(right));
+}
+
 function needsSeparateRead(question: string) {
     // An attachment can be the source of a printed figure, never of a verified Books read.
     const read =
         /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
     if (read.test(question)) return true;
+    if (comparesInvoiceLines(question)) return false;
     const amount =
         /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
     if (
