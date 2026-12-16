@@ -790,6 +790,7 @@ async fn systemone_service_prefixes_build_versioned_decision_and_model_endpoints
             model_id: "snap-compatible",
             supports_json_schema: true,
             max_http_attempts: 3,
+            budget: None,
         };
         let pattern_prefix = base_url.trim_start_matches("https://");
         let decision_pattern = format!("{pattern_prefix}/v1/systemone");

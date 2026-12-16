@@ -17,6 +17,7 @@ use typesafe_sdk::SystemOneResponse;
 
 pub use decision::DecisionRequest;
 pub use errors::AiError;
+pub use providers::RequestBudget;
 pub use request::{AiMessage, AiRequest, AiTool, AiToolCall, OutputSchema, Part};
 
 use crate::models::{AiCapability, AiProviderKind};
@@ -35,6 +36,16 @@ pub struct AiOutcome<T> {
     pub value: T,
     pub invocation_id: Uuid,
     pub model_label: String,
+}
+
+#[derive(Debug)]
+pub struct BoundedAiOutcome<T> {
+    pub value: T,
+    pub invocation_id: Uuid,
+    pub model_label: String,
+    pub http_attempts: u32,
+    pub tokens_in: Option<i32>,
+    pub tokens_out: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,6 +111,100 @@ impl Ai {
         request: &AiRequest,
     ) -> laravel::Result<Result<AiOutcome<T>, AiError>> {
         self.run(task, request, |reply| parse_json(&reply.text)).await
+    }
+
+    /// Runs a schema-only structured request under a shared HTTP attempt + wall-clock deadline
+    /// budget, using strict whole-response JSON parsing (rejecting prose/fences).
+    pub async fn json_strict_bounded<T: DeserializeOwned>(
+        &self,
+        task: AiTask,
+        request: &AiRequest,
+        budget: &RequestBudget,
+    ) -> laravel::Result<Result<BoundedAiOutcome<T>, AiError>> {
+        if request.schema.is_none() || !request.tools.is_empty() || request.requires_vision() {
+            return Ok(Err(AiError::Unsupported));
+        }
+        if !budget.can_attempt() {
+            return Ok(Err(AiError::Timeout));
+        }
+
+        let capability = task.capability;
+        let candidates = self.chain(task, &[capability]).await?;
+        if candidates.is_empty() {
+            return Ok(Err(AiError::Unconfigured(capability.as_str())));
+        }
+
+        let mut last_error = AiError::Timeout;
+        for candidate in &candidates {
+            if !budget.can_attempt() {
+                break;
+            }
+            let mut attempt_request = request.clone();
+            for attempt in 0..2 {
+                if !budget.can_attempt() {
+                    break;
+                }
+                let invocation_id = match self.reserve(task, capability, candidate).await? {
+                    usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
+                    usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
+                };
+
+                let started = Instant::now();
+                let reply = self.call_with_budget(candidate, &attempt_request, Some(budget)).await?;
+                let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
+                let parsed = reply
+                    .as_ref()
+                    .ok()
+                    .map(|reply| (parse_json_strict::<T>(&reply.text), reply));
+
+                match parsed {
+                    Some((Some(value), reply)) => {
+                        self.finalize_invocation(invocation_id, None, reply.tokens_in, reply.tokens_out, elapsed)
+                            .await?;
+                        return Ok(Ok(BoundedAiOutcome {
+                            value,
+                            invocation_id,
+                            model_label: candidate.label(),
+                            http_attempts: budget.http_attempts_used(),
+                            tokens_in: reply.tokens_in,
+                            tokens_out: reply.tokens_out,
+                        }));
+                    }
+                    Some((None, reply)) => {
+                        let error = AiError::SchemaInvalid;
+                        self.finalize_invocation(
+                            invocation_id,
+                            Some(&error),
+                            reply.tokens_in,
+                            reply.tokens_out,
+                            elapsed,
+                        )
+                        .await?;
+                        last_error = error;
+                        if attempt == 0 && budget.can_attempt() {
+                            attempt_request = repair_request(request, &reply.text);
+                        } else {
+                            break;
+                        }
+                    }
+                    None => {
+                        let error = reply.err().unwrap_or(AiError::Unsupported);
+                        self.finalize_invocation(invocation_id, Some(&error), None, None, elapsed)
+                            .await?;
+                        if error == AiError::Auth {
+                            mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
+                        }
+                        let falls_back = error.falls_back();
+                        last_error = error;
+                        if !falls_back || !budget.can_attempt() {
+                            return Ok(Err(last_error));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(Err(last_error))
     }
 
     pub async fn text(&self, task: AiTask, request: &AiRequest) -> laravel::Result<Result<AiOutcome<String>, AiError>> {
@@ -273,6 +378,15 @@ impl Ai {
         candidate: &CandidateRow,
         request: &AiRequest,
     ) -> laravel::Result<Result<ProviderReply, AiError>> {
+        self.call_with_budget(candidate, request, None).await
+    }
+
+    async fn call_with_budget(
+        &self,
+        candidate: &CandidateRow,
+        request: &AiRequest,
+        budget: Option<&RequestBudget>,
+    ) -> laravel::Result<Result<ProviderReply, AiError>> {
         let Some(kind) = AiProviderKind::parse(&candidate.kind) else {
             return Ok(Err(AiError::Unsupported));
         };
@@ -290,7 +404,8 @@ impl Ai {
             api_key: &api_key,
             model_id: &candidate.model_id,
             supports_json_schema: candidate.supports_json_schema,
-            max_http_attempts: 3,
+            max_http_attempts: budget.map_or(3, RequestBudget::max_http_attempts),
+            budget,
         };
         Ok(providers::complete(&target, request).await)
     }
@@ -318,6 +433,7 @@ impl Ai {
             model_id: &candidate.model_id,
             supports_json_schema: candidate.supports_json_schema,
             max_http_attempts: 3,
+            budget: None,
         };
         Ok(providers::decide(&target, request).await)
     }
@@ -449,4 +565,15 @@ pub fn parse_json<T: DeserializeOwned>(text: &str) -> Option<T> {
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
     serde_json::from_str(trimmed.get(start..=end)?).ok()
+}
+
+/// Planner-only strict parser: requires the entire response (ignoring surrounding
+/// whitespace) to be one JSON object. Rejects prose wrappers, Markdown fences,
+/// trailing text, and non-object JSON values.
+pub fn parse_json_strict<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    serde_json::from_str(trimmed).ok()
 }

@@ -1,17 +1,33 @@
-//! Narrow planning schema projection and pure local routing for ordinary chat (F5.1).
+//! Narrow planning schema projection, pure local routing (F5.1), and bounded
+//! `assistant_plan` gateway invocation (F5.2) for ordinary chat.
 //!
 //! Projects eligible F3 operations from the single TMP registry into a strict
-//! planning schema and routes explicit, exact, ambiguous, multi-intent,
-//! attachment, denied, and unsupported turns without calling any AI provider.
+//! planning schema, routes explicit/exact/ambiguous/multi-intent/attachment/
+//! denied/unsupported turns without calling any AI provider, and enforces a
+//! shared HTTP attempt + deadline budget with planner-only strict JSON parsing
+//! when unresolved ordinary questions require one structured intent proposal.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-use serde::Serialize;
+use laravel::str::Uuid;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::activity::{eligible_operation, eligible_operations};
 use super::tmp::{Operation, Parameter, TokenKind, books_registry};
-use crate::models::WorkspaceRole;
+use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget};
+use crate::config::services::Assistant;
+use crate::models::{AiCapability, WorkspaceRole};
+
+pub const ASSISTANT_PLAN: AiTask = AiTask {
+    name: "assistant_plan",
+    capability: AiCapability::Text,
+};
+pub const PLAN_MAX_HTTP_ATTEMPTS: u32 = 2;
+pub const PLAN_DEADLINE: Duration = Duration::from_secs(10);
+pub const PLAN_MAX_TOKENS: u32 = 256;
+pub const PLAN_SCHEMA_NAME: &str = "assistant_plan";
 
 const MUTATION_PHRASES: &[&str] = &[
     "change this entry",
@@ -261,6 +277,140 @@ impl RouteDecision {
     pub fn requires_provider(&self) -> bool {
         matches!(self, Self::NeedsPlan { .. })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanKind {
+    Propose,
+    Clarify,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanHint {
+    pub field: String,
+    pub source: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelPlan {
+    pub kind: PlanKind,
+    pub operation: Option<String>,
+    pub hints: Vec<PlanHint>,
+}
+
+#[derive(Debug)]
+pub struct PlanCallOutcome {
+    pub plan: ModelPlan,
+    pub invocation_id: Uuid,
+    pub model_label: String,
+    pub http_attempts: u32,
+    pub tokens_in: Option<i32>,
+    pub tokens_out: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanCallError {
+    Disabled,
+    NoEligibleOperations,
+    Provider(AiError),
+}
+
+pub fn planning_enabled() -> bool {
+    laravel::config().section::<Assistant>().planning_enabled
+}
+
+/// Builds the narrow, schema-only `AiRequest` for `assistant_plan`. Contains
+/// only the current question, the eligible operation metadata, and opaque scope
+/// choices — never conversation history, balances, account lists, or tools.
+pub fn build_plan_request(
+    question: &str,
+    catalog: &PlanningCatalog,
+    scope_choices: &[ScopeChoice],
+) -> Option<AiRequest> {
+    let trimmed = question.trim();
+    if trimmed.is_empty() || catalog.is_empty() {
+        return None;
+    }
+    let schema = catalog.json_schema(scope_choices)?;
+    let payload = json!({
+        "question": trimmed,
+        "allowed_operations": catalog.operations(),
+        "scope_choices": scope_choices,
+    });
+    let system = concat!(
+        "You are Books' narrow intent planner. Select at most one operation from allowed_operations, ",
+        "or return kind \"clarify\" or \"unsupported\". ",
+        "Never invent IDs, totals, dates, links, permissions, or approvals. ",
+        "Every hint must set source to \"question\" with literal words copied from the question, ",
+        "or to an id from scope_choices. ",
+        "Reply with a single JSON object matching the schema and nothing else."
+    );
+    Some(
+        AiRequest::new(system)
+            .text(payload.to_string())
+            .schema(PLAN_SCHEMA_NAME, schema)
+            .max_tokens(PLAN_MAX_TOKENS)
+            .timeout(PLAN_DEADLINE),
+    )
+}
+
+/// Runs one logical `assistant_plan` call through the existing AI gateway with
+/// the default 2-HTTP-attempt cap, 10-second wall-clock deadline, strict
+/// whole-response JSON parsing, and existing workspace quota reservations.
+pub async fn plan_question(
+    workspace_id: Uuid,
+    user_id: Option<i64>,
+    role: WorkspaceRole,
+    local_pilot: bool,
+    question: &str,
+    scope_choices: &[ScopeChoice],
+) -> laravel::Result<Result<PlanCallOutcome, PlanCallError>> {
+    if !planning_enabled() {
+        return Ok(Err(PlanCallError::Disabled));
+    }
+    let catalog = PlanningCatalog::for_role(role, local_pilot);
+    if catalog.is_empty() {
+        return Ok(Err(PlanCallError::NoEligibleOperations));
+    }
+    let budget = RequestBudget::new(PLAN_MAX_HTTP_ATTEMPTS, PLAN_DEADLINE);
+    plan_catalog_with_budget(workspace_id, user_id, &catalog, question, scope_choices, &budget).await
+}
+
+/// Runs one logical `assistant_plan` call against an explicit `PlanningCatalog`
+/// and caller-supplied `RequestBudget`.
+pub async fn plan_catalog_with_budget(
+    workspace_id: Uuid,
+    user_id: Option<i64>,
+    catalog: &PlanningCatalog,
+    question: &str,
+    scope_choices: &[ScopeChoice],
+    budget: &RequestBudget,
+) -> laravel::Result<Result<PlanCallOutcome, PlanCallError>> {
+    if !planning_enabled() {
+        return Ok(Err(PlanCallError::Disabled));
+    }
+    let Some(request) = build_plan_request(question, catalog, scope_choices) else {
+        return Ok(Err(PlanCallError::NoEligibleOperations));
+    };
+    let result = Ai::for_workspace(workspace_id, user_id)
+        .json_strict_bounded::<ModelPlan>(ASSISTANT_PLAN, &request, budget)
+        .await?;
+    Ok(match result {
+        Ok(outcome) => Ok(PlanCallOutcome {
+            plan: outcome.value,
+            invocation_id: outcome.invocation_id,
+            model_label: outcome.model_label,
+            http_attempts: outcome.http_attempts,
+            tokens_in: outcome.tokens_in,
+            tokens_out: outcome.tokens_out,
+        }),
+        Err(error) => Err(PlanCallError::Provider(error)),
+    })
 }
 
 pub fn route_books_turn(role: WorkspaceRole, local_pilot: bool, input: &TurnInput<'_>) -> RouteDecision {

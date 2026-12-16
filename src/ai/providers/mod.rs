@@ -6,6 +6,10 @@ mod systemone;
 
 pub(crate) use systemone::validate_base_url as validate_systemone_base_url;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
 use laravel::config::app::Environment;
 use laravel::http::client::{self, Backoff, PendingRequest, Response};
 use laravel::prelude::*;
@@ -18,6 +22,74 @@ use crate::ai::request::{AiRequest, AiToolCall};
 use crate::http::outbound::{ParsedOutboundUrl, pin_to_checked_addrs, validate_outbound_url, verify_outbound_target};
 use crate::models::{AiCapability, AiProviderKind};
 
+/// Shared wall-clock deadline and total HTTP attempt cap enforced across
+/// transport retries, native-schema fallback, JSON repair, and model fallback.
+#[derive(Clone, Debug)]
+pub struct RequestBudget {
+    inner: Arc<RequestBudgetInner>,
+}
+
+#[derive(Debug)]
+struct RequestBudgetInner {
+    max_http_attempts: u32,
+    http_attempts: AtomicU32,
+    deadline: Instant,
+}
+
+impl RequestBudget {
+    pub fn new(max_http_attempts: u32, deadline: Duration) -> Self {
+        Self {
+            inner: Arc::new(RequestBudgetInner {
+                max_http_attempts,
+                http_attempts: AtomicU32::new(0),
+                deadline: Instant::now() + deadline,
+            }),
+        }
+    }
+
+    pub fn max_http_attempts(&self) -> u32 {
+        self.inner.max_http_attempts
+    }
+
+    pub fn http_attempts_used(&self) -> u32 {
+        self.inner.http_attempts.load(Ordering::Acquire)
+    }
+
+    pub fn remaining_http_attempts(&self) -> u32 {
+        self.inner.max_http_attempts.saturating_sub(self.http_attempts_used())
+    }
+
+    pub fn remaining_time(&self) -> Option<Duration> {
+        let now = Instant::now();
+        (now < self.inner.deadline).then(|| self.inner.deadline.saturating_duration_since(now))
+    }
+
+    pub fn can_attempt(&self) -> bool {
+        self.remaining_http_attempts() > 0 && self.remaining_time().is_some()
+    }
+
+    pub(crate) fn try_consume_http_attempt(&self) -> Result<Duration, AiError> {
+        let Some(remaining) = self.remaining_time() else {
+            return Err(AiError::Timeout);
+        };
+        let mut current = self.inner.http_attempts.load(Ordering::Acquire);
+        loop {
+            if current >= self.inner.max_http_attempts {
+                return Err(AiError::Timeout);
+            }
+            match self.inner.http_attempts.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(remaining),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
 /// Everything an adapter needs for one call. The key is decrypted by the caller just before the call.
 pub struct ProviderTarget<'a> {
     pub kind: AiProviderKind,
@@ -27,6 +99,14 @@ pub struct ProviderTarget<'a> {
     pub supports_json_schema: bool,
     /// Maximum HTTP attempts inside one logical provider call, including the first.
     pub max_http_attempts: u32,
+    /// Optional shared attempt + deadline budget across retries, schema fallback, repair, and model fallback.
+    pub budget: Option<&'a RequestBudget>,
+}
+
+impl ProviderTarget<'_> {
+    pub(crate) fn can_attempt(&self) -> bool {
+        self.budget.is_none_or(RequestBudget::can_attempt)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -121,20 +201,43 @@ pub(crate) async fn send(
         Some(checked) => pin_to_checked_addrs(request, &checked),
         None => request,
     };
-    let response = request
-        .timeout(timeout)
-        .retry(target.max_http_attempts, Backoff::exponential(250.milliseconds()))
-        .retry_when(|error, _attempt| match error {
-            client::Error::Connection(_) => true,
-            client::Error::Status(response) => {
-                let status = response.status().as_u16();
-                status == 429 || status >= 500
-            }
-            _ => false,
-        })
-        .total_timeout(timeout * 2)
-        .await
-        .map_err(AiError::from_client)?;
+    let response = if let Some(budget) = target.budget {
+        let remaining = budget.try_consume_http_attempt()?;
+        let per_attempt = timeout.min(remaining);
+        let retry_budget = budget.clone();
+        request
+            .timeout(per_attempt)
+            .retry(budget.max_http_attempts(), Backoff::exponential(250.milliseconds()))
+            .retry_when(move |error, _attempt| {
+                let retryable = match error {
+                    client::Error::Connection(_) => true,
+                    client::Error::Status(response) => {
+                        let status = response.status().as_u16();
+                        status == 429 || status >= 500
+                    }
+                    _ => false,
+                };
+                retryable && retry_budget.try_consume_http_attempt().is_ok()
+            })
+            .total_timeout(remaining)
+            .await
+            .map_err(AiError::from_client)?
+    } else {
+        request
+            .timeout(timeout)
+            .retry(target.max_http_attempts, Backoff::exponential(250.milliseconds()))
+            .retry_when(|error, _attempt| match error {
+                client::Error::Connection(_) => true,
+                client::Error::Status(response) => {
+                    let status = response.status().as_u16();
+                    status == 429 || status >= 500
+                }
+                _ => false,
+            })
+            .total_timeout(timeout * 2)
+            .await
+            .map_err(AiError::from_client)?
+    };
     if !response.successful() {
         return Err(AiError::from_status(response.status().as_u16()));
     }
