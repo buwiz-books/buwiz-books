@@ -1089,6 +1089,8 @@ fn embedded_operation_match(op: &Operation, normalized: &str) -> bool {
         || op
             .intent
             .iter()
+            // A generic question prefix alone is not a second operation.
+            .filter(|phrase| phrase.as_str() != "how much in")
             .any(|phrase| contains_word_phrase(normalized, &normalize_phrase(phrase)))
 }
 

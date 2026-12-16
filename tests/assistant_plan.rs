@@ -300,6 +300,16 @@ fn ambiguous_queries_return_only_eligible_candidates_without_calling_provider() 
 
 #[test]
 fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
+    let single_category = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "How much in category activity for Utilities this month?",
+            ..Default::default()
+        },
+    );
+    assert!(matches!(single_category, RouteDecision::NeedsPlan { .. }));
+
     let both_eligible = route_books_turn(
         WorkspaceRole::Owner,
         true,
