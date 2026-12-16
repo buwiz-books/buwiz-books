@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.6 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: browser recording, review and CI before F5.7. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.6 built on [PR #140][f5-pr] above [F4][f4-pr]. Next: decide how to handle attachment-only comparisons, then recheck F5.6 before F5.7. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -262,7 +262,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F5.3 | BE | Convert one validated proposal to the same F4 draft. Reject invented source words, unknown fields, multiple proposals and out-of-scope references. | Prose or malformed output never becomes a verified answer. Books resolves actual dates, entities and filters. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.4 | BE | Connect v2 questions to F2 resolve and F3 dispatch. Resume only missing inputs using the bound draft. Recheck policy and cancellation before execution. | No inference on resume. Dismiss, stale view, role change, replay, preview and elevated operation tests. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
-| F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
+| F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [x] | [ ] | [ ] | [ ] | [#140][f5-pr] draft |
 | F5.7 | FE | Reuse F3 steps, cards and evidence. Show resolved scope, Edit, retry or guided fallback only when allowed. | Same card for both paths. No fabricated totals, no automatic navigation, no approval from a model card. | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.6 built** ([PR #140][f5-pr], [56542f1](https://github.com/buwiz-books/buwiz-books/commit/56542f1e60deff680591deaec6f339d7394885a7)): 140 frontend tests, typecheck, check and build passed. Desktop and 390 px pilot recording on 24e1dfb covered same-turn resolution, the Ledger status guard and dismissal. Subsequent routing fixes cover help, compound scope, document extraction and mixed reads. Review remains open: comparing invoice lines to the printed total is blocked; there is no verified document-arithmetic handler. No live providers or financial changes. Next: decide how to handle attachment-only comparisons, then recheck F5.6 before F5.7.
 
 16 Dec 2026 · **F5.6 built** ([PR #140][f5-pr], [8982214](https://github.com/buwiz-books/buwiz-books/commit/8982214da5ee8e0719a01281a1abbd12116cb2bb)): Bound v2 question and typed F2 choices to a single queue head; stop/dismiss and stale-turn checks reuse the existing queue, without changing durable workflow semantics. Preserved help and attachment chat and compatible applied fields; fail closed on unsupported Ledger filters. Typecheck, check, 139 frontend tests and build passed. Next: browser recording, review and CI before F5.7.
 
