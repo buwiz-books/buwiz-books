@@ -245,3 +245,48 @@ export async function cancelBackgroundRun(slug: string, runId: string): Promise<
     });
     return z.object({ run: backgroundRunSchema }).parse(data).run;
 }
+
+export const exceptionItemSchema = z.object({
+    id: z.string().min(1),
+    source_id: z.string().min(1),
+    label: z.string(),
+    detail: z.string(),
+    date: z.string().nullable().optional(),
+    amount: z.string().nullable().optional(),
+    review_path: z.string().min(1),
+});
+
+export const exceptionGroupSchema = z.object({
+    source_id: z.string().min(1),
+    review_path: z.string().min(1),
+    item_count: z.number().int().nonnegative(),
+    items: z.array(exceptionItemSchema),
+});
+
+export const exceptionReportSchema = z.object({
+    operation: z.enum([
+        'exceptions.statement_lines',
+        'exceptions.duplicates',
+        'exceptions.staged_missing',
+        'exceptions.stale_proposals',
+    ]),
+    title: z.string(),
+    total_count: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    groups: z.array(exceptionGroupSchema),
+});
+
+export const exceptionsOverviewSchema = z.object({
+    total_count: z.number().int().nonnegative(),
+    reports: z.array(exceptionReportSchema),
+});
+
+export type ExceptionItem = z.infer<typeof exceptionItemSchema>;
+export type ExceptionGroup = z.infer<typeof exceptionGroupSchema>;
+export type ExceptionReport = z.infer<typeof exceptionReportSchema>;
+export type ExceptionsOverview = z.infer<typeof exceptionsOverviewSchema>;
+
+export async function fetchExceptionsOverview(slug: string): Promise<ExceptionsOverview> {
+    const data = await requestJson(workspacePath(slug, '/assistant/exceptions'));
+    return exceptionsOverviewSchema.parse(data);
+}

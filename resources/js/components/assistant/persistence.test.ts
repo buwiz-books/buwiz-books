@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { hydrateSavedThread, listBackgroundRuns } from './persistence';
-import { RememberCard } from './Cards';
+import { fetchExceptionsOverview, hydrateSavedThread, listBackgroundRuns } from './persistence';
+import { selectTopExceptions } from './ExceptionsStrip';
+import { BooksCard, RememberCard } from './Cards';
 
 describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
     it('hydrates saved threads with non-financial metadata and flags expired scopes', () => {
@@ -107,6 +108,95 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
             expect(runs[0].child_thread_id).toBe('66666666-6666-4666-8666-666666666666');
             expect(runs[0].parent_thread_id).toBe('11111111-1111-4111-8111-111111111111');
             expect(runs[0].steps[0].status).toBe('done');
+        } finally {
+            fetchSpy.mockRestore();
+        }
+    });
+
+    it('parses exceptions overview grouped by source_id, caps dashboard strip at 3, and renders Exceptions card', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    total_count: 31,
+                    reports: [
+                        {
+                            operation: 'exceptions.statement_lines',
+                            title: 'Unmatched statement lines',
+                            total_count: 28,
+                            truncated: true,
+                            groups: [
+                                {
+                                    source_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                                    review_path: '/reconciliations/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                                    item_count: 20,
+                                    items: [
+                                        {
+                                            id: '11111111-1111-4111-8111-111111111111',
+                                            source_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                                            label: 'Unmatched line 1',
+                                            detail: 'Unmatched statement line',
+                                            date: '2026-12-10',
+                                            amount: '-250.00',
+                                            review_path: '/reconciliations/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                                        },
+                                    ],
+                                },
+                                {
+                                    source_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                                    review_path: '/reconciliations/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                                    item_count: 5,
+                                    items: [],
+                                },
+                            ],
+                        },
+                        {
+                            operation: 'exceptions.stale_proposals',
+                            title: 'Stale or expired proposals',
+                            total_count: 3,
+                            truncated: false,
+                            groups: [
+                                {
+                                    source_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+                                    review_path: '/approvals',
+                                    item_count: 1,
+                                    items: [],
+                                },
+                                {
+                                    source_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+                                    review_path: '/approvals',
+                                    item_count: 2,
+                                    items: [],
+                                },
+                            ],
+                        },
+                    ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        );
+        try {
+            const overview = await fetchExceptionsOverview('manila-trading');
+            expect(overview.total_count).toBe(31);
+            expect(overview.reports[0].truncated).toBe(true);
+            const top = selectTopExceptions(overview, 3);
+            expect(top).toHaveLength(3);
+            expect(top.map((e) => e.group.source_id)).toEqual([
+                'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            ]);
+            const html = renderToStaticMarkup(
+                createElement(BooksCard, {
+                    card: { type: 'Exceptions', report: overview.reports[0] },
+                    source: { slug: 'manila-trading', navigate: () => {} },
+                    decide: () => {},
+                }),
+            );
+            expect(html).toContain('Unmatched statement lines');
+            expect(html).toContain('28 total');
+            expect(html).toContain('Showing top 25 items of 28 on server.');
+            expect(html).toContain('Source aaaaaaaa');
+            expect(html).toContain('/w/manila-trading/reconciliations/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
         } finally {
             fetchSpy.mockRestore();
         }

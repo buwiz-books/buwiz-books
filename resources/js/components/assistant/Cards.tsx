@@ -3,9 +3,19 @@ import { defineCatalog } from '@json-render/core';
 import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
 import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
-import { ArrowLeftRight, BookmarkPlus, ListChecks, PieChart, ReceiptText, ShieldCheck, Trophy } from 'lucide-react';
+import {
+    AlertTriangle,
+    ArrowLeftRight,
+    BookmarkPlus,
+    ListChecks,
+    PieChart,
+    ReceiptText,
+    ShieldCheck,
+    Trophy,
+} from 'lucide-react';
 import { choice, financial, type Card } from './catalog';
-import type { MemoryProposal } from './persistence';
+import { exceptionReportSchema, type ExceptionReport, type MemoryProposal } from './persistence';
+import { workspacePath } from '@/types/books';
 import {
     metric,
     metricTitle,
@@ -53,6 +63,10 @@ const catalog = defineCatalog(schema, {
         Ranking: {
             props: z.strictObject({ result: rankingResult }),
             description: 'Books largest entries with ties preserved',
+        },
+        Exceptions: {
+            props: z.strictObject({ report: exceptionReportSchema }),
+            description: 'Books read-only exception report with full server counts grouped by source ID',
         },
         Financial: { props: financial, description: 'A snapshot selected by the user' },
         Choice: { props: choice, description: 'One or several answers and optional free text' },
@@ -802,12 +816,67 @@ function RankingCard({ result }: { result: RankingMetric }) {
     );
 }
 
+function ExceptionsCard({ report }: { report: ExceptionReport }) {
+    const interaction = useContext(InteractionContext);
+    const slug = interaction?.source?.slug ?? 'default';
+    return (
+        <section className="ba-card" aria-label={report.title}>
+            <div className="ba-card-head">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <span>{report.title}</span>
+                <span className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                    {report.total_count} total
+                </span>
+            </div>
+            {report.truncated && <p className="ba-note">Showing top 25 items of {report.total_count} on server.</p>}
+            {report.groups.length === 0 ? (
+                <p className="ba-note">No open exceptions in this category.</p>
+            ) : (
+                <div className="flex flex-col gap-2">
+                    {report.groups.map((group) => (
+                        <div
+                            key={group.source_id}
+                            className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-2 dark:border-slate-700/70 dark:bg-slate-800/40"
+                        >
+                            <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                                    Source {group.source_id.slice(0, 8)} · {group.item_count} item
+                                    {group.item_count === 1 ? '' : 's'}
+                                </span>
+                                <Link
+                                    href={workspacePath(slug, group.review_path)}
+                                    className="font-semibold text-[var(--color-app-header-teal)] hover:underline"
+                                >
+                                    Review →
+                                </Link>
+                            </div>
+                            <ul className="flex flex-col gap-1">
+                                {group.items.slice(0, 5).map((item) => (
+                                    <li key={item.id} className="text-xs text-slate-700 dark:text-slate-200">
+                                        <span className="font-medium">{item.label}</span>
+                                        <span className="ml-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                            {item.detail}
+                                            {item.date ? ` · ${item.date}` : ''}
+                                            {item.amount ? ` · ${item.amount}` : ''}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </section>
+    );
+}
+
 const { registry } = defineRegistry(catalog, {
     components: {
         Metric: ({ props }) => <MetricCard {...props} />,
         Comparison: ({ props }) => <ComparisonCard {...props} />,
         Breakdown: ({ props }) => <BreakdownCard {...props} />,
         Ranking: ({ props }) => <RankingCard {...props} />,
+        Exceptions: ({ props }) => <ExceptionsCard {...props} />,
         Financial: ({ props }) => <Financial {...props} />,
         Choice: ({ props }) => <Choice {...props} />,
         Approval: ApprovalCard,
@@ -820,7 +889,8 @@ export type RenderableCard =
     | { type: 'Metric'; result: StandardMetric }
     | { type: 'Comparison'; result: ComparisonMetric }
     | { type: 'Breakdown'; result: BreakdownMetric }
-    | { type: 'Ranking'; result: RankingMetric };
+    | { type: 'Ranking'; result: RankingMetric }
+    | { type: 'Exceptions'; report: ExceptionReport };
 
 export function BooksCard({ card, ...interaction }: Interaction & { card: RenderableCard }) {
     const { type, ...values } = card;
