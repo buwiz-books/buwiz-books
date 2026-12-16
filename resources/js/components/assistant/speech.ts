@@ -188,10 +188,10 @@ export function speakFirstLine(
         return { stop() {}, spoken: '' };
     }
     const voices = listAvailableVoices(speaker);
-    const chosen = prefs.voiceURI
-        ? voices.find((v) => v.voiceURI === prefs.voiceURI)
-        : (voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('en')) ??
-          voices.find((v) => v.localService));
+    const chosen =
+        (prefs.voiceURI ? voices.find((v) => v.voiceURI === prefs.voiceURI) : undefined) ??
+        voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('en')) ??
+        voices.find((v) => v.localService);
     if (!chosen) {
         options?.onError?.();
         return { stop() {}, spoken: '' };
