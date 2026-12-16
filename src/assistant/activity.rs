@@ -688,8 +688,16 @@ async fn execute_drafts(
                 let review = gate.request_in_context(&read.draft).await?;
                 if matches!(review, Review::Denied) {
                     take_review(id, owner);
+                    return Ok(json!(review));
                 }
-                return Ok(bounded(json!(review), &op));
+                let mut card = json!(review);
+                card["effect"] = json!(op.effect);
+                card["permission"] = json!(op.policy);
+                card["record"] =
+                    json!({"id": read.record.value, "label": read.record.label, "detail": read.record.detail});
+                card["ranges"] = json!(read.ranges);
+                card["filter"] = read.filter();
+                return Ok(bounded(card, &op));
             }
             let result = run(owner, &op, read, &currency).await?;
             let result = bounded(result, &op);
@@ -784,6 +792,16 @@ struct PreparedRead {
     record: Candidate,
     status: &'static str,
     children: bool,
+}
+
+impl PreparedRead {
+    fn filter(&self) -> Value {
+        if self.draft.operation == ACCOUNT {
+            json!({"status": self.status})
+        } else {
+            json!({"include_children": self.children})
+        }
+    }
 }
 
 impl AsRef<IntentDraft> for PreparedRead {
@@ -905,6 +923,7 @@ async fn prepare(
 }
 
 async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -> laravel::Result<Value> {
+    let filter = read.filter();
     let PreparedRead {
         draft,
         ranges,
@@ -914,11 +933,6 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
     } = read;
     let account = op.id == ACCOUNT;
     let id = Uuid::parse_str(&record.value).map_err(|_| laravel::Error::msg("Invalid resolved record"))?;
-    let filter = if account {
-        json!({"status":status})
-    } else {
-        json!({"include_children":children})
-    };
     let as_of = laravel::now().timestamp().to_string();
     let mut remaining = op.limits.max_refs;
     let mut metrics = Vec::new();
@@ -1011,6 +1025,14 @@ mod tests {
         let review = async || -> laravel::Result<Value> {
             let card = send(request.clone()).await?;
             assert_eq!(card["kind"], "approval_required");
+            assert_eq!(card["operation"], ACCOUNT);
+            assert_eq!(card["effect"], "read_only");
+            assert_eq!(card["permission"], "draft_journals");
+            assert_eq!(card["filter"], json!({"status":"posted"}));
+            assert_eq!(card["ranges"], json!([{"from":"2026-12-01","to":"2026-12-31"}]));
+            assert!(card["record"]["label"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(card["expires_at"].as_str().is_some_and(|s| s.ends_with('Z')));
+            assert_eq!(card["nonce"].as_str().unwrap().len(), 48);
             assert!(card.get("metrics").is_none());
             Ok(json!({"kind":"approve", "action_id":card["action_id"], "nonce":card["nonce"]}))
         };
