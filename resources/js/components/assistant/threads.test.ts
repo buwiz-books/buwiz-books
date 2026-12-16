@@ -112,6 +112,9 @@ describe('Thread ownership', () => {
                 'Does the invoice total match the posted line items?',
                 'Compare the invoice total against its line items and the account balance.',
                 'Do the line items in the ledger match the invoice total?',
+                'As of December 31, did I pay the total shown on this invoice?',
+                'Have we already paid this invoice?',
+                'Was this invoice settled?',
             ]) {
                 expect(await send(question)).toEqual({ error: 'Ask for activity separately from attachments.' });
             }
@@ -160,7 +163,8 @@ describe('Thread ownership', () => {
                 'error',
             );
             expect(await send('What is the balance this statement shows as of December 31?')).toHaveProperty('answer');
-            expect(post).toHaveBeenCalledTimes(11);
+            expect(await send('Is this invoice marked paid?')).toHaveProperty('answer');
+            expect(post).toHaveBeenCalledTimes(12);
         } finally {
             post.mockRestore();
         }

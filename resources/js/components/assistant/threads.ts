@@ -250,7 +250,9 @@ function needsSeparateRead(question: string) {
     // An attachment can be the source of a printed figure, never of a verified Books read.
     const read =
         /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
-    if (read.test(question)) return true;
+    const payment = /\b(?:pay|paid|settle|settled|payment received)\b/i;
+    const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed as|amount) (?:paid|settled)\b/gi;
+    if (read.test(question) || payment.test(question.replace(printedStatus, ''))) return true;
     if (comparesInvoiceLines(question)) return false;
     const amount =
         /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
