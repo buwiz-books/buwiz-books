@@ -66,12 +66,7 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         }
     };
     let prompt = build_request(message)?;
-    rate_limit::attempt(&format!("assistant:user:{}", user.id), Limit::per_minute(20)).await??;
-    rate_limit::attempt(
-        &format!("assistant:workspace:{}", current.workspace.id),
-        Limit::per_minute(60),
-    )
-    .await??;
+    crate::assistant::limit_inference(current.workspace.id, user.id as i64).await?;
     let task = AiTask {
         name: "workspace_assistant",
         capability: if prompt.has_images() {

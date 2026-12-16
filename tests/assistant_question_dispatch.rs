@@ -88,6 +88,38 @@ fn amount(value: &Value) -> Decimal {
 }
 
 #[laravel::test]
+async fn planning_shares_chat_rate_limits_but_exact_routing_stays_local(app: Application) -> laravel::Result<()> {
+    use laravel::rate_limit::{self, Limit};
+
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let http = client::fake().prevent_stray_requests();
+    for (key, cap) in [
+        (format!("assistant:user:{}", user.id), 20),
+        (format!("assistant:workspace:{}", ws.id), 60),
+    ] {
+        for _ in 0..cap {
+            rate_limit::hit(&key, Limit::per_minute(cap)).await?;
+        }
+        let mut body = json!({
+            "version":2, "thread":str::uuid(), "turn":str::uuid(),
+            "message":{"kind":"question", "question":"How much moved through 10200?"}
+        });
+        app.post(PATH)
+            .acting_as(&user)
+            .json(body.clone())
+            .await
+            .assert_status(429);
+        body["turn"] = json!(str::uuid());
+        body["message"]["question"] = json!("Account activity");
+        assert_eq!(send(&app, &user, body).await["kind"], "choose");
+        rate_limit::clear(&key).await?;
+    }
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
 async fn question_plans_once_resolves_in_books_and_resumes_missing_input_without_second_inference(
     app: Application,
 ) -> laravel::Result<()> {

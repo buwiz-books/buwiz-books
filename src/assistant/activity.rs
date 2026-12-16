@@ -422,6 +422,7 @@ async fn plan_v2_question(
             Ok(QuestionPlanResult::Draft(draft))
         }
         RouteDecision::NeedsPlan { operations, .. } => {
+            super::limit_inference(owner.workspace, owner.actor).await?;
             // Run model planning strictly outside any DB transaction.
             let outcome = match plan_question(
                 owner.workspace,
