@@ -55,7 +55,7 @@ describe('Assistant snapshots', () => {
 
 describe('Thread ownership', () => {
     it('permits reading printed amounts but keeps verified activity separate from vision', async () => {
-        const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ answer: 'Invoice' }));
+        const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ answer: 'Invoice' }));
         const send = (draft: string) =>
             ask(
                 'demo',
@@ -65,7 +65,9 @@ describe('Thread ownership', () => {
         try {
             expect(await send('What total is printed on this invoice?')).toHaveProperty('answer');
             expect(await send('Compare the printed total to account activity')).toHaveProperty('error');
-            expect(post).toHaveBeenCalledTimes(1);
+            expect(await send('Compare these two invoices')).toHaveProperty('answer');
+            expect(await send('Read the January closing balance for Cash')).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(2);
         } finally {
             post.mockRestore();
         }

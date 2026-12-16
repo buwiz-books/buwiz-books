@@ -217,13 +217,16 @@ export function history(thread: Thread) {
 }
 
 function needsSeparateRead(question: string) {
-    if (/\b(?:activity|verify|compare|reconcile|calculate|sum)\b/i.test(question)) return true;
-    if (
-        /\b(?:printed|shown|listed|written|displayed|read|extract|transcribe|on this|in this)\b/i.test(question) &&
-        !/\b(?:and|then|also|ledger|books|our|my)\b/i.test(question)
-    )
-        return false;
-    return /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover)\b/i.test(question);
+    const workspace = /\b(?:activity|ledger|books|workspace|account|category|reconcile|journals?|transactions?)\b/i;
+    const calculation =
+        /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|calculate|sum|inflows?|outflows?)\b/i;
+    const document =
+        /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
+    if (/\b(?:activity|reconcile|calculate|sum)\b/i.test(question)) return true;
+    if (workspace.test(question) && (calculation.test(question) || /\b(?:compare|verify|check)\b/i.test(question)))
+        return true;
+    if (!calculation.test(question)) return false;
+    return !document.test(question) || /\b(?:and|then|also|our|my|versus|against|for)\b/i.test(question);
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
