@@ -324,6 +324,32 @@ async fn stale_view_version_is_rejected_before_execution_and_fresh_view_succeeds
     let account_id: Uuid = result["data"]["value"].as_str().unwrap().parse().unwrap();
     let current_version = result["data"]["version"].as_str().unwrap().to_string();
 
+    let no_provider = client::fake().prevent_stray_requests();
+    for (version, expected) in [("stale", "unavailable"), (current_version.as_str(), "result")] {
+        let exact = send(
+            &app,
+            &user,
+            json!({
+                "version": 2, "thread": str::uuid(), "turn": str::uuid(),
+                "message": {
+                    "kind": "question", "question": "Account activity",
+                    "view": {
+                        "account": account_id, "version": version,
+                        "period": {"mode":"month", "year":2026, "month":12}
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(exact["kind"], expected);
+        if expected == "result" {
+            assert_eq!(exact["record"]["id"], json!(account_id));
+            assert_eq!(amount(&exact["metrics"][0]["net"]), Decimal::from(106550));
+        }
+    }
+    no_provider.assert_sent_count(0);
+    drop(no_provider);
+
     let http = client::fake()
         .with(
             OPENAI_URL,

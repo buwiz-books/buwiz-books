@@ -405,11 +405,21 @@ async fn plan_v2_question(
             else {
                 return Ok(QuestionPlanResult::Stop(unavailable()));
             };
-            Ok(QuestionPlanResult::Draft(IntentDraft::new(
-                op.id,
-                op.metric_version,
-                Fields::new(),
-            )))
+            let mut draft = IntentDraft::new(op.id, op.metric_version, Fields::new());
+            // Prefer the applied view; never splice a previous record into a partial view.
+            if let Some(scope) = scopes.first() {
+                for param in &op.parameters {
+                    if param.default.as_deref() == Some("@view")
+                        && let Some(value) = scope.fields.get(&param.name)
+                    {
+                        draft.fields.insert(param.name.clone(), value.clone());
+                        if matches!(param.name.as_str(), "account" | "category") {
+                            scope.bind_record(&mut draft, &param.name);
+                        }
+                    }
+                }
+            }
+            Ok(QuestionPlanResult::Draft(draft))
         }
         RouteDecision::NeedsPlan { operations, .. } => {
             // Run model planning strictly outside any DB transaction.
