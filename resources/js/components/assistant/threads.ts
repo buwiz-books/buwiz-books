@@ -250,10 +250,12 @@ function needsSeparateRead(question: string) {
     // An attachment can be the source of a printed figure, never of a verified Books read.
     const read =
         /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
-    const payment = /\b(?:pay|paid|settle|settled|payment received)\b/i;
+    const payment = /\b(?:pay|paid|settle|settled|payment received|cleared|clearing)\b/i;
     const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed|amount)(?: as)? (?:paid|settled)\b/gi;
-    const terms = /\b(?:need to|have to|must|should|due to) (?:i |we )?pay\b/gi;
-    if (read.test(question) || payment.test(question.replace(printedStatus, '').replace(terms, ''))) return true;
+    const dueDate =
+        /^(?:what date|when|by when) (?:do i need to|do i have to|must i|should i) pay (?:this|the attached) invoice(?: by)?[?.!]*$/i;
+    if (read.test(question) || (payment.test(question.replace(printedStatus, '')) && !dueDate.test(question)))
+        return true;
     if (comparesInvoiceLines(question)) return false;
     const amount =
         /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;

@@ -115,6 +115,8 @@ describe('Thread ownership', () => {
                 'As of December 31, did I pay the total shown on this invoice?',
                 'Have we already paid this invoice?',
                 'Was this invoice settled?',
+                'Do I need to pay this invoice again?',
+                'Has the payment for this invoice marked as paid cleared?',
             ]) {
                 expect(await send(question)).toEqual({ error: 'Ask for activity separately from attachments.' });
             }
