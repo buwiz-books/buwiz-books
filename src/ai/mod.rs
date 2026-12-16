@@ -135,7 +135,7 @@ impl Ai {
         }
 
         let mut last_error = AiError::Timeout;
-        for candidate in &candidates {
+        for mut candidate in candidates {
             if !budget.can_attempt() {
                 break;
             }
@@ -144,13 +144,15 @@ impl Ai {
                 if !budget.can_attempt() {
                     break;
                 }
-                let invocation_id = match self.reserve(task, capability, candidate).await? {
+                let invocation_id = match self.reserve(task, capability, &candidate).await? {
                     usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
                     usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
                 };
 
                 let started = Instant::now();
-                let reply = self.call_with_budget(candidate, &attempt_request, Some(budget)).await?;
+                let reply = self
+                    .call_with_budget(&candidate, &attempt_request, Some(budget))
+                    .await?;
                 let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let parsed = reply
                     .as_ref()
@@ -198,6 +200,33 @@ impl Ai {
                         last_error = error;
                         if !falls_back || !budget.can_attempt() {
                             return Ok(Err(last_error));
+                        }
+                        if attempt == 0 {
+                            match last_error {
+                                AiError::Unsupported
+                                    if candidate.supports_json_schema
+                                        && matches!(
+                                            AiProviderKind::parse(&candidate.kind),
+                                            Some(
+                                                AiProviderKind::OpenAi
+                                                    | AiProviderKind::OpenAiCompatible
+                                                    | AiProviderKind::SubQ
+                                            )
+                                        ) =>
+                                {
+                                    candidate.supports_json_schema = false;
+                                    continue;
+                                }
+                                AiError::Unreachable | AiError::RateLimited | AiError::Provider(500..=599) => {
+                                    let backoff = std::time::Duration::from_millis(250);
+                                    if budget.remaining_time().is_none_or(|left| left <= backoff) {
+                                        return Ok(Err(last_error));
+                                    }
+                                    tokio::time::sleep(backoff).await;
+                                    continue;
+                                }
+                                _ => {}
+                            }
                         }
                         break;
                     }

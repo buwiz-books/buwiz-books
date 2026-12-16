@@ -380,6 +380,49 @@ async fn shared_budget_counts_compatible_schema_fallback_and_transport_retries(
 }
 
 #[laravel::test]
+async fn planner_rechecks_the_last_monthly_slot_for_schema_and_transport_retries(
+    app: Application,
+) -> laravel::Result<()> {
+    for status in [400, 503] {
+        let ws_id = workspace(&app, &format!("plan-last-slot-{status}")).await?;
+        let conn = connection(ws_id, "openai_compatible", Some("https://llm.example.test/v1/"), true).await?;
+        let model_id = model(ws_id, conn, "llama", json!(["text"])).await?;
+        set_default(ws_id, "text", &[model_id]).await?;
+        with_admin_context(async move || {
+            db::query!("UPDATE workspaces SET ai_monthly_request_cap = 1 WHERE id = {ws_id}")
+                .statement()
+                .await?;
+            Ok(())
+        })
+        .await?;
+        let http = client::fake()
+            .with(
+                "llm.example.test/v1/chat/completions",
+                client::sequence()
+                    .push(client::response().status(status).json(json!({"error":"retry"})))
+                    .push(openai_reply(valid_propose_json())),
+            )
+            .prevent_stray_requests();
+        let result = plan_question(
+            ws_id,
+            None,
+            WorkspaceRole::Accountant,
+            true,
+            "Show me cash this month",
+            &[],
+        )
+        .await?;
+        assert_eq!(result.unwrap_err(), PlanCallError::Provider(AiError::Budget));
+        http.assert_sent_count(1);
+        let rows = invocations(ws_id).await?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].status, "error");
+        assert_eq!(rows[1].status, "rejected");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn shared_budget_allows_model_fallback_within_two_http_attempts(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "plan-model-fallback").await?;
     let conn1 = connection(ws_id, "openai", None, true).await?;

@@ -103,12 +103,6 @@ pub struct ProviderTarget<'a> {
     pub budget: Option<&'a RequestBudget>,
 }
 
-impl ProviderTarget<'_> {
-    pub(crate) fn can_attempt(&self) -> bool {
-        self.budget.is_none_or(RequestBudget::can_attempt)
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderReply {
     pub text: String,
@@ -203,25 +197,27 @@ pub(crate) async fn send(
     };
     let response = if let Some(budget) = target.budget {
         let remaining = budget.try_consume_http_attempt()?;
-        let per_attempt = timeout.min(remaining);
-        let retry_budget = budget.clone();
-        request
-            .timeout(per_attempt)
-            .retry(budget.max_http_attempts(), Backoff::exponential(250.milliseconds()))
-            .retry_when(move |error, _attempt| {
-                let retryable = match error {
-                    client::Error::Connection(_) => true,
-                    client::Error::Status(response) => {
-                        let status = response.status().as_u16();
-                        status == 429 || status >= 500
-                    }
-                    _ => false,
-                };
-                retryable && retry_budget.try_consume_http_attempt().is_ok()
-            })
+        // Bounded retries belong to the gateway: each send needs a fresh usage reservation.
+        let response = request
+            .timeout(timeout.min(remaining))
             .total_timeout(remaining)
             .await
-            .map_err(AiError::from_client)?
+            .map_err(AiError::from_client)?;
+        if matches!(response.status().as_u16(), 429 | 503)
+            && let Some(delay) = response.headers().get("retry-after")
+            && budget.can_attempt()
+        {
+            let wait = delay
+                .to_str()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map(Duration::from_secs);
+            let Some(wait) = wait.filter(|d| budget.remaining_time().is_some_and(|left| *d < left)) else {
+                return Err(AiError::Timeout);
+            };
+            tokio::time::sleep(wait).await;
+        }
+        response
     } else {
         request
             .timeout(timeout)
