@@ -142,6 +142,32 @@ describe('Books catalog', () => {
         expect(acctHtml).toContain('>Include drafts</button>');
         expect(acctHtml).toContain('>Open source</a>');
 
+        const multiPeriod = metric.parse({
+            ...accountMetric,
+            metrics: [
+                accountMetric.metrics[0],
+                {
+                    ...accountMetric.metrics[0],
+                    from: '2026-11-01',
+                    to: '2026-11-14',
+                    count: 1,
+                    omitted: 0,
+                    journals: [{ id: j2, number: 'INV-000005', date: '2026-11-08' }],
+                },
+            ],
+        });
+        const multiHtml = renderToStaticMarkup(
+            <BooksCard
+                card={cardForMetric(multiPeriod)}
+                source={source}
+                runnable={runnable}
+                onAction={onAction}
+                decide={vi.fn()}
+            />,
+        );
+        expect(multiHtml).toContain('date_from=2026-12-01&amp;date_to=2026-12-14');
+        expect(multiHtml).toContain('date_from=2026-11-01&amp;date_to=2026-11-14');
+
         const cmpMetric = metric.parse({
             kind: 'result',
             operation: 'analysis.compare',

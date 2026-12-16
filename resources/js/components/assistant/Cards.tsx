@@ -156,6 +156,9 @@ function CardActions({ result, sliceIndex = 0 }: { result: Metric; sliceIndex?: 
         runnable.includes('ledger.account_activity'),
     );
 
+    const showSource = singleSlice;
+    if (!canCompare && !canBreakdown && !canIncludeDrafts && !showSource) return null;
+
     return (
         <div className="ba-card-actions" role="group" aria-label="Card actions">
             {canCompare && (
@@ -188,9 +191,11 @@ function CardActions({ result, sliceIndex = 0 }: { result: Metric; sliceIndex?: 
                     Include drafts
                 </button>
             )}
-            <Link className="ba-card-btn" href={sourcePath(slug, result, sliceIndex)} onClick={navigate}>
-                Open source
-            </Link>
+            {showSource && (
+                <Link className="ba-card-btn" href={sourcePath(slug, result, sliceIndex)} onClick={navigate}>
+                    Open source
+                </Link>
+            )}
         </div>
     );
 }
