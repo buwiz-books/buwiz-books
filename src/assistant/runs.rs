@@ -449,12 +449,13 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
                     .and_then(|r| r.get("kind"))
                     .and_then(Value::as_str)
                     .unwrap_or("unavailable");
-                if kind == "result" {
+                if matches!(kind, "result" | "empty") {
                     step_states[idx] = json!({
                         "index": idx,
                         "label": label,
                         "operation": op,
                         "status": "done",
+                        "empty": kind == "empty",
                         "elapsed_ms": elapsed_ms,
                     });
                 } else {
