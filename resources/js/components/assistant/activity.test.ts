@@ -73,6 +73,14 @@ describe('Books activity', () => {
         });
         const select = (op: string) => answerChoice(waiting, waiting.queue[0], op).queue[0].request?.message;
         const dates = { mode: 'ranges', ranges: [period] };
+        const compound = { ...waiting.queue[0], question: 'Savings account activity and Travel category activity' };
+        const confirmed = answerChoice({ ...waiting, queue: [compound] }, compound, result.operation);
+        expect(confirmed.queue[0].request?.message).toEqual({
+            kind: 'operation',
+            operation: result.operation,
+            metric_version: 1,
+            fields: {},
+        });
         expect(select(result.operation)).toMatchObject({
             fields: { account: { id }, period: dates, status: 'posted' },
         });

@@ -142,7 +142,8 @@ export function answerChoice(thread: Thread, turn: Turn, answer: Tag | string): 
                 kind: 'operation',
                 operation: answer,
                 metric_version: 1,
-                fields: choiceFields(answer, turn.view),
+                // Compound questions can name a different record or period for each operation.
+                fields: /^activity[?.!]*$/i.test(turn.question) ? choiceFields(answer, turn.view) : {},
             },
         };
     } else {
