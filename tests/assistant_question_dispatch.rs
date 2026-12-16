@@ -87,6 +87,117 @@ fn amount(value: &Value) -> Decimal {
     value.as_str().unwrap().parse().unwrap()
 }
 
+fn question(text: &str) -> Value {
+    json!({"version":2,"thread":str::uuid(),"turn":str::uuid(),
+           "message":{"kind":"question","question":text}})
+}
+
+#[laravel::test]
+async fn guided_and_planned_activity_match_without_disclosing_verified_answers(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    app.freeze_time();
+    for (operation, field, code, net) in [
+        ("ledger.account_activity", "account", "10200", 106550),
+        ("accounts.category_activity", "category", "60400", 15000),
+    ] {
+        let plan = json!({"kind":"propose","operation":operation,"hints":[
+            {"field":field,"source":"question","text":code},
+            {"field":"period","source":"question","text":"December 2026"}
+        ]});
+        let http = client::fake()
+            .with(OPENAI_URL, openai_reply(&plan.to_string()))
+            .prevent_stray_requests();
+        let text = format!("What moved through {field} {code} in December 2026?");
+        let mut planned_body = question(&text);
+        let mut guided_body = planned_body.clone();
+        guided_body["turn"] = json!(str::uuid());
+        guided_body["message"] = json!({"kind":"operation","operation":operation,"metric_version":1,
+            "fields":{(field):code,"period":{"mode":"month","year":2026,"month":12}}});
+        let mut guided = send(&app, &user, guided_body).await;
+        http.assert_nothing_sent();
+        assert_eq!(guided["kind"], "result");
+        assert_eq!(amount(&guided["metrics"][0]["net"]), Decimal::from(net));
+        assert!(!guided["metrics"][0]["journals"].as_array().unwrap().is_empty());
+        planned_body["message"]["scope"] = guided["scope"].clone();
+        let mut planned = send(&app, &user, planned_body).await;
+        assert_eq!(planned["kind"], "result", "{field}: {planned}");
+        http.assert_sent_count(1);
+        let sent = http.sent();
+        let body = sent[0].data();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        let input: Value = serde_json::from_str(messages[1]["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(input["question"], text);
+        assert_eq!(
+            input["scope_choices"],
+            json!([{"id":"last_scope","label":"Previous result"}])
+        );
+        assert_eq!(input.as_object().unwrap().len(), 3);
+        let wire = body.to_string();
+        for private in [&guided["scope"], &guided["record"]["id"], &guided["metrics"][0]["net"]] {
+            assert!(!wire.contains(private.as_str().unwrap()));
+        }
+        assert!(!wire.contains("journals"));
+        assert_ne!(guided["scope"], planned["scope"]);
+        for result in [&mut guided, &mut planned] {
+            result.as_object_mut().unwrap().remove("scope");
+        }
+        assert_eq!(guided, planned);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_model_and_timeout_never_substitute_a_financial_answer(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    let http = client::fake()
+        .with(OPENAI_URL, client::response().status(408))
+        .prevent_stray_requests();
+    let ask = || question("How much moved through 10200?");
+    assert_eq!(send(&app, &user, ask()).await, json!({"kind":"unavailable"}));
+    assert_eq!(send(&app, &user, question("Account activity")).await["kind"], "choose");
+    http.assert_nothing_sent();
+    configure_planner_model(ws.id).await?;
+    assert_eq!(send(&app, &user, ask()).await, json!({"kind":"unavailable"}));
+    http.assert_sent_count(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_planned_draft_and_verified_scope_cannot_follow_the_owner_across_workspaces(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let http = client::fake().with(OPENAI_URL, openai_reply(
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"10200"}]}"#
+    )).prevent_stray_requests();
+    let mut body = question("How much moved through 10200?");
+    let pending = send(&app, &user, body.clone()).await;
+    assert_eq!(pending["missing"], json!(["period"]));
+    body["message"] = json!({"kind":"resume","draft":pending["draft"],
+        "fields":{"period":{"mode":"month","year":2026,"month":12}}});
+    let other = "/w/pacific-digital/assistant/messages";
+    let foreign = app.post(other).acting_as(&user).json(body.clone()).await;
+    foreign.assert_status(200);
+    assert_eq!(foreign.json()["result"], json!({"kind":"unavailable"}));
+    let result = send(&app, &user, body.clone()).await;
+    assert_eq!(result["kind"], "result");
+    body["turn"] = json!(str::uuid());
+    body["message"] = json!({"kind":"question","question":"Account activity","scope":result["scope"]});
+    let foreign = app.post(other).acting_as(&user).json(body.clone()).await;
+    assert_eq!(foreign.json()["result"], json!({"kind":"unavailable"}));
+    body["message"] = json!({"kind":"question","question":"Account activity",
+        "view":{"account":result["record"]["id"],"period":{"mode":"this_month"}}});
+    let denied = app.post(other).acting_as(&user).json(body).await;
+    assert_eq!(denied.json()["result"], json!({"kind":"denied"}));
+    http.assert_sent_count(1);
+    Ok(())
+}
+
 #[laravel::test]
 async fn planning_shares_chat_rate_limits_but_exact_routing_stays_local(app: Application) -> laravel::Result<()> {
     use laravel::rate_limit::{self, Limit};
