@@ -12,13 +12,17 @@ import {
     questionView,
     readActivity,
     readQuestion,
+    runWorkflow,
     submitReview,
+    workflowPlanRequest,
     type ActivityRequest,
     type CardAction,
     type Metric,
     type PendingChoice,
     type QuestionRequest,
     type ServerReview,
+    type WorkflowRequest,
+    type WorkflowSummary,
 } from './activity';
 
 export const questionLimit = 4000;
@@ -35,6 +39,7 @@ interface Turn {
     source?: { kind: 'choose' | 'books' | 'attachment' | 'mixed'; id: string };
     activity?: ActivityRequest;
     request?: QuestionRequest;
+    workflow?: WorkflowRequest;
     pending?: PendingChoice;
     review?: ServerReview;
     response?: 'approve' | 'revoke';
@@ -47,6 +52,7 @@ interface Turn {
 
 interface Reply {
     review?: ServerReview;
+    workflow?: WorkflowSummary;
     retryable?: boolean;
     retryView?: AppliedView;
     fallback?: boolean;
@@ -69,7 +75,7 @@ export interface Thread {
     items: ContextItem[];
     images: string[];
     queue: Turn[];
-    messages: (Omit<Turn, 'images' | 'view'> & Reply & { imageCount: number })[];
+    messages: (Omit<Turn, 'images' | 'view' | 'workflow'> & Reply & { imageCount: number })[];
     unread: boolean;
 }
 
@@ -275,6 +281,18 @@ export function enqueueCardAction(
 ): Thread {
     if (thread.queue.length) return thread;
     const reference = thread.reference ?? ids.thread;
+    if (action === 'plan') {
+        const workflow = workflowPlanRequest(result, reference, ids.turn);
+        if (!workflow) return thread;
+        return {
+            ...thread,
+            reference,
+            queue: [
+                ...thread.queue,
+                { workflow, question: `Run plan for ${metricTitle(result)}`, context: [], images: [] },
+            ],
+        };
+    }
     if (action === 'include_drafts') {
         const draft = includeDraftsDraft(result);
         if (!draft) return thread;
@@ -295,6 +313,30 @@ export function enqueueCardAction(
         reference,
         queue: [...thread.queue, { request: built.request, question: built.question, context: [], images: [] }],
     };
+}
+
+export function startWorkflow(thread: Thread, turn: Turn): Thread {
+    if (thread.queue[0] !== turn || !turn.workflow || turn.workflow.started) return thread;
+    return {
+        ...thread,
+        queue: [{ ...turn, workflow: { ...turn.workflow, started: true } }, ...thread.queue.slice(1)],
+    };
+}
+
+export function cancelWorkflowTurn(thread: Thread, turn: Turn): Thread {
+    if (thread.queue[0] !== turn || !turn.workflow) return thread;
+    return finish(thread, turn, {
+        workflow: {
+            status: 'cancelled',
+            steps: turn.workflow.steps.map((step, index) => ({
+                index,
+                operation: step.operation,
+                label: step.label,
+                detail: step.detail,
+                status: 'cancelled',
+            })),
+        },
+    });
 }
 
 export function readControl(thread: Thread, message: Message, runnable: string[]) {
@@ -459,6 +501,10 @@ export async function ask(slug: string, thread: Thread, signal: AbortSignal): Pr
         return submitReview(slug, ref, turn.review, turn.response, signal);
     }
     if (pending || waitingForSource(turn)) return { error: 'Waiting for your choice.' };
+    if (turn.workflow) {
+        if (!turn.workflow.started) return { error: 'Waiting to start plan.' };
+        return runWorkflow(slug, turn.workflow, signal);
+    }
     if (activity) return readActivity(slug, activity, signal);
     if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
     if (request) return readQuestion(slug, request, signal);

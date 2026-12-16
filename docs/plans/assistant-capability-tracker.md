@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F8.1 (BE `workflow` surface / safe codemode: 2–4 typed steps, `from_step` → `scope` output binding, per-step gate & live role recheck, stop on failure, mid-turn cancel, enforced 10s latency cap) implemented, reviewed, and verified on [PR #146][f8-1-pr] (`devin/1797436512-assistant-workflow-be`) stacked above [PR #145][f7-4-pr] (`devin/1797434323-assistant-fe-cards`), not main. **Next:** F8.2 (FE Plan checklist with per-step status and Cancel + browser screenshots/recording), then F9 (threads and memory). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F8.2 (FE Plan checklist with per-step status and Cancel + `Run plan` on verified Metric cards + desktop/390px browser screenshots & recording) built and verified locally on `devin/1797437744-assistant-workflow-fe` stacked above [PR #146][f8-1-pr] (`devin/1797436512-assistant-workflow-be`), not main. **Next:** F9 (threads and memory: `assistant_threads`, `assistant_turns`, RLS, retention sweep, `assistant_memories`, FE thread list & memory panel). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -298,7 +298,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
 | F8.1 | BE | `workflow` operations: ≤4 typed steps, outputs bind to later step tokens, stop on failure, each step gated | Step + latency caps | [x] | [x] | [x] | [x] | [#146][f8-1-pr] |
-| F8.2 | FE | Plan checklist with per-step status and Cancel | Cancel stops remaining steps | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F8.2 | FE | Plan checklist with per-step status and Cancel | Cancel stops remaining steps | [x] | [ ] | [ ] | [x] | draft pending |
 
 ### F9 · Threads and memory — D2, D3
 
@@ -343,6 +343,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F8.2 built** (`devin/1797437744-assistant-workflow-fe`, stacked above [PR #146][f8-1-pr]). Added FE workflow schemas (`workflowResult`, `workflowPlanRequest`, `runWorkflow`, `cancelWorkflow`) in `activity.ts`, workflow turn/reply state (`startWorkflow`, `cancelWorkflowTurn`) in `threads.ts`, **`Run plan`** action button on verified single-period Metric cards + **`WorkflowChecklist`** component with per-step status badges (`Pending`/`Running`/`Done`/`Failed`/`Cancelled`/`Skipped`), elapsed ms, and native **`Run plan`** / **`Cancel`** buttons in `Cards.tsx`, `Assistant.tsx`, and `assistant.css`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (155/155), `npm run build`, and live Chrome desktop (1280×800) + 390×844 E2E (Ready → Cancel → Fresh Run Completed with 12ms & 14ms + Comparison −₱161,070.00 + Breakdown ₱106,550.00, 0px overflow across 31 elements, screenshots + screen recording). PR/review/CI pending.
+
+16 Dec 2026 · **F8.1 review fix round 2** ([PR #146][f8-1-pr]). Isolated each workflow step in its own `with_workspace_context` wrapped by `tokio::time::timeout` (`9bb1b37`) so mid-step timeouts drop only that step's context and preserve earlier completed results. CI (Rust, Frontend, Devin Review) all passed.
 
 16 Dec 2026 · **F8.1 review fixes** ([PR #146][f8-1-pr]). Fixed both Devin Review bugs: (1) enforced the workflow latency deadline around `prepare` and `run` with `tokio::time::timeout` and post-step elapsed checks (`24c4197`); (2) passed `batch = false` to `prepare` inside `execute_workflow` so unresolved accounts on later steps return a step failure (`failed` + remaining `skipped`) while preserving earlier completed step results (`4f86217`). Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and assistant Rust tests.
 

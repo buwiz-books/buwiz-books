@@ -16,6 +16,8 @@ import {
     type RankingMetric,
     type ServerReview,
     type StandardMetric,
+    type WorkflowStepStatus,
+    type WorkflowSummary,
 } from './activity';
 import { Link } from '@inertiajs/react';
 import { formatMoney } from '@/lib/money';
@@ -156,6 +158,7 @@ function CardActions({ result, sliceIndex = 0 }: { result: Metric; sliceIndex?: 
         runnable.includes('ledger.account_activity'),
     );
 
+    const canPlan = Boolean(canCompare && canBreakdown);
     const showSource = singleSlice;
     if (!canCompare && !canBreakdown && !canIncludeDrafts && !showSource) return null;
 
@@ -179,6 +182,16 @@ function CardActions({ result, sliceIndex = 0 }: { result: Metric; sliceIndex?: 
                     onClick={() => onAction?.(result, 'breakdown')}
                 >
                     Break down
+                </button>
+            )}
+            {canPlan && (
+                <button
+                    type="button"
+                    className="ba-card-btn"
+                    disabled={disabled}
+                    onClick={() => onAction?.(result, 'plan')}
+                >
+                    Run plan
                 </button>
             )}
             {canIncludeDrafts && (
@@ -817,5 +830,84 @@ export function BooksCard({ card, ...interaction }: Interaction & { card: Render
                 <Renderer registry={registry} spec={{ root: 'card', elements: { card: { type, props } } }} />
             </JSONUIProvider>
         </InteractionContext.Provider>
+    );
+}
+
+const stepStatusLabel: Record<WorkflowStepStatus, string> = {
+    pending: 'Pending',
+    running: 'Running',
+    done: 'Done',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+    skipped: 'Skipped',
+};
+
+const workflowStatusLabel: Record<WorkflowSummary['status'], string> = {
+    pending: 'Ready',
+    running: 'Running',
+    completed: 'Completed',
+    failed: 'Stopped',
+    cancelled: 'Cancelled',
+};
+
+export function WorkflowChecklist({
+    workflow,
+    onStart,
+    onCancel,
+}: {
+    workflow: WorkflowSummary;
+    onStart?: () => void;
+    onCancel?: () => void;
+}) {
+    return (
+        <section className="ba-card ba-workflow" aria-label="Workflow plan">
+            <header className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                    <ListChecks size={15} aria-hidden />
+                    <strong>
+                        Plan · {workflow.steps.length} {workflow.steps.length === 1 ? 'step' : 'steps'}
+                    </strong>
+                </span>
+                <span className={`ba-pill ba-wf-status ba-wf-${workflow.status}`}>
+                    {workflowStatusLabel[workflow.status]}
+                </span>
+            </header>
+            <ol className="ba-workflow-steps">
+                {workflow.steps.map((step) => (
+                    <li key={step.index} className="ba-workflow-step" data-step-status={step.status}>
+                        <div className="min-w-0 flex-1">
+                            <strong>
+                                {step.index + 1}. {step.label}
+                            </strong>
+                            {(step.detail || step.reason) && (
+                                <small className="block">{step.reason ?? step.detail}</small>
+                            )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                            {step.elapsed_ms !== undefined && (
+                                <small className="tabular-nums">{step.elapsed_ms} ms</small>
+                            )}
+                            <span className={`ba-pill ba-wf-status ba-wf-${step.status}`}>
+                                {stepStatusLabel[step.status]}
+                            </span>
+                        </div>
+                    </li>
+                ))}
+            </ol>
+            {(workflow.status === 'pending' || workflow.status === 'running') && (
+                <div className="ba-card-actions" role="group" aria-label="Plan actions">
+                    {workflow.status === 'pending' && onStart && (
+                        <button type="button" className="ba-primary" onClick={onStart}>
+                            Run plan
+                        </button>
+                    )}
+                    {onCancel && (
+                        <button type="button" className="ba-card-btn" onClick={onCancel}>
+                            Cancel
+                        </button>
+                    )}
+                </div>
+            )}
+        </section>
     );
 }
