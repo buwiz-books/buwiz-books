@@ -149,6 +149,8 @@ describe('Thread ownership', () => {
     it('keeps navigation help in chat, never falling back to chat for a calculation', () => {
         const route = (draft: string) => enqueue({ ...newThread(1), draft }, available).queue[0].request;
         expect(route('Where do I find the trial balance?')).toBeUndefined();
+        expect(route('Where do I find transactions for Cash?')).toBeUndefined();
+        expect(route('Where do I find transactions for Cash and show the balance?')).toBeDefined();
         expect(route('How do I export a report?')).toBeUndefined();
         expect(route('How do I export a report, please?')).toBeUndefined();
         expect(route('Explain what the account activity for Cash was in January, please')).toBeDefined();
