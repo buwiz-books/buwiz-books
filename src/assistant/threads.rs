@@ -175,24 +175,22 @@ pub async fn create_thread(
     workspace: Uuid,
     actor: i64,
     role: WorkspaceRole,
-    id: Option<Uuid>,
     title: &str,
 ) -> laravel::Result<ThreadSummary> {
     let title = normalize_title(title)?;
-    let id = id.unwrap_or_else(str::uuid);
+    let id = str::uuid();
     with_workspace_context(workspace, Some(actor), role, async move |_| {
-        let inserted: Option<ThreadSummary> = db::query!(
+        let Some(thread) = db::query!(
             "INSERT INTO assistant_threads (id, workspace_id, actor_id, title)
              VALUES ({id}, {workspace}, {actor}, {title})
-             ON CONFLICT (id) DO NOTHING
              RETURNING id, title, created_at, updated_at, expires_at"
         )
-        .insert_returning_as()
-        .await?;
-        match inserted {
-            Some(thread) => Ok(thread),
-            None => laravel::abort!(409, "Thread ID already exists"),
-        }
+        .insert_returning_as::<ThreadSummary>()
+        .await?
+        else {
+            laravel::abort!(500, "Failed to create thread");
+        };
+        Ok(thread)
     })
     .await
 }

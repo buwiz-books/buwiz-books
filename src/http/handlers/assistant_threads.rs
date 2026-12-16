@@ -21,8 +21,6 @@ pub struct ThreadParam {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateThreadBody {
-    #[serde(default)]
-    id: Option<Uuid>,
     title: String,
 }
 
@@ -52,7 +50,7 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let (actor, current) = authorize(&auth, &request).await?;
     let body: CreateThreadBody = parse_json(&request)?;
-    let thread = threads::create_thread(current.workspace.id, actor, current.role, body.id, &body.title).await?;
+    let thread = threads::create_thread(current.workspace.id, actor, current.role, &body.title).await?;
     Ok(private_json(json!({ "thread": thread })))
 }
 
