@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F7.4 (FE `Comparison`, `Breakdown`, `Ranking` catalog cards + `Compare` / `Break down` / `Include drafts` / `Open source` buttons; desktop & 390px browser-verified with screenshots + recording) implemented on `devin/1797434323-assistant-fe-cards` stacked above [PR #144][f7-3-pr] (`devin/1797432638-assistant-compare-breakdown`), not main. **Next:** finish F7.4 PR/CI/Devin Review, then advance to F8 (workflow surface / safe codemode). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F7.4 (FE `Comparison`, `Breakdown`, `Ranking` catalog cards + `Compare` / `Break down` / `Include drafts` / `Open source` buttons; desktop & 390px browser-verified with screenshots + recording) implemented, reviewed, and verified on [PR #145][f7-4-pr] (`devin/1797434323-assistant-fe-cards`) stacked above [PR #144][f7-3-pr] (`devin/1797432638-assistant-compare-breakdown`), not main. **Next:** F8 (`F8.1` BE workflow surface / safe codemode: ≤4 typed steps, output→token binding, stop on failure, per-step gate; `F8.2` FE plan checklist + Cancel). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -273,6 +273,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f7-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/142
 [f7-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/143
 [f7-3-pr]: https://github.com/buwiz-books/buwiz-books/pull/144
+[f7-4-pr]: https://github.com/buwiz-books/buwiz-books/pull/145
 
 ### F6 · Operation gate (approval)
 
@@ -289,7 +290,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [x] | [x] | [x] | [x] | [#142][f7-1-pr] |
 | F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [x] | [x] | [x] | [x] | [#143][f7-2-pr] |
 | F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [x] | [x] | [x] | [x] | [#144][f7-3-pr] |
-| F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [x] | [ ] | [ ] | [x] | pending |
+| F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [x] | [x] | [x] | [x] | [#145][f7-4-pr] |
 
 ### F8 · Workflow surface (safe codemode) — D1
 
@@ -341,6 +342,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F7.4 review fixes** ([PR #145][f7-4-pr]). Fixed all 5 Devin Review bugs: (1) `Include drafts` now runs a `[posted, draft]` F4 batch via `includeDraftsDraft` instead of dropping posted activity (`f0490f6`); (2) Guided Chat filters out view-scoped analysis operations (`analysis.compare`, `analysis.breakdown`) so they run only from verified cards (`082658b`); (3) `metric` schema deduplicates comparison journal refs per slice so adjacent-period comparisons sharing a journal validate cleanly (`36cb3b7`); (4) multi-period cards render per-period `Open source` links for every slice (`732a547`); (5) Ranking and P&L journal evidence links open `/transactions/{id}` directly so older winning journals are never missed by ledger pagination (`effe49a`). Re-verified `npm run types:check`, `npm run check`, `npm run test:frontend` (155/155), and `npm run build`.
 
 16 Dec 2026 · **F7.4 built** (`devin/1797434323-assistant-fe-cards`, stacked above [PR #144][f7-3-pr]). Expanded `resources/js/components/assistant/activity.ts` strict Zod schemas, `cardForMetric`, `metricTitle`, `sourcePath`, `editRead`, and `cardActionRequest` for all 7 F7 operations (`ledger.account_activity`, `accounts.category_activity`, `reports.profit_and_loss`, `ledger.largest_expense`, `ledger.largest_journal`, `analysis.compare`, `analysis.breakdown`). Registered `Comparison`, `Breakdown`, and `Ranking` components in the json-render catalog (`Cards.tsx`), added P&L breakdown fields to `MetricCard`, and added real `<button>`/`<Link>` action controls (`Compare`, `Break down`, `Include drafts`, `Open source` — not Markdown) wired via `enqueueCardAction` in `threads.ts` and `Assistant.tsx`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (25/25 files, 155/155 tests), `npm run build`, and live Chrome desktop + 390px E2E (0px overflow, screenshots + screen recording). PR/review/CI pending.
 
