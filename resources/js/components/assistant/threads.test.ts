@@ -182,7 +182,11 @@ describe('Thread ownership', () => {
             );
             expect(await send('When do we need to pay this invoice?')).toHaveProperty('answer');
             expect(await send('Which checks are marked as cleared on this statement?')).toHaveProperty('answer');
-            expect(post).toHaveBeenCalledTimes(20);
+            expect(await send('As of month-end, what balance does this statement show?')).toHaveProperty('answer');
+            expect(
+                await send('Read the balance on this statement as of December 31, find it in the register.'),
+            ).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(21);
         } finally {
             post.mockRestore();
         }

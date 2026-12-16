@@ -249,7 +249,7 @@ function comparesInvoiceLines(question: string) {
 function needsSeparateRead(question: string) {
     // An attachment can be the source of a printed figure, never of a verified Books read.
     const read =
-        /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
+        /\b(?:activity|posted|ledger|register|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
     const payment = /\b(?:pay|paid|settle|settled|payment received|cleared|clearing)\b/i;
     const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed|amount)(?: as)? (?:paid|settled|cleared)\b/gi;
     const dueDate =
@@ -271,7 +271,7 @@ function needsSeparateRead(question: string) {
     const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
     const single = question
         .replace(/(\d), (?=\d{4}\b)/g, '$1 ')
-        .replace(/(\bas of [\w /-]*\d),\s*/i, '$1 ')
+        .replace(/(\bas of [\w /-]+),\s*(?=what (?:\w+ )?(?:balance|total)\b)/i, '$1 ')
         .replace(/['’]s\b/gi, '')
         .replace(/\bprinted total (?:excluding|without) (?:vat|tax)\b/gi, 'printed total');
     const source = document.exec(single);
