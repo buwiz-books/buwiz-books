@@ -251,8 +251,9 @@ function needsSeparateRead(question: string) {
     const read =
         /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
     const payment = /\b(?:pay|paid|settle|settled|payment received)\b/i;
-    const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed as|amount) (?:paid|settled)\b/gi;
-    if (read.test(question) || payment.test(question.replace(printedStatus, ''))) return true;
+    const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed|amount)(?: as)? (?:paid|settled)\b/gi;
+    const terms = /\b(?:need to|have to|must|should|due to) (?:i |we )?pay\b/gi;
+    if (read.test(question) || payment.test(question.replace(printedStatus, '').replace(terms, ''))) return true;
     if (comparesInvoiceLines(question)) return false;
     const amount =
         /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;

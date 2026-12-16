@@ -170,7 +170,10 @@ describe('Thread ownership', () => {
             expect(await send('What was the Cash balance as of December 31 excluding this invoice?')).toHaveProperty(
                 'error',
             );
-            expect(post).toHaveBeenCalledTimes(13);
+            expect(await send('Is this invoice marked as paid?')).toHaveProperty('answer');
+            expect(await send('What date do I need to pay this invoice by?')).toHaveProperty('answer');
+            expect(await send('Is this invoice marked as paid and did I pay it?')).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(15);
         } finally {
             post.mockRestore();
         }
