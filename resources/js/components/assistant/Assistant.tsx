@@ -930,6 +930,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         const cleaned = words.trim();
         if (!cleaned || isCommand(cleaned) || uploading) return false;
         if (stale) {
+            update(selected, (t) => ({ ...t, draft: t.draft.trim() ? t.draft : cleaned }));
             inspect(stale.id);
             open('inspect');
             return false;
