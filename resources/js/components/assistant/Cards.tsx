@@ -456,11 +456,16 @@ function MetricCard({ result }: { result: StandardMetric }) {
             </p>
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
-                    <div className="flex flex-wrap justify-between gap-x-3">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
                         <span>
                             {m.from}
                             {m.to !== m.from && ` – ${m.to}`}
                         </span>
+                        {result.metrics.length > 1 && (
+                            <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                Open source
+                            </Link>
+                        )}
                     </div>
                     {m.count === 0 ? (
                         <>
@@ -560,14 +565,21 @@ function ComparisonCard({ result }: { result: ComparisonMetric }) {
             <p className="ba-note">Period comparison · {result.currency}</p>
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
-                    <p className="my-1 text-lg font-semibold tabular-nums">
-                        {signedDelta(m.delta)}{' '}
-                        {m.percent !== null && (
-                            <span className="text-xs font-normal">
-                                ({m.percent.startsWith('-') ? m.percent : `+${m.percent}`}%)
-                            </span>
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
+                        <p className="my-1 text-lg font-semibold tabular-nums">
+                            {signedDelta(m.delta)}{' '}
+                            {m.percent !== null && (
+                                <span className="text-xs font-normal">
+                                    ({m.percent.startsWith('-') ? m.percent : `+${m.percent}`}%)
+                                </span>
+                            )}
+                        </p>
+                        {result.metrics.length > 1 && (
+                            <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                Open source
+                            </Link>
                         )}
-                    </p>
+                    </div>
                     <dl>
                         <div>
                             <dt>
@@ -639,11 +651,16 @@ function BreakdownCard({ result }: { result: BreakdownMetric }) {
             <p className="ba-note">Breakdown · {result.currency}</p>
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
-                    <div className="flex flex-wrap justify-between gap-x-3">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
                         <span>
                             {m.from}
                             {m.to !== m.from && ` – ${m.to}`}
                         </span>
+                        {result.metrics.length > 1 && (
+                            <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                Open source
+                            </Link>
+                        )}
                     </div>
                     {m.count === 0 ? (
                         <p className="ba-note">No matching journals.</p>
@@ -702,12 +719,19 @@ function RankingCard({ result }: { result: RankingMetric }) {
             <p className="ba-note">Posted · {result.currency}</p>
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
-                    <div className="flex flex-wrap justify-between gap-x-3">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
                         <span>
                             {m.from}
                             {m.to !== m.from && ` – ${m.to}`}
                         </span>
-                        {m.tied && <small className="font-medium">Tied · {m.count} entries</small>}
+                        <span className="flex items-center gap-2">
+                            {m.tied && <small className="font-medium">Tied · {m.count} entries</small>}
+                            {result.metrics.length > 1 && (
+                                <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                    Open source
+                                </Link>
+                            )}
+                        </span>
                     </div>
                     {m.count === 0 ? (
                         <p className="ba-note">No matching journals.</p>
