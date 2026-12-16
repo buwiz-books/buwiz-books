@@ -223,20 +223,20 @@ export function history(thread: Thread) {
 }
 
 function needsSeparateRead(question: string) {
-    const workspace = /\b(?:activity|ledger|books|workspace|account|category|reconcile|journals?|transactions?)\b/i;
-    const calculation =
-        /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|calculate|sum|inflows?|outflows?)\b/i;
-    const explicitSource =
-        /\b(?:on|in|from|of) (?:this|the|that|these|those|an?) (?:attached |bank )?(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)[?.!]*$/i;
-    const mixed =
-        /\b(?:and|then|also|compare|verify|against|versus|with|books|ledger|workspace|our|we|my)\b|[,;?!].*\w/i;
-    if (/\b(?:reconcile|calculate|sum)\b/i.test(question)) return true;
-    if (explicitSource.test(question) && !mixed.test(question)) return false;
-    return (
-        calculation.test(question) ||
-        /\bactivity\b/i.test(question) ||
-        (workspace.test(question) && /\b(?:compare|verify|check)\b/i.test(question))
-    );
+    // An attachment can be the source of a printed figure, never of a verified Books read.
+    const read =
+        /\b(?:activity|posted|drafts?|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
+    if (read.test(question)) return true;
+    const amount =
+        /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
+    const compare = /\b(?:compare|verify|check|against|versus)\b/i;
+    if (!amount.test(question))
+        return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);
+    const document =
+        /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
+    const otherSource =
+        /\b(?:and|then|also|our|we|my|for|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
+    return !document.test(question) || compare.test(question) || otherSource.test(question);
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
