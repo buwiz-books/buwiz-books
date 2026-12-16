@@ -192,9 +192,20 @@ function CardActions({ result, sliceIndex = 0 }: { result: Metric; sliceIndex?: 
                 </button>
             )}
             {showSource && (
-                <Link className="ba-card-btn" href={sourcePath(slug, result, sliceIndex)} onClick={navigate}>
-                    Open source
-                </Link>
+                <>
+                    <Link className="ba-card-btn" href={sourcePath(slug, result, sliceIndex)} onClick={navigate}>
+                        Open source
+                    </Link>
+                    {result.operation === 'analysis.compare' && (
+                        <Link
+                            className="ba-card-btn"
+                            href={sourcePath(slug, result, sliceIndex, undefined, 'prior')}
+                            onClick={navigate}
+                        >
+                            Prior source
+                        </Link>
+                    )}
+                </>
             )}
         </div>
     );
@@ -575,9 +586,18 @@ function ComparisonCard({ result }: { result: ComparisonMetric }) {
                             )}
                         </p>
                         {result.metrics.length > 1 && (
-                            <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
-                                Open source
-                            </Link>
+                            <span className="flex items-center gap-1.5">
+                                <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                    Open source
+                                </Link>
+                                <Link
+                                    className="ba-card-btn"
+                                    href={sourcePath(slug, result, i, undefined, 'prior')}
+                                    onClick={navigate}
+                                >
+                                    Prior source
+                                </Link>
+                            </span>
                         )}
                     </div>
                     <dl>

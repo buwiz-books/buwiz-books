@@ -710,11 +710,18 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
     return { readings: [data.result], elapsed: data.elapsed_ms };
 }
 
-export function sourcePath(slug: string, result: Metric, index: number, journalIndex?: number) {
+export function sourcePath(
+    slug: string,
+    result: Metric,
+    index: number,
+    journalIndex?: number,
+    period: 'current' | 'prior' = 'current',
+) {
     const range = result.metrics[index];
     const ref = journalIndex === undefined ? undefined : range.journals[journalIndex];
-    const from = 'prior_from' in range && ref && ref.date < range.from ? range.prior_from : range.from;
-    const to = 'prior_to' in range && ref && ref.date < range.from ? range.prior_to : range.to;
+    const usePrior = 'prior_from' in range && (period === 'prior' || (ref !== undefined && ref.date < range.from));
+    const from = usePrior ? range.prior_from : range.from;
+    const to = usePrior ? range.prior_to : range.to;
     const targetOp =
         result.operation === compare || result.operation === breakdown ? result.target_operation : result.operation;
     let path: string;

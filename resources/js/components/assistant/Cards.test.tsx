@@ -234,6 +234,7 @@ describe('Books catalog', () => {
         expect(cmpHtml).toContain('>Break down</button>');
         expect(cmpHtml).toContain('>Include drafts</button>');
         expect(cmpHtml).toContain('>Open source</a>');
+        expect(cmpHtml).toContain('>Prior source</a>');
 
         const bdMetric = metric.parse({
             kind: 'result',
