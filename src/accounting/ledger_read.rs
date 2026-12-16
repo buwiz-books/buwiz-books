@@ -1155,6 +1155,22 @@ impl LedgerReadService {
                  INNER JOIN scope s ON a.parent_id = s.id
                  WHERE {include_children}
                    AND a.workspace_id = {ws}
+             ),
+             eligible_journals AS (
+                 SELECT jh.id AS journal_id,
+                        a.account_type
+                 FROM journal_lines jl
+                 INNER JOIN scope sc ON sc.id = jl.account_id
+                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id AND jh.workspace_id = {ws}
+                 INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+                 WHERE jl.workspace_id = {ws}
+                   AND jh.status = 'posted'
+                   AND jh.reversed_by_journal_id IS NULL
+                   AND jh.reverses_journal_id IS NULL
+                   AND jh.entry_date >= {from}
+                   AND jh.entry_date <= {to}
+                 GROUP BY jh.id, a.account_type
+                 HAVING COALESCE(SUM(jl.debit), 0) <> COALESCE(SUM(jl.credit), 0)
              )
              SELECT a.id AS account_id,
                     a.account_number,
@@ -1170,8 +1186,11 @@ impl LedgerReadService {
              INNER JOIN scope sc ON sc.id = jl.account_id
              INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id AND jh.workspace_id = {ws}
              INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+             INNER JOIN eligible_journals ej ON ej.journal_id = jh.id AND ej.account_type = a.account_type
              WHERE jl.workspace_id = {ws}
                AND jh.status = 'posted'
+               AND jh.reversed_by_journal_id IS NULL
+               AND jh.reverses_journal_id IS NULL
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
              GROUP BY a.id, a.account_number, a.name, a.account_type, jh.id, jh.entry_number, jh.entry_date"

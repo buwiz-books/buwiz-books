@@ -836,3 +836,178 @@ async fn compare_and_breakdown_run_on_verified_scope_and_explain_why_lower(app: 
         .assert_status(422);
     Ok(())
 }
+
+#[laravel::test]
+async fn category_breakdown_excludes_reversals_and_zero_net_transfers(app: Application) -> laravel::Result<()> {
+    use app::accounting::{AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+    use app::tenancy::with_workspace_context;
+    use laravel::str::Uuid;
+    use laravel::time::civil::Date;
+
+    let user = demo().await?;
+    let ws_id: Uuid = with_admin_context(async move || {
+        let ws_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = 'manila-trading' LIMIT 1")
+            .scalar()
+            .await?
+            .expect("demo workspace");
+        Ok(ws_id)
+    })
+    .await?;
+    let actor_id = i64::try_from(user.id).expect("user id fits i64");
+
+    with_workspace_context(
+        ws_id,
+        Some(actor_id),
+        app::models::WorkspaceRole::Owner,
+        async move |_| {
+            let cash: Uuid =
+                db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '10200' LIMIT 1")
+                    .scalar()
+                    .await?
+                    .expect("cash account");
+            let sub_a: Uuid =
+                db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '60410' LIMIT 1")
+                    .scalar()
+                    .await?
+                    .expect("60410 account");
+            let sub_b: Uuid =
+                db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '60420' LIMIT 1")
+                    .scalar()
+                    .await?
+                    .expect("60420 account");
+
+            let orig = JournalService::create_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                CreateJournalInput {
+                    entry_date: "2026-12-10".parse::<Date>().unwrap(),
+                    transaction_type: TransactionKind::PayOut,
+                    description: "Reversed utility".to_string(),
+                    reference: None,
+                    currency_code: "PHP".to_string(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines: vec![
+                        JournalLineInput {
+                            account_id: sub_a,
+                            description: None,
+                            debit: Decimal::from(50000),
+                            credit: Decimal::from(0),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                        JournalLineInput {
+                            account_id: cash,
+                            description: None,
+                            debit: Decimal::from(0),
+                            credit: Decimal::from(50000),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                    ],
+                },
+                true,
+            )
+            .await?;
+            JournalService::amend_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                orig.header.id,
+                AmendJournalInput {
+                    amendment_date: "2026-12-11".parse::<Date>().unwrap(),
+                    reason: "Reversed utility test".to_string(),
+                    replacement: None,
+                },
+            )
+            .await?;
+
+            JournalService::create_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                CreateJournalInput {
+                    entry_date: "2026-12-12".parse::<Date>().unwrap(),
+                    transaction_type: TransactionKind::PayOut,
+                    description: "Internal utility reclass".to_string(),
+                    reference: None,
+                    currency_code: "PHP".to_string(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines: vec![
+                        JournalLineInput {
+                            account_id: sub_a,
+                            description: None,
+                            debit: Decimal::from(12000),
+                            credit: Decimal::from(0),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                        JournalLineInput {
+                            account_id: sub_b,
+                            description: None,
+                            debit: Decimal::from(0),
+                            credit: Decimal::from(12000),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                    ],
+                },
+                true,
+            )
+            .await?;
+            Ok(())
+        },
+    )
+    .await?;
+
+    let thread = str::uuid();
+    let dec = json!({"mode": "month", "year": 2026, "month": 12});
+    let cat = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "accounts.category_activity",
+                "metric_version": 1,
+                "fields": {"category": "60400", "period": dec, "include_children": true}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cat["kind"], "result");
+    let cat_total = amount(&cat["metrics"][0]["net"]);
+    let cat_count = cat["metrics"][0]["count"].as_u64().unwrap();
+
+    let bd = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "analysis.breakdown",
+                "metric_version": 1,
+                "fields": {"scope": cat["scope"]}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bd["kind"], "result");
+    assert_eq!(amount(&bd["metrics"][0]["total"]), cat_total);
+    assert_eq!(bd["metrics"][0]["count"].as_u64().unwrap(), cat_count);
+    Ok(())
+}
