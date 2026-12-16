@@ -23,8 +23,20 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         "DO $$
          BEGIN
              IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-                 EXECUTE format('GRANT app_assistant_view_owner TO %I', current_user);
-                 EXECUTE format('GRANT app_assistant_readonly TO %I', current_user);
+                 IF NOT pg_has_role(current_user, 'app_assistant_view_owner', 'MEMBER') THEN
+                     BEGIN
+                         EXECUTE format('GRANT app_assistant_view_owner TO %I', current_user);
+                     EXCEPTION
+                         WHEN insufficient_privilege THEN NULL;
+                     END;
+                 END IF;
+                 IF NOT pg_has_role(current_user, 'app_assistant_readonly', 'MEMBER') THEN
+                     BEGIN
+                         EXECUTE format('GRANT app_assistant_readonly TO %I', current_user);
+                     EXCEPTION
+                         WHEN insufficient_privilege THEN NULL;
+                     END;
+                 END IF;
              END IF;
          END $$"
     )
