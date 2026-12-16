@@ -203,9 +203,13 @@ export const metric = z
     ])
     .refine((r) => {
         const refs = r.metrics.flatMap((m) => m.journals);
+        const uniqueRefs =
+            r.operation === compare
+                ? r.metrics.every((m) => new Set(m.journals.map((j) => j.id)).size === m.journals.length)
+                : new Set(refs.map((j) => j.id)).size === refs.length;
         return (
             refs.length <= 10 &&
-            new Set(refs.map((j) => j.id)).size === refs.length &&
+            uniqueRefs &&
             (r.kind === 'empty') === r.metrics.every((m) => m.count === 0) &&
             r.metrics.every((m) => {
                 if (m.from > m.to || m.count !== m.omitted + m.journals.length) return false;

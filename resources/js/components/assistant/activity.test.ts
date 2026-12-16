@@ -714,5 +714,25 @@ describe('Books activity', () => {
             ],
         });
         expect(sourcePath('manila-trading', cmp, 0, 1)).toContain('date_from=2026-11-01&date_to=2026-11-14');
+
+        // Adjacent-period comparison slices may legitimately share a journal as current in one slice and prior in the next.
+        expect(() =>
+            metric.parse({
+                ...cmp,
+                metrics: [
+                    {
+                        ...cmp.metrics[0],
+                        from: '2026-11-01',
+                        to: '2026-11-30',
+                        prior_from: '2026-10-01',
+                        prior_to: '2026-10-31',
+                        count: 1,
+                        omitted: 0,
+                        journals: [{ id: j2, number: 'INV-000005', date: '2026-11-08' }],
+                    },
+                    cmp.metrics[0],
+                ],
+            }),
+        ).not.toThrow();
     });
 });
