@@ -54,6 +54,23 @@ describe('Assistant snapshots', () => {
 });
 
 describe('Thread ownership', () => {
+    it('preserves the original unsaved Reference revision for draft proposals only', () => {
+        const field = {
+            ...item,
+            kind: 'Draft field',
+            label: 'Reference',
+            revision: Symbol(),
+            data: { status: 'unsaved draft', value: 'Old' },
+        };
+        for (const draft of ['Change the draft reference', 'Please suggest a new reference']) {
+            const queued = enqueue({ ...newThread(1), draft, items: [field] }, new Map([[field.id, field]]));
+            const t = chooseSource(queued, queued.queue[0], 'attachment');
+            const answer = '```books\n{"type":"Approval","field":"Reference","value":"New"}\n```';
+            const message = finish(t, t.queue[0], { answer }).messages[0];
+            expect(message.card).toEqual({ type: 'Approval', field: 'Reference', value: 'New' });
+            expect(message.revisions).toEqual([field.revision]);
+        }
+    });
     it('does not treat an unsaved description as a request for draft activity', async () => {
         const field = {
             ...item,

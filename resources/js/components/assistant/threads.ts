@@ -1,7 +1,7 @@
 import { parseReply, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
-import { changed, snapshot, type ContextItem, type Snapshot } from './api';
+import { changed, editableField, snapshot, type ContextItem, type Snapshot } from './api';
 import type { AppliedView, GuidedDraft, Tag } from './tokens';
 import {
     choiceFields,
@@ -136,7 +136,7 @@ export function enqueue(
         view: view && structuredClone(view),
     };
     if (attached) {
-        const kind = attachmentRoute(question);
+        const kind = attachmentRoute(question, thread.items);
         if (kind) turn.source = { kind, id: ids.turn };
     }
     return { ...thread, reference, draft: '', items: [], images: [], queue: [...thread.queue, turn] };
@@ -153,6 +153,7 @@ export function chooseSource(thread: Thread, turn: Turn, source: 'attachment' | 
         source: { kind: source, id: turn.source.id },
         context: source === 'attachment' ? turn.context : [],
         images: source === 'attachment' ? turn.images : [],
+        revisions: source === 'attachment' ? turn.revisions : undefined,
     };
     return { ...thread, queue: [next, ...thread.queue.slice(1)] };
 }
@@ -198,6 +199,25 @@ export function answerChoice(thread: Thread, turn: Turn, answer: Tag | string): 
     return { ...thread, queue: [{ ...turn, request: next, pending: undefined }, ...thread.queue.slice(1)] };
 }
 
+function attachmentReply(turn: Turn, answer?: string) {
+    if (answer) {
+        const parsed = parseReply(answer, turn.context);
+        const card = parsed.card;
+        if (
+            card?.type === 'Approval' &&
+            turn.context.some(
+                (item, i) =>
+                    turn.revisions?.[i] &&
+                    item.kind === 'Draft field' &&
+                    item.data.status === 'unsaved draft' &&
+                    item.label === card.field,
+            )
+        )
+            return parsed;
+    }
+    return { text: answer };
+}
+
 export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     if (thread.queue[0] !== turn) return thread;
     if (turn.request && result.pending)
@@ -206,7 +226,7 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
         ...result,
         activity: turn.activity,
         ...(turn.source?.kind === 'attachment'
-            ? { text: result.answer, source: turn.source }
+            ? { ...attachmentReply(turn, result.answer), source: turn.source }
             : !turn.activity && !turn.request && result.answer
               ? parseReply(result.answer, turn.context)
               : {}),
@@ -282,8 +302,13 @@ function comparesInvoiceLines(question: string) {
     return (total.test(left) && lines.test(right)) || (lines.test(left) && total.test(right));
 }
 
-function attachmentRoute(question: string): 'mixed' | 'choose' | undefined {
+function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'choose' | undefined {
     if (comparesInvoiceLines(question)) return;
+    const edit =
+        /^(?:change|edit|proofread|find typos in) (?:the|this) draft (description|reference)(?: and suggest a replacement)?[?.!]*$/i.exec(
+            question,
+        );
+    if (edit && items.some((item) => editableField(item) && item.label.toLowerCase() === edit[1].toLowerCase())) return;
     const workspace =
         /\b(?:books|workspace|ledger|register|posted|activity|accounts?|categor(?:y|ies)|journals?|drafts|transactions?)\b/i;
     const comparison = /\b(?:compare|verify|against|versus|match(?:es)?|agree|equal|differ|reconcile)\b/i;
@@ -292,7 +317,7 @@ function attachmentRoute(question: string): 'mixed' | 'choose' | undefined {
     const document =
         /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|statements?)\b/i;
     const local =
-        /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts)|(?:change|edit|proofread|find typos in) (?:the|this) draft description(?: and suggest a replacement)?)[?.!]*$/i;
+        /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts))[?.!]*$/i;
     if (local.test(question)) return;
     if (
         (comparison.test(question) && (workspace.test(question) || /\b(?:cash|spent|spending)\b/i.test(question))) ||
