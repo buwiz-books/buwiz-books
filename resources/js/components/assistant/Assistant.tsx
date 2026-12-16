@@ -19,6 +19,7 @@ import {
     ChevronsUpDown,
     Command,
     Layers,
+    ListTodo,
     LoaderCircle,
     Maximize2,
     Mic,
@@ -38,16 +39,20 @@ import { workspacePath, type WorkspaceRole } from '@/types/books';
 import { BooksCard, RememberCard, ReviewCard, WorkflowChecklist } from './Cards';
 import {
     approveMemory,
+    cancelBackgroundRun,
     deleteMemory,
     deleteSavedThread,
     dismissMemoryProposal,
     hydrateSavedThread,
+    listBackgroundRuns,
     listMemories,
     listSavedThreads,
     proposeMemory,
     renameSavedThread,
     showSavedThread,
+    startBackgroundRun,
     updateMemory,
+    type BackgroundRun,
     type MemoryProposal,
     type SavedMemory,
     type SavedThreadSummary,
@@ -107,7 +112,17 @@ import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
 import './assistant.css';
 
-type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'memory' | 'dictate' | 'live' | null;
+type Panel =
+    | 'approval'
+    | 'commands'
+    | 'context'
+    | 'inspect'
+    | 'threads'
+    | 'memory'
+    | 'tasks'
+    | 'dictate'
+    | 'live'
+    | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
 function waitingForApproval(thread: Thread) {
@@ -536,6 +551,11 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [memoryBusy, setMemoryBusy] = useState(false);
     const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
     const [editingMemoryValue, setEditingMemoryValue] = useState('');
+    const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
+    const [seenRuns, setSeenRuns] = useState<Record<string, boolean>>({});
+    const [runYear, setRunYear] = useState(2026);
+    const [runMonth, setRunMonth] = useState(12);
+    const [runBusy, setRunBusy] = useState(false);
     const lastSlug = useRef(slug);
     const input = useRef<HTMLTextAreaElement>(null);
     const file = useRef<HTMLInputElement>(null);
@@ -548,6 +568,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const expanded = reading !== 'mini';
     const running = threads.filter((t) => t.queue.length && !waitingForApproval(t)).length;
     const ready = threads.filter((t) => t.unread || waitingForApproval(t)).length;
+    const bgRunning = backgroundRuns.filter((r) => r.status === 'queued' || r.status === 'running').length;
+    const bgReady = backgroundRuns.filter((r) => r.status === 'completed' && !seenRuns[r.id]).length;
+    const totalRunning = running + bgRunning;
+    const totalReady = ready + bgReady;
     const busy = thread.queue.length > 0;
     const stale = thread.items.find((item) => changed(item, available.get(item.id)));
     const picked = thread.items.find((item) => item.id === inspected);
@@ -575,7 +599,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         }
     }, [slug]);
 
-    // Isolate thread and memory state across workspace switches.
+    const refreshBackgroundRuns = useCallback(async () => {
+        try {
+            setBackgroundRuns(await listBackgroundRuns(slug));
+        } catch {
+            // Keep current list if server is temporarily unreachable.
+        }
+    }, [slug]);
+
+    // Isolate thread, memory, and background task state across workspace switches.
     useEffect(() => {
         if (lastSlug.current !== slug) {
             lastSlug.current = slug;
@@ -584,6 +616,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             select(fresh.id);
             setSavedThreads([]);
             setMemories([]);
+            setBackgroundRuns([]);
+            setSeenRuns({});
             setPendingMemory(null);
             setRenamingId(null);
             setEditingMemoryId(null);
@@ -591,12 +625,23 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         }
         void refreshSavedThreads();
         void refreshMemories();
-    }, [slug, refreshSavedThreads, refreshMemories]);
+        void refreshBackgroundRuns();
+    }, [slug, refreshSavedThreads, refreshMemories, refreshBackgroundRuns]);
 
     useEffect(() => {
         if (panel === 'threads') void refreshSavedThreads();
         if (panel === 'memory') void refreshMemories();
-    }, [panel, refreshSavedThreads, refreshMemories]);
+        if (panel === 'tasks') void refreshBackgroundRuns();
+    }, [panel, refreshSavedThreads, refreshMemories, refreshBackgroundRuns]);
+
+    // Poll while any background run is queued or running so status updates survive navigation.
+    useEffect(() => {
+        if (bgRunning === 0) return;
+        const timer = window.setInterval(() => {
+            void refreshBackgroundRuns();
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [bgRunning, refreshBackgroundRuns]);
 
     function open(value: Panel) {
         if (value !== 'approval') setPending(undefined);
@@ -661,6 +706,42 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         if (!others.length) others.push(newThread(next.current++));
         setThreads(others);
         if (id === selected) activate(others[0].id);
+    }
+
+    async function launchMonthEndRun() {
+        if (runBusy) return;
+        setRunBusy(true);
+        setError('');
+        try {
+            const parentSaved = savedThreads.some((st) => st.id === thread.reference) ? thread.reference : null;
+            const created = await startBackgroundRun(slug, {
+                kind: 'month_end_check',
+                year: runYear,
+                month: runMonth,
+                parent_thread_id: parentSaved,
+            });
+            setBackgroundRuns((all) => [created, ...all.filter((r) => r.id !== created.id)]);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to start background task');
+        } finally {
+            setRunBusy(false);
+        }
+    }
+
+    async function stopBackgroundRun(runId: string) {
+        try {
+            const updated = await cancelBackgroundRun(slug, runId);
+            setBackgroundRuns((all) => all.map((r) => (r.id === updated.id ? updated : r)));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to cancel background task');
+        }
+    }
+
+    async function openChildThreadFromRun(run: BackgroundRun) {
+        if (!run.child_thread_id) return;
+        setSeenRuns((prev) => ({ ...prev, [run.id]: true }));
+        await openSavedThread(run.child_thread_id);
+        void refreshSavedThreads();
     }
 
     async function openSavedThread(serverId: string) {
@@ -1035,6 +1116,13 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 >
                     <Bookmark />
                 </Tool>
+                <Tool
+                    name="Tasks"
+                    onClick={() => open(panel === 'tasks' ? null : 'tasks')}
+                    className={panel === 'tasks' ? 'ba-on' : ''}
+                >
+                    <ListTodo />
+                </Tool>
                 <div className="ml-auto" />
                 {busy && (
                     <Tool name="Stop this thread and its queue" onClick={() => stopThread(thread)}>
@@ -1407,6 +1495,111 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                             )}
                         </div>
                     )}
+                    {panel === 'tasks' && (
+                        <div className="ba-tasks-panel space-y-3 p-2" aria-label="Tasks panel">
+                            <div className="flex items-center justify-between gap-2">
+                                <strong>Background tasks</strong>
+                                <Tool name="Close tasks" onClick={() => open(null)}>
+                                    <X />
+                                </Tool>
+                            </div>
+                            <form
+                                className="ba-memory-form"
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void launchMonthEndRun();
+                                }}
+                            >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <input
+                                        type="number"
+                                        className="ba-inline-input w-20"
+                                        aria-label="Month-end year"
+                                        min={2000}
+                                        max={2100}
+                                        value={runYear}
+                                        onChange={(e) => setRunYear(Number(e.target.value) || 2026)}
+                                    />
+                                    <select
+                                        className="ba-inline-input"
+                                        aria-label="Month-end month"
+                                        value={runMonth}
+                                        onChange={(e) => setRunMonth(Number(e.target.value) || 12)}
+                                    >
+                                        {[
+                                            'Jan',
+                                            'Feb',
+                                            'Mar',
+                                            'Apr',
+                                            'May',
+                                            'Jun',
+                                            'Jul',
+                                            'Aug',
+                                            'Sep',
+                                            'Oct',
+                                            'Nov',
+                                            'Dec',
+                                        ].map((label, idx) => (
+                                            <option key={label} value={idx + 1}>
+                                                {label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <button type="submit" className="ba-action ba-action-primary" disabled={runBusy}>
+                                        {runBusy ? 'Starting…' : 'Run month-end check'}
+                                    </button>
+                                </div>
+                            </form>
+                            {backgroundRuns.length === 0 ? (
+                                <p className="text-xs opacity-70">
+                                    No background tasks yet. Long read-only workflows run on the queue and open their
+                                    results in a linked child thread.
+                                </p>
+                            ) : (
+                                <ul className="space-y-2">
+                                    {backgroundRuns.map((run) => {
+                                        const doneCount = run.steps.filter((s) => s.status === 'done').length;
+                                        const active = run.status === 'queued' || run.status === 'running';
+                                        return (
+                                            <li key={run.id} className="ba-task-item">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <strong className="truncate text-xs">{run.title}</strong>
+                                                    <span className={`ba-task-badge ba-task-${run.status}`}>
+                                                        {run.status}
+                                                    </span>
+                                                </div>
+                                                <div className="text-xs opacity-75">
+                                                    {doneCount}/{run.steps.length} steps done
+                                                    {run.parent_thread_id ? ' · linked to parent thread' : ''}
+                                                    {run.error ? ` · ${run.error}` : ''}
+                                                </div>
+                                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                                    {active && (
+                                                        <button
+                                                            type="button"
+                                                            className="ba-action"
+                                                            onClick={() => void stopBackgroundRun(run.id)}
+                                                        >
+                                                            Cancel
+                                                        </button>
+                                                    )}
+                                                    {run.status === 'completed' && run.child_thread_id && (
+                                                        <button
+                                                            type="button"
+                                                            className="ba-action ba-action-primary"
+                                                            onClick={() => void openChildThreadFromRun(run)}
+                                                        >
+                                                            Open child thread
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            )}
+                        </div>
+                    )}
                     {panel === 'inspect' && picked && (
                         <div className="space-y-2 p-2">
                             <div className="flex items-center justify-between gap-2">
@@ -1672,12 +1865,14 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         }}
                     >
                         <Sparkles aria-hidden size={20} />
-                        {(running > 0 || ready > 0) && (
+                        {(totalRunning > 0 || totalReady > 0) && (
                             <span
                                 role="status"
                                 className="absolute top-1 right-1 size-2 rounded-full bg-teal-600 dark:bg-teal-400"
                             >
-                                <span className="sr-only">{running ? `${running} running` : `${ready} ready`}</span>
+                                <span className="sr-only">
+                                    {totalRunning ? `${totalRunning} running` : `${totalReady} ready`}
+                                </span>
                             </span>
                         )}
                     </button>,

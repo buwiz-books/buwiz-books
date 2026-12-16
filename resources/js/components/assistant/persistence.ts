@@ -184,3 +184,64 @@ export async function deleteMemory(slug: string, memoryId: string): Promise<bool
     });
     return z.object({ deleted: z.boolean() }).parse(data).deleted;
 }
+
+const backgroundRunStepSchema = z.object({
+    index: z.number(),
+    label: z.string(),
+    operation: z.string(),
+    status: z.enum(['pending', 'running', 'done', 'failed', 'cancelled', 'skipped']),
+    elapsed_ms: z.number().optional(),
+    reason: z.string().optional(),
+});
+
+const backgroundRunSchema = z.object({
+    id: z.string().min(1),
+    parent_thread_id: z.string().nullable().optional(),
+    parent_turn_id: z.string().nullable().optional(),
+    child_thread_id: z.string().nullable().optional(),
+    kind: z.string(),
+    title: z.string(),
+    status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
+    params: z.record(z.string(), z.unknown()).default({}),
+    steps: z.array(backgroundRunStepSchema).default([]),
+    error: z.string().nullable().optional(),
+    attempt_count: z.number().default(0),
+    max_attempts: z.number().default(3),
+    cancel_requested_at: z.string().nullable().optional(),
+    started_at: z.string().nullable().optional(),
+    finished_at: z.string().nullable().optional(),
+    created_at: z.string(),
+    updated_at: z.string(),
+});
+
+export type BackgroundRunStep = z.infer<typeof backgroundRunStepSchema>;
+export type BackgroundRun = z.infer<typeof backgroundRunSchema>;
+
+export async function listBackgroundRuns(slug: string): Promise<BackgroundRun[]> {
+    const data = await requestJson(workspacePath(slug, '/assistant/runs'));
+    return z.object({ runs: z.array(backgroundRunSchema) }).parse(data).runs;
+}
+
+export async function startBackgroundRun(
+    slug: string,
+    input: {
+        kind: 'month_end_check';
+        year: number;
+        month: number;
+        parent_thread_id?: string | null;
+        parent_turn_id?: string | null;
+    },
+): Promise<BackgroundRun> {
+    const data = await requestJson(workspacePath(slug, '/assistant/runs'), {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+    return z.object({ run: backgroundRunSchema }).parse(data).run;
+}
+
+export async function cancelBackgroundRun(slug: string, runId: string): Promise<BackgroundRun> {
+    const data = await requestJson(workspacePath(slug, `/assistant/runs/${encodeURIComponent(runId)}/cancel`), {
+        method: 'POST',
+    });
+    return z.object({ run: backgroundRunSchema }).parse(data).run;
+}
