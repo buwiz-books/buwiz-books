@@ -312,7 +312,11 @@ pub async fn record_turn(workspace: Uuid, actor: i64, role: WorkspaceRole, turn:
                 elapsed_ms = EXCLUDED.elapsed_ms
              WHERE assistant_turns.thread_id = {thread_id}
                AND assistant_turns.workspace_id = {workspace}
-               AND assistant_turns.actor_id = {actor}"
+               AND assistant_turns.actor_id = {actor}
+               AND (
+                   assistant_turns.result_kind NOT IN ('result', 'batch', 'workflow')
+                   OR EXCLUDED.result_kind IN ('result', 'batch', 'workflow')
+               )"
         )
         .insert()
         .await?;
