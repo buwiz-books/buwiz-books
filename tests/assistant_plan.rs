@@ -334,6 +334,22 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         },
     );
     assert!(!both_eligible.requires_provider());
+    for question in [
+        "Show category activity for Utilities and how much in Savings?",
+        "How much in Savings and category activity for Utilities?",
+    ] {
+        assert_eq!(
+            route_books_turn(
+                WorkspaceRole::Owner,
+                true,
+                &TurnInput {
+                    question,
+                    ..Default::default()
+                }
+            ),
+            both_eligible
+        );
+    }
     assert_eq!(
         both_eligible,
         RouteDecision::MultiIntent {

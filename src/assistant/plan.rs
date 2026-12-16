@@ -874,9 +874,13 @@ pub fn route_turn(
     }
 
     // 3. Detect embedded operation phrases for multi-intent, denied, or excluded ops.
+    let separate_amount = separate_amount_clause(operations, &normalized);
     let embedded_matches: Vec<&Operation> = operations
         .iter()
-        .filter(|op| embedded_operation_match(op, &normalized))
+        .filter(|op| {
+            embedded_operation_match(op, &normalized)
+                || (separate_amount && op.intent.iter().any(|phrase| phrase == "how much in"))
+        })
         .collect();
 
     if embedded_matches.len() >= 2 {
@@ -1094,9 +1098,23 @@ fn embedded_operation_match(op: &Operation, normalized: &str) -> bool {
         || op
             .intent
             .iter()
-            // A generic question prefix alone is not a second operation.
             .filter(|phrase| phrase.as_str() != "how much in")
             .any(|phrase| contains_word_phrase(normalized, &normalize_phrase(phrase)))
+}
+
+fn separate_amount_clause(operations: &[Operation], normalized: &str) -> bool {
+    if !contains_word_phrase(normalized, "how much in") {
+        return false;
+    }
+    // A generic prefix on an explicit operation isn't a second request.
+    let explicit = |clause: &str| operations.iter().any(|op| embedded_operation_match(op, clause));
+    [" and ", " plus ", " then ", " also ", " or "].iter().any(|separator| {
+        normalized.split_once(separator).is_some_and(|(left, right)| {
+            [(left, right), (right, left)].iter().any(|(amount, other)| {
+                contains_word_phrase(amount, "how much in") && !explicit(amount) && explicit(other)
+            })
+        })
+    })
 }
 
 fn ambiguous_token_match(op: &Operation, normalized: &str) -> bool {
