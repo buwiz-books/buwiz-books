@@ -340,7 +340,7 @@ async fn activity_pilot_rechecks_identity_role_and_tenant_on_resume(app: Applica
             .assert_status(403);
     }
     let allowed = app.get(catalog).acting_as(&owner).await;
-    assert_eq!(allowed.json()["operations"].as_array().unwrap().len(), 2);
+    assert_eq!(allowed.json()["operations"].as_array().unwrap().len(), 3);
     let denied = app.post(path).acting_as(&owner).json(request.clone()).await;
     assert_eq!(denied.json()["result"], json!({"kind":"denied"}));
     let local = str::uuid();

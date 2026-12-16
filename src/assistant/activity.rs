@@ -21,13 +21,14 @@ use super::tmp::{
     check_invocation_gate,
 };
 use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver};
-use crate::accounting::{CategoryActivityService, LedgerReadService};
+use crate::accounting::{CategoryActivityService, LedgerReadService, ReportService};
 use crate::config::services::Assistant;
 use crate::models::WorkspaceRole;
 use crate::tenancy::{CurrentWorkspace, WorkspaceContext, with_workspace_context};
 
 const ACCOUNT: &str = "ledger.account_activity";
 const CATEGORY: &str = "accounts.category_activity";
+const PROFIT_AND_LOSS: &str = "reports.profit_and_loss";
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
 pub type Fields = BTreeMap<String, Value>;
@@ -123,7 +124,7 @@ pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: boo
 }
 
 fn supported_read(op: &Operation) -> bool {
-    matches!(op.id.as_str(), ACCOUNT | CATEGORY)
+    matches!(op.id.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS)
         && op.metric_version == 1
         && op.effect == Effect::ReadOnly
         && op.output_policy.mode == OutputMode::MetricCard
@@ -693,8 +694,9 @@ async fn execute_drafts(
                 let mut card = json!(review);
                 card["effect"] = json!(op.effect);
                 card["permission"] = json!(op.policy);
-                card["record"] =
-                    json!({"id": read.record.value, "label": read.record.label, "detail": read.record.detail});
+                if let Some(record) = &read.record {
+                    card["record"] = json!({"id": record.value, "label": record.label, "detail": record.detail});
+                }
                 card["ranges"] = json!(read.ranges);
                 card["filter"] = read.filter();
                 return Ok(bounded(card, &op));
@@ -745,22 +747,27 @@ async fn approve(
                 if is_turn_cancelled(owner) {
                     return Ok(None);
                 }
-                let field = if op.id == ACCOUNT { "account" } else { "category" };
-                let Some(id) = draft
-                    .fields
-                    .get(field)
-                    .and_then(|v| v["id"].as_str())
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                else {
-                    return Ok(None);
-                };
-                let ws = owner.workspace;
-                if db::query!("SELECT id FROM accounts WHERE workspace_id={ws} AND id={id} FOR SHARE")
-                    .scalar::<Uuid>()
-                    .await?
-                    .is_none()
-                {
-                    return Ok(None);
+                if let Some(field) = match op.id.as_str() {
+                    ACCOUNT => Some("account"),
+                    CATEGORY => Some("category"),
+                    _ => None,
+                } {
+                    let Some(id) = draft
+                        .fields
+                        .get(field)
+                        .and_then(|v| v["id"].as_str())
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                    else {
+                        return Ok(None);
+                    };
+                    let ws = owner.workspace;
+                    if db::query!("SELECT id FROM accounts WHERE workspace_id={ws} AND id={id} FOR SHARE")
+                        .scalar::<Uuid>()
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
                 }
                 match prepare(context, owner, op, draft, calendar, false).await? {
                     Preflight::Ready(read) if !is_turn_cancelled(owner) => Ok(Some(read)),
@@ -789,17 +796,18 @@ fn bounded(result: Value, op: &Operation) -> Value {
 struct PreparedRead {
     draft: IntentDraft,
     ranges: Vec<Range>,
-    record: Candidate,
+    record: Option<Candidate>,
     status: &'static str,
     children: bool,
 }
 
 impl PreparedRead {
     fn filter(&self) -> Value {
-        if self.draft.operation == ACCOUNT {
-            json!({"status": self.status})
-        } else {
-            json!({"include_children": self.children})
+        match self.draft.operation.as_str() {
+            ACCOUNT => json!({"status": self.status}),
+            CATEGORY => json!({"include_children": self.children}),
+            PROFIT_AND_LOSS => json!({"status": "posted"}),
+            _ => json!({}),
         }
     }
 }
@@ -823,8 +831,11 @@ async fn prepare(
     calendar: Calendar,
     batch: bool,
 ) -> laravel::Result<Preflight> {
-    let account = op.id == ACCOUNT;
-    let field = if account { "account" } else { "category" };
+    let record_field = match op.id.as_str() {
+        ACCOUNT => Some("account"),
+        CATEGORY => Some("category"),
+        _ => None,
+    };
     if json!(draft.fields).to_string().len() > 4096
         || draft
             .fields
@@ -864,40 +875,42 @@ async fn prepare(
         Vec::new()
     };
     let mut record = None;
-    if let Some(value) = draft.fields.remove(field) {
-        let Ok(lookup) = serde_json::from_value::<Lookup>(value) else {
-            laravel::abort!(422, "Invalid record")
-        };
-        let resolver = Resolver {
-            context,
-            calendar,
-            binding: Some(Binding {
-                operation: op.id.clone(),
-                field: field.into(),
-            }),
-        };
-        let token = if account {
-            Token::Account(lookup)
-        } else {
-            Token::Category(lookup)
-        };
-        match resolver.resolve(token).await? {
-            Resolution::Resolved { data, .. } => {
-                let candidate: Candidate = serde_json::from_value(data)?;
-                if draft.record_version.as_ref().is_some_and(|v| *v != candidate.version) {
-                    return Ok(Preflight::Stop(unavailable()));
+    if let Some(field) = record_field {
+        if let Some(value) = draft.fields.remove(field) {
+            let Ok(lookup) = serde_json::from_value::<Lookup>(value) else {
+                laravel::abort!(422, "Invalid record")
+            };
+            let resolver = Resolver {
+                context,
+                calendar,
+                binding: Some(Binding {
+                    operation: op.id.clone(),
+                    field: field.into(),
+                }),
+            };
+            let token = if op.id == ACCOUNT {
+                Token::Account(lookup)
+            } else {
+                Token::Category(lookup)
+            };
+            match resolver.resolve(token).await? {
+                Resolution::Resolved { data, .. } => {
+                    let candidate: Candidate = serde_json::from_value(data)?;
+                    if draft.record_version.as_ref().is_some_and(|v| *v != candidate.version) {
+                        return Ok(Preflight::Stop(unavailable()));
+                    }
+                    draft.record_version = Some(candidate.version.clone());
+                    draft.fields.insert(field.into(), json!({"id":candidate.value}));
+                    record = Some(candidate);
                 }
-                draft.record_version = Some(candidate.version.clone());
-                draft.fields.insert(field.into(), json!({"id":candidate.value}));
-                record = Some(candidate);
+                Resolution::Ambiguous { candidates: choices } => candidates = choices,
+                Resolution::NotMapped => {}
+                _ => return Ok(Preflight::Stop(json!({"kind":"denied"}))),
             }
-            Resolution::Ambiguous { candidates: choices } => candidates = choices,
-            Resolution::NotMapped => {}
-            _ => return Ok(Preflight::Stop(json!({"kind":"denied"}))),
         }
-    }
-    if record.is_none() {
-        missing.push(field.into());
+        if record.is_none() {
+            missing.push(field.into());
+        }
     }
     if !missing.is_empty() {
         if batch {
@@ -910,9 +923,9 @@ async fn prepare(
             json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":candidates,"draft":handle}),
         ));
     }
-    let Some(record) = record else {
+    if record_field.is_some() && record.is_none() {
         return Ok(Preflight::Stop(unavailable()));
-    };
+    }
     Ok(Preflight::Ready(PreparedRead {
         draft,
         ranges,
@@ -931,30 +944,63 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         status,
         children,
     } = read;
-    let account = op.id == ACCOUNT;
-    let id = Uuid::parse_str(&record.value).map_err(|_| laravel::Error::msg("Invalid resolved record"))?;
+    let record_id = record
+        .as_ref()
+        .map(|r| Uuid::parse_str(&r.value).map_err(|_| laravel::Error::msg("Invalid resolved record")))
+        .transpose()?;
     let as_of = laravel::now().timestamp().to_string();
     let mut remaining = op.limits.max_refs;
     let mut metrics = Vec::new();
     let mut total_count = 0;
     for Range { from, to } in ranges {
-        let (mut metric, count, mut journals) = if account {
-            let a = LedgerReadService::activity(owner.workspace, id, from, to, status, remaining).await?;
-            (
-                json!({"debit":a.debit.to_string(),"credit":a.credit.to_string(),"opening":a.opening.to_string(),
-                "closing":a.closing.to_string(),"net":a.net.to_string()}),
-                a.count,
-                a.journals,
-            )
-        } else {
-            let (summary, refs) =
-                CategoryActivityService::summary_with_refs(owner.workspace, id, from, to, children, remaining as usize)
-                    .await?;
-            (
-                json!({"net":summary.total_amount}),
-                summary.buckets.iter().map(|b| b.transaction_count).sum(),
-                refs,
-            )
+        let (mut metric, count, mut journals) = match op.id.as_str() {
+            ACCOUNT => {
+                let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved account"))?;
+                let a = LedgerReadService::activity(owner.workspace, id, from, to, status, remaining).await?;
+                (
+                    json!({"debit":a.debit.to_string(),"credit":a.credit.to_string(),"opening":a.opening.to_string(),
+                    "closing":a.closing.to_string(),"net":a.net.to_string()}),
+                    a.count,
+                    a.journals,
+                )
+            }
+            CATEGORY => {
+                let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved category"))?;
+                let (summary, refs) = CategoryActivityService::summary_with_refs(
+                    owner.workspace,
+                    id,
+                    from,
+                    to,
+                    children,
+                    remaining as usize,
+                )
+                .await?;
+                (
+                    json!({"net":summary.total_amount}),
+                    summary.buckets.iter().map(|b| b.transaction_count).sum(),
+                    refs,
+                )
+            }
+            PROFIT_AND_LOSS => {
+                let (report, count, refs) =
+                    ReportService::profit_and_loss_with_refs(owner.workspace, from, to, remaining).await?;
+                (
+                    json!({
+                        "revenue": report.total_revenue.to_string(),
+                        "cost_of_revenue": report.total_cost_of_revenue.to_string(),
+                        "gross_profit": report.gross_profit.to_string(),
+                        "expenses": report.total_expenses.to_string(),
+                        "operating_income": report.operating_income.to_string(),
+                        "other_income": report.total_other_income.to_string(),
+                        "other_expenses": report.total_other_expenses.to_string(),
+                        "net_other_income": report.net_other_income.to_string(),
+                        "net": report.net_income.to_string(),
+                    }),
+                    count,
+                    refs,
+                )
+            }
+            _ => return Ok(unavailable()),
         };
         journals.truncate(remaining as usize);
         remaining -= journals.len() as u32;
@@ -969,11 +1015,13 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
     let Some(scope) = save(owner, draft, Purpose::Scope) else {
         return Ok(unavailable());
     };
-    Ok(
-        json!({"kind":if total_count==0 {"empty"} else {"result"},"operation":op.id,
+    let mut result = json!({"kind":if total_count==0 {"empty"} else {"result"},"operation":op.id,
         "metric_version":op.metric_version,"scope":scope,"as_of":as_of,"currency":currency,
-        "record":{"id":id,"label":record.label,"detail":record.detail},"filter":filter,"metrics":metrics}),
-    )
+        "filter":filter,"metrics":metrics});
+    if let (Some(id), Some(record)) = (record_id, record) {
+        result["record"] = json!({"id":id,"label":record.label,"detail":record.detail});
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1069,7 +1117,7 @@ mod tests {
             assert!(eligible_operation(op, WorkspaceRole::Viewer, true).is_none());
             assert_eq!(
                 eligible_operation(op, role, true).is_some(),
-                matches!(op.id.as_str(), ACCOUNT | CATEGORY)
+                matches!(op.id.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS)
             );
         }
         let mut op = eligible_operation(books_registry().get(ACCOUNT).unwrap(), role, true).unwrap();

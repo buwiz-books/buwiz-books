@@ -31,7 +31,7 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
     assert!(viewer.is_empty());
     assert!(viewer.json_schema(&[]).is_none());
 
-    // Local pilot projects only the two verified F3 activity reads for permitted roles.
+    // Local pilot projects only the verified F3/F7 read handlers for permitted roles.
     for role in [
         WorkspaceRole::Owner,
         WorkspaceRole::Admin,
@@ -40,8 +40,15 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
     ] {
         let catalog = PlanningCatalog::for_role(role, true);
         let ids: Vec<&str> = catalog.operations().iter().map(|op| op.id.as_str()).collect();
-        assert_eq!(ids, vec!["ledger.account_activity", "accounts.category_activity"]);
-        assert!(catalog.get("reports.profit_and_loss").is_none());
+        assert_eq!(
+            ids,
+            vec![
+                "ledger.account_activity",
+                "accounts.category_activity",
+                "reports.profit_and_loss",
+            ]
+        );
+        assert!(catalog.get("ledger.largest_expense").is_none());
         assert!(catalog.get("analysis.compare").is_none());
         assert!(catalog.get("migration.blockers").is_none());
     }
@@ -149,7 +156,12 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     );
     assert_eq!(
         without_scope["properties"]["operation"]["enum"],
-        json!(["ledger.account_activity", "accounts.category_activity", null])
+        json!([
+            "ledger.account_activity",
+            "accounts.category_activity",
+            "reports.profit_and_loss",
+            null
+        ])
     );
 
     let hint_item = &without_scope["properties"]["hints"]["items"];
@@ -286,7 +298,23 @@ fn explicit_and_exact_matches_bypass_inference_and_report_missing_context() {
 
 #[test]
 fn ambiguous_queries_return_only_eligible_candidates_without_calling_provider() {
-    for query in ["activity", "total"] {
+    for (query, expected) in [
+        (
+            "activity",
+            vec![
+                "ledger.account_activity".to_string(),
+                "accounts.category_activity".to_string(),
+            ],
+        ),
+        (
+            "total",
+            vec![
+                "ledger.account_activity".to_string(),
+                "accounts.category_activity".to_string(),
+                "reports.profit_and_loss".to_string(),
+            ],
+        ),
+    ] {
         let decision = route_books_turn(
             WorkspaceRole::Owner,
             true,
@@ -296,15 +324,7 @@ fn ambiguous_queries_return_only_eligible_candidates_without_calling_provider() 
             },
         );
         assert!(!decision.requires_provider());
-        assert_eq!(
-            decision,
-            RouteDecision::Ambiguous {
-                candidates: vec![
-                    "ledger.account_activity".to_string(),
-                    "accounts.category_activity".to_string(),
-                ],
-            }
-        );
+        assert_eq!(decision, RouteDecision::Ambiguous { candidates: expected });
     }
 
     // Two eligible operations sharing an exact intent phrase never silently pick one.
@@ -355,7 +375,7 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         WorkspaceRole::Owner,
         true,
         &TurnInput {
-            question: "Show profit and loss and compare periods",
+            question: "Show largest expense and compare periods",
             ..Default::default()
         },
     );
@@ -409,8 +429,8 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         }
     );
 
-    // One eligible + one preview-only operation: do not silently run just the first.
-    let mixed_eligibility = route_books_turn(
+    // Two eligible operations: never silently run just the first.
+    let account_and_pnl = route_books_turn(
         WorkspaceRole::Owner,
         true,
         &TurnInput {
@@ -418,11 +438,31 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
             ..Default::default()
         },
     );
+    assert!(!account_and_pnl.requires_provider());
+    assert_eq!(
+        account_and_pnl,
+        RouteDecision::MultiIntent {
+            candidates: vec![
+                "ledger.account_activity".to_string(),
+                "reports.profit_and_loss".to_string(),
+            ],
+        }
+    );
+
+    // One eligible + one preview-only operation: do not silently run just the first.
+    let mixed_eligibility = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "Show profit and loss and compare periods for December",
+            ..Default::default()
+        },
+    );
     assert!(!mixed_eligibility.requires_provider());
     assert_eq!(
         mixed_eligibility,
         RouteDecision::MultiIntent {
-            candidates: vec!["ledger.account_activity".to_string()],
+            candidates: vec!["reports.profit_and_loss".to_string()],
         }
     );
 
@@ -450,7 +490,6 @@ fn excluded_preview_mutating_empty_and_attachment_turns_fail_closed_without_prov
 
     // Preview-only operations stay unavailable with 0 provider calls.
     for (query, expected_id) in [
-        ("profit and loss", "reports.profit_and_loss"),
         ("Compare periods for Q4", "analysis.compare"),
         ("What was the largest expense in December?", "ledger.largest_expense"),
         ("Show review exceptions", "exceptions.summary"),
@@ -635,12 +674,18 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                     vec![
                         "ledger.account_activity".to_string(),
                         "accounts.category_activity".to_string(),
+                        "reports.profit_and_loss".to_string(),
                     ]
                 );
                 assert_eq!(schema["additionalProperties"], json!(false));
                 assert_eq!(
                     schema["properties"]["operation"]["enum"],
-                    json!(["ledger.account_activity", "accounts.category_activity", null])
+                    json!([
+                        "ledger.account_activity",
+                        "accounts.category_activity",
+                        "reports.profit_and_loss",
+                        null
+                    ])
                 );
             }
             other => panic!("expected NeedsPlan, got {other:?}"),
@@ -992,13 +1037,13 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
     // Preview-only / disallowed operation rejected.
     let disallowed_op = ModelPlan {
         kind: PlanKind::Propose,
-        operation: Some("reports.profit_and_loss".into()),
+        operation: Some("ledger.largest_expense".into()),
         hints: vec![],
     };
     assert_eq!(
-        validate_model_plan(&disallowed_op, "Show profit and loss", &catalog, &[], calendar),
+        validate_model_plan(&disallowed_op, "Show largest expense", &catalog, &[], calendar),
         Err(PlanValidationError::OperationNotAllowed(
-            "reports.profit_and_loss".into()
+            "ledger.largest_expense".into()
         ))
     );
 

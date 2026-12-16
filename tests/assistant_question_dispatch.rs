@@ -680,7 +680,7 @@ async fn preview_elevated_and_mutating_questions_fail_closed_with_zero_ai_calls(
     let http = client::fake().prevent_stray_requests();
 
     for question in [
-        "profit and loss",
+        "largest expense",
         "migration blockers",
         "Change this entry",
         "Delete journal",
@@ -699,6 +699,89 @@ async fn preview_elevated_and_mutating_questions_fail_closed_with_zero_ai_calls(
         .await;
         assert_eq!(reply["kind"], "unavailable", "must fail closed for {question:?}");
     }
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn profit_and_loss_exact_question_bypasses_provider_and_matches_guided_december_1_to_14(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+
+    let http = client::fake().prevent_stray_requests();
+    let dec_1_14 = json!({"mode": "ranges", "ranges": [{"from": "2026-12-01", "to": "2026-12-14"}]});
+
+    let thread = str::uuid();
+    let turn = str::uuid();
+    let first = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": turn,
+            "message": { "kind": "question", "question": "profit and loss" }
+        }),
+    )
+    .await;
+    assert_eq!(first["kind"], "choose");
+    assert_eq!(first["operation"], "reports.profit_and_loss");
+    assert_eq!(first["missing"], json!(["period"]));
+
+    let resumed = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": turn,
+            "message": {
+                "kind": "resume",
+                "draft": first["draft"],
+                "fields": { "period": dec_1_14 }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resumed["kind"], "result");
+    assert_eq!(resumed["operation"], "reports.profit_and_loss");
+    assert_eq!(
+        resumed["metrics"][0]["revenue"]
+            .as_str()
+            .unwrap()
+            .parse::<laravel::numeric::Decimal>()
+            .unwrap(),
+        laravel::numeric::Decimal::from(178500)
+    );
+    assert_eq!(
+        resumed["metrics"][0]["net"]
+            .as_str()
+            .unwrap()
+            .parse::<laravel::numeric::Decimal>()
+            .unwrap(),
+        laravel::numeric::Decimal::from(98500)
+    );
+
+    let guided = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": str::uuid(),
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "reports.profit_and_loss",
+                "metric_version": 1,
+                "fields": { "period": dec_1_14 }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resumed["metrics"], guided["metrics"]);
+    assert_eq!(resumed["filter"], guided["filter"]);
     http.assert_nothing_sent();
     Ok(())
 }

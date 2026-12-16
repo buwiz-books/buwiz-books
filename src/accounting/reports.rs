@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use crate::accounting::ledger_read::JournalRef;
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
@@ -633,6 +634,58 @@ impl ReportService {
             net_other_income,
             net_income,
         })
+    }
+
+    /// Profit & Loss totals paired with bounded posted journal references matching the same scope.
+    pub async fn profit_and_loss_with_refs(
+        workspace_id: Uuid,
+        from: Date,
+        to: Date,
+        limit: u32,
+    ) -> laravel::Result<(ProfitAndLossReport, usize, Vec<JournalRef>)> {
+        let report = Self::profit_and_loss(workspace_id, from, to).await?;
+
+        #[derive(db::FromRow)]
+        struct JournalEvidenceRow {
+            journal_id: Uuid,
+            entry_number: String,
+            entry_date: Date,
+            journal_count: i64,
+        }
+
+        let query_limit = i64::from(limit.max(1));
+        let rows: Vec<JournalEvidenceRow> = db::query!(
+            "WITH matched AS (
+                 SELECT DISTINCT jh.id AS journal_id, jh.entry_number, jh.entry_date
+                 FROM journal_headers jh
+                 INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {workspace_id}
+                 INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {workspace_id}
+                 WHERE jh.workspace_id = {workspace_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date >= {from}
+                   AND jh.entry_date <= {to}
+                   AND a.account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense')
+             )
+             SELECT journal_id, entry_number, entry_date, COUNT(*) OVER () AS journal_count
+             FROM matched
+             ORDER BY entry_date DESC, journal_id DESC
+             LIMIT {query_limit}"
+        )
+        .select_as()
+        .await?;
+
+        let count = rows.first().map_or(0, |r| r.journal_count as usize);
+        let mut journals: Vec<JournalRef> = rows
+            .into_iter()
+            .map(|r| JournalRef {
+                id: r.journal_id,
+                number: r.entry_number,
+                date: r.entry_date,
+            })
+            .collect();
+        journals.truncate(limit as usize);
+
+        Ok((report, count, journals))
     }
 
     /// Point-in-time Balance Sheet as of `as_of`.
