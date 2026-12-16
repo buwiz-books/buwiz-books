@@ -84,6 +84,26 @@ export const metric = z
         );
     });
 export type Metric = z.infer<typeof metric>;
+
+export function editRead(result: Metric): GuidedAction {
+    const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
+    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const ledger = result.operation === account;
+    return {
+        operation: result.operation,
+        tags: [
+            { name: ledger ? 'account' : 'category', label: result.record.label, value: { id: result.record.id } },
+            { name: 'period', label, value: { mode: 'ranges', ranges }, ranges },
+            ledger
+                ? { name: 'status', label: result.filter.status, value: result.filter.status }
+                : {
+                      name: 'include_children',
+                      label: result.filter.include_children ? 'Includes children' : 'This category only',
+                      value: result.filter.include_children,
+                  },
+        ],
+    };
+}
 const choice = z
     .strictObject({
         kind: z.literal('choose'),
@@ -200,8 +220,9 @@ export function cancelQuestion(slug: string, request: QuestionRequest, pending?:
 
 export async function readQuestion(slug: string, request: QuestionRequest, signal: AbortSignal) {
     if (request.message.kind === 'question' && request.message.view === null)
-        return { error: 'This view has filters Books can’t use. Choose the activity and filters in guided chat.' };
+        return { error: 'This view has filters Books can’t use.', fallback: true };
     const response = await postQuestion(slug, request, request.message, signal);
+    if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
     if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
     const parsed = response.ok ? questionEnvelope.safeParse(await response.json()) : undefined;
     const data =
@@ -211,11 +232,8 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     const result = data?.result;
     if (response.status === 403 || result?.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
-    if (
-        !result ||
-        result.kind === 'unavailable' ||
-        (request.expected && (!('operation' in result) || result.operation !== request.expected))
-    )
+    if (result?.kind === 'unavailable') return { error: 'Books couldn’t verify this request.', fallback: true };
+    if (!result || (request.expected && (!('operation' in result) || result.operation !== request.expected)))
         return { error: 'Books couldn’t verify this request.' };
     if (result.kind === 'choose') return { pending: result };
     if (!('metrics' in result)) return { error: 'Unexpected response from Books.' };
@@ -300,6 +318,7 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
             message: actions.length === 1 ? { kind: 'operation', ...actions[0] } : { kind: 'batch', actions },
         }),
     });
+    if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
     const data = response.ok ? checkedActivity(await response.json(), request) : undefined;
     if (response.status === 403 || data?.result.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };

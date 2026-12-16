@@ -5,6 +5,7 @@ import { changed, editableField, snapshot, type ContextItem, type Snapshot } fro
 import type { AppliedView, GuidedDraft, Tag } from './tokens';
 import {
     choiceFields,
+    editRead,
     questionView,
     readActivity,
     readQuestion,
@@ -37,6 +38,9 @@ interface Turn {
 }
 
 interface Reply {
+    retryable?: boolean;
+    retryView?: AppliedView;
+    fallback?: boolean;
     pending?: PendingChoice;
     readings?: Metric[];
     elapsed?: number;
@@ -225,6 +229,8 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     const message = {
         ...result,
         activity: turn.activity,
+        request: turn.request,
+        retryView: result.retryable ? turn.view : undefined,
         ...(turn.source?.kind === 'attachment'
             ? { ...attachmentReply(turn, result.answer), source: turn.source }
             : !turn.activity && !turn.request && result.answer
@@ -240,6 +246,52 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
         messages: [...thread.messages, message],
         queue: thread.queue.slice(1),
         unread: true,
+    };
+}
+
+type Message = Thread['messages'][number];
+
+export function readControl(thread: Thread, message: Message, runnable: string[]) {
+    if (
+        !thread.reference ||
+        !thread.messages.includes(message) ||
+        !runnable.length ||
+        thread.queue.length ||
+        thread.draft ||
+        thread.guided ||
+        thread.images.length ||
+        thread.items.length
+    )
+        return;
+    const { activity, request, readings } = message;
+    if ((activity ?? request)?.thread !== thread.reference) return;
+    if (readings?.length && readings.every((r) => runnable.includes(r.operation))) return 'Edit';
+    if (activity && !activity.draft.actions.every((a) => runnable.includes(a.operation))) return;
+    if (request?.expected && !runnable.includes(request.expected)) return;
+    if (message.retryable && request?.message.kind !== 'resume') return 'Retry';
+    if (message.fallback || (message.retryable && request?.message.kind === 'resume')) return 'Use guided chat';
+}
+
+export function reopenRead(thread: Thread, message: Message, runnable: string[], turn: string): Thread {
+    const control = readControl(thread, message, runnable);
+    if (!control) return thread;
+    if (control === 'Edit' && message.readings)
+        return { ...thread, draft: '!', guided: { active: 0, actions: message.readings.map(editRead) } };
+    if (control === 'Use guided chat') return { ...thread, draft: '!' };
+    const { activity, request, question } = message;
+    if (!turn || turn === (activity ?? request)?.turn) return thread;
+    return {
+        ...thread,
+        queue: [
+            {
+                question,
+                context: [],
+                images: [],
+                view: message.retryView,
+                activity: activity && { ...activity, turn },
+                request: request && { ...request, turn },
+            },
+        ],
     };
 }
 

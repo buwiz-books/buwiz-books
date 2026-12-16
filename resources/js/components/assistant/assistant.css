@@ -658,7 +658,10 @@
     .ba-actions button {
         min-height: 44px;
     }
-    .ba-box header {
-        flex-wrap: wrap;
+    .ba-box header .ba-title {
+        flex: 1 1 0;
+    }
+    .ba-box header .ba-expand {
+        flex-shrink: 0;
     }
 }

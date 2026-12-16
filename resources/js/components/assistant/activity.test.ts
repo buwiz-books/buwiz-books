@@ -1,7 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
 import { cancelQuestion, checkedActivity, metric, questionView, sourcePath, type ActivityRequest } from './activity';
 import { parseReply } from './catalog';
-import { newThread, ask, enqueueActivity, enqueue, finish, history, answerChoice, stop } from './threads';
+import {
+    newThread,
+    ask,
+    enqueueActivity,
+    enqueue,
+    finish,
+    history,
+    answerChoice,
+    stop,
+    readControl,
+    reopenRead,
+} from './threads';
 
 const id = crypto.randomUUID();
 const period = { from: '2026-12-01', to: '2026-12-31' };
@@ -59,6 +70,79 @@ const response = {
 };
 
 describe('Books activity', () => {
+    it('edits the same verified scope without executing, copying evidence or replacing a draft', () => {
+        const allowed = [result.operation];
+        const ordinary = enqueue({ ...newThread(1), draft: 'Account activity' }, new Map(), undefined, req);
+        const guided = enqueueActivity(
+            { ...newThread(1), guided: req.draft },
+            req.draft,
+            'Activity',
+            req.thread,
+            req.turn,
+        );
+        for (const t of [ordinary, guided]) {
+            const done = finish(t, t.queue[0], { readings: [metric.parse(result)] });
+            const message = done.messages[0];
+            expect(readControl(done, message, allowed)).toBe('Edit');
+            expect(reopenRead(done, message, [], 'next')).toBe(done);
+            expect(readControl({ ...done, draft: 'Unsent' }, message, allowed)).toBeUndefined();
+            expect(readControl({ ...done, images: ['photo'] }, message, allowed)).toBeUndefined();
+            const edited = reopenRead(done, message, allowed, 'next');
+            expect(edited.queue).toEqual([]);
+            expect(edited.draft).toBe('!');
+            expect(edited.guided?.actions[0].tags.map((t) => t.value)).toEqual([
+                { id },
+                { mode: 'ranges', ranges: [period] },
+                'posted',
+            ]);
+            expect(checkedActivity(response, { ...req, draft: edited.guided! })).toEqual(response);
+        }
+    });
+    it('retries transient reads on fresh turns, not denied or malformed replies or a consumed resume', async () => {
+        const allowed = [result.operation];
+        const t = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), { page: 'dashboard' }, req);
+        const post = vi.spyOn(globalThis, 'fetch');
+        try {
+            for (const [reply, expected] of [
+                [new Response(null, { status: 503 }), 'Retry'],
+                [Response.json({ ...response, result: { kind: 'unavailable' } }), 'Use guided chat'],
+                [Response.json({ ...response, result: { kind: 'denied' } }), undefined],
+                [Response.json({ answer: 'not verified' }), undefined],
+                [new Response(null, { status: 403 }), undefined],
+            ] as const) {
+                post.mockResolvedValueOnce(reply);
+                const done = finish(t, t.queue[0], await ask('demo', t, new AbortController().signal));
+                const message = done.messages[0];
+                expect(readControl(done, message, allowed)).toBe(expected);
+                expect(readControl(done, message, [])).toBeUndefined();
+                const next = reopenRead(done, message, allowed, 'next');
+                if (expected === 'Retry') {
+                    expect(next.queue[0]).toEqual({
+                        ...t.queue[0],
+                        request: { ...t.queue[0].request, turn: 'next' },
+                        revisions: undefined,
+                    });
+                    expect(reopenRead(next, message, allowed, 'duplicate')).toBe(next);
+                } else if (expected) expect(next.draft).toBe('!');
+                else expect(next).toBe(done);
+            }
+            const resumed = finish(t, t.queue[0], {
+                pending: {
+                    kind: 'choose',
+                    operation: 'ledger.account_activity',
+                    draft: crypto.randomUUID(),
+                    missing: ['account'],
+                    candidates: [],
+                },
+            });
+            const selected = answerChoice(resumed, resumed.queue[0], req.draft.actions[0].tags[0]);
+            const failed = finish(selected, selected.queue[0], { error: 'Offline', retryable: true });
+            expect(readControl(failed, failed.messages[0], allowed)).toBe('Use guided chat');
+            expect(reopenRead(failed, failed.messages[0], allowed, 'next').queue).toEqual([]);
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('carries only compatible applied fields into an operation selection', () => {
         const filter = { account_id: id, date_from: period.from, date_to: period.to, statuses: ['posted'] };
         const initial = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), { page: 'ledger', filter }, req);

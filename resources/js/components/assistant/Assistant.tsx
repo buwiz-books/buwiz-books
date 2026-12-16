@@ -67,6 +67,8 @@ import {
     isCommand,
     newThread,
     questionLimit,
+    readControl,
+    reopenRead,
     stop,
     waitingForSource,
     type Thread,
@@ -82,7 +84,10 @@ type Update = (id: number, change: (thread: Thread) => Thread) => void;
 function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
     const turn = thread.queue[0];
     const run = useEffectEvent(async (signal: AbortSignal) => {
-        const result = await ask(slug, thread, signal).catch(() => ({ error: 'Connection lost. Try again.' }));
+        const result = await ask(slug, thread, signal).catch((error) => ({
+            error: 'Connection lost. Try again.',
+            retryable: error instanceof TypeError && !!(turn.activity || turn.request),
+        }));
         if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
     });
     useEffect(() => {
@@ -142,12 +147,16 @@ function Conversation({
     update,
     editor,
     catalog,
+    composing,
+    focus,
 }: {
     thread: Thread;
     slug: string;
     navigate: () => void;
     update: Update;
     editor?: DraftEditor;
+    composing: boolean;
+    focus: () => void;
     catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
 }) {
     const scroll = useRef<HTMLDivElement>(null);
@@ -163,79 +172,103 @@ function Conversation({
                     <p>Use @ to choose what to share. Books asks before changing a draft and can’t post entries.</p>
                 </div>
             )}
-            {thread.messages.map((message, index) => (
-                <div key={index}>
-                    <div className="ba-question">
-                        {message.question}
-                        <small className="block">
-                            {[
-                                ...message.context.map((c) => c.label),
-                                ...(message.imageCount ? [`${message.imageCount} image(s)`] : []),
-                            ].join(' · ')}
-                        </small>
-                    </div>
-                    {message.source?.kind === 'attachment' && (
-                        <small className="ba-note">Attachment only · Not verified by Books</small>
-                    )}
-                    {message.activity && (
-                        <details className="ba-note">
-                            <summary className="cursor-pointer">
-                                Books · {message.error ? 'Failed' : 'Done'}
-                                {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
-                            </summary>
-                            {message.activity.draft.actions.map((action, i) => (
-                                <div key={i}>
-                                    {i + 1}.{' '}
-                                    {action.tags.map((t) => `${t.name.replaceAll('_', ' ')}: ${t.label}`).join(' · ')}
-                                </div>
-                            ))}
-                        </details>
-                    )}
-                    {message.error ? (
-                        <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
-                    ) : message.readings ? (
-                        message.readings.map((result, i) => (
-                            <div key={result.scope} className="space-y-1">
-                                {message.readings!.length > 1 && <small>Action {i + 1}</small>}
-                                <BooksCard
-                                    card={{ type: 'Metric', result }}
-                                    source={{ slug, navigate }}
-                                    decide={() => {}}
-                                />
-                            </div>
-                        ))
-                    ) : (
-                        <div className="space-y-2">
-                            {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
-                            {message.decision ? (
-                                <p className="ba-note" role="status">
-                                    {message.decision}
-                                </p>
-                            ) : (
-                                message.card && (
-                                    <BooksCard
-                                        card={message.card}
-                                        snapshots={message.context}
-                                        approval={draftApproval(
-                                            message.card,
-                                            message.context,
-                                            message.revisions,
-                                            editor,
-                                        )}
-                                        decide={(result, answer) =>
-                                            update(thread.id, (t) => decide(t, index, result, answer))
-                                        }
-                                    />
-                                )
-                            )}
-                            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                                {message.model}
-                                {message.text && <ReadAloud text={message.text} />}
-                            </div>
+            {thread.messages.map((message, index) => {
+                const control = !composing && readControl(thread, message, catalog.runnable);
+                return (
+                    <div key={index}>
+                        <div className="ba-question">
+                            {message.question}
+                            <small className="block">
+                                {[
+                                    ...message.context.map((c) => c.label),
+                                    ...(message.imageCount ? [`${message.imageCount} image(s)`] : []),
+                                ].join(' · ')}
+                            </small>
                         </div>
-                    )}
-                </div>
-            ))}
+                        {message.source?.kind === 'attachment' && (
+                            <small className="ba-note">Attachment only · Not verified by Books</small>
+                        )}
+                        {(message.activity || message.request) && (
+                            <details className="ba-note">
+                                <summary className="cursor-pointer">
+                                    Books · {message.error ? 'Not completed' : 'Verified'}
+                                    {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
+                                </summary>
+                                {message.activity?.draft.actions.map((action, i) => (
+                                    <div key={i}>
+                                        {i + 1}.{' '}
+                                        {action.tags
+                                            .map((t) => `${t.name.replaceAll('_', ' ')}: ${t.label}`)
+                                            .join(' · ')}
+                                    </div>
+                                ))}
+                                {message.request &&
+                                    message.readings?.map((r) => (
+                                        <div key={r.scope}>
+                                            {r.record.label} · {r.metrics.map((m) => `${m.from} – ${m.to}`).join(', ')}
+                                        </div>
+                                    ))}
+                                {message.request && !message.readings && <span>No verified result.</span>}
+                            </details>
+                        )}
+                        {message.error ? (
+                            <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
+                        ) : message.readings ? (
+                            message.readings.map((result, i) => (
+                                <div key={result.scope} className="space-y-1">
+                                    {message.readings!.length > 1 && <small>Action {i + 1}</small>}
+                                    <BooksCard
+                                        card={{ type: 'Metric', result }}
+                                        source={{ slug, navigate }}
+                                        decide={() => {}}
+                                    />
+                                </div>
+                            ))
+                        ) : (
+                            <div className="space-y-2">
+                                {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
+                                {message.decision ? (
+                                    <p className="ba-note" role="status">
+                                        {message.decision}
+                                    </p>
+                                ) : (
+                                    message.card && (
+                                        <BooksCard
+                                            card={message.card}
+                                            snapshots={message.context}
+                                            approval={draftApproval(
+                                                message.card,
+                                                message.context,
+                                                message.revisions,
+                                                editor,
+                                            )}
+                                            decide={(result, answer) =>
+                                                update(thread.id, (t) => decide(t, index, result, answer))
+                                            }
+                                        />
+                                    )
+                                )}
+                                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                                    {message.model}
+                                    {message.text && <ReadAloud text={message.text} />}
+                                </div>
+                            </div>
+                        )}
+                        {control && (
+                            <button
+                                className="ba-expand"
+                                onClick={() => {
+                                    const turn = crypto.randomUUID();
+                                    update(thread.id, (t) => reopenRead(t, message, catalog.runnable, turn));
+                                    focus();
+                                }}
+                            >
+                                {control}
+                            </button>
+                        )}
+                    </div>
+                );
+            })}
             {thread.queue.map((turn, index) => (
                 <div key={turn.request?.turn ?? index}>
                     <div className="ba-question">
@@ -736,6 +769,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     navigate={close}
                     update={update}
                     editor={editor}
+                    composing={uploading || !!panel || picking}
+                    focus={focus}
                 />
             )}
             {panel && (
