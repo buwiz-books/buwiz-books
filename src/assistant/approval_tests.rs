@@ -4,7 +4,8 @@ use laravel::model::create;
 use laravel::time::ToSpan;
 
 use super::*;
-use crate::assistant::tmp::{Approval, Effect, EvidenceKind, Risk};
+use crate::assistant::activity::Fields;
+use crate::assistant::tmp::{Approval, Effect, EvidenceKind, Risk, books_registry};
 use crate::models::User;
 
 fn restricted() -> Operation {
@@ -19,10 +20,26 @@ fn restricted() -> Operation {
     op
 }
 
-fn snapshot() -> ResolvedAction {
-    ResolvedAction {
+impl AsRef<IntentDraft> for IntentDraft {
+    fn as_ref(&self) -> &IntentDraft {
+        self
+    }
+}
+
+impl ApprovalGate<'_> {
+    async fn request(self, action: &IntentDraft) -> laravel::Result<Review> {
+        with_workspace_context(self.workspace, Some(self.actor), self.role, async move |_| {
+            self.request_in_context(action).await
+        })
+        .await
+    }
+}
+
+fn snapshot() -> IntentDraft {
+    IntentDraft {
         operation: "test.restricted".into(),
-        revision: "record-v1".into(),
+        metric_version: 1,
+        record_version: Some("record-v1".into()),
         fields: Fields::from([("account".into(), json!("fixture-account"))]),
     }
 }
@@ -65,6 +82,8 @@ async fn gate(registry: &Registry) -> laravel::Result<ApprovalGate<'_>> {
         workspace,
         actor: actor(workspace, role).await?,
         role,
+        thread: str::uuid(),
+        turn: str::uuid(),
         action_id: str::uuid(),
     })
 }
@@ -79,7 +98,7 @@ async fn request(gate: ApprovalGate<'_>) -> laravel::Result<String> {
     Ok(nonce)
 }
 
-async fn rejected(gate: ApprovalGate<'_>, nonce: &str, live: Option<ResolvedAction>) -> laravel::Result<()> {
+async fn rejected(gate: ApprovalGate<'_>, nonce: &str, live: Option<IntentDraft>) -> laravel::Result<()> {
     let result: Option<()> = gate
         .approve_and_invoke(
             nonce,
@@ -95,7 +114,7 @@ async fn rejected(gate: ApprovalGate<'_>, nonce: &str, live: Option<ResolvedActi
 async fn only_registered_permitted_restricted_reads_can_request_consent() -> laravel::Result<()> {
     let base = gate(books_registry()).await?;
     for op in books_registry().all() {
-        let action = ResolvedAction {
+        let action = IntentDraft {
             operation: op.id.clone(),
             ..snapshot()
         };
@@ -108,7 +127,7 @@ async fn only_registered_permitted_restricted_reads_can_request_consent() -> lar
         ..base
     };
     let mut invalid = snapshot();
-    invalid.revision.clear();
+    invalid.record_version = None;
     assert!(matches!(permitted.request(&invalid).await?, Review::Denied));
     let mut forged = snapshot();
     forged.fields.insert("user_approved".into(), json!(true));
@@ -235,6 +254,24 @@ async fn wrong_actor_workspace_action_or_nonce_cannot_read_or_consume() -> larav
     )
     .await?;
     rejected(gate, "wrong", Some(snapshot())).await?;
+    rejected(
+        ApprovalGate {
+            turn: str::uuid(),
+            ..gate
+        },
+        &nonce,
+        Some(snapshot()),
+    )
+    .await?;
+    rejected(
+        ApprovalGate {
+            thread: str::uuid(),
+            ..gate
+        },
+        &nonce,
+        Some(snapshot()),
+    )
+    .await?;
     assert!(gate.revoke(&nonce).await?);
     assert!(!gate.revoke(&nonce).await?);
     rejected(gate, &nonce, Some(snapshot())).await
@@ -250,15 +287,15 @@ async fn edits_replacements_and_policy_changes_invalidate_reviews() -> laravel::
     assert!(gate.revoke(&new).await?);
     for changed in [
         None,
-        Some(ResolvedAction {
+        Some(IntentDraft {
             fields: Fields::new(),
             ..snapshot()
         }),
-        Some(ResolvedAction {
-            revision: "record-v3".into(),
+        Some(IntentDraft {
+            record_version: Some("record-v3".into()),
             ..snapshot()
         }),
-        Some(ResolvedAction {
+        Some(IntentDraft {
             operation: "other.action".into(),
             ..snapshot()
         }),
@@ -363,7 +400,7 @@ async fn handler_failure_does_not_restore_consent() -> laravel::Result<()> {
     let gate = gate(&registry).await?;
     let nonce = request(gate).await?;
     let result = gate
-        .approve_and_invoke::<()>(
+        .approve_and_invoke::<(), _>(
             &nonce,
             async |_, _| Ok(Some(snapshot())),
             async |_, _| Err(laravel::Error::msg("fixture failure")),

@@ -336,6 +336,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 ## Continuation log
 
+16 Dec 2026 · **F6.1 dispatcher checkpoint**. The authenticated v2 endpoint returns `approval_required` only for an eligible single restricted read after F2 resolution. `approve` and `revoke` take only the returned action ID and nonce in the original thread/turn. Approval locks and re-resolves the record, compares the exact canonical draft and invokes the same F3 handler. The draft stays in the bounded worker cache, distinct from pickers and result scopes; cache loss or a different worker fails closed. Same-turn replacement, dismissal or Stop retires the challenge. No restricted operation is registered as executable, no writes or UI changes. Formatting, strict Clippy, 22 assistant unit tests and six HTTP activity tests passed. Full suite, review and CI pending.
+
 16 Dec 2026 · **F6.1 gate checkpoint**. Replaced the approval boolean with explicit outcomes. PostgreSQL stores nonce and resolved-action digests under actor/workspace RLS. One matching delete wins; invocation rechecks membership, policy, version, payload and expiry. The audit links outcomes to a review without logging inputs or nonces. Formatting, strict Clippy and 83 focused tests passed, including eight approval tests on inert fixtures. Pending: v2 dispatcher integration, full Rust suite, review and CI.
 
 16 Dec 2026 · **F5.8 verified · live Savant parity** ([a6862f1](https://github.com/buwiz-books/buwiz-books/commit/a6862f10d6921968a3fd0ee03cc32b4a83a5d4c0), documentation only since the runs below). “Show account activity for Cash in Bank” on disposable synthetic demo copies, `subq-savant-1.4` with low effort and the normal ten-second deadline:

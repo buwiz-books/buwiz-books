@@ -1,5 +1,5 @@
 pub mod activity;
-pub mod approval;
+mod approval;
 pub mod attachments;
 pub mod periods;
 pub mod plan;

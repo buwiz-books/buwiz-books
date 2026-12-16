@@ -10,20 +10,12 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::activity::Fields;
-use super::tmp::{InvocationGate, Operation, Registry, books_registry, check_invocation_gate};
+use super::activity::IntentDraft;
+use super::tmp::{InvocationGate, Operation, Registry, check_invocation_gate};
 use crate::models::{WorkspaceMember, WorkspaceRole};
-use crate::tenancy::{CurrentWorkspace, WorkspaceContext, with_workspace_context};
+use crate::tenancy::{WorkspaceContext, with_workspace_context};
 
 const REVIEW_TTL: Duration = Duration::from_secs(300);
-
-/// Canonical fields and a server revision that changes on every edit, including undo.
-#[derive(Serialize)]
-pub struct ResolvedAction {
-    pub operation: String,
-    pub revision: String,
-    pub fields: Fields,
-}
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -40,6 +32,7 @@ pub enum Review {
 
 #[derive(db::FromRow)]
 struct Pending {
+    action_id: Uuid,
     review_id: Uuid,
     operation: String,
     binding_hash: String,
@@ -48,76 +41,97 @@ struct Pending {
 
 #[derive(Clone, Copy)]
 pub struct ApprovalGate<'a> {
-    registry: &'a Registry,
-    workspace: Uuid,
-    actor: i64,
-    role: WorkspaceRole,
-    action_id: Uuid,
+    pub registry: &'a Registry,
+    pub workspace: Uuid,
+    pub actor: i64,
+    pub role: WorkspaceRole,
+    pub thread: Uuid,
+    pub turn: Uuid,
+    pub action_id: Uuid,
 }
 
 impl<'a> ApprovalGate<'a> {
-    /// Use the same server action ID for every revision of a review.
-    pub fn new(current: &CurrentWorkspace, action_id: Uuid) -> Self {
-        Self {
-            registry: books_registry(),
-            workspace: current.workspace.id,
-            actor: current.member.user_id,
-            role: current.role,
-            action_id,
-        }
-    }
-
-    pub async fn request(self, action: &ResolvedAction) -> laravel::Result<Review> {
+    /// Edits (even incomplete replacements), dismissals and Stop retire the old review.
+    pub async fn invalidate_turn(self) -> laravel::Result<Option<Uuid>> {
         let Self {
             workspace,
             actor,
+            thread,
+            turn,
             role,
-            action_id,
             ..
         } = self;
         with_workspace_context(workspace, Some(actor), role, async move |_| {
-            let member = self.member().await?;
-            let now = laravel::now().timestamp();
-            db::query!(
-                "DELETE FROM assistant_approvals WHERE workspace_id={workspace} AND actor_id={actor}
-                 AND (action_id={action_id} OR expires_at <= {now})"
+            let previous: Option<Pending> = db::query!(
+                "DELETE FROM assistant_approvals
+                 WHERE workspace_id={workspace} AND actor_id={actor} AND thread_id={thread} AND turn_id={turn}
+                 RETURNING action_id, review_id, operation, binding_hash, expires_at"
             )
-            .delete()
+            .delete_returning_as()
             .await?;
-            let Some((op, member)) = self.eligible(&action.operation, member) else {
-                self.audit("denied", None).await?;
-                return Ok(Review::Denied);
-            };
-            if action.revision.trim().is_empty() || action.fields.contains_key("user_approved") {
-                self.audit("denied", None).await?;
-                return Ok(Review::Denied);
-            }
-            let nonce = str::random(48);
-            let review_id = str::uuid();
-            let nonce_hash = hex::encode(Sha256::digest(&nonce));
-            let binding_hash = binding(op, &member, action)?;
-            let operation = &op.id;
-            let expires_at = now + REVIEW_TTL;
-            db::query!(
+            let Some(previous) = previous else { return Ok(None) };
+            let action_id = previous.action_id;
+            Self { action_id, ..self }
+                .audit("revoked", Some((previous.review_id, &previous.operation)))
+                .await?;
+            Ok(Some(action_id))
+        })
+        .await
+    }
+
+    /// Called by F3 after resolving all inputs in the workspace transaction.
+    pub async fn request_in_context(self, action: &IntentDraft) -> laravel::Result<Review> {
+        let Self {
+            workspace,
+            actor,
+            thread,
+            turn,
+            action_id,
+            ..
+        } = self;
+        let member = self.member().await?;
+        let now = laravel::now().timestamp();
+        db::query!(
+            "DELETE FROM assistant_approvals WHERE workspace_id={workspace} AND actor_id={actor}
+                 AND (action_id={action_id} OR (thread_id={thread} AND turn_id={turn}) OR expires_at <= {now})"
+        )
+        .delete()
+        .await?;
+        let Some((op, member)) = self.eligible(&action.operation, member) else {
+            self.audit("denied", None).await?;
+            return Ok(Review::Denied);
+        };
+        if action.record_version.as_ref().is_none_or(|v| v.trim().is_empty())
+            || action.metric_version != op.metric_version
+            || action.fields.contains_key("user_approved")
+        {
+            self.audit("denied", None).await?;
+            return Ok(Review::Denied);
+        }
+        let nonce = str::random(48);
+        let review_id = str::uuid();
+        let nonce_hash = hex::encode(Sha256::digest(&nonce));
+        let binding_hash = binding(op, &member, action)?;
+        let operation = &op.id;
+        let expires_at = now + REVIEW_TTL;
+        db::query!(
                 "INSERT INTO assistant_approvals
-                 (workspace_id, actor_id, action_id, review_id, operation, nonce_hash, binding_hash, expires_at)
-                 VALUES ({workspace}, {actor}, {action_id}, {review_id}, {operation}, {nonce_hash}, {binding_hash}, {expires_at})
-                 ON CONFLICT (workspace_id, actor_id, action_id) DO UPDATE SET
-                 review_id=excluded.review_id, operation=excluded.operation, nonce_hash=excluded.nonce_hash,
+                 (workspace_id, actor_id, thread_id, turn_id, action_id, review_id, operation, nonce_hash, binding_hash, expires_at)
+                 VALUES ({workspace}, {actor}, {thread}, {turn}, {action_id}, {review_id}, {operation}, {nonce_hash}, {binding_hash}, {expires_at})
+                 ON CONFLICT (workspace_id, actor_id, thread_id, turn_id) DO UPDATE SET
+                 action_id=excluded.action_id, review_id=excluded.review_id, operation=excluded.operation, nonce_hash=excluded.nonce_hash,
                  binding_hash=excluded.binding_hash, expires_at=excluded.expires_at"
             )
             .insert()
             .await?;
-            self.audit("requested", Some((review_id, operation))).await?;
-            Ok(Review::ApprovalRequired {
-                action_id,
-                operation: op.id.clone(),
-                version: op.metric_version,
-                nonce,
-                expires_at,
-            })
+        self.audit("requested", Some((review_id, operation))).await?;
+        Ok(Review::ApprovalRequired {
+            action_id,
+            operation: op.id.clone(),
+            version: op.metric_version,
+            nonce,
+            expires_at,
         })
-        .await
     }
 
     /// Denial or dismissal consumes the matching review without invoking anything.
@@ -136,11 +150,11 @@ impl<'a> ApprovalGate<'a> {
 
     /// Only for an explicit human decision. Resolve and lock the live record here;
     /// pass that exact snapshot to the dispatcher, never a second client payload.
-    pub async fn approve_and_invoke<T>(
+    pub async fn approve_and_invoke<T, R: AsRef<IntentDraft>>(
         self,
         nonce: &str,
-        resolve: impl AsyncFnOnce(WorkspaceContext, Uuid) -> laravel::Result<Option<ResolvedAction>>,
-        invoke: impl AsyncFnOnce(WorkspaceContext, ResolvedAction) -> laravel::Result<T>,
+        resolve: impl AsyncFnOnce(WorkspaceContext, Uuid) -> laravel::Result<Option<R>>,
+        invoke: impl AsyncFnOnce(WorkspaceContext, R) -> laravel::Result<T>,
     ) -> laravel::Result<Option<T>> {
         with_workspace_context(self.workspace, Some(self.actor), self.role, async move |context| {
             let member = self.member().await?;
@@ -161,7 +175,8 @@ impl<'a> ApprovalGate<'a> {
                 let Some(action) = resolve(context.clone(), self.action_id).await? else {
                     return Ok(("stale", None));
                 };
-                if action.operation != op.id || binding(op, &member, &action)? != pending.binding_hash {
+                if action.as_ref().operation != op.id || binding(op, &member, action.as_ref())? != pending.binding_hash
+                {
                     return Ok(("stale", None));
                 }
                 if pending.expires_at <= laravel::now().timestamp() {
@@ -196,6 +211,8 @@ impl<'a> ApprovalGate<'a> {
         let Self {
             workspace,
             actor,
+            thread,
+            turn,
             action_id,
             ..
         } = self;
@@ -203,7 +220,8 @@ impl<'a> ApprovalGate<'a> {
         db::query!(
             "DELETE FROM assistant_approvals
              WHERE workspace_id={workspace} AND actor_id={actor} AND action_id={action_id} AND nonce_hash={nonce_hash}
-             RETURNING review_id, operation, binding_hash, expires_at"
+               AND thread_id={thread} AND turn_id={turn}
+             RETURNING action_id, review_id, operation, binding_hash, expires_at"
         )
         .delete_returning_as()
         .await
@@ -231,7 +249,7 @@ impl<'a> ApprovalGate<'a> {
     }
 }
 
-fn binding(op: &Operation, member: &WorkspaceMember, action: &ResolvedAction) -> laravel::Result<String> {
+fn binding(op: &Operation, member: &WorkspaceMember, action: &IntentDraft) -> laravel::Result<String> {
     let bytes = serde_json::to_vec(&(op, member.id, &member.role, member.updated_at, action))?;
     Ok(hex::encode(Sha256::digest(bytes)))
 }
