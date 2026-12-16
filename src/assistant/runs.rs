@@ -551,7 +551,7 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
     Ok(())
 }
 
-/// Recovers stale `running` background runs whose worker stopped heartbeating for >5 minutes.
+/// Recovers stale `running` or stranded `queued` background runs, and finalizes cancelled ones.
 pub async fn recover_stale_runs() -> laravel::Result<usize> {
     #[derive(db::FromRow)]
     struct StaleRow {
@@ -559,6 +559,7 @@ pub async fn recover_stale_runs() -> laravel::Result<usize> {
         workspace_id: Uuid,
         actor_id: i64,
         kind: String,
+        status: String,
         attempt_count: i32,
         max_attempts: i32,
         cancel_requested_at: Option<Timestamp>,
@@ -566,10 +567,10 @@ pub async fn recover_stale_runs() -> laravel::Result<usize> {
 
     let stale: Vec<StaleRow> = with_admin_context(async move || {
         db::query!(
-            "SELECT id, workspace_id, actor_id, kind, attempt_count, max_attempts, cancel_requested_at
+            "SELECT id, workspace_id, actor_id, kind, status, attempt_count, max_attempts, cancel_requested_at
              FROM assistant_runs
-             WHERE status = 'running'
-               AND updated_at <= NOW() - INTERVAL '5 minutes'
+             WHERE (status IN ('running', 'queued') AND updated_at <= NOW() - INTERVAL '5 minutes')
+                OR (status = 'queued' AND cancel_requested_at IS NOT NULL)
              LIMIT 50"
         )
         .select_as()
@@ -586,7 +587,10 @@ pub async fn recover_stale_runs() -> laravel::Result<usize> {
                 db::query!(
                     "UPDATE assistant_runs
                      SET status = 'cancelled', finished_at = NOW(), updated_at = NOW()
-                     WHERE id = {run_id} AND workspace_id = {ws_id} AND status = 'running'"
+                     WHERE id = {run_id}
+                       AND workspace_id = {ws_id}
+                       AND status IN ('running', 'queued')
+                       AND cancel_requested_at IS NOT NULL"
                 )
                 .update()
                 .await
@@ -596,12 +600,41 @@ pub async fn recover_stale_runs() -> laravel::Result<usize> {
                 recovered += 1;
                 broadcast_run(ws_id, row.actor_id, run_id, &row.kind, "cancelled", None).await;
             }
+        } else if row.status == "queued" {
+            let changed = with_admin_context(async move || {
+                db::query!(
+                    "UPDATE assistant_runs
+                     SET updated_at = NOW()
+                     WHERE id = {run_id}
+                       AND workspace_id = {ws_id}
+                       AND status = 'queued'
+                       AND cancel_requested_at IS NULL
+                       AND updated_at <= NOW() - INTERVAL '5 minutes'"
+                )
+                .update()
+                .await
+            })
+            .await?;
+            if changed > 0 {
+                recovered += 1;
+                ExecuteAssistantRunJob {
+                    workspace_id: ws_id,
+                    actor_id: row.actor_id,
+                    run_id,
+                }
+                .dispatch()
+                .await?;
+                broadcast_run(ws_id, row.actor_id, run_id, &row.kind, "queued", None).await;
+            }
         } else if row.attempt_count < row.max_attempts {
             let changed = with_admin_context(async move || {
                 db::query!(
                     "UPDATE assistant_runs
                      SET status = 'queued', updated_at = NOW()
-                     WHERE id = {run_id} AND workspace_id = {ws_id} AND status = 'running'"
+                     WHERE id = {run_id}
+                       AND workspace_id = {ws_id}
+                       AND status = 'running'
+                       AND cancel_requested_at IS NULL"
                 )
                 .update()
                 .await
@@ -626,7 +659,10 @@ pub async fn recover_stale_runs() -> laravel::Result<usize> {
                          error = 'Background run timed out after maximum recovery attempts',
                          finished_at = NOW(),
                          updated_at = NOW()
-                     WHERE id = {run_id} AND workspace_id = {ws_id} AND status = 'running'"
+                     WHERE id = {run_id}
+                       AND workspace_id = {ws_id}
+                       AND status = 'running'
+                       AND cancel_requested_at IS NULL"
                 )
                 .update()
                 .await
