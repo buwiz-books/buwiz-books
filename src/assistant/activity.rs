@@ -930,40 +930,18 @@ async fn execute_workflow(
                 record_version: None,
             };
             let remaining = cap.saturating_sub(started.elapsed());
-            let read = match tokio::time::timeout(
-                remaining,
-                prepare(context.clone(), owner, &op, draft, calendar, true),
-            )
-            .await
-            {
-                Err(_) => {
-                    steps_out.push(json!({
-                        "index": idx,
-                        "operation": op.id,
-                        "status": "failed",
-                        "reason": "latency_cap",
-                        "elapsed_ms": step_start.elapsed().as_millis(),
-                        "result": unavailable(),
-                    }));
-                    for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
-                        steps_out.push(json!({
-                            "index": j,
-                            "operation": rem.operation,
-                            "status": "skipped",
-                        }));
-                    }
-                    workflow_status = "failed";
-                    break;
-                }
-                Ok(res) => match res? {
-                    Preflight::Ready(read) => read,
-                    Preflight::Stop(stop) => {
+            let read =
+                match tokio::time::timeout(remaining, prepare(context.clone(), owner, &op, draft, calendar, false))
+                    .await
+                {
+                    Err(_) => {
                         steps_out.push(json!({
                             "index": idx,
                             "operation": op.id,
                             "status": "failed",
+                            "reason": "latency_cap",
                             "elapsed_ms": step_start.elapsed().as_millis(),
-                            "result": bounded(stop, &op),
+                            "result": unavailable(),
                         }));
                         for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
                             steps_out.push(json!({
@@ -975,8 +953,28 @@ async fn execute_workflow(
                         workflow_status = "failed";
                         break;
                     }
-                },
-            };
+                    Ok(res) => match res? {
+                        Preflight::Ready(read) => read,
+                        Preflight::Stop(stop) => {
+                            steps_out.push(json!({
+                                "index": idx,
+                                "operation": op.id,
+                                "status": "failed",
+                                "elapsed_ms": step_start.elapsed().as_millis(),
+                                "result": bounded(stop, &op),
+                            }));
+                            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                                steps_out.push(json!({
+                                    "index": j,
+                                    "operation": rem.operation,
+                                    "status": "skipped",
+                                }));
+                            }
+                            workflow_status = "failed";
+                            break;
+                        }
+                    },
+                };
             if is_turn_cancelled(owner) {
                 for (j, rem) in steps.iter().enumerate().skip(idx) {
                     steps_out.push(json!({

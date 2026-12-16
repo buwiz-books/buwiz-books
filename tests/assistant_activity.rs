@@ -1145,6 +1145,44 @@ async fn workflow_binds_step_outputs_and_stops_on_failure_or_cancel(app: Applica
     assert_eq!(stopped["steps"][2]["status"], "skipped");
     assert!(stopped["steps"][2].get("result").is_none());
 
+    // 3b. Unresolved account on a later step preserves earlier results and marks failed/skipped
+    let unresolved = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {
+                        "operation": "ledger.account_activity",
+                        "metric_version": 1,
+                        "fields": {"account": "Nonexistent Account 99999", "period": dec14}
+                    },
+                    {
+                        "operation": "analysis.compare",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(unresolved["kind"], "workflow");
+    assert_eq!(unresolved["status"], "failed");
+    assert_eq!(unresolved["steps"][0]["status"], "done");
+    assert_eq!(
+        amount(&unresolved["steps"][0]["result"]["metrics"][0]["net"]),
+        Decimal::from(98_500)
+    );
+    assert_eq!(unresolved["steps"][1]["status"], "failed");
+    assert_eq!(unresolved["steps"][1]["result"]["kind"], "choose");
+    assert_eq!(unresolved["steps"][2]["status"], "skipped");
+
     // 4. Cancel on the turn stops remaining steps
     let cancelled_turn = str::uuid();
     let cancel_res = send(
