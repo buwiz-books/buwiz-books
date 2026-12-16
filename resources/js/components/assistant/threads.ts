@@ -81,6 +81,17 @@ export function enqueueActivity(
     };
 }
 
+function plainConversation(question: string) {
+    if (/^(?:hi|hello|hey|thanks|thank you|help|choose|what can you do|how are you)[!.? ]*$/i.test(question))
+        return true;
+    const help =
+        /^(?:where (?:do i|can i|to) (?:find|see|open|locate)|how (?:do i|can i|to)|what does .+ mean|explain (?:how|what)|what is (?:a|an))\b/i;
+    return (
+        help.test(question) &&
+        !/\b(?:and|then|also|how much|calculate|sum|my|our|this month|last month)\b|[;?!].*\w/i.test(question)
+    );
+}
+
 export function enqueue(
     thread: Thread,
     available: Map<string, ContextItem>,
@@ -91,9 +102,6 @@ export function enqueue(
     if (!canSend(thread.draft) || thread.items.some((item) => changed(item, available.get(item.id)))) return thread;
     const revisions = thread.items.map((item) => (item.keep ? undefined : item.revision));
     const attached = thread.items.length || thread.images.length;
-    const conversation = /^(?:hi|hello|hey|thanks|thank you|help|choose|what can you do|how are you)[!.? ]*$/i.test(
-        question,
-    );
     const reference = thread.reference ?? ids.thread;
     const previous = thread.messages.at(-1)?.readings;
     const hint = questionView(view && structuredClone(view));
@@ -102,7 +110,7 @@ export function enqueue(
             ? previous[0].scope
             : undefined;
     const request: QuestionRequest | undefined =
-        !attached && !conversation
+        !attached && !plainConversation(question)
             ? {
                   thread: reference,
                   turn: ids.turn,

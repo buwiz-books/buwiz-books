@@ -54,6 +54,13 @@ describe('Assistant snapshots', () => {
 });
 
 describe('Thread ownership', () => {
+    it('keeps navigation help in chat, never falling back to chat for a calculation', () => {
+        const route = (draft: string) => enqueue({ ...newThread(1), draft }, available).queue[0].request;
+        expect(route('Where do I find the trial balance?')).toBeUndefined();
+        expect(route('How do I export a report?')).toBeUndefined();
+        expect(route('What is our trial balance?')).toBeDefined();
+        expect(route('Where do I find the ledger and how much was spent?')).toBeDefined();
+    });
     it('keeps slash drafts and attachments local, even without a catalog', async () => {
         const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected chat request'));
         try {
