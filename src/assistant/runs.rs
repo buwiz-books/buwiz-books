@@ -389,8 +389,10 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
         })
         .collect();
 
+    let attempt_count = run.attempt_count;
     let mut failed_reason: Option<String> = None;
     let mut cancelled = false;
+    let mut superseded = false;
 
     for (idx, (label, op)) in step_defs.iter().enumerate() {
         if is_cancel_requested(workspace_id, actor_id, role, run_id).await? {
@@ -403,19 +405,24 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
 
         step_states[idx]["status"] = json!("running");
         let progress = Value::Array(step_states.clone());
-        with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+        let updated_progress = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
             db::query!(
                 "UPDATE assistant_runs
                  SET steps = {progress}, updated_at = NOW()
                  WHERE id = {run_id}
                    AND workspace_id = {workspace_id}
-                   AND actor_id = {actor_id}"
+                   AND actor_id = {actor_id}
+                   AND status = 'running'
+                   AND attempt_count = {attempt_count}"
             )
             .update()
-            .await?;
-            Ok(())
+            .await
         })
         .await?;
+        if updated_progress == 0 {
+            superseded = true;
+            break;
+        }
 
         let started = Instant::now();
         let req_json = json!({
@@ -492,6 +499,11 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
         }
     }
 
+    if superseded {
+        let _ = threads::delete_thread(workspace_id, actor_id, role, child_id).await;
+        return Ok(());
+    }
+
     if !cancelled && is_cancel_requested(workspace_id, actor_id, role, run_id).await? {
         cancelled = true;
     }
@@ -528,26 +540,82 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
     let final_steps = Value::Array(step_states);
     let final_error = failed_reason;
 
-    with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+    if final_status == "completed" {
+        let steps_for_complete = final_steps.clone();
+        let committed = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+            db::query!(
+                "UPDATE assistant_runs
+                 SET status = 'completed',
+                     child_thread_id = {final_child},
+                     steps = {steps_for_complete},
+                     error = NULL,
+                     finished_at = NOW(),
+                     updated_at = NOW()
+                 WHERE id = {run_id}
+                   AND workspace_id = {workspace_id}
+                   AND actor_id = {actor_id}
+                   AND status = 'running'
+                   AND attempt_count = {attempt_count}
+                   AND cancel_requested_at IS NULL"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        if committed > 0 {
+            broadcast_run(workspace_id, actor_id, run_id, &run.kind, "completed", final_child).await;
+        } else {
+            // Either a concurrent cancel arrived after the last poll, or a newer attempt superseded us.
+            let _ = threads::delete_thread(workspace_id, actor_id, role, child_id).await;
+            let cancelled_late = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+                db::query!(
+                    "UPDATE assistant_runs
+                     SET status = 'cancelled',
+                         child_thread_id = NULL,
+                         steps = {final_steps},
+                         finished_at = NOW(),
+                         updated_at = NOW()
+                     WHERE id = {run_id}
+                       AND workspace_id = {workspace_id}
+                       AND actor_id = {actor_id}
+                       AND status = 'running'
+                       AND attempt_count = {attempt_count}
+                       AND cancel_requested_at IS NOT NULL"
+                )
+                .update()
+                .await
+            })
+            .await?;
+            if cancelled_late > 0 {
+                broadcast_run(workspace_id, actor_id, run_id, &run.kind, "cancelled", None).await;
+            }
+        }
+        return Ok(());
+    }
+
+    let committed = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
         db::query!(
             "UPDATE assistant_runs
              SET status = {final_status},
-                 child_thread_id = {final_child},
+                 child_thread_id = NULL,
                  steps = {final_steps},
                  error = {final_error},
                  finished_at = NOW(),
                  updated_at = NOW()
              WHERE id = {run_id}
                AND workspace_id = {workspace_id}
-               AND actor_id = {actor_id}"
+               AND actor_id = {actor_id}
+               AND status = 'running'
+               AND attempt_count = {attempt_count}"
         )
         .update()
-        .await?;
-        Ok(())
+        .await
     })
     .await?;
 
-    broadcast_run(workspace_id, actor_id, run_id, &run.kind, final_status, final_child).await;
+    if committed > 0 {
+        broadcast_run(workspace_id, actor_id, run_id, &run.kind, final_status, None).await;
+    }
     Ok(())
 }
 
