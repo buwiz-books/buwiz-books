@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::models::WorkspaceRole;
-use crate::tenancy::with_workspace_context;
+use crate::tenancy::{with_admin_context, with_workspace_context};
 
 const MAX_THREADS: i64 = 50;
 const MAX_TITLE_CHARS: usize = 120;
@@ -323,4 +323,18 @@ pub async fn sweep_expired_threads(workspace: Uuid, actor: i64, role: WorkspaceR
         .await
     })
     .await
+}
+
+pub async fn sweep_all_expired_threads() -> laravel::Result<u64> {
+    with_admin_context(async move || {
+        db::query!("DELETE FROM assistant_threads WHERE expires_at <= NOW()")
+            .delete()
+            .await
+    })
+    .await
+}
+
+pub async fn sweep_expired_threads_task() -> laravel::Result<()> {
+    let _ = sweep_all_expired_threads().await?;
+    Ok(())
 }
