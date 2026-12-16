@@ -108,6 +108,7 @@ pub async fn unmatched_statement_lines(
                  AND r.workspace_id = sl.workspace_id
                 WHERE sl.workspace_id = {workspace}
                   AND r.status = 'in_progress'
+                  AND NOT sl.is_ignored
                   AND NOT EXISTS (
                       SELECT 1
                       FROM reconciliation_matches rm
