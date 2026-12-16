@@ -1,6 +1,6 @@
 //! Read-only Books exception queries with exact full server counts and source_id grouping (F11.1).
 //!
-//! Each query runs in a single atomic SQL CTE snapshot inside `with_workspace_context` so
+//! Each query runs in a single atomic SQL CTE snapshot inside an active workspace RLS context so
 //! `total_count` (exact full server count across the workspace) and the bounded item list
 //! (`MAX_EXCEPTION_ITEMS`) can never skew across concurrent commits.
 
@@ -76,12 +76,9 @@ fn group_items(
     }
 }
 
-/// `exceptions.statement_lines`: unmatched statement lines on open reconciliations.
-pub async fn unmatched_statement_lines(
-    workspace: Uuid,
-    actor: i64,
-    role: WorkspaceRole,
-) -> laravel::Result<ExceptionReport> {
+/// `exceptions.statement_lines`: unmatched, non-ignored statement lines on open reconciliations.
+/// Must be called inside an active `with_workspace_context`.
+async fn unmatched_statement_lines_in_context(workspace: Uuid) -> laravel::Result<ExceptionReport> {
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
@@ -93,41 +90,38 @@ pub async fn unmatched_statement_lines(
         amount: String,
     }
 
-    let rows: Vec<Row> = with_workspace_context(workspace, Some(actor), role, async move |_| {
-        db::query!(
-            "WITH matched_rows AS (
-                SELECT sl.id,
-                       sl.reconciliation_id AS source_id,
-                       sl.description,
-                       sl.reference,
-                       sl.transaction_date::text AS tx_date,
-                       ROUND(sl.amount, 2)::text AS amount
-                FROM statement_lines sl
-                JOIN reconciliations r
-                  ON r.id = sl.reconciliation_id
-                 AND r.workspace_id = sl.workspace_id
-                WHERE sl.workspace_id = {workspace}
-                  AND r.status = 'in_progress'
-                  AND NOT sl.is_ignored
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM reconciliation_matches rm
-                      WHERE rm.workspace_id = sl.workspace_id
-                        AND rm.statement_line_id = sl.id
-                  )
-            ),
-            counted AS (
-                SELECT COUNT(*)::bigint AS total_count FROM matched_rows
-            )
-            SELECT c.total_count, m.id, m.source_id, m.description, m.reference, m.tx_date, m.amount
-            FROM counted c
-            JOIN matched_rows m ON TRUE
-            ORDER BY m.tx_date DESC, m.id
-            LIMIT {MAX_EXCEPTION_ITEMS}"
+    let rows: Vec<Row> = db::query!(
+        "WITH matched_rows AS (
+            SELECT sl.id,
+                   sl.reconciliation_id AS source_id,
+                   sl.description,
+                   sl.reference,
+                   sl.transaction_date::text AS tx_date,
+                   ROUND(sl.amount, 2)::text AS amount
+            FROM statement_lines sl
+            JOIN reconciliations r
+              ON r.id = sl.reconciliation_id
+             AND r.workspace_id = sl.workspace_id
+            WHERE sl.workspace_id = {workspace}
+              AND r.status = 'in_progress'
+              AND NOT sl.is_ignored
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM reconciliation_matches rm
+                  WHERE rm.workspace_id = sl.workspace_id
+                    AND rm.statement_line_id = sl.id
+              )
+        ),
+        counted AS (
+            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
         )
-        .select_as()
-        .await
-    })
+        SELECT c.total_count, m.id, m.source_id, m.description, m.reference, m.tx_date, m.amount
+        FROM counted c
+        JOIN matched_rows m ON TRUE
+        ORDER BY m.tx_date DESC, m.id
+        LIMIT {MAX_EXCEPTION_ITEMS}"
+    )
+    .select_as()
     .await?;
 
     let total_count = rows.first().map(|r| r.total_count).unwrap_or(0);
@@ -158,12 +152,9 @@ pub async fn unmatched_statement_lines(
     ))
 }
 
-/// `exceptions.duplicates`: active staged ingestion items with duplicate hashes or duplicate metadata.
-pub async fn duplicate_ingestion_items(
-    workspace: Uuid,
-    actor: i64,
-    role: WorkspaceRole,
-) -> laravel::Result<ExceptionReport> {
+/// `exceptions.duplicates`: active staged ingestion items with duplicate hashes or `duplicate_detected = true`.
+/// Must be called inside an active `with_workspace_context`.
+async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Result<ExceptionReport> {
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
@@ -175,44 +166,41 @@ pub async fn duplicate_ingestion_items(
         ingestion_state: String,
     }
 
-    let rows: Vec<Row> = with_workspace_context(workspace, Some(actor), role, async move |_| {
-        db::query!(
-            "WITH active AS (
-                SELECT id, envelope_id, description, transaction_date, amount,
-                       dedupe_hash, duplicate_metadata, ingestion_state
-                FROM ingestion_items
-                WHERE workspace_id = {workspace}
-                  AND ingestion_state IN ('normalized', 'quarantined')
-            ),
-            dup_hashes AS (
-                SELECT dedupe_hash
-                FROM active
-                GROUP BY dedupe_hash
-                HAVING COUNT(*) > 1
-            ),
-            matched_rows AS (
-                SELECT a.id,
-                       a.envelope_id AS source_id,
-                       a.description,
-                       a.transaction_date::text AS tx_date,
-                       ROUND(a.amount, 2)::text AS amount,
-                       a.ingestion_state
-                FROM active a
-                WHERE COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
-                   OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
-            ),
-            counted AS (
-                SELECT COUNT(*)::bigint AS total_count FROM matched_rows
-            )
-            SELECT c.total_count, m.id, m.source_id, m.description, m.tx_date, m.amount, m.ingestion_state
-            FROM counted c
-            JOIN matched_rows m ON TRUE
-            ORDER BY m.tx_date DESC, m.id
-            LIMIT {MAX_EXCEPTION_ITEMS}"
+    let rows: Vec<Row> = db::query!(
+        "WITH active AS (
+            SELECT id, envelope_id, description, transaction_date, amount,
+                   dedupe_hash, duplicate_metadata, ingestion_state
+            FROM ingestion_items
+            WHERE workspace_id = {workspace}
+              AND ingestion_state IN ('normalized', 'quarantined')
+        ),
+        dup_hashes AS (
+            SELECT dedupe_hash
+            FROM active
+            GROUP BY dedupe_hash
+            HAVING COUNT(*) > 1
+        ),
+        matched_rows AS (
+            SELECT a.id,
+                   a.envelope_id AS source_id,
+                   a.description,
+                   a.transaction_date::text AS tx_date,
+                   ROUND(a.amount, 2)::text AS amount,
+                   a.ingestion_state
+            FROM active a
+            WHERE COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
+               OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
+        ),
+        counted AS (
+            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
         )
-        .select_as()
-        .await
-    })
+        SELECT c.total_count, m.id, m.source_id, m.description, m.tx_date, m.amount, m.ingestion_state
+        FROM counted c
+        JOIN matched_rows m ON TRUE
+        ORDER BY m.tx_date DESC, m.id
+        LIMIT {MAX_EXCEPTION_ITEMS}"
+    )
+    .select_as()
     .await?;
 
     let total_count = rows.first().map(|r| r.total_count).unwrap_or(0);
@@ -238,11 +226,8 @@ pub async fn duplicate_ingestion_items(
 }
 
 /// `exceptions.staged_missing`: staged ingestion items missing an assigned account or needing review.
-pub async fn staged_missing_assignments(
-    workspace: Uuid,
-    actor: i64,
-    role: WorkspaceRole,
-) -> laravel::Result<ExceptionReport> {
+/// Must be called inside an active `with_workspace_context`.
+async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Result<ExceptionReport> {
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
@@ -255,38 +240,35 @@ pub async fn staged_missing_assignments(
         missing_account: bool,
     }
 
-    let rows: Vec<Row> = with_workspace_context(workspace, Some(actor), role, async move |_| {
-        db::query!(
-            "WITH matched_rows AS (
-                SELECT ii.id,
-                       ii.envelope_id AS source_id,
-                       ii.description,
-                       ii.transaction_date::text AS tx_date,
-                       ROUND(ii.amount, 2)::text AS amount,
-                       ii.review_state,
-                       (a.assigned_account_id IS NULL) AS missing_account
-                FROM ingestion_items ii
-                LEFT JOIN ingestion_item_staging_assignments a
-                  ON a.workspace_id = ii.workspace_id
-                 AND a.item_id = ii.id
-                WHERE ii.workspace_id = {workspace}
-                  AND ii.ingestion_state = 'normalized'
-                  AND ii.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
-                  AND (a.assigned_account_id IS NULL OR ii.review_state IN ('unreviewed', 'needs_review'))
-            ),
-            counted AS (
-                SELECT COUNT(*)::bigint AS total_count FROM matched_rows
-            )
-            SELECT c.total_count, m.id, m.source_id, m.description, m.tx_date, m.amount,
-                   m.review_state, m.missing_account
-            FROM counted c
-            JOIN matched_rows m ON TRUE
-            ORDER BY m.tx_date DESC, m.id
-            LIMIT {MAX_EXCEPTION_ITEMS}"
+    let rows: Vec<Row> = db::query!(
+        "WITH matched_rows AS (
+            SELECT ii.id,
+                   ii.envelope_id AS source_id,
+                   ii.description,
+                   ii.transaction_date::text AS tx_date,
+                   ROUND(ii.amount, 2)::text AS amount,
+                   ii.review_state,
+                   (a.assigned_account_id IS NULL) AS missing_account
+            FROM ingestion_items ii
+            LEFT JOIN ingestion_item_staging_assignments a
+              ON a.workspace_id = ii.workspace_id
+             AND a.item_id = ii.id
+            WHERE ii.workspace_id = {workspace}
+              AND ii.ingestion_state = 'normalized'
+              AND ii.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
+              AND (a.assigned_account_id IS NULL OR ii.review_state IN ('unreviewed', 'needs_review'))
+        ),
+        counted AS (
+            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
         )
-        .select_as()
-        .await
-    })
+        SELECT c.total_count, m.id, m.source_id, m.description, m.tx_date, m.amount,
+               m.review_state, m.missing_account
+        FROM counted c
+        JOIN matched_rows m ON TRUE
+        ORDER BY m.tx_date DESC, m.id
+        LIMIT {MAX_EXCEPTION_ITEMS}"
+    )
+    .select_as()
     .await?;
 
     let total_count = rows.first().map(|r| r.total_count).unwrap_or(0);
@@ -319,7 +301,8 @@ pub async fn staged_missing_assignments(
 }
 
 /// `exceptions.stale_proposals`: stale, expired, failed, or overdue pending-review proposals.
-pub async fn stale_proposals(workspace: Uuid, actor: i64, role: WorkspaceRole) -> laravel::Result<ExceptionReport> {
+/// Must be called inside an active `with_workspace_context`.
+async fn stale_proposals_in_context(workspace: Uuid) -> laravel::Result<ExceptionReport> {
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
@@ -330,33 +313,30 @@ pub async fn stale_proposals(workspace: Uuid, actor: i64, role: WorkspaceRole) -
         updated_date: String,
     }
 
-    let rows: Vec<Row> = with_workspace_context(workspace, Some(actor), role, async move |_| {
-        db::query!(
-            "WITH matched_rows AS (
-                SELECT p.id,
-                       p.status,
-                       p.proposal_type,
-                       p.failure_reason,
-                       p.updated_at::date::text AS updated_date
-                FROM proposals p
-                WHERE p.workspace_id = {workspace}
-                  AND (
-                      p.status IN ('stale', 'expired', 'failed')
-                      OR (p.status = 'pending_review' AND p.expires_at IS NOT NULL AND p.expires_at <= NOW())
-                  )
-            ),
-            counted AS (
-                SELECT COUNT(*)::bigint AS total_count FROM matched_rows
-            )
-            SELECT c.total_count, m.id, m.status, m.proposal_type, m.failure_reason, m.updated_date
-            FROM counted c
-            JOIN matched_rows m ON TRUE
-            ORDER BY m.updated_date DESC, m.id
-            LIMIT {MAX_EXCEPTION_ITEMS}"
+    let rows: Vec<Row> = db::query!(
+        "WITH matched_rows AS (
+            SELECT p.id,
+                   p.status,
+                   p.proposal_type,
+                   p.failure_reason,
+                   p.updated_at::date::text AS updated_date
+            FROM proposals p
+            WHERE p.workspace_id = {workspace}
+              AND (
+                  p.status IN ('stale', 'expired', 'failed')
+                  OR (p.status = 'pending_review' AND p.expires_at IS NOT NULL AND p.expires_at <= NOW())
+              )
+        ),
+        counted AS (
+            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
         )
-        .select_as()
-        .await
-    })
+        SELECT c.total_count, m.id, m.status, m.proposal_type, m.failure_reason, m.updated_date
+        FROM counted c
+        JOIN matched_rows m ON TRUE
+        ORDER BY m.updated_date DESC, m.id
+        LIMIT {MAX_EXCEPTION_ITEMS}"
+    )
+    .select_as()
     .await?;
 
     let total_count = rows.first().map(|r| r.total_count).unwrap_or(0);
@@ -387,30 +367,29 @@ pub async fn stale_proposals(workspace: Uuid, actor: i64, role: WorkspaceRole) -
     ))
 }
 
-pub async fn run_operation(
-    operation: &str,
-    workspace: Uuid,
-    actor: i64,
-    role: WorkspaceRole,
-) -> laravel::Result<Option<ExceptionReport>> {
+/// Runs a single exception operation inside the caller's already-active `with_workspace_context`.
+pub async fn run_operation_in_context(operation: &str, workspace: Uuid) -> laravel::Result<Option<ExceptionReport>> {
     match operation {
-        "exceptions.statement_lines" => Ok(Some(unmatched_statement_lines(workspace, actor, role).await?)),
-        "exceptions.duplicates" => Ok(Some(duplicate_ingestion_items(workspace, actor, role).await?)),
-        "exceptions.staged_missing" => Ok(Some(staged_missing_assignments(workspace, actor, role).await?)),
-        "exceptions.stale_proposals" => Ok(Some(stale_proposals(workspace, actor, role).await?)),
+        "exceptions.statement_lines" => Ok(Some(unmatched_statement_lines_in_context(workspace).await?)),
+        "exceptions.duplicates" => Ok(Some(duplicate_ingestion_items_in_context(workspace).await?)),
+        "exceptions.staged_missing" => Ok(Some(staged_missing_assignments_in_context(workspace).await?)),
+        "exceptions.stale_proposals" => Ok(Some(stale_proposals_in_context(workspace).await?)),
         _ => Ok(None),
     }
 }
 
 /// Full read-only overview of all 4 exception categories (zero model calls on load).
 pub async fn overview(workspace: Uuid, actor: i64, role: WorkspaceRole) -> laravel::Result<ExceptionsOverview> {
-    let r1 = unmatched_statement_lines(workspace, actor, role).await?;
-    let r2 = duplicate_ingestion_items(workspace, actor, role).await?;
-    let r3 = staged_missing_assignments(workspace, actor, role).await?;
-    let r4 = stale_proposals(workspace, actor, role).await?;
-    let total_count = r1.total_count + r2.total_count + r3.total_count + r4.total_count;
-    Ok(ExceptionsOverview {
-        total_count,
-        reports: vec![r1, r2, r3, r4],
+    with_workspace_context(workspace, Some(actor), role, async move |_| {
+        let r1 = unmatched_statement_lines_in_context(workspace).await?;
+        let r2 = duplicate_ingestion_items_in_context(workspace).await?;
+        let r3 = staged_missing_assignments_in_context(workspace).await?;
+        let r4 = stale_proposals_in_context(workspace).await?;
+        let total_count = r1.total_count + r2.total_count + r3.total_count + r4.total_count;
+        Ok(ExceptionsOverview {
+            total_count,
+            reports: vec![r1, r2, r3, r4],
+        })
     })
+    .await
 }
