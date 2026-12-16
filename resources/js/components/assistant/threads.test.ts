@@ -67,7 +67,9 @@ describe('Thread ownership', () => {
             expect(await send('Compare the printed total to account activity')).toHaveProperty('error');
             expect(await send('Compare these two invoices')).toHaveProperty('answer');
             expect(await send('Read the January closing balance for Cash')).toHaveProperty('error');
-            expect(post).toHaveBeenCalledTimes(2);
+            expect(await send('Read the account balance shown on this statement')).toHaveProperty('answer');
+            expect(await send('Compare this invoice with what we spent last month')).toHaveProperty('error');
+            expect(post).toHaveBeenCalledTimes(3);
         } finally {
             post.mockRestore();
         }

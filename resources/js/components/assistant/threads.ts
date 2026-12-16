@@ -223,13 +223,17 @@ function needsSeparateRead(question: string) {
     const workspace = /\b(?:activity|ledger|books|workspace|account|category|reconcile|journals?|transactions?)\b/i;
     const calculation =
         /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|calculate|sum|inflows?|outflows?)\b/i;
-    const document =
-        /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
-    if (/\b(?:activity|reconcile|calculate|sum)\b/i.test(question)) return true;
-    if (workspace.test(question) && (calculation.test(question) || /\b(?:compare|verify|check)\b/i.test(question)))
-        return true;
-    if (!calculation.test(question)) return false;
-    return !document.test(question) || /\b(?:and|then|also|our|my|versus|against|for)\b/i.test(question);
+    const explicitSource =
+        /\b(?:on|in|from|of) (?:this|the|that|these|those|an?) (?:attached |bank )?(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)[?.!]*$/i;
+    const mixed =
+        /\b(?:and|then|also|compare|verify|against|versus|with|books|ledger|workspace|our|we|my)\b|[,;?!].*\w/i;
+    if (/\b(?:reconcile|calculate|sum)\b/i.test(question)) return true;
+    if (explicitSource.test(question) && !mixed.test(question)) return false;
+    return (
+        calculation.test(question) ||
+        /\bactivity\b/i.test(question) ||
+        (workspace.test(question) && /\b(?:compare|verify|check)\b/i.test(question))
+    );
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
