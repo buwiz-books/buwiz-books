@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { cancelQuestion, checkedActivity, metric, sourcePath, type ActivityRequest } from './activity';
+import { cancelQuestion, checkedActivity, metric, questionView, sourcePath, type ActivityRequest } from './activity';
 import { parseReply } from './catalog';
 import { newThread, ask, enqueueActivity, enqueue, finish, history, answerChoice, stop } from './threads';
 
@@ -59,6 +59,11 @@ const response = {
 };
 
 describe('Books activity', () => {
+    it('never converts a broader Ledger view to posted-only activity', () => {
+        for (const statuses of [undefined, [], ['posted', 'draft'], ['draft']]) {
+            expect(questionView({ page: 'ledger', filter: { account_id: id, statuses } })).toBeNull();
+        }
+    });
     it('binds a typed question to the applied view, then resumes only the missing value on the same turn', async () => {
         const signal = new AbortController().signal;
         const draft = crypto.randomUUID();
@@ -68,7 +73,7 @@ describe('Books activity', () => {
             .mockResolvedValueOnce(Response.json({ ...response, result: pending }))
             .mockResolvedValueOnce(Response.json(response));
         try {
-            const filter = { account_id: id };
+            const filter = { account_id: id, statuses: ['posted'] };
             const initial = enqueue(
                 { ...newThread(1), draft: 'Account activity' },
                 new Map(),

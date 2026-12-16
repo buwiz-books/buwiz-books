@@ -145,8 +145,9 @@ export function questionView(view?: AppliedView) {
     if (view?.page === 'ledger') {
         const { statuses, account_id, date_from, date_to, ...other } = view.filter;
         if (
-            (statuses != null && !Array.isArray(statuses)) ||
-            (Array.isArray(statuses) && (statuses.length > 1 || (statuses.length === 1 && statuses[0] !== 'posted'))) ||
+            !Array.isArray(statuses) ||
+            statuses.length !== 1 ||
+            statuses[0] !== 'posted' ||
             Object.values(other).some((v) => (Array.isArray(v) ? v.length : v != null && v !== '')) ||
             !!date_from !== !!date_to ||
             (account_id && typeof account_id !== 'string')
