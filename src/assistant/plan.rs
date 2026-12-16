@@ -11,12 +11,14 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use laravel::str::Uuid;
+use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::activity::{eligible_operation, eligible_operations};
+use super::activity::{Fields, IntentDraft, eligible_operation, eligible_operations};
+use super::periods::{Calendar, Period, Range};
 use super::tmp::{Operation, Parameter, TokenKind, books_registry};
-use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
 use crate::config::services::Assistant;
 use crate::models::{AiCapability, WorkspaceRole};
 
@@ -411,6 +413,377 @@ pub async fn plan_catalog_with_budget(
         }),
         Err(error) => Err(PlanCallError::Provider(error)),
     })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopeBinding {
+    pub id: String,
+    pub label: String,
+    /// Server-verified field values (e.g., from `@view` or `last_resolve`), never supplied by the model.
+    pub fields: Fields,
+}
+
+impl ScopeBinding {
+    pub fn new(id: impl Into<String>, label: impl Into<String>, fields: Fields) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            fields,
+        }
+    }
+
+    pub fn choice(&self) -> ScopeChoice {
+        ScopeChoice::new(self.id.clone(), self.label.clone())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValidatedPlan {
+    Draft(IntentDraft),
+    Clarify,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanValidationError {
+    MalformedOutput,
+    MissingOperation,
+    UnexpectedOperation,
+    UnexpectedHints,
+    OperationNotAllowed(String),
+    UnknownField(String),
+    DuplicateField(String),
+    InvalidSource(String),
+    InventedQuestionText { field: String, text: String },
+    ModelSuppliedId { field: String },
+    ScopeFieldUnavailable { field: String, scope: String },
+    InvalidFieldValue { field: String },
+}
+
+/// Strictly parses a raw planner response and validates it into either the shared
+/// F4 `IntentDraft` or a `Clarify` / `Unsupported` stop. Prose, Markdown fences,
+/// multiple JSON objects, and malformed payloads always fail closed.
+pub fn validate_raw_plan_json(
+    raw: &str,
+    question: &str,
+    catalog: &PlanningCatalog,
+    scopes: &[ScopeBinding],
+    calendar: Calendar,
+) -> Result<ValidatedPlan, PlanValidationError> {
+    let plan = parse_json_strict::<ModelPlan>(raw).ok_or(PlanValidationError::MalformedOutput)?;
+    validate_model_plan(&plan, question, catalog, scopes, calendar)
+}
+
+/// Validates one parsed `ModelPlan` against the eligible `PlanningCatalog`, the
+/// literal user question, server-issued `ScopeBinding`s, and the workspace `Calendar`,
+/// producing the exact same `IntentDraft` used by F4 guided actions.
+pub fn validate_model_plan(
+    plan: &ModelPlan,
+    question: &str,
+    catalog: &PlanningCatalog,
+    scopes: &[ScopeBinding],
+    calendar: Calendar,
+) -> Result<ValidatedPlan, PlanValidationError> {
+    match plan.kind {
+        PlanKind::Clarify => {
+            if plan.operation.is_some() {
+                return Err(PlanValidationError::UnexpectedOperation);
+            }
+            if !plan.hints.is_empty() {
+                return Err(PlanValidationError::UnexpectedHints);
+            }
+            return Ok(ValidatedPlan::Clarify);
+        }
+        PlanKind::Unsupported => {
+            if plan.operation.is_some() {
+                return Err(PlanValidationError::UnexpectedOperation);
+            }
+            if !plan.hints.is_empty() {
+                return Err(PlanValidationError::UnexpectedHints);
+            }
+            return Ok(ValidatedPlan::Unsupported);
+        }
+        PlanKind::Propose => {}
+    }
+
+    let Some(op_id) = plan.operation.as_deref() else {
+        return Err(PlanValidationError::MissingOperation);
+    };
+    let Some(op) = catalog.operations().iter().find(|op| op.id == op_id) else {
+        return Err(PlanValidationError::OperationNotAllowed(op_id.to_string()));
+    };
+
+    let mut seen_fields: BTreeSet<&str> = BTreeSet::new();
+    let mut fields = Fields::new();
+
+    for hint in &plan.hints {
+        let Some(param) = op.fields.iter().find(|f| f.name == hint.field) else {
+            return Err(PlanValidationError::UnknownField(hint.field.clone()));
+        };
+        if !seen_fields.insert(&hint.field) {
+            return Err(PlanValidationError::DuplicateField(hint.field.clone()));
+        }
+
+        if hint.source == "question" {
+            let text = hint.text.trim();
+            if text.is_empty() || !contains_literal_span(question, text) {
+                return Err(PlanValidationError::InventedQuestionText {
+                    field: hint.field.clone(),
+                    text: hint.text.clone(),
+                });
+            }
+            if Uuid::parse_str(text).is_ok() {
+                return Err(PlanValidationError::ModelSuppliedId {
+                    field: hint.field.clone(),
+                });
+            }
+            let value = convert_question_hint(param, text, calendar)?;
+            fields.insert(param.name.clone(), value);
+        } else {
+            let Some(scope) = scopes.iter().find(|s| s.id == hint.source) else {
+                return Err(PlanValidationError::InvalidSource(hint.source.clone()));
+            };
+            if !param.accepts_scope {
+                return Err(PlanValidationError::ScopeFieldUnavailable {
+                    field: hint.field.clone(),
+                    scope: hint.source.clone(),
+                });
+            }
+            let Some(value) = scope.fields.get(&param.name).filter(|v| !v.is_null()) else {
+                return Err(PlanValidationError::ScopeFieldUnavailable {
+                    field: hint.field.clone(),
+                    scope: hint.source.clone(),
+                });
+            };
+            fields.insert(param.name.clone(), value.clone());
+        }
+    }
+
+    Ok(ValidatedPlan::Draft(IntentDraft::new(
+        op.id.clone(),
+        op.metric_version,
+        fields,
+    )))
+}
+
+fn convert_question_hint(param: &PlannedField, text: &str, calendar: Calendar) -> Result<Value, PlanValidationError> {
+    match param.kind {
+        TokenKind::Account | TokenKind::Category => Ok(Value::String(text.to_string())),
+        TokenKind::Period => {
+            let period = parse_period_hint(text, calendar).ok_or_else(|| PlanValidationError::InvalidFieldValue {
+                field: param.name.clone(),
+            })?;
+            serde_json::to_value(period).map_err(|_| PlanValidationError::InvalidFieldValue {
+                field: param.name.clone(),
+            })
+        }
+        TokenKind::Enum => {
+            let canonical = param
+                .values
+                .iter()
+                .find(|allowed| allowed.eq_ignore_ascii_case(text))
+                .ok_or_else(|| PlanValidationError::InvalidFieldValue {
+                    field: param.name.clone(),
+                })?;
+            Ok(Value::String(canonical.clone()))
+        }
+        TokenKind::Boolean => {
+            let normalized = collapse_whitespace_lower(text);
+            match normalized.as_str() {
+                "true" | "yes" | "with children" | "include children" | "including children" => Ok(Value::Bool(true)),
+                "false" | "no" | "without children" | "exclude children" | "excluding children" => {
+                    Ok(Value::Bool(false))
+                }
+                _ => Err(PlanValidationError::InvalidFieldValue {
+                    field: param.name.clone(),
+                }),
+            }
+        }
+        _ => Err(PlanValidationError::InvalidFieldValue {
+            field: param.name.clone(),
+        }),
+    }
+}
+
+fn collapse_whitespace_lower(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_space = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            prev_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn contains_literal_span(question: &str, hint_text: &str) -> bool {
+    let haystack = collapse_whitespace_lower(question);
+    let needle = collapse_whitespace_lower(hint_text);
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let needle_first_alnum = needle.chars().next().is_some_and(char::is_alphanumeric);
+    let needle_last_alnum = needle.chars().last().is_some_and(char::is_alphanumeric);
+
+    for (start, _) in haystack.match_indices(&needle) {
+        let end = start + needle.len();
+        let left_ok = !needle_first_alnum
+            || haystack[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_alphanumeric());
+        let right_ok = !needle_last_alnum || haystack[end..].chars().next().is_none_or(|ch| !ch.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Deterministically parses natural-language or ISO period hints into a `Period`
+/// validated against the workspace `Calendar`. Books computes all actual dates.
+pub fn parse_period_hint(text: &str, calendar: Calendar) -> Option<Period> {
+    let cleaned = collapse_whitespace_lower(text);
+    let trimmed = cleaned.trim_matches(|ch: char| matches!(ch, '?' | '!' | '.' | ','));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let period = match trimmed {
+        "this month" | "current month" | "mtd" | "month to date" => Period::ThisMonth {},
+        "last month" | "previous month" => {
+            let (year, month) = if calendar.today.month() == 1 {
+                (calendar.today.year().checked_sub(1)?, 12)
+            } else {
+                (calendar.today.year(), calendar.today.month() - 1)
+            };
+            Period::Month { year, month }
+        }
+        "this quarter" | "current quarter" | "qtd" | "quarter to date" => Period::ThisQuarter {},
+        "last quarter" | "previous quarter" => {
+            let current_q = (calendar.today.month() - calendar.fiscal_start).rem_euclid(12) / 3 + 1;
+            let (year, quarter) = if current_q == 1 {
+                (calendar.fiscal_year().checked_sub(1)?, 4)
+            } else {
+                (calendar.fiscal_year(), current_q - 1)
+            };
+            Period::Quarter { year, quarter }
+        }
+        "today" => Period::Date { date: calendar.today },
+        "yesterday" => Period::Date {
+            date: calendar.today.yesterday().ok()?,
+        },
+        _ => parse_structured_period(trimmed, calendar)?,
+    };
+
+    period.resolve(calendar).is_some().then_some(period)
+}
+
+fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> {
+    // ISO single date: YYYY-MM-DD
+    if let Ok(date) = trimmed.parse::<Date>() {
+        return Some(Period::Date { date });
+    }
+
+    // ISO date range: "YYYY-MM-DD to YYYY-MM-DD", "YYYY-MM-DD..YYYY-MM-DD", "YYYY-MM-DD - YYYY-MM-DD"
+    for sep in [" to ", "..", " - "] {
+        if let Some((left, right)) = trimmed.split_once(sep)
+            && let (Ok(from), Ok(to)) = (left.trim().parse::<Date>(), right.trim().parse::<Date>())
+        {
+            return Some(Period::Ranges {
+                ranges: vec![Range { from, to }],
+            });
+        }
+    }
+
+    // ISO month: YYYY-MM
+    if let Some((y, m)) = trimmed.split_once('-')
+        && y.len() == 4
+        && m.len() == 2
+        && let (Ok(year), Ok(month)) = (y.parse::<i16>(), m.parse::<i8>())
+        && (1..=12).contains(&month)
+    {
+        return Some(Period::Month { year, month });
+    }
+
+    // Quarter forms: "q1", "q1 2026", "2026 q1", "q1-2026", "2026-q1"
+    if let Some(q) = parse_quarter_token(trimmed) {
+        return Some(Period::Quarter {
+            year: calendar.fiscal_year(),
+            quarter: q,
+        });
+    }
+    let parts: Vec<&str> = trimmed
+        .split(|ch: char| ch.is_whitespace() || ch == '-')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() == 2 {
+        if let (Some(quarter), Some(year)) = (parse_quarter_token(parts[0]), parse_year_token(parts[1])) {
+            return Some(Period::Quarter { year, quarter });
+        }
+        if let (Some(year), Some(quarter)) = (parse_year_token(parts[0]), parse_quarter_token(parts[1])) {
+            return Some(Period::Quarter { year, quarter });
+        }
+        if let (Some(month), Some(year)) = (parse_month_name(parts[0]), parse_year_token(parts[1])) {
+            return Some(Period::Month { year, month });
+        }
+        if let (Some(year), Some(month)) = (parse_year_token(parts[0]), parse_month_name(parts[1])) {
+            return Some(Period::Month { year, month });
+        }
+    }
+
+    // Month name alone: "dec", "december" -> current workspace calendar year
+    if let Some(month) = parse_month_name(trimmed) {
+        return Some(Period::Month {
+            year: calendar.today.year(),
+            month,
+        });
+    }
+
+    None
+}
+
+fn parse_quarter_token(token: &str) -> Option<i8> {
+    match token {
+        "q1" => Some(1),
+        "q2" => Some(2),
+        "q3" => Some(3),
+        "q4" => Some(4),
+        _ => None,
+    }
+}
+
+fn parse_year_token(token: &str) -> Option<i16> {
+    (token.len() == 4)
+        .then(|| token.parse::<i16>().ok())
+        .flatten()
+        .filter(|year| (1000..=9999).contains(year))
+}
+
+fn parse_month_name(token: &str) -> Option<i8> {
+    match token {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
 }
 
 pub fn route_books_turn(role: WorkspaceRole, local_pilot: bool, input: &TurnInput<'_>) -> RouteDecision {

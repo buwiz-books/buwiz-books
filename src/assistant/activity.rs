@@ -22,7 +22,7 @@ const ACCOUNT: &str = "ledger.account_activity";
 const CATEGORY: &str = "accounts.category_activity";
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
-type Fields = BTreeMap<String, Value>;
+pub type Fields = BTreeMap<String, Value>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,14 +112,24 @@ struct Owner {
     role: WorkspaceRole,
 }
 
-struct IntentDraft {
-    operation: String,
-    metric_version: u32,
-    fields: Fields,
-    record_version: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntentDraft {
+    pub operation: String,
+    pub metric_version: u32,
+    pub fields: Fields,
+    pub(crate) record_version: Option<String>,
 }
 
 impl IntentDraft {
+    pub fn new(operation: String, metric_version: u32, fields: Fields) -> Self {
+        Self {
+            operation,
+            metric_version,
+            fields,
+            record_version: None,
+        }
+    }
+
     fn from_action(action: Action) -> Option<Self> {
         let registry = books_registry();
         let key = action.operation.trim();

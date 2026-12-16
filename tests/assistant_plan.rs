@@ -1,9 +1,14 @@
+use app::assistant::activity::{Fields, IntentDraft};
+use app::assistant::periods::{Calendar, Period};
 use app::assistant::plan::{
-    MatchSource, PlanningCatalog, RouteDecision, ScopeChoice, TurnInput, UnavailableReason, route_books_turn,
-    route_turn,
+    MatchSource, ModelPlan, PlanHint, PlanKind, PlanValidationError, PlanningCatalog, RouteDecision, ScopeBinding,
+    ScopeChoice, TurnInput, UnavailableReason, ValidatedPlan, parse_period_hint, route_books_turn, route_turn,
+    validate_model_plan, validate_raw_plan_json,
 };
 use app::assistant::tmp::{Approval, Effect, EvidenceKind, Risk, books_registry};
 use app::models::WorkspaceRole;
+use laravel::str::Uuid;
+use laravel::time::civil::Date;
 use serde_json::json;
 
 #[test]
@@ -545,4 +550,429 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
             other => panic!("expected NeedsPlan, got {other:?}"),
         }
     }
+}
+
+fn fixed_calendar(year: i16, month: i8, day: i8, fiscal_start: i8) -> Calendar {
+    Calendar {
+        today: Date::new(year, month, day).expect("valid date"),
+        fiscal_start,
+    }
+}
+
+#[test]
+fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_periods_and_filters() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+
+    let raw = r#"{
+        "kind": "propose",
+        "operation": "ledger.account_activity",
+        "hints": [
+            {"field": "account", "source": "question", "text": "Cash in Bank"},
+            {"field": "period", "source": "question", "text": "this month"},
+            {"field": "status", "source": "question", "text": "DRAFT"}
+        ]
+    }"#;
+    let validated = validate_raw_plan_json(
+        raw,
+        "Show activity for Cash in Bank this month draft",
+        &catalog,
+        &[],
+        calendar,
+    )
+    .expect("valid proposal");
+
+    let mut expected_fields = Fields::new();
+    expected_fields.insert("account".into(), json!("Cash in Bank"));
+    expected_fields.insert("period".into(), json!({"mode": "this_month"}));
+    expected_fields.insert("status".into(), json!("draft"));
+    assert_eq!(
+        validated,
+        ValidatedPlan::Draft(IntentDraft::new("ledger.account_activity".into(), 1, expected_fields,))
+    );
+
+    let category_raw = r#"{
+        "kind": "propose",
+        "operation": "accounts.category_activity",
+        "hints": [
+            {"field": "category", "source": "question", "text": "Utilities"},
+            {"field": "period", "source": "question", "text": "last month"},
+            {"field": "include_children", "source": "question", "text": "without children"}
+        ]
+    }"#;
+    let validated_cat = validate_raw_plan_json(
+        category_raw,
+        "How much did we spend on Utilities last month without children?",
+        &catalog,
+        &[],
+        calendar,
+    )
+    .expect("valid category proposal");
+
+    let mut cat_fields = Fields::new();
+    cat_fields.insert("category".into(), json!("Utilities"));
+    cat_fields.insert("period".into(), json!({"mode": "month", "year": 2026, "month": 11}));
+    cat_fields.insert("include_children".into(), json!(false));
+    assert_eq!(
+        validated_cat,
+        ValidatedPlan::Draft(IntentDraft::new("accounts.category_activity".into(), 1, cat_fields,))
+    );
+
+    // Clarify and unsupported pass cleanly without producing a draft.
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"clarify","operation":null,"hints":[]}"#,
+            "Show activity",
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Ok(ValidatedPlan::Clarify)
+    );
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"unsupported","operation":null,"hints":[]}"#,
+            "Forecast cash flow",
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Ok(ValidatedPlan::Unsupported)
+    );
+}
+
+#[test]
+fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_references() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+
+    let account_id = Uuid::nil();
+    let mut scope_fields = Fields::new();
+    scope_fields.insert("account".into(), json!({"id": account_id}));
+    let scopes = vec![ScopeBinding::new("view_scope", "Current view", scope_fields)];
+
+    // Valid scope reference uses server-verified field value (never trusting hint.text).
+    let plan = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![
+            PlanHint {
+                field: "account".into(),
+                source: "view_scope".into(),
+                text: "ignored-model-text".into(),
+            },
+            PlanHint {
+                field: "period".into(),
+                source: "question".into(),
+                text: "Dec 2026".into(),
+            },
+        ],
+    };
+    let validated = validate_model_plan(&plan, "Show this account for Dec 2026", &catalog, &scopes, calendar)
+        .expect("scope binding resolves account");
+    match validated {
+        ValidatedPlan::Draft(draft) => {
+            assert_eq!(draft.fields.get("account"), Some(&json!({"id": account_id})));
+            assert_eq!(
+                draft.fields.get("period"),
+                Some(&json!({"mode": "month", "year": 2026, "month": 12}))
+            );
+        }
+        other => panic!("expected Draft, got {other:?}"),
+    }
+
+    // Invented / out-of-scope source ID is rejected.
+    let bad_source = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "other_workspace_scope".into(),
+            text: "current".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&bad_source, "Show this account", &catalog, &scopes, calendar),
+        Err(PlanValidationError::InvalidSource("other_workspace_scope".into()))
+    );
+
+    // Scope reference for a field missing from the ScopeBinding is rejected.
+    let missing_scope_field = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "period".into(),
+            source: "view_scope".into(),
+            text: "current".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&missing_scope_field, "Show this period", &catalog, &scopes, calendar),
+        Err(PlanValidationError::ScopeFieldUnavailable {
+            field: "period".into(),
+            scope: "view_scope".into(),
+        })
+    );
+
+    // Scope reference for a field that does not accept @view (status) is rejected.
+    let mut scope_with_status = Fields::new();
+    scope_with_status.insert("status".into(), json!("draft"));
+    let scopes_status = vec![ScopeBinding::new("view_scope", "Current view", scope_with_status)];
+    let disallowed_scope_field = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "status".into(),
+            source: "view_scope".into(),
+            text: "draft".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(
+            &disallowed_scope_field,
+            "Show activity",
+            &catalog,
+            &scopes_status,
+            calendar
+        ),
+        Err(PlanValidationError::ScopeFieldUnavailable {
+            field: "status".into(),
+            scope: "view_scope".into(),
+        })
+    );
+}
+
+#[test]
+fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_supplied_ids() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+
+    // Invented source words not present in the question.
+    let invented = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "question".into(),
+            text: "Petty Cash".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&invented, "Show Cash in Bank this month", &catalog, &[], calendar),
+        Err(PlanValidationError::InventedQuestionText {
+            field: "account".into(),
+            text: "Petty Cash".into(),
+        })
+    );
+
+    // Word-boundary check prevents substring smuggling ("cash" inside "cashing").
+    let partial_word = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "question".into(),
+            text: "cash".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&partial_word, "Show cashing activity", &catalog, &[], calendar),
+        Err(PlanValidationError::InventedQuestionText {
+            field: "account".into(),
+            text: "cash".into(),
+        })
+    );
+
+    // Unknown field rejected.
+    let unknown_field = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "amount".into(),
+            source: "question".into(),
+            text: "100".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&unknown_field, "Show 100", &catalog, &[], calendar),
+        Err(PlanValidationError::UnknownField("amount".into()))
+    );
+
+    // Duplicate field rejected.
+    let duplicate = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![
+            PlanHint {
+                field: "account".into(),
+                source: "question".into(),
+                text: "Cash".into(),
+            },
+            PlanHint {
+                field: "account".into(),
+                source: "question".into(),
+                text: "Bank".into(),
+            },
+        ],
+    };
+    assert_eq!(
+        validate_model_plan(&duplicate, "Show Cash and Bank", &catalog, &[], calendar),
+        Err(PlanValidationError::DuplicateField("account".into()))
+    );
+
+    // Model-supplied raw UUID is rejected even if echoed from the prompt.
+    let uuid_str = "550e8400-e29b-41d4-a716-446655440000";
+    let model_id = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "question".into(),
+            text: uuid_str.into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&model_id, &format!("Show account {uuid_str}"), &catalog, &[], calendar),
+        Err(PlanValidationError::ModelSuppliedId {
+            field: "account".into(),
+        })
+    );
+
+    // Preview-only / disallowed operation rejected.
+    let disallowed_op = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("reports.profit_and_loss".into()),
+        hints: vec![],
+    };
+    assert_eq!(
+        validate_model_plan(&disallowed_op, "Show profit and loss", &catalog, &[], calendar),
+        Err(PlanValidationError::OperationNotAllowed(
+            "reports.profit_and_loss".into()
+        ))
+    );
+
+    // Invalid enum / period values rejected.
+    let bad_enum = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "status".into(),
+            source: "question".into(),
+            text: "approved".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&bad_enum, "Show approved activity", &catalog, &[], calendar),
+        Err(PlanValidationError::InvalidFieldValue { field: "status".into() })
+    );
+
+    let reversed_period = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "period".into(),
+            source: "question".into(),
+            text: "2026-12-31 to 2026-12-01".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(
+            &reversed_period,
+            "Show activity from 2026-12-31 to 2026-12-01",
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Err(PlanValidationError::InvalidFieldValue { field: "period".into() })
+    );
+}
+
+#[test]
+fn prose_fences_multiple_proposals_and_malformed_output_never_become_drafts() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+    let question = "Show Cash in Bank for this month";
+
+    let valid = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[]}"#;
+    let cases = [
+        format!("Sure! {valid}"),
+        format!("```json\n{valid}\n```"),
+        format!("{valid}{valid}"),
+        format!("[{valid},{valid}]"),
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"total":"192900"}"#.to_string(),
+        "Cash in Bank had PHP 192,900.00 in debits.".to_string(),
+    ];
+    for raw in &cases {
+        assert_eq!(
+            validate_raw_plan_json(raw, question, &catalog, &[], calendar),
+            Err(PlanValidationError::MalformedOutput),
+            "malformed/prose output must fail closed: {raw}"
+        );
+    }
+
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"clarify","operation":"ledger.account_activity","hints":[]}"#,
+            question,
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Err(PlanValidationError::UnexpectedOperation)
+    );
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"unsupported","operation":null,"hints":[{"field":"account","source":"question","text":"Cash"}]}"#,
+            question,
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Err(PlanValidationError::UnexpectedHints)
+    );
+}
+
+#[test]
+fn period_hint_parser_handles_relative_iso_month_quarter_and_fiscal_boundaries() {
+    // Jan 15, 2026 with April fiscal start (fiscal year 2025, Q4 = Jan–Mar 2026, Q3 = Oct–Dec 2025).
+    let cal = fixed_calendar(2026, 1, 15, 4);
+
+    assert!(matches!(
+        parse_period_hint("this month", cal),
+        Some(Period::ThisMonth {})
+    ));
+    assert!(matches!(
+        parse_period_hint("last month", cal),
+        Some(Period::Month { year: 2025, month: 12 })
+    ));
+    assert!(matches!(
+        parse_period_hint("this quarter", cal),
+        Some(Period::ThisQuarter {})
+    ));
+    assert!(matches!(
+        parse_period_hint("last quarter", cal),
+        Some(Period::Quarter { year: 2025, quarter: 3 })
+    ));
+    assert!(matches!(
+        parse_period_hint("yesterday", cal),
+        Some(Period::Date { date }) if date == Date::new(2026, 1, 14).unwrap()
+    ));
+    assert!(matches!(
+        parse_period_hint("2026-12", cal),
+        Some(Period::Month { year: 2026, month: 12 })
+    ));
+    assert!(matches!(
+        parse_period_hint("Dec 2026", cal),
+        Some(Period::Month { year: 2026, month: 12 })
+    ));
+    assert!(matches!(
+        parse_period_hint("Q2 2026", cal),
+        Some(Period::Quarter { year: 2026, quarter: 2 })
+    ));
+    assert!(parse_period_hint("2026-12-01 to 2026-12-14", cal).is_some());
+
+    // Over-limit (> 366 days) and reversed ranges fail closed.
+    assert!(parse_period_hint("2025-01-01 to 2026-12-31", cal).is_none());
+    assert!(parse_period_hint("2026-12-14 to 2026-12-01", cal).is_none());
+    assert!(parse_period_hint("sometime last year maybe", cal).is_none());
 }
