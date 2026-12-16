@@ -58,6 +58,7 @@ pub struct MemoryPreferencesSnapshot {
     pub preferences: Vec<PreferenceEntry>,
 }
 
+#[derive(Clone)]
 struct PendingProposal {
     workspace: Uuid,
     actor: i64,
@@ -207,6 +208,7 @@ pub async fn approve_memory(
         guard.remove(&proposal_id).unwrap()
     };
 
+    let restore = pending.clone();
     let id = str::uuid();
     let key = pending.key;
     let value = pending.value;
@@ -232,6 +234,10 @@ pub async fn approve_memory(
             .await?
             .unwrap_or(0);
             if count >= MAX_MEMORIES {
+                if restore.expires_at > Instant::now() {
+                    let mut guard = proposals().lock().unwrap_or_else(|e| e.into_inner());
+                    guard.insert(proposal_id, restore);
+                }
                 laravel::abort!(
                     422,
                     "Memory limit reached (50). Delete an existing memory before saving a new one."
