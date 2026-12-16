@@ -378,6 +378,7 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
     for question in [
         "Show category activity for Utilities and how much in Savings?",
         "Show category activity for Utilities and how much in Savings before I approve this proposal?",
+        "Show category activity for Utilities and how much in Savings before I can approve this proposal?",
         "How much in Savings before we reject this proposal and category activity for Utilities?",
         "How much in Savings and category activity for Utilities?",
         "How much in Utilities and Communications category activity and how much in Savings?",
@@ -614,6 +615,7 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
         "Show activity for Cash in Bank this month",
         "How much moved through BDO checking in December?",
         "Show account activity for Cash in Bank before I approve this proposal",
+        "Show account activity for Cash in Bank before I can approve this proposal",
         "Before we reject this proposal, show account activity for Cash in Bank",
     ] {
         let decision = route_books_turn(

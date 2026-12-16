@@ -1126,8 +1126,15 @@ fn embedded_operation_match(op: &Operation, normalized: &str) -> bool {
 }
 
 fn is_write_request(prefix: &str) -> bool {
-    // "Before I approve this proposal" describes the user's own action, not a command.
-    let mut words = prefix.split_ascii_whitespace().rev();
+    // "Before I approve this proposal" / "before I can approve this proposal" describes
+    // the user's own action, not a command.
+    let mut words = prefix.split_ascii_whitespace().rev().peekable();
+    if matches!(
+        words.peek(),
+        Some(&("can" | "could" | "should" | "would" | "will" | "may" | "might"))
+    ) {
+        words.next();
+    }
     !matches!(
         (words.next(), words.next()),
         (Some("i" | "we"), Some("before" | "after" | "when" | "if" | "once"))
