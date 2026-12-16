@@ -22,7 +22,8 @@ const MAX_RESOLVED_PREFERENCES: i64 = 20;
 const MAX_KEY_CHARS: usize = 80;
 const MAX_VALUE_CHARS: usize = 500;
 const PROPOSAL_TTL_SECS: u64 = 300;
-const MAX_PENDING_PROPOSALS: usize = 256;
+const MAX_PENDING_PER_ACTOR: usize = 16;
+const MAX_PENDING_GLOBAL: usize = 4096;
 
 #[derive(Debug, Serialize, db::FromRow)]
 pub struct MemorySummary {
@@ -129,10 +130,21 @@ pub fn propose_memory(
 
     let mut guard = proposals().lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, p| p.expires_at > now);
-    if guard.len() >= MAX_PENDING_PROPOSALS
-        && let Some(oldest) = guard.iter().min_by_key(|(_, p)| p.expires_at).map(|(id, _)| *id)
+    let actor_count = guard
+        .values()
+        .filter(|p| p.workspace == workspace && p.actor == actor)
+        .count();
+    if actor_count >= MAX_PENDING_PER_ACTOR
+        && let Some(oldest) = guard
+            .iter()
+            .filter(|(_, p)| p.workspace == workspace && p.actor == actor)
+            .min_by_key(|(_, p)| p.expires_at)
+            .map(|(id, _)| *id)
     {
         guard.remove(&oldest);
+    }
+    if guard.len() >= MAX_PENDING_GLOBAL {
+        laravel::abort!(429, "Too many pending memory proposals; try again shortly");
     }
     guard.insert(
         proposal_id,
