@@ -213,7 +213,7 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
             detail: format!("Potential duplicate staged row ({})", r.ingestion_state),
             date: Some(r.tx_date),
             amount: Some(r.amount),
-            review_path: format!("/ingestion/{}", r.source_id),
+            review_path: format!("/review/transactions?envelope_id={}", r.source_id),
         })
         .collect();
 
@@ -287,7 +287,7 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
                 detail,
                 date: Some(r.tx_date),
                 amount: Some(r.amount),
-                review_path: format!("/ingestion/{}", r.source_id),
+                review_path: format!("/review/transactions?envelope_id={}", r.source_id),
             }
         })
         .collect();
@@ -354,7 +354,7 @@ async fn stale_proposals_in_context(workspace: Uuid) -> laravel::Result<Exceptio
                 detail,
                 date: Some(r.updated_date),
                 amount: None,
-                review_path: "/approvals".to_string(),
+                review_path: "/review".to_string(),
             }
         })
         .collect();
