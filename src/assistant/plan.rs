@@ -421,6 +421,8 @@ pub struct ScopeBinding {
     pub label: String,
     /// Server-verified field values (e.g., from `@view` or `last_resolve`), never supplied by the model.
     pub fields: Fields,
+    /// Optional server-verified record version bound to the scope's entity for stale-view detection.
+    pub record_version: Option<String>,
 }
 
 impl ScopeBinding {
@@ -429,7 +431,13 @@ impl ScopeBinding {
             id: id.into(),
             label: label.into(),
             fields,
+            record_version: None,
         }
+    }
+
+    pub fn with_record_version(mut self, version: Option<String>) -> Self {
+        self.record_version = version;
+        self
     }
 
     pub fn choice(&self) -> ScopeChoice {
@@ -515,6 +523,7 @@ pub fn validate_model_plan(
 
     let mut seen_fields: BTreeSet<&str> = BTreeSet::new();
     let mut fields = Fields::new();
+    let mut record_version: Option<String> = None;
 
     for hint in &plan.hints {
         let Some(param) = op.fields.iter().find(|f| f.name == hint.field) else {
@@ -555,15 +564,18 @@ pub fn validate_model_plan(
                     scope: hint.source.clone(),
                 });
             };
+            if matches!(param.kind, TokenKind::Account | TokenKind::Category)
+                && let Some(version) = &scope.record_version
+            {
+                record_version = Some(version.clone());
+            }
             fields.insert(param.name.clone(), value.clone());
         }
     }
 
-    Ok(ValidatedPlan::Draft(IntentDraft::new(
-        op.id.clone(),
-        op.metric_version,
-        fields,
-    )))
+    let mut draft = IntentDraft::new(op.id.clone(), op.metric_version, fields);
+    draft.record_version = record_version;
+    Ok(ValidatedPlan::Draft(draft))
 }
 
 fn convert_question_hint(param: &PlannedField, text: &str, calendar: Calendar) -> Result<Value, PlanValidationError> {

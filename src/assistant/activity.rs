@@ -11,6 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::periods::{Calendar, MAX_DAYS, Period, Range};
+use super::plan::{
+    PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_question,
+    route_books_turn, validate_model_plan,
+};
 use super::tmp::{Approval, Effect, EvidenceKind, Operation, OutputMode, Risk, books_registry, check_invocation_gate};
 use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver};
 use crate::accounting::{CategoryActivityService, LedgerReadService};
@@ -41,14 +45,44 @@ pub struct Request {
     message: Message,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewHint {
+    #[serde(default)]
+    account: Option<Uuid>,
+    #[serde(default)]
+    category: Option<Uuid>,
+    #[serde(default)]
+    period: Option<Period>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Operation(Action),
-    Batch { actions: Vec<Action> },
-    Resume { draft: Uuid, fields: Fields },
-    FollowUp { scope: Uuid },
-    Question { question: String },
+    Batch {
+        actions: Vec<Action>,
+    },
+    Resume {
+        draft: Uuid,
+        fields: Fields,
+    },
+    FollowUp {
+        scope: Uuid,
+    },
+    Dismiss {
+        draft: Uuid,
+    },
+    Cancel,
+    Question {
+        question: String,
+        #[serde(default)]
+        view: Option<ViewHint>,
+        #[serde(default)]
+        scope: Option<Uuid>,
+    },
 }
 
 fn pilot() -> bool {
@@ -163,8 +197,67 @@ struct Saved {
     missing: Vec<String>,
 }
 
+type TurnKey = (Uuid, i64, Uuid, Uuid);
+
 // No amounts or provider messages. A restart or different worker fails closed.
 static REFERENCES: LazyLock<Mutex<HashMap<Uuid, Saved>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CANCELLED_TURNS: LazyLock<Mutex<HashMap<TurnKey, i64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn turn_key(owner: Owner) -> TurnKey {
+    (owner.workspace, owner.actor, owner.thread, owner.turn)
+}
+
+fn mark_turn_cancelled(owner: Owner) {
+    let now = laravel::now().timestamp().as_second();
+    if let Ok(mut cancelled) = CANCELLED_TURNS.lock() {
+        cancelled.retain(|_, expires| *expires > now);
+        if cancelled.len() < 4096 {
+            cancelled.insert(turn_key(owner), now + TTL);
+        }
+    }
+}
+
+fn is_turn_cancelled(owner: Owner) -> bool {
+    let now = laravel::now().timestamp().as_second();
+    CANCELLED_TURNS
+        .lock()
+        .ok()
+        .and_then(|cancelled| cancelled.get(&turn_key(owner)).copied())
+        .is_some_and(|expires| expires > now)
+}
+
+fn dismiss(id: Uuid, owner: Owner) -> bool {
+    let now = laravel::now().timestamp().as_second();
+    let Ok(mut refs) = REFERENCES.lock() else {
+        return false;
+    };
+    let Some(entry) = refs.get(&id) else {
+        return false;
+    };
+    if entry.expires <= now || entry.owner != owner || entry.missing.is_empty() {
+        return false;
+    }
+    refs.remove(&id);
+    drop(refs);
+    mark_turn_cancelled(owner);
+    true
+}
+
+fn peek_thread_scope(id: Uuid, owner: Owner) -> Option<(Fields, Option<String>)> {
+    let now = laravel::now().timestamp().as_second();
+    let refs = REFERENCES.lock().ok()?;
+    let entry = refs.get(&id)?;
+    if entry.expires <= now
+        || entry.owner.workspace != owner.workspace
+        || entry.owner.actor != owner.actor
+        || entry.owner.thread != owner.thread
+        || entry.owner.role != owner.role
+        || !entry.missing.is_empty()
+    {
+        return None;
+    }
+    Some((entry.draft.fields.clone(), entry.draft.record_version.clone()))
+}
 
 fn save(owner: Owner, draft: IntentDraft, missing: Vec<String>) -> Option<Uuid> {
     let now = laravel::now().timestamp().as_second();
@@ -209,6 +302,140 @@ fn unavailable() -> Value {
     json!({"kind":"unavailable"})
 }
 
+fn choose_operation(candidates: &[String]) -> Value {
+    json!({"kind":"choose","missing":["operation"],"operations":candidates,"candidates":[]})
+}
+
+async fn live_role_matches(owner: Owner) -> laravel::Result<bool> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    with_workspace_context(ws, Some(actor), owner.role, async move |_| {
+        let role: Option<String> =
+            db::query!("SELECT role FROM workspace_members WHERE workspace_id={ws} AND user_id={actor} FOR SHARE")
+                .scalar()
+                .await?;
+        Ok(role.as_deref() == Some(owner.role.as_str()))
+    })
+    .await
+}
+
+fn build_question_scopes(
+    owner: Owner,
+    view: Option<ViewHint>,
+    scope_id: Option<Uuid>,
+    calendar: Calendar,
+) -> Result<Vec<ScopeBinding>, ()> {
+    let mut scopes = Vec::new();
+    if let Some(view) = view {
+        let mut fields = Fields::new();
+        if let Some(account_id) = view.account {
+            fields.insert("account".into(), json!({"id": account_id}));
+        }
+        if let Some(category_id) = view.category {
+            fields.insert("category".into(), json!({"id": category_id}));
+        }
+        if let Some(period) = view.period {
+            let Some(ranges) = period.resolve(calendar) else {
+                return Err(());
+            };
+            fields.insert("period".into(), json!({"mode": "ranges", "ranges": ranges}));
+        }
+        if !fields.is_empty() {
+            scopes.push(ScopeBinding::new("view_scope", "Current view", fields).with_record_version(view.version));
+        }
+    }
+    if let Some(scope_id) = scope_id {
+        let Some((fields, version)) = peek_thread_scope(scope_id, owner) else {
+            return Err(());
+        };
+        if !fields.is_empty() {
+            scopes.push(ScopeBinding::new("last_scope", "Previous result", fields).with_record_version(version));
+        }
+    }
+    Ok(scopes)
+}
+
+enum QuestionPlanResult {
+    Draft(IntentDraft),
+    Stop(Value),
+}
+
+async fn plan_v2_question(
+    owner: Owner,
+    question: String,
+    view: Option<ViewHint>,
+    scope_id: Option<Uuid>,
+    calendar: Calendar,
+) -> laravel::Result<QuestionPlanResult> {
+    if question.trim().is_empty() || question.len() > 4000 {
+        laravel::abort!(422, "Invalid question")
+    }
+    if !live_role_matches(owner).await? {
+        return Ok(QuestionPlanResult::Stop(json!({"kind":"denied"})));
+    }
+    if is_turn_cancelled(owner) {
+        return Ok(QuestionPlanResult::Stop(unavailable()));
+    }
+    let Ok(scopes) = build_question_scopes(owner, view, scope_id, calendar) else {
+        return Ok(QuestionPlanResult::Stop(unavailable()));
+    };
+    let scope_choices: Vec<ScopeChoice> = scopes.iter().map(ScopeBinding::choice).collect();
+    let local = pilot();
+    let decision = route_books_turn(
+        owner.role,
+        local,
+        &TurnInput {
+            question: &question,
+            scope_choices: &scope_choices,
+            ..Default::default()
+        },
+    );
+    match decision {
+        RouteDecision::Denied => Ok(QuestionPlanResult::Stop(json!({"kind":"denied"}))),
+        RouteDecision::Unavailable { .. } | RouteDecision::SeparateAttachments => {
+            Ok(QuestionPlanResult::Stop(unavailable()))
+        }
+        RouteDecision::Ambiguous { candidates } | RouteDecision::MultiIntent { candidates } => {
+            Ok(QuestionPlanResult::Stop(choose_operation(&candidates)))
+        }
+        RouteDecision::Direct { operation_id, .. } => {
+            let Some(op) = books_registry()
+                .get(&operation_id)
+                .and_then(|op| eligible_operation(op, owner.role, local))
+            else {
+                return Ok(QuestionPlanResult::Stop(unavailable()));
+            };
+            Ok(QuestionPlanResult::Draft(IntentDraft::new(
+                op.id,
+                op.metric_version,
+                Fields::new(),
+            )))
+        }
+        RouteDecision::NeedsPlan { operations, .. } => {
+            // Run model planning strictly outside any DB transaction.
+            let outcome = match plan_question(
+                owner.workspace,
+                Some(owner.actor),
+                owner.role,
+                local,
+                &question,
+                &scope_choices,
+            )
+            .await?
+            {
+                Ok(outcome) => outcome,
+                Err(_) => return Ok(QuestionPlanResult::Stop(unavailable())),
+            };
+            let catalog = PlanningCatalog::for_role(owner.role, local);
+            match validate_model_plan(&outcome.plan, &question, &catalog, &scopes, calendar) {
+                Ok(ValidatedPlan::Draft(draft)) => Ok(QuestionPlanResult::Draft(draft)),
+                Ok(ValidatedPlan::Clarify) => Ok(QuestionPlanResult::Stop(choose_operation(&operations))),
+                Ok(ValidatedPlan::Unsupported) | Err(_) => Ok(QuestionPlanResult::Stop(unavailable())),
+            }
+        }
+    }
+}
+
 pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -> laravel::Result<Value> {
     if request.version != 2 {
         laravel::abort!(422, "Unsupported message version")
@@ -221,8 +448,90 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
         turn: request.turn,
     };
     let start = Instant::now();
-    let result = with_workspace_context(owner.workspace, Some(actor), owner.role, async move |context| {
+    let calendar = Calendar::for_workspace(&current.workspace);
+
+    let result = match request.message {
+        Message::Dismiss { draft } => {
+            if !live_role_matches(owner).await? {
+                json!({"kind":"denied"})
+            } else if dismiss(draft, owner) {
+                json!({"kind":"dismissed"})
+            } else {
+                unavailable()
+            }
+        }
+        Message::Cancel => {
+            if !live_role_matches(owner).await? {
+                json!({"kind":"denied"})
+            } else {
+                mark_turn_cancelled(owner);
+                json!({"kind":"cancelled"})
+            }
+        }
+        Message::Question { question, view, scope } => {
+            match plan_v2_question(owner, question, view, scope, calendar).await? {
+                QuestionPlanResult::Stop(stop) => stop,
+                QuestionPlanResult::Draft(draft) => {
+                    execute_drafts(
+                        owner,
+                        &current.workspace.functional_currency,
+                        calendar,
+                        vec![Some(draft)],
+                    )
+                    .await?
+                }
+            }
+        }
+        Message::Operation(action) => {
+            execute_drafts(
+                owner,
+                &current.workspace.functional_currency,
+                calendar,
+                vec![IntentDraft::from_action(action)],
+            )
+            .await?
+        }
+        Message::Batch { actions } => {
+            if !(2..=MAX_ACTIONS).contains(&actions.len()) {
+                laravel::abort!(422, "Choose two to four actions")
+            }
+            let drafts = actions.into_iter().map(IntentDraft::from_action).collect();
+            execute_drafts(owner, &current.workspace.functional_currency, calendar, drafts).await?
+        }
+        Message::Resume { draft, fields } => {
+            let resumed = if is_turn_cancelled(owner) {
+                None
+            } else {
+                consume(draft, owner, Some(fields))
+            };
+            execute_drafts(owner, &current.workspace.functional_currency, calendar, vec![resumed]).await?
+        }
+        Message::FollowUp { scope } => {
+            let resumed = if is_turn_cancelled(owner) {
+                None
+            } else {
+                consume(scope, owner, None)
+            };
+            execute_drafts(owner, &current.workspace.functional_currency, calendar, vec![resumed]).await?
+        }
+    };
+
+    Ok(
+        json!({"version":2,"thread":owner.thread,"turn":owner.turn,"invocation":str::uuid(),
+        "elapsed_ms":start.elapsed().as_millis(),"result":result}),
+    )
+}
+
+async fn execute_drafts(
+    owner: Owner,
+    currency: &str,
+    calendar: Calendar,
+    drafts: Vec<Option<IntentDraft>>,
+) -> laravel::Result<Value> {
+    let currency = currency.to_owned();
+    with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |context| {
         let ws = owner.workspace;
+        let actor = owner.actor;
         let role: Option<String> =
             db::query!("SELECT role FROM workspace_members WHERE workspace_id={ws} AND user_id={actor} FOR SHARE")
                 .scalar()
@@ -230,24 +539,9 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
         if role.as_deref() != Some(owner.role.as_str()) {
             return Ok(json!({"kind":"denied"}));
         }
-        let drafts = match request.message {
-            Message::Operation(action) => vec![IntentDraft::from_action(action)],
-            Message::Batch { actions } => {
-                if !(2..=MAX_ACTIONS).contains(&actions.len()) {
-                    laravel::abort!(422, "Choose two to four actions")
-                }
-                actions.into_iter().map(IntentDraft::from_action).collect()
-            }
-            Message::Resume { draft, fields } => vec![consume(draft, owner, Some(fields))],
-            Message::FollowUp { scope } => vec![consume(scope, owner, None)],
-            Message::Question { question } => {
-                if question.trim().is_empty() || question.len() > 4000 {
-                    laravel::abort!(422, "Invalid question")
-                }
-                return Ok(unavailable());
-            }
-        };
-        let calendar = Calendar::for_workspace(&current.workspace);
+        if is_turn_cancelled(owner) {
+            return Ok(unavailable());
+        }
         let batch = drafts.len() > 1;
         let mut ready = Vec::with_capacity(drafts.len());
         for draft in drafts {
@@ -268,7 +562,10 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
         }
         let mut results = Vec::with_capacity(ready.len());
         for (op, read) in ready {
-            let result = run(owner, &op, read, &current.workspace.functional_currency).await?;
+            if is_turn_cancelled(owner) {
+                return Ok(unavailable());
+            }
+            let result = run(owner, &op, read, &currency).await?;
             let result = bounded(result, &op);
             if !batch || result["kind"] == "unavailable" {
                 return Ok(result);
@@ -277,11 +574,7 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
         }
         Ok(json!({"kind":"batch","results":results}))
     })
-    .await?;
-    Ok(
-        json!({"version":2,"thread":owner.thread,"turn":owner.turn,"invocation":str::uuid(),
-        "elapsed_ms":start.elapsed().as_millis(),"result":result}),
-    )
+    .await
 }
 
 fn bounded(result: Value, op: &Operation) -> Value {
