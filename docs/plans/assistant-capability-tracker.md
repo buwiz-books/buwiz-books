@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.1–F5.7 verified on [PR #140][f5-pr] above [F4][f4-pr]. F5.8 blocked on live Savant parity: both widths timed out within the existing budget. Guided, no-model, live Claude, Stop and stale-response checks passed. Next: verify Savant can return a valid plan within ten seconds at both widths; do not count a guided recovery as provider parity. No F6 without explicit approval. No production release.
+**Last checkpoint:** F5.1–F5.8 verified on [PR #140][f5-pr] above [F4][f4-pr]. Guided, no-model, live Claude and live Savant returned matching results on desktop and 390 px. Savant also failed intermittently under the unchanged ten-second budget (see continuation log). **Paused before F6.1 pending explicit approval.** No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -264,7 +264,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.7 | FE | Reuse F3 steps, cards and evidence. Show resolved scope, Edit, retry or guided fallback only when allowed. | Same card for both paths. No fabricated totals, no automatic navigation, no approval from a model card. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
-| F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [ ] | [ ] | [ ] | [ ] | [#140][f5-pr] Savant blocked |
+| F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 
 [f5-pr]: https://github.com/buwiz-books/buwiz-books/pull/140
 
@@ -335,6 +335,17 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.8 verified · live Savant parity** ([a6862f1](https://github.com/buwiz-books/buwiz-books/commit/a6862f10d6921968a3fd0ee03cc32b4a83a5d4c0), documentation only since the runs below). “Show account activity for Cash in Bank” on disposable synthetic demo copies, `subq-savant-1.4` with low effort and the normal ten-second deadline:
+
+| Recording | Attempts | Input / output tokens | Provider time | After selecting December 2026 |
+|---|---:|---:|---:|---|
+| [Desktop](https://app.devin.ai/sessions/509968ea42824656a8662f289aa34048?testRecording=9ed81c67-4a7a-4e5c-9b0c-8ea630aeaded) | 1 | 450 / 132 | 3,163 ms | Verified, no further inference |
+| [390 CSS px from submission through result](https://app.devin.ai/sessions/509968ea42824656a8662f289aa34048?testRecording=2de76931-bc2b-4cd5-8ba9-408dbf5c4169) | 1 | 450 / 69 | 2,852 ms | Verified, no further inference |
+
+Both asked only for the period and matched the guided, no-model and Claude results below, including posted scope and all five journals. Before/after hashes and counts matched for 11 financial tables. No financial writes or elevated operations; disposable servers and databases removed. CI and review passed on the tested revision.
+
+**Reliability limitation:** A separate turn between those runs returned `schema_invalid` (8,229 ms, 450 / 256 tokens) then timed out on the automatic retry (1,758 ms, tokens unknown). Books offered guided chat and no total. The viewport reset before submission, so only the failure display was verified at 390 px. This turn is not counted as parity. An isolated one-attempt provider diagnostic with a 30-second limit returned a valid partial draft in 4,259 ms (450 / 250 tokens). These results do not establish a single cause for earlier failures. No app deadline, token budget or validation changes.
 
 16 Dec 2026 · **F5.8 recheck · Savant blocked** ([b92b0be](https://github.com/buwiz-books/buwiz-books/commit/b92b0be26113582277f9624a393c1ff650c64e7b), [recording](https://app.devin.ai/sessions/509968ea42824656a8662f289aa34048?testRecording=2bba59eb-5c6a-44a5-94b2-0aad203bfed5)). Disposable synthetic Manila Trading copies, same question as below. Attempts and input/output tokens from `ai_invocations`, including picker resume:
 
