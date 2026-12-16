@@ -231,7 +231,7 @@ function needsSeparateRead(question: string) {
         /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
     if (read.test(question)) return true;
     const amount =
-        /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
+        /\b(?:total balances?|totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
     if (
         /\bdrafts?\b/i.test(question) &&
         (amount.test(question) || /\b(?:list|find|transactions?|entries|journals?)\b/i.test(question))
@@ -242,7 +242,7 @@ function needsSeparateRead(question: string) {
         return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);
     const document =
         /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
-    if (amount.test(question.replace(amount, ''))) return true;
+    if (amount.test(question.replace(amount, '')) || /\b(?:as of|balance for)\b/i.test(question)) return true;
     const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
     const source = document.exec(question);
     if (!source || compare.test(question) || otherSource.test(question)) return true;

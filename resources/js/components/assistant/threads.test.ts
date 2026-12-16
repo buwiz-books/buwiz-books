@@ -100,7 +100,11 @@ describe('Thread ownership', () => {
             expect(await send('What is the total on the invoice I attached?')).toHaveProperty('answer');
             expect(await send('What is the total with tax on this invoice?')).toHaveProperty('answer');
             expect(await send('What is the total for parts on this invoice?')).toHaveProperty('answer');
-            expect(post).toHaveBeenCalledTimes(6);
+            expect(await send('What is the total balance shown on this statement?')).toHaveProperty('answer');
+            expect(await send('What is the closing balance for Cash as of the date on this invoice?')).toHaveProperty(
+                'error',
+            );
+            expect(post).toHaveBeenCalledTimes(7);
         } finally {
             post.mockRestore();
         }
