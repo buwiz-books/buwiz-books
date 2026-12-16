@@ -974,11 +974,30 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     useEffect(() => {
         if (!visible || (!voicePrefs.autoReadAloud && panel !== 'live')) return;
         const last = thread.messages[thread.messages.length - 1];
-        if (!last || !last.text || last.error || thread.queue.length > 0) return;
-        const key = `${thread.id}:${thread.messages.length}:${last.text}`;
+        if (!last || last.error || thread.queue.length > 0) return;
+        const reading = last.readings?.[0];
+        const firstMetric = reading?.metrics[0];
+        let readingSummary = '';
+        if (reading) {
+            const title = metricTitle(reading);
+            if (firstMetric && 'net' in firstMetric && firstMetric.net) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.net}`;
+            } else if (firstMetric && 'delta' in firstMetric && firstMetric.delta) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.delta}`;
+            } else if (firstMetric && 'total' in firstMetric && firstMetric.total) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.total}`;
+            } else if (firstMetric && 'items' in firstMetric && firstMetric.items[0]) {
+                readingSummary = `${title}: ${firstMetric.items[0].label} (${reading.currency} ${firstMetric.items[0].amount})`;
+            } else {
+                readingSummary = title;
+            }
+        }
+        const spokenSource = last.text?.trim() || readingSummary;
+        if (!spokenSource) return;
+        const key = `${thread.id}:${thread.messages.length}:${spokenSource}`;
         if (lastSpokenRef.current === key) return;
         lastSpokenRef.current = key;
-        const handle = speakFirstLine(last.text, voicePrefs);
+        const handle = speakFirstLine(spokenSource, voicePrefs);
         return () => handle.stop();
     }, [visible, voicePrefs, panel, thread.id, thread.messages, thread.queue.length]);
 
