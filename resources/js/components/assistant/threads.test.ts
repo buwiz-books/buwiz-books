@@ -110,6 +110,7 @@ describe('Thread ownership', () => {
         expect(route('How do I export a report?')).toBeUndefined();
         expect(route('How do I export a report, please?')).toBeUndefined();
         expect(route('Explain what the account activity for Cash was in January, please')).toBeDefined();
+        expect(route('Explain what the account activity for Cash in January is')).toBeDefined();
         expect(route('Explain what account activity means')).toBeUndefined();
         expect(route('Explain what a trial balance is')).toBeUndefined();
         expect(route('Explain how the trial balance works')).toBeUndefined();
