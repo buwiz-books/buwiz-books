@@ -237,9 +237,13 @@ function needsSeparateRead(question: string) {
     const document =
         /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
     if (amount.test(question.replace(amount, ''))) return true;
-    const otherSource =
-        /\b(?:and|then|also|our|we|my|for|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
-    return !document.test(question) || compare.test(question) || otherSource.test(question);
+    const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
+    const source = document.exec(question);
+    if (!source || compare.test(question) || otherSource.test(question)) return true;
+    return (
+        /\bfor\b/i.test(question.slice(source.index)) ||
+        /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(question)
+    );
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
