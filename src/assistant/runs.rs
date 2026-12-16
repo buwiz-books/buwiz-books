@@ -504,6 +504,22 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
         "completed"
     };
     let final_child = if final_status == "completed" {
+        // Worker-issued scope refs live only in the worker process's in-memory store,
+        // so mark child-thread scopes expired immediately; reopening prompts a fresh read.
+        let _ = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+            db::query!(
+                "UPDATE assistant_turns
+                 SET scope_expires_at = NOW() - INTERVAL '1 second'
+                 WHERE thread_id = {child_id}
+                   AND workspace_id = {workspace_id}
+                   AND actor_id = {actor_id}
+                   AND scope_ref IS NOT NULL"
+            )
+            .update()
+            .await?;
+            Ok(())
+        })
+        .await;
         Some(child_id)
     } else {
         let _ = threads::delete_thread(workspace_id, actor_id, role, child_id).await;
