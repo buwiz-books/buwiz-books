@@ -265,12 +265,12 @@ function needsSeparateRead(question: string) {
     if (amount.test(question.replace(amount, '')) || /\bbalance for\b/i.test(question)) return true;
     const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
     const source = document.exec(question);
-    if (!source || compare.test(question) || otherSource.test(question)) return true;
+    const single = question.replace(/^(as of [\w /-]+),\s*/i, '$1 ');
+    if (!source || compare.test(question) || otherSource.test(single)) return true;
     // A date may qualify a printed figure, but the document cannot supply a date for a Books lookup.
     const printed =
-        /\b(?:statement|invoice|receipt) (?:show|list|report|display)s?\b|\b(?:balance|total) (?:shown|printed|listed|displayed) (?:on|in)\b/i;
-    const date = question.search(/\bas of\b/i);
-    if (date >= 0 && !printed.test(question.slice(0, date))) return true;
+        /\b(?:balance|total) (?:(?:is )?(?:shown|printed|listed|displayed) (?:on|in)|(?:does|did) (?:this|the|the attached) (?:statement|invoice|receipt) (?:show|list|report|display))\b/i;
+    if (/\bas of\b/i.test(question) && !printed.test(question)) return true;
     return (
         /\bfor\b/i.test(question.slice(source.index)) ||
         /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(question)
