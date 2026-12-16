@@ -565,7 +565,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         const active = t.queue[0];
         if (active?.workflow) {
             if (active.workflow.started) cancelWorkflow(slug, active.workflow);
-            update(t.id, (curr) => cancelWorkflowTurn(curr, active));
+            update(t.id, (curr) => ({ ...cancelWorkflowTurn(curr, active), queue: [] }));
             return;
         }
         const request = active?.request ?? active?.activity;
