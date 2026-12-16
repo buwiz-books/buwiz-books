@@ -269,21 +269,22 @@ function needsSeparateRead(question: string) {
         /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
     if (amount.test(question.replace(amount, '')) || /\bbalance for\b/i.test(question)) return true;
     const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
-    const source = document.exec(question);
-    const single = question.replace(/(\d), (?=\d{4}\b)/g, '$1 ').replace(/^(as of [\w /-]+),\s*/i, '$1 ');
+    const single = question
+        .replace(/(\d), (?=\d{4}\b)/g, '$1 ')
+        .replace(/(\bas of [\w /-]*\d),\s*/i, '$1 ')
+        .replace(/['’]s\b/gi, '')
+        .replace(/\bprinted total (?:excluding|without) (?:vat|tax)\b/gi, 'printed total');
+    const source = document.exec(single);
     if (!source || compare.test(single) || otherSource.test(single)) return true;
     // Require the document to be the source, not just a date reference or an excluded invoice.
-    const before = question.slice(0, source.index).trimEnd();
-    const after = question.slice(source.index + source[0].length).trimStart();
+    const before = single.slice(0, source.index).trimEnd();
+    const after = single.slice(source.index + source[0].length).trimStart();
     const fromDocument = /\b(?:on|in|from|of|per)(?: (?:this|the|that))?(?: attached)?$/i.test(before);
     const documentReports = /^(?:shows?|lists?|reports?|displays?|totals?|balances?)\b/i.test(after);
     if (!fromDocument && !documentReports) return true;
-    if (/\b(?:as of (?:the )?(?:date|day)|except|exclude|excluding|ignore|ignoring|without)\b/i.test(question))
+    if (/\b(?:as of (?:the )?(?:date|day)|except|exclude|excluding|ignore|ignoring|without)\b/i.test(single))
         return true;
-    return (
-        /\bfor\b/i.test(question.slice(source.index)) ||
-        /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(question)
-    );
+    return /\bfor\b/i.test(after) || /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(single);
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
