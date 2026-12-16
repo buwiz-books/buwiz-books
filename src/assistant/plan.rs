@@ -1108,25 +1108,36 @@ fn separate_amount_clause(operations: &[Operation], normalized: &str) -> bool {
     if !contains_word_phrase(normalized, "how much in") {
         return false;
     }
-    // A conjunction inside a name is not a boundary unless a new request starts after it.
-    let explicit = |clause: &str| operations.iter().any(|op| embedded_operation_match(op, clause));
-    [" and ", " plus ", " then ", " also ", " or "].iter().any(|separator| {
-        normalized.match_indices(separator).any(|(index, sep)| {
-            let left = &normalized[..index];
-            let right = &normalized[index + sep.len()..];
-            let right = right.strip_prefix("show ").unwrap_or(right);
-            if right.starts_with("how much in ") {
-                return explicit(left) && !explicit(right);
+    let phrases: Vec<_> = operations.iter().flat_map(specific_phrases).collect();
+    let amount_only = |clause: &str| {
+        contains_word_phrase(clause, "how much in")
+            && !phrases.iter().any(|phrase| contains_word_phrase(clause, phrase))
+    };
+    // Split at request boundaries, not at conjunctions inside record names.
+    let mut start = 0;
+    for (index, _) in normalized.match_indices(' ') {
+        let Some((join, right)) = normalized[index + 1..].split_once(' ') else {
+            break;
+        };
+        if !matches!(join, "and" | "plus" | "then" | "also" | "or") {
+            continue;
+        }
+        let starter = right.split_ascii_whitespace().next().unwrap_or_default();
+        if matches!(
+            starter,
+            "can" | "could" | "would" | "please" | "show" | "tell" | "give" | "what" | "how"
+        ) || phrases.iter().any(|phrase| {
+            right
+                .strip_prefix(phrase)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        }) {
+            if amount_only(&normalized[start..index]) {
+                return true;
             }
-            contains_word_phrase(left, "how much in")
-                && operations.iter().flat_map(specific_phrases).any(|phrase| {
-                    right
-                        .strip_prefix(&phrase)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-                })
-                && !explicit(left)
-        })
-    })
+            start = normalized.len() - right.len();
+        }
+    }
+    start > 0 && amount_only(&normalized[start..])
 }
 
 fn ambiguous_token_match(op: &Operation, normalized: &str) -> bool {

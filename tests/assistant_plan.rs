@@ -343,6 +343,10 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         "Show category activity for Utilities and how much in Savings?",
         "How much in Savings and category activity for Utilities?",
         "How much in Utilities and Communications category activity and how much in Savings?",
+        "How much in Savings and can you show category activity for Utilities?",
+        "Show category activity for Utilities and tell me how much in Savings?",
+        "How much in Savings and how much in category activity for Utilities?",
+        "How much in category activity for Utilities and how much in Savings?",
     ] {
         assert_eq!(
             route_books_turn(
