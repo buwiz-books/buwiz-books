@@ -728,6 +728,50 @@ async fn compare_and_breakdown_run_on_verified_scope_and_explain_why_lower(app: 
     }
     assert_eq!(sum, Decimal::from(106550));
 
+    // 2b. Credit-normal account (40100 Sales Revenue) breakdown matches account_activity sign (positive).
+    let rev_act = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "ledger.account_activity",
+                "metric_version": 1,
+                "fields": {"account": "40100", "period": dec_1_14}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rev_act["kind"], "result");
+    let rev_net = amount(&rev_act["metrics"][0]["net"]);
+    assert!(rev_net > Decimal::from(0));
+    let rev_bd = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "analysis.breakdown",
+                "metric_version": 1,
+                "fields": {"scope": rev_act["scope"]}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rev_bd["kind"], "result");
+    assert_eq!(amount(&rev_bd["metrics"][0]["total"]), rev_net);
+    let mut rev_sum = amount(&rev_bd["metrics"][0]["remainder"]);
+    for c in rev_bd["metrics"][0]["contributors"].as_array().unwrap() {
+        rev_sum += amount(&c["amount"]);
+    }
+    assert_eq!(rev_sum, rev_net);
+
     // 3. P&L Dec 1-14 breakdown & compare: contributors + remainder == net income (98,500).
     let pnl = send(
         &app,

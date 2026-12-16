@@ -1072,15 +1072,18 @@ impl LedgerReadService {
                     jh.entry_date,
                     jh.transaction_type,
                     jh.description,
-                    SUM(jl.debit - jl.credit) AS amount
+                    a.account_type,
+                    COALESCE(SUM(jl.debit), 0) AS debit,
+                    COALESCE(SUM(jl.credit), 0) AS credit
              FROM journal_headers jh
              INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {ws}
+             INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
              WHERE jh.workspace_id = {ws}
                AND jh.status = {status}
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
                AND jl.account_id = {account_id}
-             GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description
+             GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description, a.account_type
              ORDER BY ABS(SUM(jl.debit - jl.credit)) DESC, jh.entry_date DESC, jh.entry_number ASC, jh.id ASC"
         )
         .select_as()
@@ -1103,16 +1106,19 @@ impl LedgerReadService {
         });
         let groups: Vec<BreakdownGroupRow> = rows
             .into_iter()
-            .map(|r| BreakdownGroupRow {
-                id: r.journal_id,
-                label: if r.description.is_empty() {
-                    r.entry_number
-                } else {
-                    format!("{} · {}", r.entry_number, r.description)
-                },
-                detail: r.transaction_type,
-                amount: r.amount,
-                journal_count: 1,
+            .map(|r| {
+                let amount = signed_balance(&r.account_type, &r.debit, &r.credit);
+                BreakdownGroupRow {
+                    id: r.journal_id,
+                    label: if r.description.is_empty() {
+                        r.entry_number
+                    } else {
+                        format!("{} · {}", r.entry_number, r.description)
+                    },
+                    detail: r.transaction_type,
+                    amount,
+                    journal_count: 1,
+                }
             })
             .collect();
         Ok(Self::assemble_breakdown(
@@ -1302,7 +1308,9 @@ struct AccountBreakdownRow {
     entry_date: Date,
     transaction_type: String,
     description: String,
-    amount: Decimal,
+    account_type: String,
+    debit: Decimal,
+    credit: Decimal,
 }
 
 #[derive(Debug, Clone, FromRow)]
