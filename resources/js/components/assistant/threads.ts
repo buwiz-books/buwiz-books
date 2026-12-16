@@ -313,7 +313,8 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
     const externalTarget =
         /\b(?:books|workspace|ledger|posted|activity|in (?:the )?register|in cash|spent|spending)\b/i;
     const record = /\b(?:register|accounts?|transactions?|journals?|(?:bank|cash) balances?)\b/i;
-    const comparison = /\b(?:compar(?:e|ing|ed)|verify|against|versus|vs|match(?:es)?|agree|equal|differ|reconcile)\b/i;
+    const comparison =
+        /\b(?:compar(?:e[sd]?|ing)|verif(?:y|ies|ying)|against|versus|vs|match(?:es|ed|ing)?|agree[sd]?|equal(?:s|ed|ing)?|differ(?:s|ed|ence)?|reconcil(?:e[sd]?|ing)|same as|consistent with|higher than|lower than|more than|less than|lines? up with|ties? out to)\b|=/i;
     const paymentLookup =
         /\b(?:did (?:i|we) pay|have (?:i|we) (?:already )?paid|pay .+ again|was .+ settled|has .+ cleared)\b/i;
     const document =
@@ -321,7 +322,7 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
     const local =
         /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts))[?.!]*$/i;
     if (local.test(question)) return;
-    const sides = question.split(/\b(?:with|against|versus|vs|match(?:es)?|to|and)\b/i);
+    const sides = question.split(comparison).flatMap((part) => part.split(/\b(?:with|to|and|from|between)\b/i));
     const separateRecord = document.test(question) && sides.some((side) => record.test(side) && !document.test(side));
     if (
         (comparison.test(question) && (externalTarget.test(question) || separateRecord)) ||
