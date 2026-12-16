@@ -82,6 +82,11 @@ import './assistant.css';
 type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
+function waitingForApproval(thread: Thread) {
+    const turn = thread.queue[0];
+    return !!turn?.review && !turn.response;
+}
+
 function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
     const turn = thread.queue[0];
     const run = useEffectEvent(async (signal: AbortSignal) => {
@@ -458,8 +463,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const modal = palette || full;
     const visible = island || modal;
     const expanded = reading !== 'mini';
-    const running = threads.filter((t) => t.queue.length).length;
-    const ready = threads.filter((t) => t.unread).length;
+    const running = threads.filter((t) => t.queue.length && !waitingForApproval(t)).length;
+    const ready = threads.filter((t) => t.unread || waitingForApproval(t)).length;
     const busy = thread.queue.length > 0;
     const stale = thread.items.find((item) => changed(item, available.get(item.id)));
     const picked = thread.items.find((item) => item.id === inspected);
@@ -726,20 +731,21 @@ export function Assistant({ sources, slug, role, slot }: Props) {
               ]
     ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
     const position = Math.min(cursor, Math.max(0, options.length - 1));
-    const status =
-        thread.queue[0] && (thread.queue[0].pending || waitingForSource(thread.queue[0])) ? (
-            'Waiting for your choice'
-        ) : busy ? (
-            <>
-                <LoaderCircle className="motion-safe:animate-spin" size={14} />
-                Working <Elapsed key={thread.messages.length} />
-                {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
-            </>
-        ) : thread.unread && !lastError ? (
-            'Reply ready'
-        ) : (
-            lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
-        );
+    const status = waitingForApproval(thread) ? (
+        'Waiting for approval'
+    ) : thread.queue[0] && (thread.queue[0].pending || waitingForSource(thread.queue[0])) ? (
+        'Waiting for your choice'
+    ) : busy ? (
+        <>
+            <LoaderCircle className="motion-safe:animate-spin" size={14} />
+            Working <Elapsed key={thread.messages.length} />
+            {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
+        </>
+    ) : thread.unread && !lastError ? (
+        'Reply ready'
+    ) : (
+        lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
+    );
 
     const content = (
         <section
@@ -906,13 +912,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     {selected === t.id && <Check size={14} />}
                                     <span className="truncate">{title(t)}</span>
                                     <small className="ml-auto shrink-0">
-                                        {t.queue.length
-                                            ? 'Working'
-                                            : t.messages.at(-1)?.error
-                                              ? 'Stopped or failed'
-                                              : t.unread
-                                                ? 'Reply ready'
-                                                : `#${t.id}`}
+                                        {waitingForApproval(t)
+                                            ? 'Waiting for approval'
+                                            : t.queue.length
+                                              ? 'Working'
+                                              : t.messages.at(-1)?.error
+                                                ? 'Stopped or failed'
+                                                : t.unread
+                                                  ? 'Reply ready'
+                                                  : `#${t.id}`}
                                     </small>
                                 </button>
                                 {t.queue.length ? (

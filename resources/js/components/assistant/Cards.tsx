@@ -148,7 +148,9 @@ export function ReviewCard({
                 <ShieldCheck size={18} aria-hidden />
                 {account ? 'Read account activity?' : 'Read category activity?'}
             </h3>
-            <p className="ba-note">Not yet read. Approval shows the result here once. No records will change.</p>
+            <p className="ba-note">
+                If you approve, Books will read this activity once and show it here. No records will change.
+            </p>
             <dl>
                 <div>
                     <dt>{account ? 'Account' : 'Category'}</dt>
@@ -166,7 +168,13 @@ export function ReviewCard({
                     <dd>
                         {review.ranges.map(({ from, to }, i) => (
                             <span className="block" key={i}>
-                                {from === to ? from : `${from} – ${to}`}
+                                <time className="whitespace-nowrap">{from}</time>
+                                {from !== to && (
+                                    <>
+                                        {' '}
+                                        – <time className="whitespace-nowrap">{to}</time>
+                                    </>
+                                )}
                             </span>
                         ))}
                     </dd>
