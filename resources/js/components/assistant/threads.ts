@@ -251,9 +251,9 @@ function needsSeparateRead(question: string) {
     const read =
         /\b(?:activity|posted|ledger|workspace|books|reconcile|category total|total transactions|how much in|calculate|sum)\b/i;
     const payment = /\b(?:pay|paid|settle|settled|payment received|cleared|clearing)\b/i;
-    const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed|amount)(?: as)? (?:paid|settled)\b/gi;
+    const printedStatus = /\b(?:marked|stamped|labelled|labeled|printed|amount)(?: as)? (?:paid|settled|cleared)\b/gi;
     const dueDate =
-        /^(?:what date|when|by when) (?:do i need to|do i have to|must i|should i) pay (?:this|the attached) invoice(?: by)?[?.!]*$/i;
+        /^(?:what date|when|by when) (?:do (?:i|we) (?:need|have) to|(?:must|should) (?:i|we)) pay (?:this|the attached) invoice(?: by)?[?.!]*$/i;
     if (read.test(question) || (payment.test(question.replace(printedStatus, '')) && !dueDate.test(question)))
         return true;
     if (comparesInvoiceLines(question)) return false;
