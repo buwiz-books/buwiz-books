@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.1–F5.4 and six review fixes are implemented on [PR #140][f5-pr] (`devin/1797346123-tmp-ordinary-chat`, stacked on [F4 guided chat][f4-pr]) with 774 Rust tests passing (3 ignored). Confirm the fixes in review and CI before [F5.5](#f5--minimal-books-ai-harness-rev-2-p23): compare the guided and planned paths on identical fixtures and add fake provider, timeout, no-provider, forced-denial, and tenant-isolation tests. Stop for approval after F5.8. Do not treat a draft PR as merged or a pilot as released.
+**Last checkpoint:** F5.1–F5.4 and two review rounds implemented on [PR #140][f5-pr] (`devin/1797346123-tmp-ordinary-chat`, stacked on [F4 guided chat][f4-pr]). Confirm review and CI before [F5.5](#f5--minimal-books-ai-harness-rev-2-p23) parity fixtures. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.1–F5.4 second review** ([PR #140][f5-pr]): distinguish a separate amount clause from a category prefix, share user/workspace inference limits, retry 504 within budget and honor HTTP-date retry delays. The same gateway owns retries and quota reservations; no new concurrency or recovery protocol. Formatting, strict Clippy, 32 focused and 777 full Rust tests passed (3 ignored, two test workers). Fake HTTP only. Next: F5.5 after review and CI.
 
 16 Dec 2026 · **F5.1–F5.4 review fixes** ([PR #140][f5-pr]): aligned scope sources with the validator, preserved prior filters and exact view bindings, and fixed false multi-intent and empty choosers. Bounded transport retries and schema fallback now each reserve a monthly slot. The reservation transaction and recovery policy are unchanged; fake HTTP and database tests cover the last-slot transition without a new system model. Formatting, strict Clippy, 29 focused and 774 full Rust tests passed (3 ignored). No live calls. Recheck review and CI before F5.5.
 
