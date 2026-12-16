@@ -275,6 +275,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f7-3-pr]: https://github.com/buwiz-books/buwiz-books/pull/144
 [f7-4-pr]: https://github.com/buwiz-books/buwiz-books/pull/145
 [f8-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/146
+[f8-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/147
 
 ### F6 · Operation gate (approval)
 
@@ -298,7 +299,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
 | F8.1 | BE | `workflow` operations: ≤4 typed steps, outputs bind to later step tokens, stop on failure, each step gated | Step + latency caps | [x] | [x] | [x] | [x] | [#146][f8-1-pr] |
-| F8.2 | FE | Plan checklist with per-step status and Cancel | Cancel stops remaining steps | [x] | [ ] | [ ] | [x] | draft pending |
+| F8.2 | FE | Plan checklist with per-step status and Cancel | Cancel stops remaining steps | [x] | [x] | [x] | [x] | [#147][f8-2-pr] |
 
 ### F9 · Threads and memory — D2, D3
 
@@ -343,6 +344,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F8.2 review fixes** ([PR #147][f8-2-pr]). Fixed both Devin Review bugs: (1) `stopThread` now clears queued follow-ups when stopping an active workflow (`94041a4`); (2) mid-flight workflow Cancel sends `Message::Cancel` without aborting the in-flight response so completed step results are preserved (`7ef72f4`). Re-verified `npm run types:check`, `npm run check`, `npm run test:frontend` (155/155), and `npm run build`.
 
 16 Dec 2026 · **F8.2 built** (`devin/1797437744-assistant-workflow-fe`, stacked above [PR #146][f8-1-pr]). Added FE workflow schemas (`workflowResult`, `workflowPlanRequest`, `runWorkflow`, `cancelWorkflow`) in `activity.ts`, workflow turn/reply state (`startWorkflow`, `cancelWorkflowTurn`) in `threads.ts`, **`Run plan`** action button on verified single-period Metric cards + **`WorkflowChecklist`** component with per-step status badges (`Pending`/`Running`/`Done`/`Failed`/`Cancelled`/`Skipped`), elapsed ms, and native **`Run plan`** / **`Cancel`** buttons in `Cards.tsx`, `Assistant.tsx`, and `assistant.css`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (155/155), `npm run build`, and live Chrome desktop (1280×800) + 390×844 E2E (Ready → Cancel → Fresh Run Completed with 12ms & 14ms + Comparison −₱161,070.00 + Breakdown ₱106,550.00, 0px overflow across 31 elements, screenshots + screen recording). PR/review/CI pending.
 
