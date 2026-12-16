@@ -296,22 +296,24 @@ export interface ConversationOptions {
     pauseMs?: number;
     speaker?: SpeechSynthesis;
     onTranscript: (text: string) => void;
-    onSend: (text: string) => void;
+    onSend: (text: string) => boolean | void;
     onEnd: (error: string) => void;
 }
 
 /**
  * Conversation mode loop (F12.2):
- * - Auto-sends after `pauseMs` of silence once non-empty speech arrives (routed through F4/F5 resolve).
+ * - Auto-sends after `pauseMs` of silence once non-empty speech arrives (routed through F4/F5 resolve),
+ *   then rearms listening so users can barge in on replies or ask follow-up questions.
  * - Barge-in immediately cancels any active TTS when the user speaks.
  * - Stop always wins: calling `stop()` or `bargeIn()` cancels pending auto-send, stops TTS, and aborts mic.
  */
 export function startConversation(Speech: new () => Recognition, options: ConversationOptions) {
     const pauseMs = options.pauseMs ?? 1600;
     let stopped = false;
-    let sent = false;
     let latest = '';
     let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+    let session: ReturnType<typeof listen> | undefined;
+    let turnGeneration = 0;
 
     function clearPause() {
         if (pauseTimer !== undefined) {
@@ -320,32 +322,43 @@ export function startConversation(Speech: new () => Recognition, options: Conver
         }
     }
 
-    const session = listen(
-        Speech,
-        true,
-        (words) => {
-            if (stopped || sent) return;
-            const trimmed = words.trim();
-            if (!trimmed) return;
-            // Barge-in: speaking immediately stops any ongoing read-aloud.
-            stopAllSpeech(options.speaker);
-            latest = trimmed;
-            options.onTranscript(trimmed);
-            clearPause();
-            pauseTimer = setTimeout(() => {
-                if (stopped || sent || !latest) return;
-                sent = true;
-                const toSend = latest;
-                session.abort();
-                options.onSend(toSend);
-            }, pauseMs);
-        },
-        (error) => {
-            clearPause();
-            if (stopped || sent) return;
-            options.onEnd(error);
-        },
-    );
+    function arm() {
+        if (stopped) return;
+        const gen = ++turnGeneration;
+        latest = '';
+        session = listen(
+            Speech,
+            true,
+            (words) => {
+                if (stopped || gen !== turnGeneration) return;
+                const trimmed = words.trim();
+                if (!trimmed) return;
+                // Barge-in: speaking immediately stops any ongoing read-aloud.
+                stopAllSpeech(options.speaker);
+                latest = trimmed;
+                options.onTranscript(trimmed);
+                clearPause();
+                pauseTimer = setTimeout(() => {
+                    if (stopped || gen !== turnGeneration || !latest) return;
+                    const toSend = latest;
+                    latest = '';
+                    const current = session;
+                    session = undefined;
+                    turnGeneration += 1;
+                    current?.abort();
+                    options.onSend(toSend);
+                    if (!stopped) arm();
+                }, pauseMs);
+            },
+            (error) => {
+                if (stopped || gen !== turnGeneration) return;
+                clearPause();
+                options.onEnd(error);
+            },
+        );
+    }
+
+    arm();
 
     return {
         bargeIn() {
@@ -354,9 +367,11 @@ export function startConversation(Speech: new () => Recognition, options: Conver
         },
         stop() {
             stopped = true;
+            turnGeneration += 1;
             clearPause();
             stopAllSpeech(options.speaker);
-            session.abort();
+            session?.abort();
+            session = undefined;
             options.onEnd('');
         },
     };
