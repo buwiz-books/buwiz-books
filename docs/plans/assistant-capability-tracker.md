@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F9.1–F9.2 (BE `assistant_threads` & `assistant_turns` migrations with RLS, 30-day retention sweep, thread resource handlers, and F3 scope-ref extension without retaining verified answer bodies) built and verified locally on `devin/1797438742-assistant-threads-be` stacked above [PR #147][f8-2-pr] (`devin/1797437744-assistant-workflow-fe`), not main. **Next:** F9.3 (`assistant_memories` + `memory:preferences` resolver, create only via approval), then F9.4–F9.5 (FE server thread list + Memory panel with browser screenshots & recording). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F9.3 (`assistant_memories` migration with RLS, approval-only two-step creation `propose` -> `approve`/`dismiss`, `memory:preferences` non-authoritative resolver, and HTTP handlers) built and verified locally on `devin/1797439661-assistant-memories-be` stacked above [PR #148][f9-1-pr] (`devin/1797438742-assistant-threads-be`), not main. **Next:** F9.4–F9.5 (FE server thread list with resume/rename/delete + "Remember this?" card & Memory panel with desktop/390px browser screenshots & recording), then F10 (background runs & child threads). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -308,7 +308,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 |---|---|---|---|---|---|---|---|---|
 | F9.1 | BE | Migrations `assistant_threads`, `assistant_turns` (question, tokens, run envelope refs), RLS, retention sweep; thread resource handlers | Cross-user/workspace reads fail | [x] | [x] | [x] | [x] | [#148][f9-1-pr] |
 | F9.2 | BE | Extend F3 scope references to saved threads without retaining verified answer bodies | Expired scope requires refresh, never answer replay | [x] | [x] | [x] | [x] | [#148][f9-1-pr] |
-| F9.3 | BE | `assistant_memories` + `memory:preferences` resolver; create only via approval | Never learned silently | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F9.3 | BE | `assistant_memories` + `memory:preferences` resolver; create only via approval | Never learned silently | [x] | [ ] | [ ] | [x] | draft pending |
 | F9.4 | FE | Server thread list; resume after reload; rename/delete | Workspace switch isolates | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F9.5 | FE | “Remember this?” card + Memory panel (view/edit/delete) | Dismiss saves nothing | [ ] | [ ] | [ ] | [ ] | [ ] |
 
@@ -345,6 +345,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F9.3 built** (`devin/1797439661-assistant-memories-be`, stacked above [PR #148][f9-1-pr]). Added forward-only migration `2027_01_22_000002_create_assistant_memories_table.rs` (`assistant_memories`, `FORCE ROW LEVEL SECURITY`, `(workspace_id, actor_id)` owner policy), `src/assistant/memories.rs` (two-step approval-only `propose_memory` -> `approve_memory`/`dismiss_memory_proposal` with constant-time nonce + 5m TTL, `list`/`update`/`delete`, and `memory:preferences` resolver explicitly marked `authoritative: false`), and `src/http/handlers/assistant_memories.rs` (`/assistant/memories*` routes). Verified `cargo fmt --check`, strict Clippy, `tests/assistant_memories.rs` (propose saves nothing, dismiss saves nothing, wrong-nonce/cross-user/replay rejected 403, owner approval persists once, RLS 404 isolation, edit/delete), and `tests/assistant_threads.rs`. PR/review/CI pending.
 
 16 Dec 2026 · **F9.1–F9.2 review fixes** ([PR #148][f9-1-pr]). Fixed all 5 Devin Review findings: always mint thread IDs server-side (preventing cross-workspace 409 ID probing), scheduled hourly `sweep_expired_threads_task` in `src/console/mod.rs`, updated saved turns on `Resume`/`Approve` via `ON CONFLICT (id) DO UPDATE`, preserved non-financial refresh inputs (`fields`, `resolved.record`, `resolved.ranges`) without financial answer bodies, and persisted nested batch `scope_ref` + `resolved_results`. Verified `cargo fmt --check`, strict Clippy, `tests/assistant_threads.rs`, and `tests/assistant_activity.rs` (12/12).
 
