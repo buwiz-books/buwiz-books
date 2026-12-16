@@ -164,6 +164,8 @@ describe('Thread ownership', () => {
                 'Did it go through?',
                 'Compare the cash and card payments on this receipt',
                 'Compare debit and credit transactions on the attached statement',
+                'Does this statement show more than 10 transactions?',
+                'Compare the transactions from this statement by date',
                 'Compare the transactions shown on this statement with each other',
                 'Compare the account numbers printed on these statements',
                 'What did we earn in March?',

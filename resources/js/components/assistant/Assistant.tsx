@@ -269,6 +269,9 @@ function Conversation({
                                 </button>
                             </div>
                             {turn.source?.kind === 'choose' && (
+                                <small>Need both? Ask about the attachment and Books separately.</small>
+                            )}
+                            {turn.source?.kind === 'choose' && (
                                 <button
                                     className="text-left"
                                     onClick={() => update(thread.id, (t) => chooseSource(t, turn, 'attachment'))}
