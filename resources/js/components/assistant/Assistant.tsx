@@ -636,7 +636,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     useEffect(() => {
         if (panel === 'threads') void refreshSavedThreads();
         if (panel === 'memory') void refreshMemories();
-        if (panel === 'tasks') void refreshBackgroundRuns();
+        if (panel === 'tasks') {
+            void refreshBackgroundRuns();
+            void refreshSavedThreads();
+        }
     }, [panel, refreshSavedThreads, refreshMemories, refreshBackgroundRuns]);
 
     // Poll while any background run is queued or running so status updates survive navigation.
@@ -718,7 +721,16 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         setRunBusy(true);
         setError('');
         try {
-            const parentSaved = savedThreads.some((st) => st.id === thread.reference) ? thread.reference : null;
+            let latestSaved = savedThreads;
+            if (!latestSaved.some((st) => st.id === thread.reference)) {
+                try {
+                    latestSaved = await listSavedThreads(slug);
+                    setSavedThreads(latestSaved);
+                } catch {
+                    // Fall back to cached savedThreads if refresh fails.
+                }
+            }
+            const parentSaved = latestSaved.some((st) => st.id === thread.reference) ? thread.reference : null;
             const created = await startBackgroundRun(slug, {
                 kind: 'month_end_check',
                 year: runYear,
