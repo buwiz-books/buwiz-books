@@ -231,11 +231,12 @@ function needsSeparateRead(question: string) {
     const amount =
         /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
     if (/\bdrafts?\b/i.test(question) && amount.test(question)) return true;
-    const compare = /\b(?:compare|verify|check|against|versus)\b/i;
+    const compare = /\b(?:compare|verify|check|against|versus|match(?:es)?|agree|equal|differ)\b/i;
     if (!amount.test(question))
         return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);
     const document =
         /\b(?:invoices?|receipts?|files?|documents?|attachments?|images?|photos?|screenshots?|snapshots?|statements?)\b/i;
+    if (amount.test(question.replace(amount, ''))) return true;
     const otherSource =
         /\b(?:and|then|also|our|we|my|for|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
     return !document.test(question) || compare.test(question) || otherSource.test(question);

@@ -55,7 +55,13 @@ describe('Assistant snapshots', () => {
 
 describe('Thread ownership', () => {
     it('does not treat an unsaved description as a request for draft activity', async () => {
-        const field = { ...item, label: 'Description' };
+        const field = {
+            ...item,
+            kind: 'Draft field',
+            label: 'Description',
+            revision: Symbol(),
+            data: { status: 'unsaved draft', value: 'Rent' },
+        };
         const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ answer: 'Suggestion' }));
         const send = (draft: string) =>
             ask(
@@ -86,6 +92,9 @@ describe('Thread ownership', () => {
             expect(await send('Read the January closing balance for Cash')).toHaveProperty('error');
             expect(await send('Read the account balance shown on this statement')).toHaveProperty('answer');
             expect(await send('Compare this invoice with what we spent last month')).toHaveProperty('error');
+            expect(await send('Does the balance on this statement match the Cash account balance?')).toHaveProperty(
+                'error',
+            );
             expect(await send('Show posted account activity on this statement')).toHaveProperty('error');
             expect(await send('What is the total on the invoice I attached?')).toHaveProperty('answer');
             expect(await send('What is the total with tax on this invoice?')).toHaveProperty('answer');
