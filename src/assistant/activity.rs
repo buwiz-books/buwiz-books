@@ -815,6 +815,15 @@ async fn dispatch_using(
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<Uuid>().ok())
                 .or_else(|| {
+                    result.get("results").and_then(Value::as_array).and_then(|items| {
+                        items.iter().rev().find_map(|item| {
+                            item.get("scope")
+                                .and_then(Value::as_str)
+                                .and_then(|id| id.parse::<Uuid>().ok())
+                        })
+                    })
+                })
+                .or_else(|| {
                     result.get("steps").and_then(Value::as_array).and_then(|steps| {
                         steps
                             .iter()

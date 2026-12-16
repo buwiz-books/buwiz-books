@@ -130,9 +130,53 @@ async fn assistant_threads_crud_isolation_no_answer_bodies_and_retention(app: Ap
     assert_eq!(turns[0]["result_kind"], "result");
     assert_eq!(turns[0]["scope_ref"], scope_ref);
     assert_eq!(turns[0]["scope_expired"], false);
+    // Refresh inputs (record, period ranges, fields) are preserved without financial bodies
+    assert_eq!(turns[0]["tokens"]["fields"]["account"], "10200");
+    assert_eq!(turns[0]["tokens"]["resolved"]["record"]["label"], "Cash in Bank");
+    assert_eq!(turns[0]["tokens"]["resolved"]["ranges"][0]["from"], "2026-12-01");
+
+    // Batch read persists nested scope references
+    let batch_turn = str::uuid();
+    let batch_resp = app
+        .post(MESSAGES_PATH)
+        .acting_as(&user)
+        .json(json!({
+            "version": 2,
+            "thread": thread_id,
+            "turn": batch_turn,
+            "message": {
+                "kind": "batch",
+                "actions": [
+                    {
+                        "operation": "ledger.account_activity",
+                        "metric_version": 1,
+                        "fields": { "account": "10200", "period": { "mode": "month", "year": 2026, "month": 12 } }
+                    },
+                    {
+                        "operation": "ledger.account_activity",
+                        "metric_version": 1,
+                        "fields": { "account": "10200", "period": { "mode": "month", "year": 2026, "month": 11 } }
+                    }
+                ]
+            }
+        }))
+        .await;
+    batch_resp.assert_status(200);
+    let batch_detail: Value = app
+        .get(format!("{THREADS_PATH}/{thread_id}"))
+        .acting_as(&user)
+        .await
+        .json();
+    let batch_saved = &batch_detail["turns"][1];
+    assert_eq!(batch_saved["id"], batch_turn.to_string());
+    assert!(
+        batch_saved["scope_ref"].as_str().is_some(),
+        "batch turn must persist a scope_ref"
+    );
+    assert_eq!(batch_saved["tokens"]["resolved_results"].as_array().unwrap().len(), 2);
 
     // Verify NO verified financial answer bodies are persisted in thread detail
-    let serialized = serde_json::to_string(&detail).unwrap();
+    let serialized = serde_json::to_string(&batch_detail).unwrap();
     for forbidden in ["106550", "192900", "86350", "\"metrics\"", "\"journals\""] {
         assert!(
             !serialized.contains(forbidden),
