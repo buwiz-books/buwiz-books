@@ -8,7 +8,9 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F6.3 implemented on [PR #141][f6-pr] above [F5][f5-pr]. Pending browser evidence, full Rust results, review and CI. No restricted operations enabled or production release. See F5.8 below for live parity and intermittent Savant failures under the unchanged ten-second budget.
+**Handover · 16 Dec 2026:** F6.3 implemented, reviewed and locally verified on [PR #141][f6-pr] (`devin/1797418458-assistant-approval-gate`) above [F5][f5-pr], not main. **Next implementation: F7.1 `reports.profit_and_loss`** (Dec 1–14 net ₱98,500, revenue ₱178,500). Check the latest stack and #141 CI/review first; fix any failures on their owning branch. The user authorized proceeding while CI finishes. Start a stacked draft above the latest applicable head. Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, live providers without authorization, production activation, financial writes, or unrelated Ledger/Category UI work.
+
+**New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -275,7 +277,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 |---|---|---|---|---|---|---|---|---|
 | F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [x] | [x] | [x] | [x] | [#141][f6-pr] draft |
 | F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [x] | [x] | [x] | [x] | [#141][f6-pr] draft |
-| F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [x] | [ ] | [ ] | [ ] | [#141][f6-pr] draft |
+| F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [x] | [x] | [x] | [x] | [#141][f6-pr] draft; recheck CI |
 
 ### F7 · More operations (Rev 2 P2.2, P3.2)
 
@@ -336,6 +338,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F6.3 handover** ([810b318](https://github.com/buwiz-books/buwiz-books/commit/810b318fc14cb83b5c92dbd99f429d444238d492)). Formatting, strict Clippy, Rust (795 passed, 3 ignored), frontend types/check/build and 151 tests passed. Desktop and 390 CSS px with simulated v2 replies verified approval, denial and dismissal; expiry checked on mobile. Fixed the waiting indicator and date wrap, rechecked both layouts and mobile approval. Screens and recordings on #141. Real dispatcher tested separately with an inert restricted read. Frontend CI and Devin Review passed on the code revision; Rust CI was still pending at handover. Recheck the latest head including this tracker commit. No restricted actions enabled.
 
 16 Dec 2026 · **F6.3 card checkpoint**. A single v2 server review pauses the turn and shows its resolved record, dates, filter, required permission, expiry and read-only effect. Only Approve requests execution. Deny revokes; Dismiss cancels. Decisions are not retried or added to model history. The existing metric card requires a matching scope. The dispatcher fixture and 151 frontend tests passed, as did types, lint and build. No changes to release eligibility, local draft edits or server concurrency semantics.
 
