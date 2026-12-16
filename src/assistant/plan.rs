@@ -1138,7 +1138,11 @@ fn separate_amount_clause(operations: &[Operation], normalized: &str) -> bool {
     if !contains_word_phrase(normalized, "how much in") {
         return false;
     }
-    let phrases: Vec<_> = operations.iter().flat_map(specific_phrases).collect();
+    let phrases: Vec<_> = operations
+        .iter()
+        .filter(|op| op.effect == Effect::ReadOnly)
+        .flat_map(specific_phrases)
+        .collect();
     let amount_only = |clause: &str| {
         contains_word_phrase(clause, "how much in")
             && !phrases.iter().any(|phrase| contains_word_phrase(clause, phrase))

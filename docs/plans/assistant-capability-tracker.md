@@ -337,6 +337,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 ## Continuation log
 
+16 Dec 2026 · **F6.2 compound read recheck**. A proposal reference could still hide the “how much in Savings” part of a category + account question. Only read phrases now disambiguate amount clauses. Both clause orders return the picker without planning. Formatting, strict Clippy and full Rust suite passed again (795 passed, 3 ignored).
+
 16 Dec 2026 · **F6.2 review fix**. Reproduced a read being blocked by “before I approve this proposal”. First-person timing clauses can now accompany a normal read; a separate write command in the same question still stops routing. The planner can propose only the existing eligible reads. Formatting, strict Clippy, Rust tests (795 passed, 3 ignored), frontend types/check/build and 145 frontend tests passed. No live inference or financial writes by the assistant. No new concurrency, persistence or recovery semantics; deterministic Rust and HTTP tests, not formal proof.
 
 16 Dec 2026 · **F6.2 registry checkpoint**. Reserved `journals.update_draft`, `journals.delete_draft`, `proposals.approve` and `proposals.reject` as disabled metadata only. No write handler, preview, picker binding, planner entry or approval challenge. Server registration rejects client-only `ui` actions and write activation; unsaved draft fields still use the local editor. Known write aliases in mixed questions stop before inference. Formatting, 78 focused Rust tests and 145 frontend tests passed, including stale consent, forged flags, model proposals and batches. Full Rust verification, review and CI pending.
