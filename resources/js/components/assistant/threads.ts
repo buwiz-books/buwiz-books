@@ -309,8 +309,8 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
             question,
         );
     if (edit && items.some((item) => editableField(item) && item.label.toLowerCase() === edit[1].toLowerCase())) return;
-    const workspace =
-        /\b(?:books|workspace|ledger|register|posted|activity|accounts?|categor(?:y|ies)|journals?|drafts|transactions?)\b/i;
+    const externalTarget =
+        /\b(?:books|workspace|ledger|posted|activity|in (?:the )?register|in cash|(?:bank|cash|account) balances?|spent|spending)\b/i;
     const comparison = /\b(?:compare|verify|against|versus|match(?:es)?|agree|equal|differ|reconcile)\b/i;
     const paymentLookup =
         /\b(?:did (?:i|we) pay|have (?:i|we) (?:already )?paid|pay .+ again|was .+ settled|has .+ cleared)\b/i;
@@ -320,7 +320,7 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
         /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts))[?.!]*$/i;
     if (local.test(question)) return;
     if (
-        (comparison.test(question) && (workspace.test(question) || /\b(?:cash|spent|spending)\b/i.test(question))) ||
+        (comparison.test(question) && externalTarget.test(question)) ||
         (document.test(question) &&
             (paymentLookup.test(question) ||
                 /\b(?:posted|workspace|books|activity|excluding this|find .+ in the register)\b/i.test(question)))

@@ -129,6 +129,7 @@ describe('Thread ownership', () => {
                 'Does the invoice total match the posted line items?',
                 'Compare the invoice total against its line items and the account balance.',
                 'Do the line items in the ledger match the invoice total?',
+                'Check the invoice total against the bank balance',
                 'As of December 31, did I pay the total shown on this invoice?',
                 'Have we already paid this invoice?',
                 'Was this invoice settled?',
@@ -155,6 +156,7 @@ describe('Thread ownership', () => {
                 'Which transactions are listed in this register screenshot?',
                 'What is the balance?',
                 'Did it go through?',
+                'Compare the cash and card payments on this receipt',
                 'What did we earn in March?',
             ]) {
                 const thread = enqueue({ ...newThread(1), draft, images: ['photo'], items: [item] }, available);
