@@ -1550,10 +1550,19 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             </option>
                                         ))}
                                     </select>
-                                    <button type="submit" className="ba-action ba-action-primary" disabled={runBusy}>
+                                    <button
+                                        type="submit"
+                                        className="ba-action ba-action-primary"
+                                        disabled={runBusy || !monthEndAvailable}
+                                    >
                                         {runBusy ? 'Starting…' : 'Run month-end check'}
                                     </button>
                                 </div>
+                                {!loadingOperations && !monthEndAvailable && (
+                                    <p className="mt-1 text-xs opacity-70">
+                                        Month-end background checks require the local activity pilot.
+                                    </p>
+                                )}
                             </form>
                             {backgroundRuns.length === 0 ? (
                                 <p className="text-xs opacity-70">
