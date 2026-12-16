@@ -277,6 +277,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f8-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/146
 [f8-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/147
 [f9-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/148
+[f9-3-pr]: https://github.com/buwiz-books/buwiz-books/pull/149
 
 ### F6 · Operation gate (approval)
 
@@ -308,7 +309,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 |---|---|---|---|---|---|---|---|---|
 | F9.1 | BE | Migrations `assistant_threads`, `assistant_turns` (question, tokens, run envelope refs), RLS, retention sweep; thread resource handlers | Cross-user/workspace reads fail | [x] | [x] | [x] | [x] | [#148][f9-1-pr] |
 | F9.2 | BE | Extend F3 scope references to saved threads without retaining verified answer bodies | Expired scope requires refresh, never answer replay | [x] | [x] | [x] | [x] | [#148][f9-1-pr] |
-| F9.3 | BE | `assistant_memories` + `memory:preferences` resolver; create only via approval | Never learned silently | [x] | [ ] | [ ] | [x] | draft pending |
+| F9.3 | BE | `assistant_memories` + `memory:preferences` resolver; create only via approval | Never learned silently | [x] | [x] | [x] | [x] | [#149][f9-3-pr] |
 | F9.4 | FE | Server thread list; resume after reload; rename/delete | Workspace switch isolates | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F9.5 | FE | “Remember this?” card + Memory panel (view/edit/delete) | Dismiss saves nothing | [ ] | [ ] | [ ] | [ ] | [ ] |
 
@@ -345,6 +346,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F9.3 review fixes** ([PR #149][f9-3-pr]). Fixed all 3 Devin Review findings: isolated pending proposal eviction per `(workspace, actor)` with global 429 guard, scoped uniqueness to `(workspace_id, actor_id, kind, key)` so notes never overwrite preferences, and enforced the 50-memory cap on approve so `list_memories` never hides older entries. Verified `cargo fmt --check`, strict Clippy, and `tests/assistant_memories.rs`.
 
 16 Dec 2026 · **F9.3 built** (`devin/1797439661-assistant-memories-be`, stacked above [PR #148][f9-1-pr]). Added forward-only migration `2027_01_22_000002_create_assistant_memories_table.rs` (`assistant_memories`, `FORCE ROW LEVEL SECURITY`, `(workspace_id, actor_id)` owner policy), `src/assistant/memories.rs` (two-step approval-only `propose_memory` -> `approve_memory`/`dismiss_memory_proposal` with constant-time nonce + 5m TTL, `list`/`update`/`delete`, and `memory:preferences` resolver explicitly marked `authoritative: false`), and `src/http/handlers/assistant_memories.rs` (`/assistant/memories*` routes). Verified `cargo fmt --check`, strict Clippy, `tests/assistant_memories.rs` (propose saves nothing, dismiss saves nothing, wrong-nonce/cross-user/replay rejected 403, owner approval persists once, RLS 404 isolation, edit/delete), and `tests/assistant_threads.rs`. PR/review/CI pending.
 
