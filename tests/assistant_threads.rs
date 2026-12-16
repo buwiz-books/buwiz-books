@@ -209,7 +209,13 @@ async fn assistant_threads_crud_isolation_no_answer_bodies_and_retention(app: Ap
     let expired_resp = app.get(format!("{THREADS_PATH}/{thread_id}")).acting_as(&user).await;
     expired_resp.assert_status(200);
     let expired_detail: Value = expired_resp.json();
-    assert_eq!(expired_detail["turns"][0]["scope_expired"], true);
+    let expired_turn = expired_detail["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == turn_id.to_string())
+        .expect("first turn must be persisted");
+    assert_eq!(expired_turn["scope_expired"], true);
 
     // 5. 30-day retention sweep excludes and removes expired threads
     with_workspace_context(
