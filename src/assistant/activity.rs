@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::approval::{ApprovalGate, Review};
-use super::periods::{Calendar, MAX_DAYS, Period, Range};
+use super::periods::{Calendar, MAX_DAYS, Period, Range, prior_range};
 use super::plan::{
     PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_question,
     route_books_turn, validate_model_plan,
@@ -31,6 +31,9 @@ const CATEGORY: &str = "accounts.category_activity";
 const PROFIT_AND_LOSS: &str = "reports.profit_and_loss";
 const LARGEST_EXPENSE: &str = "ledger.largest_expense";
 const LARGEST_JOURNAL: &str = "ledger.largest_journal";
+const COMPARE: &str = "analysis.compare";
+const BREAKDOWN: &str = "analysis.breakdown";
+const BREAKDOWN_TOP_N: usize = 5;
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
 pub type Fields = BTreeMap<String, Value>;
@@ -129,6 +132,8 @@ fn supported_read(op: &Operation) -> bool {
     let expected_mode = match op.id.as_str() {
         ACCOUNT | CATEGORY | PROFIT_AND_LOSS => OutputMode::MetricCard,
         LARGEST_EXPENSE | LARGEST_JOURNAL => OutputMode::RankingCard,
+        COMPARE => OutputMode::ComparisonCard,
+        BREAKDOWN => OutputMode::BreakdownCard,
         _ => return false,
     };
     op.metric_version == 1
@@ -291,7 +296,7 @@ fn dismiss(id: Uuid, owner: Owner) -> bool {
     true
 }
 
-fn peek_thread_scope(id: Uuid, owner: Owner) -> Option<(Fields, Option<String>)> {
+fn peek_thread_scope_draft(id: Uuid, owner: Owner) -> Option<IntentDraft> {
     let now = laravel::now().timestamp().as_second();
     let refs = REFERENCES.lock().ok()?;
     let entry = refs.get(&id)?;
@@ -304,7 +309,12 @@ fn peek_thread_scope(id: Uuid, owner: Owner) -> Option<(Fields, Option<String>)>
     {
         return None;
     }
-    Some((entry.draft.fields.clone(), entry.draft.record_version.clone()))
+    Some(entry.draft.clone())
+}
+
+fn peek_thread_scope(id: Uuid, owner: Owner) -> Option<(Fields, Option<String>)> {
+    let draft = peek_thread_scope_draft(id, owner)?;
+    Some((draft.fields, draft.record_version))
 }
 
 fn save(owner: Owner, draft: IntentDraft, purpose: Purpose) -> Option<Uuid> {
@@ -394,12 +404,11 @@ fn build_question_scopes(
         }
     }
     if let Some(scope_id) = scope_id {
-        let Some((fields, version)) = peek_thread_scope(scope_id, owner) else {
+        let Some((mut fields, version)) = peek_thread_scope(scope_id, owner) else {
             return Err(());
         };
-        if !fields.is_empty() {
-            scopes.push(ScopeBinding::new("last_scope", "Previous result", fields).with_record_version(version));
-        }
+        fields.insert("scope".into(), json!(scope_id));
+        scopes.push(ScopeBinding::new("last_scope", "Previous result", fields).with_record_version(version));
     }
     Ok(scopes)
 }
@@ -457,12 +466,17 @@ async fn plan_v2_question(
             let mut draft = IntentDraft::new(op.id, op.metric_version, Fields::new());
             let named_account = question.to_ascii_lowercase().contains("cash in bank");
             // Prefer the applied view; never splice a previous record into a partial view.
-            if let Some(scope) = scopes.first() {
-                for param in &op.parameters {
-                    if param.name == "account" && named_account {
-                        continue;
-                    }
-                    if param.default.as_deref() == Some("@view")
+            for param in &op.parameters {
+                if param.name == "account" && named_account {
+                    continue;
+                }
+                if param.default.as_deref() == Some("@view") {
+                    let chosen = if param.name == "scope" {
+                        scopes.iter().find(|s| s.fields.contains_key("scope"))
+                    } else {
+                        scopes.first().filter(|s| s.fields.contains_key(&param.name))
+                    };
+                    if let Some(scope) = chosen
                         && let Some(value) = scope.fields.get(&param.name)
                     {
                         draft.fields.insert(param.name.clone(), value.clone());
@@ -799,23 +813,55 @@ fn bounded(result: Value, op: &Operation) -> Value {
     }
 }
 
+struct PreparedTarget {
+    draft: IntentDraft,
+    status: &'static str,
+    children: bool,
+}
+
 struct PreparedRead {
     draft: IntentDraft,
     ranges: Vec<Range>,
     record: Option<Candidate>,
     status: &'static str,
     children: bool,
+    target: Option<Box<PreparedTarget>>,
 }
 
 impl PreparedRead {
     fn filter(&self) -> Value {
-        match self.draft.operation.as_str() {
-            ACCOUNT => json!({"status": self.status}),
-            CATEGORY => json!({"include_children": self.children}),
+        let (op_id, status, children) = if let Some(target) = &self.target {
+            (target.draft.operation.as_str(), target.status, target.children)
+        } else {
+            (self.draft.operation.as_str(), self.status, self.children)
+        };
+        match op_id {
+            ACCOUNT => json!({"status": status}),
+            CATEGORY => json!({"include_children": children}),
             PROFIT_AND_LOSS | LARGEST_EXPENSE | LARGEST_JOURNAL => json!({"status": "posted"}),
             _ => json!({}),
         }
     }
+}
+
+fn parse_scope_uuid(value: &Value) -> Option<Uuid> {
+    match value {
+        Value::String(s) => Uuid::parse_str(s.trim()).ok(),
+        Value::Object(map) if map.len() == 1 => map
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok()),
+        _ => None,
+    }
+}
+
+fn percent_change(delta: &laravel::numeric::Decimal, previous: &laravel::numeric::Decimal) -> Value {
+    use laravel::numeric::Decimal;
+    if *previous == Decimal::from(0) {
+        return Value::Null;
+    }
+    let scaled = ((delta.clone() * Decimal::from(100)) / previous.abs()).round(2);
+    json!(scaled.to_string())
 }
 
 impl AsRef<IntentDraft> for PreparedRead {
@@ -849,6 +895,55 @@ async fn prepare(
             .any(|(k, v)| v.is_null() || !op.parameters.iter().any(|p| p.name == *k))
     {
         laravel::abort!(422, "Unexpected activity field")
+    }
+    if matches!(op.id.as_str(), COMPARE | BREAKDOWN) {
+        let Some(scope_value) = draft.fields.get("scope") else {
+            if batch {
+                laravel::abort!(422, "Resolve every action before running the message")
+            }
+            let missing = vec!["scope".to_owned()];
+            let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+                return Ok(Preflight::Stop(unavailable()));
+            };
+            return Ok(Preflight::Stop(
+                json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}),
+            ));
+        };
+        let Some(scope_id) = parse_scope_uuid(scope_value) else {
+            laravel::abort!(422, "Invalid scope")
+        };
+        draft.fields.insert("scope".into(), json!(scope_id));
+        let Some(target_draft) = peek_thread_scope_draft(scope_id, owner) else {
+            return Ok(Preflight::Stop(unavailable()));
+        };
+        if !matches!(target_draft.operation.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS) {
+            return Ok(Preflight::Stop(unavailable()));
+        }
+        let Some(target_op) = books_registry()
+            .get(&target_draft.operation)
+            .and_then(|o| eligible_operation(o, owner.role, pilot()))
+        else {
+            return Ok(Preflight::Stop(json!({"kind":"denied"})));
+        };
+        let prepared = Box::pin(prepare(context, owner, &target_op, target_draft, calendar, true)).await?;
+        let Preflight::Ready(target_read) = prepared else {
+            return Ok(prepared);
+        };
+        if op.id == COMPARE && target_read.ranges.iter().any(|r| prior_range(*r).is_none()) {
+            return Ok(Preflight::Stop(unavailable()));
+        }
+        return Ok(Preflight::Ready(PreparedRead {
+            draft,
+            ranges: target_read.ranges,
+            record: target_read.record,
+            status: target_read.status,
+            children: target_read.children,
+            target: Some(Box::new(PreparedTarget {
+                draft: target_read.draft,
+                status: target_read.status,
+                children: target_read.children,
+            })),
+        }));
     }
     let status = match draft.fields.get("status") {
         None => "posted",
@@ -938,6 +1033,7 @@ async fn prepare(
         record,
         status,
         children,
+        target: None,
     }))
 }
 
@@ -949,7 +1045,10 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         record,
         status,
         children,
+        target,
     } = read;
+    let target_operation = target.as_ref().map(|t| t.draft.operation.clone());
+    let save_draft = target.as_ref().map_or_else(|| draft.clone(), |t| t.draft.clone());
     let record_id = record
         .as_ref()
         .map(|r| Uuid::parse_str(&r.value).map_err(|_| laravel::Error::msg("Invalid resolved record")))
@@ -1037,6 +1136,232 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                     largest.journals,
                 )
             }
+            COMPARE => {
+                use laravel::numeric::Decimal;
+                use std::collections::HashSet;
+
+                let Some(prev) = prior_range(Range { from, to }) else {
+                    return Ok(unavailable());
+                };
+                let target_op = target_operation.as_deref().unwrap_or("");
+                let cur_cap = remaining.div_ceil(2);
+                let prev_cap = remaining.saturating_sub(cur_cap);
+                let (mut cmp_metric, cur_count, prev_count, cur_refs, prev_refs) = match target_op {
+                    ACCOUNT => {
+                        let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved account"))?;
+                        let cur_a = LedgerReadService::activity(owner.workspace, id, from, to, status, cur_cap).await?;
+                        let prev_a =
+                            LedgerReadService::activity(owner.workspace, id, prev.from, prev.to, status, prev_cap)
+                                .await?;
+                        let delta = cur_a.net.clone() - prev_a.net.clone();
+                        let debit_delta = cur_a.debit.clone() - prev_a.debit.clone();
+                        let credit_delta = cur_a.credit.clone() - prev_a.credit.clone();
+                        let pct = percent_change(&delta, &prev_a.net);
+                        (
+                            json!({
+                                "prior_from": prev.from,
+                                "prior_to": prev.to,
+                                "current": {
+                                    "from": from,
+                                    "to": to,
+                                    "net": cur_a.net.to_string(),
+                                    "debit": cur_a.debit.to_string(),
+                                    "credit": cur_a.credit.to_string(),
+                                    "opening": cur_a.opening.to_string(),
+                                    "closing": cur_a.closing.to_string(),
+                                    "count": cur_a.count,
+                                },
+                                "previous": {
+                                    "from": prev.from,
+                                    "to": prev.to,
+                                    "net": prev_a.net.to_string(),
+                                    "debit": prev_a.debit.to_string(),
+                                    "credit": prev_a.credit.to_string(),
+                                    "opening": prev_a.opening.to_string(),
+                                    "closing": prev_a.closing.to_string(),
+                                    "count": prev_a.count,
+                                },
+                                "delta": delta.to_string(),
+                                "debit_delta": debit_delta.to_string(),
+                                "credit_delta": credit_delta.to_string(),
+                                "percent": pct,
+                            }),
+                            cur_a.count,
+                            prev_a.count,
+                            cur_a.journals,
+                            prev_a.journals,
+                        )
+                    }
+                    CATEGORY => {
+                        let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved category"))?;
+                        let (cur_s, cur_refs) = CategoryActivityService::summary_with_refs(
+                            owner.workspace,
+                            id,
+                            from,
+                            to,
+                            children,
+                            cur_cap as usize,
+                        )
+                        .await?;
+                        let (prev_s, prev_refs) = CategoryActivityService::summary_with_refs(
+                            owner.workspace,
+                            id,
+                            prev.from,
+                            prev.to,
+                            children,
+                            prev_cap as usize,
+                        )
+                        .await?;
+                        let cur_net: Decimal = cur_s.total_amount.parse().unwrap_or_else(|_| Decimal::from(0));
+                        let prev_net: Decimal = prev_s.total_amount.parse().unwrap_or_else(|_| Decimal::from(0));
+                        let cur_count: usize = cur_s.buckets.iter().map(|b| b.transaction_count).sum();
+                        let prev_count: usize = prev_s.buckets.iter().map(|b| b.transaction_count).sum();
+                        let delta = cur_net.clone() - prev_net.clone();
+                        let pct = percent_change(&delta, &prev_net);
+                        (
+                            json!({
+                                "prior_from": prev.from,
+                                "prior_to": prev.to,
+                                "current": {
+                                    "from": from,
+                                    "to": to,
+                                    "net": cur_net.to_string(),
+                                    "count": cur_count,
+                                },
+                                "previous": {
+                                    "from": prev.from,
+                                    "to": prev.to,
+                                    "net": prev_net.to_string(),
+                                    "count": prev_count,
+                                },
+                                "delta": delta.to_string(),
+                                "percent": pct,
+                            }),
+                            cur_count,
+                            prev_count,
+                            cur_refs,
+                            prev_refs,
+                        )
+                    }
+                    PROFIT_AND_LOSS => {
+                        let (cur_r, cur_count, cur_refs) =
+                            ReportService::profit_and_loss_with_refs(owner.workspace, from, to, cur_cap).await?;
+                        let (prev_r, prev_count, prev_refs) =
+                            ReportService::profit_and_loss_with_refs(owner.workspace, prev.from, prev.to, prev_cap)
+                                .await?;
+                        let delta = cur_r.net_income.clone() - prev_r.net_income.clone();
+                        let rev_delta = cur_r.total_revenue.clone() - prev_r.total_revenue.clone();
+                        let exp_delta = cur_r.total_expenses.clone() - prev_r.total_expenses.clone();
+                        let pct = percent_change(&delta, &prev_r.net_income);
+                        (
+                            json!({
+                                "prior_from": prev.from,
+                                "prior_to": prev.to,
+                                "current": {
+                                    "from": from,
+                                    "to": to,
+                                    "revenue": cur_r.total_revenue.to_string(),
+                                    "expenses": cur_r.total_expenses.to_string(),
+                                    "net": cur_r.net_income.to_string(),
+                                    "count": cur_count,
+                                },
+                                "previous": {
+                                    "from": prev.from,
+                                    "to": prev.to,
+                                    "revenue": prev_r.total_revenue.to_string(),
+                                    "expenses": prev_r.total_expenses.to_string(),
+                                    "net": prev_r.net_income.to_string(),
+                                    "count": prev_count,
+                                },
+                                "delta": delta.to_string(),
+                                "revenue_delta": rev_delta.to_string(),
+                                "expenses_delta": exp_delta.to_string(),
+                                "percent": pct,
+                            }),
+                            cur_count,
+                            prev_count,
+                            cur_refs,
+                            prev_refs,
+                        )
+                    }
+                    _ => return Ok(unavailable()),
+                };
+                let mut seen = HashSet::new();
+                let mut combined = Vec::new();
+                for j in cur_refs.into_iter().chain(prev_refs) {
+                    if seen.insert(j.id) {
+                        combined.push(j);
+                    }
+                }
+                cmp_metric["current_count"] = json!(cur_count);
+                cmp_metric["previous_count"] = json!(prev_count);
+                (cmp_metric, cur_count + prev_count, combined)
+            }
+            BREAKDOWN => {
+                let target_op = target_operation.as_deref().unwrap_or("");
+                let breakdown = match target_op {
+                    ACCOUNT => {
+                        let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved account"))?;
+                        LedgerReadService::breakdown_account(
+                            owner.workspace,
+                            id,
+                            from,
+                            to,
+                            status,
+                            BREAKDOWN_TOP_N,
+                            remaining,
+                        )
+                        .await?
+                    }
+                    CATEGORY => {
+                        let id = record_id.ok_or_else(|| laravel::Error::msg("Missing resolved category"))?;
+                        LedgerReadService::breakdown_category(
+                            owner.workspace,
+                            id,
+                            from,
+                            to,
+                            children,
+                            BREAKDOWN_TOP_N,
+                            remaining,
+                        )
+                        .await?
+                    }
+                    PROFIT_AND_LOSS => {
+                        LedgerReadService::breakdown_profit_and_loss(
+                            owner.workspace,
+                            from,
+                            to,
+                            BREAKDOWN_TOP_N,
+                            remaining,
+                        )
+                        .await?
+                    }
+                    _ => return Ok(unavailable()),
+                };
+                let contributors: Vec<Value> = breakdown
+                    .contributors
+                    .into_iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "label": c.label,
+                            "detail": c.detail,
+                            "amount": c.amount.to_string(),
+                            "count": c.count,
+                        })
+                    })
+                    .collect();
+                (
+                    json!({
+                        "total": breakdown.total.to_string(),
+                        "contributors": contributors,
+                        "remainder": breakdown.remainder.to_string(),
+                        "remainder_count": breakdown.remainder_count,
+                    }),
+                    breakdown.count,
+                    breakdown.journals,
+                )
+            }
             _ => return Ok(unavailable()),
         };
         journals.truncate(remaining as usize);
@@ -1049,12 +1374,15 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         metric["journals"] = json!(journals);
         metrics.push(metric);
     }
-    let Some(scope) = save(owner, draft, Purpose::Scope) else {
+    let Some(scope) = save(owner, save_draft, Purpose::Scope) else {
         return Ok(unavailable());
     };
     let mut result = json!({"kind":if total_count==0 {"empty"} else {"result"},"operation":op.id,
         "metric_version":op.metric_version,"scope":scope,"as_of":as_of,"currency":currency,
         "filter":filter,"metrics":metrics});
+    if let Some(target_op) = target_operation {
+        result["target_operation"] = json!(target_op);
+    }
     if let (Some(id), Some(record)) = (record_id, record) {
         result["record"] = json!({"id":id,"label":record.label,"detail":record.detail});
     }
@@ -1156,7 +1484,7 @@ mod tests {
                 eligible_operation(op, role, true).is_some(),
                 matches!(
                     op.id.as_str(),
-                    ACCOUNT | CATEGORY | PROFIT_AND_LOSS | LARGEST_EXPENSE | LARGEST_JOURNAL
+                    ACCOUNT | CATEGORY | PROFIT_AND_LOSS | LARGEST_EXPENSE | LARGEST_JOURNAL | COMPARE | BREAKDOWN
                 )
             );
         }

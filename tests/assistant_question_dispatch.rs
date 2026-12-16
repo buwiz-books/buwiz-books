@@ -680,7 +680,7 @@ async fn preview_elevated_and_mutating_questions_fail_closed_with_zero_ai_calls(
     let http = client::fake().prevent_stray_requests();
 
     for question in [
-        "compare periods",
+        "review exceptions",
         "migration blockers",
         "Change this entry",
         "Delete journal",
@@ -878,6 +878,86 @@ async fn largest_expense_and_largest_journal_exact_questions_bypass_provider(app
         q4_jrnl["metrics"][0]["entries"][0]["account_types"],
         json!(["asset", "equity"])
     );
+
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn why_lower_and_breakdown_questions_bind_to_prior_verified_scope_without_provider(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let http = client::fake().prevent_stray_requests();
+
+    let thread = str::uuid();
+    let dec_1_14 = json!({
+        "mode": "ranges",
+        "ranges": [{"from": "2026-12-01", "to": "2026-12-14"}]
+    });
+    let cash = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "ledger.account_activity",
+                "metric_version": 1,
+                "fields": { "account": "10200", "period": dec_1_14 }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cash["kind"], "result");
+    let scope = cash["scope"].as_str().expect("verified scope token").to_string();
+
+    // "Why lower?" with verified scope runs analysis.compare directly with 0 provider calls -> -68,970.
+    let why_lower = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "question",
+                "question": "Why lower?",
+                "scope": scope
+            }
+        }),
+    )
+    .await;
+    assert_eq!(why_lower["kind"], "result");
+    assert_eq!(why_lower["operation"], "analysis.compare");
+    assert_eq!(why_lower["target_operation"], "ledger.account_activity");
+    assert_eq!(amount(&why_lower["metrics"][0]["delta"]), Decimal::from(-68970));
+    assert_eq!(why_lower["metrics"][0]["prior_from"], "2026-11-01");
+    assert_eq!(why_lower["metrics"][0]["prior_to"], "2026-11-14");
+
+    // Follow-up "Break down" chains on the scope returned by compare with 0 provider calls.
+    let breakdown = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "question",
+                "question": "Break down",
+                "scope": why_lower["scope"]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(breakdown["kind"], "result");
+    assert_eq!(breakdown["operation"], "analysis.breakdown");
+    assert_eq!(breakdown["target_operation"], "ledger.account_activity");
+    assert_eq!(amount(&breakdown["metrics"][0]["total"]), Decimal::from(106550));
 
     http.assert_nothing_sent();
     Ok(())

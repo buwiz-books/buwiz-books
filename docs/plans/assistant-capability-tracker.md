@@ -287,7 +287,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 |---|---|---|---|---|---|---|---|---|
 | F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [x] | [x] | [x] | [x] | [#142][f7-1-pr] |
 | F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [x] | [x] | [x] | [x] | [#143][f7-2-pr] |
-| F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [x] | [ ] | [ ] | [x] | pending |
 | F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ### F8 · Workflow surface (safe codemode) — D1
@@ -340,6 +340,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F7.3 built** (`devin/1797432638-assistant-compare-breakdown`, stacked above [PR #143][f7-2-pr]). Added `prior_range` in `src/assistant/periods.rs` (full month → previous full month, MTD → same day window in previous month capped to month length, full multi-month → previous equal-month span, custom → immediately preceding equal-length span), single-snapshot breakdown queries (`breakdown_account`, `breakdown_category`, `breakdown_profit_and_loss`) in `src/accounting/ledger_read.rs`, `"why lower"` alias on `analysis.compare` in `src/assistant/tmp.rs`, and full scope-token resolution & dispatch for `analysis.compare` (`ComparisonCard`) and `analysis.breakdown` (`BreakdownCard`) in `src/assistant/activity.rs` (staying preview-only in production, read-only under `OperationPolicy::DraftJournals`, preserving the underlying verified target scope for compare → breakdown chaining, and failing closed on missing/foreign/cross-thread/malformed/non-target scopes). Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and the full Rust test suite (`0 failed`): Cash in Bank (`10200`) Dec 1–14 (₱106,550) vs Nov 1–14 (₱175,520) returns exact delta **−₱68,970** on both direct `analysis.compare` and exact-question `"Why lower?"` with 0 provider calls; account & P&L breakdowns satisfy `SUM(contributors) + remainder == total`. Pending: stacked draft PR, Devin Review, CI, and any review fixes before F7.4.
 
 16 Dec 2026 · **F7.2 review fixes** ([PR #143][f7-2-pr]). Fixed both Devin Review findings: (1) excluded expenses reversed by a posted reversal within `[from, to]` in `LedgerReadService::largest_expense` (`src/accounting/ledger_read.rs`), verified with `reversed_expense_in_same_period_does_not_win_largest_expense`; (2) updated `readQuestion` in `resources/js/components/assistant/activity.ts` to return `{ fallback: true }` for valid v2 envelopes of backend-eligible operations not yet rendered by the frontend (restoring guided fallback until F7.4). Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, Rust assistant suites, `npm run types:check`, `npm run check`, and `npm run test:frontend` (153 passed).
 

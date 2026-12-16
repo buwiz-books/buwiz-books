@@ -1001,6 +1001,327 @@ impl LedgerReadService {
 
         Ok(Self::collect_largest_journals(rows, limit))
     }
+
+    fn assemble_breakdown(
+        groups: Vec<BreakdownGroupRow>,
+        journals: Vec<JournalRefRow>,
+        total_journals: usize,
+        top_n: usize,
+        ref_limit: usize,
+    ) -> ScopeBreakdown {
+        let mut total = Decimal::from(0);
+        for g in &groups {
+            total += &g.amount;
+        }
+        let mut contributors = Vec::with_capacity(groups.len().min(top_n));
+        let mut top_sum = Decimal::from(0);
+        let mut remainder_count = 0usize;
+        for (idx, g) in groups.into_iter().enumerate() {
+            if idx < top_n {
+                top_sum += &g.amount;
+                contributors.push(BreakdownContributor {
+                    id: g.id,
+                    label: g.label,
+                    detail: g.detail,
+                    amount: g.amount,
+                    count: g.journal_count as usize,
+                });
+            } else {
+                remainder_count += 1;
+            }
+        }
+        let remainder = total.clone() - top_sum;
+        let refs = journals
+            .into_iter()
+            .take(ref_limit)
+            .map(|r| JournalRef {
+                id: r.journal_id,
+                number: r.entry_number,
+                date: r.entry_date,
+            })
+            .collect();
+        ScopeBreakdown {
+            total,
+            contributors,
+            remainder,
+            remainder_count,
+            count: total_journals,
+            journals: refs,
+        }
+    }
+
+    /// Single-snapshot breakdown of an account's activity in `[from, to]` by journal entry.
+    pub async fn breakdown_account(
+        ws: Uuid,
+        account_id: Uuid,
+        from: Date,
+        to: Date,
+        status: &str,
+        top_n: usize,
+        ref_limit: u32,
+    ) -> laravel::Result<ScopeBreakdown> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+        if status != "posted" && status != "draft" {
+            return Err(laravel::Error::msg("Invalid journal status"));
+        }
+        let rows: Vec<AccountBreakdownRow> = db::query!(
+            "SELECT jh.id AS journal_id,
+                    jh.entry_number,
+                    jh.entry_date,
+                    jh.transaction_type,
+                    jh.description,
+                    SUM(jl.debit - jl.credit) AS amount
+             FROM journal_headers jh
+             INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {ws}
+             WHERE jh.workspace_id = {ws}
+               AND jh.status = {status}
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND jl.account_id = {account_id}
+             GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description
+             ORDER BY ABS(SUM(jl.debit - jl.credit)) DESC, jh.entry_date DESC, jh.entry_number ASC, jh.id ASC"
+        )
+        .select_as()
+        .await?;
+
+        let total_journals = rows.len();
+        let mut refs: Vec<JournalRefRow> = rows
+            .iter()
+            .map(|r| JournalRefRow {
+                journal_id: r.journal_id,
+                entry_number: r.entry_number.clone(),
+                entry_date: r.entry_date,
+            })
+            .collect();
+        refs.sort_by(|a, b| {
+            b.entry_date
+                .cmp(&a.entry_date)
+                .then_with(|| a.entry_number.cmp(&b.entry_number))
+                .then_with(|| a.journal_id.cmp(&b.journal_id))
+        });
+        let groups: Vec<BreakdownGroupRow> = rows
+            .into_iter()
+            .map(|r| BreakdownGroupRow {
+                id: r.journal_id,
+                label: if r.description.is_empty() {
+                    r.entry_number
+                } else {
+                    format!("{} · {}", r.entry_number, r.description)
+                },
+                detail: r.transaction_type,
+                amount: r.amount,
+                journal_count: 1,
+            })
+            .collect();
+        Ok(Self::assemble_breakdown(
+            groups,
+            refs,
+            total_journals,
+            top_n,
+            ref_limit as usize,
+        ))
+    }
+
+    /// Single-snapshot breakdown of a category subtree's posted activity in `[from, to]` by account.
+    pub async fn breakdown_category(
+        ws: Uuid,
+        category_id: Uuid,
+        from: Date,
+        to: Date,
+        include_children: bool,
+        top_n: usize,
+        ref_limit: u32,
+    ) -> laravel::Result<ScopeBreakdown> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+        let rows: Vec<AccountLineRow> = db::query!(
+            "WITH RECURSIVE scope AS (
+                 SELECT id
+                 FROM accounts
+                 WHERE workspace_id = {ws}
+                   AND id = {category_id}
+                 UNION ALL
+                 SELECT a.id
+                 FROM accounts a
+                 INNER JOIN scope s ON a.parent_id = s.id
+                 WHERE {include_children}
+                   AND a.workspace_id = {ws}
+             )
+             SELECT a.id AS account_id,
+                    a.account_number,
+                    a.name AS account_name,
+                    a.account_type,
+                    jh.id AS journal_id,
+                    jh.entry_number,
+                    jh.entry_date,
+                    SUM(CASE WHEN a.account_type IN ('asset', 'cost_of_revenue', 'expense', 'other_expense')
+                             THEN jl.debit - jl.credit
+                             ELSE jl.credit - jl.debit END) AS amount
+             FROM journal_lines jl
+             INNER JOIN scope sc ON sc.id = jl.account_id
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id AND jh.workspace_id = {ws}
+             INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+             WHERE jl.workspace_id = {ws}
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+             GROUP BY a.id, a.account_number, a.name, a.account_type, jh.id, jh.entry_number, jh.entry_date"
+        )
+        .select_as()
+        .await?;
+
+        Ok(Self::assemble_account_line_breakdown(rows, top_n, ref_limit as usize))
+    }
+
+    /// Single-snapshot breakdown of posted P&L net income in `[from, to]` by account.
+    pub async fn breakdown_profit_and_loss(
+        ws: Uuid,
+        from: Date,
+        to: Date,
+        top_n: usize,
+        ref_limit: u32,
+    ) -> laravel::Result<ScopeBreakdown> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+        let rows: Vec<AccountLineRow> = db::query!(
+            "SELECT a.id AS account_id,
+                    a.account_number,
+                    a.name AS account_name,
+                    a.account_type,
+                    jh.id AS journal_id,
+                    jh.entry_number,
+                    jh.entry_date,
+                    SUM(jl.credit - jl.debit) AS amount
+             FROM journal_headers jh
+             INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {ws}
+             INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+             WHERE jh.workspace_id = {ws}
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND a.account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense')
+             GROUP BY a.id, a.account_number, a.name, a.account_type, jh.id, jh.entry_number, jh.entry_date"
+        )
+        .select_as()
+        .await?;
+
+        Ok(Self::assemble_account_line_breakdown(rows, top_n, ref_limit as usize))
+    }
+
+    fn assemble_account_line_breakdown(rows: Vec<AccountLineRow>, top_n: usize, ref_limit: usize) -> ScopeBreakdown {
+        use std::collections::{BTreeMap, HashMap};
+
+        let mut by_account: HashMap<Uuid, (String, String, Decimal, usize)> = HashMap::new();
+        let mut distinct_journals: BTreeMap<(std::cmp::Reverse<Date>, String, Uuid), JournalRefRow> = BTreeMap::new();
+
+        for row in rows {
+            distinct_journals
+                .entry((
+                    std::cmp::Reverse(row.entry_date),
+                    row.entry_number.clone(),
+                    row.journal_id,
+                ))
+                .or_insert(JournalRefRow {
+                    journal_id: row.journal_id,
+                    entry_number: row.entry_number,
+                    entry_date: row.entry_date,
+                });
+            let entry = by_account.entry(row.account_id).or_insert_with(|| {
+                (
+                    format!("{} {}", row.account_number, row.account_name),
+                    row.account_type,
+                    Decimal::from(0),
+                    0,
+                )
+            });
+            entry.2 += &row.amount;
+            entry.3 += 1;
+        }
+
+        let mut groups: Vec<BreakdownGroupRow> = by_account
+            .into_iter()
+            .filter(|(_, (_, _, amt, _))| *amt != Decimal::from(0))
+            .map(|(id, (label, detail, amount, journal_count))| BreakdownGroupRow {
+                id,
+                label,
+                detail,
+                amount,
+                journal_count: journal_count as i64,
+            })
+            .collect();
+        groups.sort_by(|a, b| {
+            b.amount
+                .abs()
+                .cmp(&a.amount.abs())
+                .then_with(|| a.label.cmp(&b.label))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let total_journals = distinct_journals.len();
+        let refs: Vec<JournalRefRow> = distinct_journals.into_values().collect();
+        Self::assemble_breakdown(groups, refs, total_journals, top_n, ref_limit)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BreakdownContributor {
+    pub id: Uuid,
+    pub label: String,
+    pub detail: String,
+    pub amount: Decimal,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScopeBreakdown {
+    pub total: Decimal,
+    pub contributors: Vec<BreakdownContributor>,
+    pub remainder: Decimal,
+    pub remainder_count: usize,
+    pub count: usize,
+    pub journals: Vec<JournalRef>,
+}
+
+#[derive(Debug, Clone)]
+struct BreakdownGroupRow {
+    id: Uuid,
+    label: String,
+    detail: String,
+    amount: Decimal,
+    journal_count: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct AccountBreakdownRow {
+    journal_id: Uuid,
+    entry_number: String,
+    entry_date: Date,
+    transaction_type: String,
+    description: String,
+    amount: Decimal,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct AccountLineRow {
+    account_id: Uuid,
+    account_number: String,
+    account_name: String,
+    account_type: String,
+    journal_id: Uuid,
+    entry_number: String,
+    entry_date: Date,
+    amount: Decimal,
+}
+
+#[derive(Debug, Clone)]
+struct JournalRefRow {
+    journal_id: Uuid,
+    entry_number: String,
+    entry_date: Date,
 }
 
 #[derive(Debug, Clone, FromRow)]

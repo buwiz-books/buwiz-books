@@ -86,7 +86,7 @@ async fn a_bad_action_rejects_the_whole_batch_without_partial_results(app: Appli
     }
     for key in [
         "account activ",
-        "analysis.compare",
+        "exceptions.summary",
         "category activity or account activity",
     ] {
         let mut bad = req.clone();
@@ -161,7 +161,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
     }
     req["message"]["fields"]["category"] = json!({"id":str::uuid()});
     assert_eq!(send(&app, &user, req.clone()).await["kind"], "denied");
-    for key in ["analysis.compare", "not.a_handler"] {
+    for key in ["exceptions.summary", "not.a_handler"] {
         req["message"]["operation"] = json!(key);
         assert_eq!(send(&app, &user, req.clone()).await["kind"], "unavailable");
     }
@@ -644,5 +644,151 @@ async fn reversed_expense_in_same_period_does_not_win_largest_expense(app: Appli
     assert_eq!(dec_expense["kind"], "result");
     assert_eq!(amount(&dec_expense["metrics"][0]["amount"]), Decimal::from(40000));
     assert_eq!(dec_expense["metrics"][0]["entries"][0]["number"], "PO-000016");
+    Ok(())
+}
+
+#[laravel::test]
+async fn compare_and_breakdown_run_on_verified_scope_and_explain_why_lower(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let thread = str::uuid();
+    let dec_1_14 = json!({"mode": "ranges", "ranges": [{"from": "2026-12-01", "to": "2026-12-14"}]});
+
+    // 1. Cash in Bank (10200) Dec 1-14 = PHP 106,550 vs Nov 1-14 = PHP 175,520 -> delta = -PHP 68,970.
+    let cash_req = json!({
+        "version": 2,
+        "thread": thread,
+        "turn": str::uuid(),
+        "message": {
+            "kind": "operation",
+            "operation": "ledger.account_activity",
+            "metric_version": 1,
+            "fields": {"account": "10200", "period": dec_1_14}
+        }
+    });
+    let cash = send(&app, &user, cash_req).await;
+    assert_eq!(cash["kind"], "result");
+    assert_eq!(amount(&cash["metrics"][0]["net"]), Decimal::from(106550));
+    let cash_scope = cash["scope"].as_str().unwrap().to_string();
+
+    let cmp = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "analysis.compare",
+                "metric_version": 1,
+                "fields": {"scope": cash_scope}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cmp["kind"], "result");
+    assert_eq!(cmp["operation"], "analysis.compare");
+    assert_eq!(cmp["target_operation"], "ledger.account_activity");
+    assert_eq!(cmp["record"]["label"], cash["record"]["label"]);
+    let cm = &cmp["metrics"][0];
+    assert_eq!(cm["from"], "2026-12-01");
+    assert_eq!(cm["to"], "2026-12-14");
+    assert_eq!(cm["prior_from"], "2026-11-01");
+    assert_eq!(cm["prior_to"], "2026-11-14");
+    assert_eq!(amount(&cm["current"]["net"]), Decimal::from(106550));
+    assert_eq!(amount(&cm["previous"]["net"]), Decimal::from(175520));
+    assert_eq!(amount(&cm["delta"]), Decimal::from(-68970));
+    assert!(cm["journals"].as_array().unwrap().len() <= 10);
+
+    // 2. Breakdown chained on compare's returned scope: exact sum(contributors) + remainder == total.
+    let bd = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "analysis.breakdown",
+                "metric_version": 1,
+                "fields": {"scope": cmp["scope"]}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bd["kind"], "result");
+    assert_eq!(bd["operation"], "analysis.breakdown");
+    assert_eq!(bd["target_operation"], "ledger.account_activity");
+    let bm = &bd["metrics"][0];
+    assert_eq!(amount(&bm["total"]), Decimal::from(106550));
+    let mut sum = amount(&bm["remainder"]);
+    for c in bm["contributors"].as_array().unwrap() {
+        sum += amount(&c["amount"]);
+    }
+    assert_eq!(sum, Decimal::from(106550));
+
+    // 3. P&L Dec 1-14 breakdown & compare: contributors + remainder == net income (98,500).
+    let pnl = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "reports.profit_and_loss",
+                "metric_version": 1,
+                "fields": {"period": dec_1_14}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(pnl["kind"], "result");
+    let pnl_bd = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "operation",
+                "operation": "analysis.breakdown",
+                "metric_version": 1,
+                "fields": {"scope": pnl["scope"]}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(pnl_bd["kind"], "result");
+    assert_eq!(pnl_bd["target_operation"], "reports.profit_and_loss");
+    let pbm = &pnl_bd["metrics"][0];
+    assert_eq!(amount(&pbm["total"]), Decimal::from(98500));
+    let mut pnl_sum = amount(&pbm["remainder"]);
+    for c in pbm["contributors"].as_array().unwrap() {
+        pnl_sum += amount(&c["amount"]);
+    }
+    assert_eq!(pnl_sum, Decimal::from(98500));
+
+    // 4. Fail-closed checks: missing scope -> choose; unknown/cross-thread scope -> unavailable; malformed -> 422.
+    let missing = send(&app, &user, operation("analysis.compare", json!({}))).await;
+    assert_eq!(missing["kind"], "choose");
+    assert_eq!(missing["missing"], json!(["scope"]));
+
+    let foreign = send(
+        &app,
+        &user,
+        operation("analysis.compare", json!({"scope": cash["scope"]})),
+    )
+    .await;
+    assert_eq!(foreign["kind"], "unavailable");
+
+    app.post(PATH)
+        .acting_as(&user)
+        .json(operation("analysis.compare", json!({"scope": "not-a-uuid"})))
+        .await
+        .assert_status(422);
     Ok(())
 }
