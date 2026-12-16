@@ -201,4 +201,70 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
             fetchSpy.mockRestore();
         }
     });
+
+    it('deduplicates repeated source_ids across exception categories so one upload cannot crowd out other sources', () => {
+        const top = selectTopExceptions(
+            {
+                total_count: 6,
+                reports: [
+                    {
+                        operation: 'exceptions.duplicates',
+                        title: 'Duplicate staged items',
+                        total_count: 2,
+                        truncated: false,
+                        groups: [
+                            {
+                                source_id: '11111111-1111-4111-8111-111111111111',
+                                review_path: '/review/transactions?envelope_id=11111111-1111-4111-8111-111111111111',
+                                item_count: 2,
+                                items: [],
+                            },
+                        ],
+                    },
+                    {
+                        operation: 'exceptions.staged_missing',
+                        title: 'Staged items missing details',
+                        total_count: 3,
+                        truncated: false,
+                        groups: [
+                            {
+                                source_id: '11111111-1111-4111-8111-111111111111',
+                                review_path: '/review/transactions?envelope_id=11111111-1111-4111-8111-111111111111',
+                                item_count: 2,
+                                items: [],
+                            },
+                            {
+                                source_id: '22222222-2222-4222-8222-222222222222',
+                                review_path: '/review/transactions?envelope_id=22222222-2222-4222-8222-222222222222',
+                                item_count: 1,
+                                items: [],
+                            },
+                        ],
+                    },
+                    {
+                        operation: 'exceptions.stale_proposals',
+                        title: 'Stale or expired proposals',
+                        total_count: 1,
+                        truncated: false,
+                        groups: [
+                            {
+                                source_id: '33333333-3333-4333-8333-333333333333',
+                                review_path: '/review',
+                                item_count: 1,
+                                items: [],
+                            },
+                        ],
+                    },
+                ],
+            },
+            3,
+        );
+        expect(top).toHaveLength(3);
+        expect(top.map((e) => e.group.source_id)).toEqual([
+            '11111111-1111-4111-8111-111111111111',
+            '22222222-2222-4222-8222-222222222222',
+            '33333333-3333-4333-8333-333333333333',
+        ]);
+        expect(top[0].group.item_count).toBe(4);
+    });
 });

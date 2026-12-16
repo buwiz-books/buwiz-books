@@ -21,21 +21,35 @@ export function exceptionReviewHref(slug: string, group: Pick<ExceptionGroup, 's
 }
 
 export function selectTopExceptions(overview: ExceptionsOverview, maxItems = 3): StripEntry[] {
-    const entries: StripEntry[] = [];
+    const bySource = new Map<string, StripEntry>();
     for (const report of overview.reports) {
         if (report.total_count <= 0) continue;
         for (const group of report.groups) {
-            entries.push({
-                key: `${report.operation}:${group.source_id}`,
+            const existing = bySource.get(group.source_id);
+            if (existing) {
+                const seenIds = new Set(existing.group.items.map((item) => item.id));
+                const mergedItems = [...existing.group.items, ...group.items.filter((item) => !seenIds.has(item.id))];
+                existing.title = `${existing.title} · ${report.title}`;
+                existing.totalCount += report.total_count;
+                existing.truncated = existing.truncated || report.truncated;
+                existing.group = {
+                    ...existing.group,
+                    item_count: existing.group.item_count + group.item_count,
+                    items: mergedItems,
+                };
+                continue;
+            }
+            if (bySource.size >= maxItems) continue;
+            bySource.set(group.source_id, {
+                key: group.source_id,
                 title: report.title,
                 totalCount: report.total_count,
                 truncated: report.truncated,
-                group,
+                group: { ...group, items: [...group.items] },
             });
-            if (entries.length >= maxItems) return entries;
         }
     }
-    return entries;
+    return [...bySource.values()];
 }
 
 export function ExceptionsStrip({ slug, enabled }: { slug: string; enabled: boolean }) {
