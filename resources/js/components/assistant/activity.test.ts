@@ -94,6 +94,9 @@ describe('Books activity', () => {
     it('never converts a broader Ledger view to posted-only activity', () => {
         for (const statuses of [undefined, [], ['posted', 'draft'], ['draft']]) {
             expect(questionView({ page: 'ledger', filter: { account_id: id, statuses } })).toBeNull();
+            expect(
+                questionView({ page: 'ledger', filter: { account_id: id, statuses } }, 'Category activity'),
+            ).toBeUndefined();
         }
     });
     it('binds a typed question to the applied view, then resumes only the missing value on the same turn', async () => {

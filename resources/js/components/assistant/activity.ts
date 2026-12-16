@@ -147,7 +147,14 @@ export function choiceFields(operationId: string, view?: AppliedView) {
     return Object.fromEntries(keys.flatMap((key) => (values[key] === undefined ? [] : [[key, values[key]] as const])));
 }
 
-export function questionView(view?: AppliedView) {
+export function questionView(view?: AppliedView, question = '') {
+    const unrelated =
+        (view?.page === 'ledger' && /^category (?:activity|total)[?.!]*$/i.test(question)) ||
+        (view?.page === 'category' && /^(?:account activity|total transactions)[?.!]*$/i.test(question));
+    if (unrelated) {
+        const { period } = appliedValues(view);
+        return period ? { period } : undefined;
+    }
     if (view?.page === 'ledger') {
         const { statuses, account_id, date_from, date_to, ...other } = view.filter;
         if (

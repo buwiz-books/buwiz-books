@@ -105,7 +105,7 @@ export function enqueue(
     const attached = thread.items.length || thread.images.length;
     const reference = thread.reference ?? ids.thread;
     const previous = thread.messages.at(-1)?.readings;
-    const hint = questionView(view && structuredClone(view));
+    const hint = questionView(view && structuredClone(view), question);
     const scope =
         !thread.queue.length && previous?.length === 1 && /\b(?:same|previous|that|it|those)\b/i.test(question)
             ? previous[0].scope
