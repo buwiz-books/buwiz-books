@@ -309,8 +309,10 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
             question,
         );
     if (edit && items.some((item) => editableField(item) && item.label.toLowerCase() === edit[1].toLowerCase())) return;
+    // A record name alone isn't a second source: statements also list accounts and transactions.
     const externalTarget =
-        /\b(?:books|workspace|ledger|posted|activity|register|accounts?|transactions?|journals?|in cash|(?:bank|cash) balances?|spent|spending)\b/i;
+        /\b(?:books|workspace|ledger|posted|activity|in (?:the )?register|in cash|spent|spending)\b/i;
+    const record = /\b(?:register|accounts?|transactions?|journals?|(?:bank|cash) balances?)\b/i;
     const comparison = /\b(?:compar(?:e|ing|ed)|verify|against|versus|vs|match(?:es)?|agree|equal|differ|reconcile)\b/i;
     const paymentLookup =
         /\b(?:did (?:i|we) pay|have (?:i|we) (?:already )?paid|pay .+ again|was .+ settled|has .+ cleared)\b/i;
@@ -319,8 +321,10 @@ function attachmentRoute(question: string, items: ContextItem[]): 'mixed' | 'cho
     const local =
         /^(?:(?:explain|read|summarize|describe|transcribe)(?: (?:this|the attached)(?: (?:invoice|receipt|statement|image|file|document))?)?|compare these two (?:invoices|receipts))[?.!]*$/i;
     if (local.test(question)) return;
+    const sides = question.split(/\b(?:with|against|versus|vs|match(?:es)?|to|and)\b/i);
+    const separateRecord = document.test(question) && sides.some((side) => record.test(side) && !document.test(side));
     if (
-        (comparison.test(question) && externalTarget.test(question)) ||
+        (comparison.test(question) && (externalTarget.test(question) || separateRecord)) ||
         (document.test(question) &&
             (paymentLookup.test(question) ||
                 /\b(?:posted|workspace|books|activity|excluding this|find .+ in the register)\b/i.test(question)))

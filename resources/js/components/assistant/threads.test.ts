@@ -160,6 +160,9 @@ describe('Thread ownership', () => {
                 'What is the balance?',
                 'Did it go through?',
                 'Compare the cash and card payments on this receipt',
+                'Compare debit and credit transactions on the attached statement',
+                'Compare the transactions shown on this statement with each other',
+                'Compare the account numbers printed on these statements',
                 'What did we earn in March?',
             ]) {
                 const thread = enqueue({ ...newThread(1), draft, images: ['photo'], items: [item] }, available);
