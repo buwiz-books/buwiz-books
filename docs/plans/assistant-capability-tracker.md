@@ -276,6 +276,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f7-4-pr]: https://github.com/buwiz-books/buwiz-books/pull/145
 [f8-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/146
 [f8-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/147
+[f9-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/148
 
 ### F6 · Operation gate (approval)
 
@@ -305,8 +306,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F9.1 | BE | Migrations `assistant_threads`, `assistant_turns` (question, tokens, run envelope refs), RLS, retention sweep; thread resource handlers | Cross-user/workspace reads fail | [x] | [ ] | [ ] | [x] | draft pending |
-| F9.2 | BE | Extend F3 scope references to saved threads without retaining verified answer bodies | Expired scope requires refresh, never answer replay | [x] | [ ] | [ ] | [x] | draft pending |
+| F9.1 | BE | Migrations `assistant_threads`, `assistant_turns` (question, tokens, run envelope refs), RLS, retention sweep; thread resource handlers | Cross-user/workspace reads fail | [x] | [x] | [x] | [x] | [#148][f9-1-pr] |
+| F9.2 | BE | Extend F3 scope references to saved threads without retaining verified answer bodies | Expired scope requires refresh, never answer replay | [x] | [x] | [x] | [x] | [#148][f9-1-pr] |
 | F9.3 | BE | `assistant_memories` + `memory:preferences` resolver; create only via approval | Never learned silently | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F9.4 | FE | Server thread list; resume after reload; rename/delete | Workspace switch isolates | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F9.5 | FE | “Remember this?” card + Memory panel (view/edit/delete) | Dismiss saves nothing | [ ] | [ ] | [ ] | [ ] | [ ] |
@@ -344,6 +345,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F9.1–F9.2 review fixes** ([PR #148][f9-1-pr]). Fixed all 5 Devin Review findings: always mint thread IDs server-side (preventing cross-workspace 409 ID probing), scheduled hourly `sweep_expired_threads_task` in `src/console/mod.rs`, updated saved turns on `Resume`/`Approve` via `ON CONFLICT (id) DO UPDATE`, preserved non-financial refresh inputs (`fields`, `resolved.record`, `resolved.ranges`) without financial answer bodies, and persisted nested batch `scope_ref` + `resolved_results`. Verified `cargo fmt --check`, strict Clippy, `tests/assistant_threads.rs`, and `tests/assistant_activity.rs` (12/12).
 
 16 Dec 2026 · **F9.1–F9.2 built** (`devin/1797438742-assistant-threads-be`, stacked above [PR #147][f8-2-pr]). Added forward-only migration `2027_01_22_000001_create_assistant_threads_tables.rs` (`assistant_threads`, `assistant_turns`, `FORCE ROW LEVEL SECURITY`, owner policies, 30-day `expires_at` index), `src/assistant/threads.rs` (CRUD, `record_turn` storing only non-financial metadata + `scope_ref` + `scope_expires_at`, `sweep_expired_threads`), `src/http/handlers/assistant_threads.rs` (`/assistant/threads` resource routes), and F9.2 turn persistence in `src/assistant/activity.rs`. Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `tests/assistant_threads.rs` (CRUD, cross-user RLS 404 isolation, zero financial answer body retention, `scope_expired` tracking, 30-day sweep), and `tests/assistant_activity.rs` (12/12). PR/review/CI pending.
 
