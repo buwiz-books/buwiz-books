@@ -1087,6 +1087,10 @@ fn exact_operation_match(op: &Operation, normalized: &str) -> bool {
 }
 
 fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
+    matches_word_phrase(haystack, needle, |_| true)
+}
+
+fn matches_word_phrase(haystack: &str, needle: &str, accept_prefix: impl Fn(&str) -> bool) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
@@ -1096,7 +1100,7 @@ fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
         // A sentence-ending period is a boundary; a dot inside an operation ID isn't.
         let rest = haystack[end..].trim_start_matches('.');
         let after_ok = rest.is_empty() || rest.starts_with(' ');
-        if before_ok && after_ok {
+        if before_ok && after_ok && accept_prefix(&haystack[..idx]) {
             return true;
         }
     }
@@ -1113,7 +1117,21 @@ fn specific_phrases(op: &Operation) -> impl Iterator<Item = String> + '_ {
 }
 
 fn embedded_operation_match(op: &Operation, normalized: &str) -> bool {
-    specific_phrases(op).any(|phrase| contains_word_phrase(normalized, &phrase))
+    specific_phrases(op).any(|phrase| {
+        if op.effect == Effect::ReadOnly || phrase == op.id || phrase == op.slash {
+            return contains_word_phrase(normalized, &phrase);
+        }
+        matches_word_phrase(normalized, &phrase, is_write_request)
+    })
+}
+
+fn is_write_request(prefix: &str) -> bool {
+    // "Before I approve this proposal" describes the user's own action, not a command.
+    let mut words = prefix.split_ascii_whitespace().rev();
+    !matches!(
+        (words.next(), words.next()),
+        (Some("i" | "we"), Some("before" | "after" | "when" | "if" | "once"))
+    )
 }
 
 fn separate_amount_clause(operations: &[Operation], normalized: &str) -> bool {
