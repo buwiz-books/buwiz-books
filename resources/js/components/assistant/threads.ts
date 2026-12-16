@@ -267,12 +267,16 @@ function needsSeparateRead(question: string) {
     if (amount.test(question.replace(amount, '')) || /\bbalance for\b/i.test(question)) return true;
     const otherSource = /\b(?:and|then|also|our|we|my|spent|spending|last|this (?:month|year|quarter))\b|[,;?!].*\w/i;
     const source = document.exec(question);
-    // Strip a literal date, not an instruction to look up a balance using a date from a document.
-    const single = question.replace(
-        /\bas of (?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}(?:,? \d{4})?|\d{1,4}[-/]\d{1,2}[-/]\d{1,4})\b,?\s*/i,
-        '',
-    );
-    if (!source || compare.test(single) || otherSource.test(single) || /\bas of\b/i.test(single)) return true;
+    const single = question.replace(/(\d), (?=\d{4}\b)/g, '$1 ').replace(/^(as of [\w /-]+),\s*/i, '$1 ');
+    if (!source || compare.test(single) || otherSource.test(single)) return true;
+    // Require the document to be the source, not just a date reference or an excluded invoice.
+    const before = question.slice(0, source.index).trimEnd();
+    const after = question.slice(source.index + source[0].length).trimStart();
+    const fromDocument = /\b(?:on|in|from|of|per)(?: (?:this|the|that))?(?: attached)?$/i.test(before);
+    const documentReports = /^(?:shows?|lists?|reports?|displays?|totals?|balances?)\b/i.test(after);
+    if (!fromDocument && !documentReports) return true;
+    if (/\b(?:as of (?:the )?(?:date|day)|except|exclude|excluding|ignore|ignoring|without)\b/i.test(question))
+        return true;
     return (
         /\bfor\b/i.test(question.slice(source.index)) ||
         /\bfor\b.*\b(?:account|category|journals?|transactions?)\b/i.test(question)
