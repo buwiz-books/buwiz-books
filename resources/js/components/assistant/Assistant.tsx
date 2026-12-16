@@ -569,7 +569,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const running = threads.filter((t) => t.queue.length && !waitingForApproval(t)).length;
     const ready = threads.filter((t) => t.unread || waitingForApproval(t)).length;
     const bgRunning = backgroundRuns.filter((r) => r.status === 'queued' || r.status === 'running').length;
-    const bgReady = backgroundRuns.filter((r) => r.status === 'completed' && !seenRuns[r.id]).length;
+    const bgReady = backgroundRuns.filter(
+        (r) => r.status === 'completed' && !!r.child_thread_id && !seenRuns[r.id],
+    ).length;
     const monthEndAvailable =
         !loadingOperations &&
         ['reports.profit_and_loss', 'ledger.largest_expense', 'ledger.largest_journal'].every((op) =>
