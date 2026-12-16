@@ -328,6 +328,24 @@ pub struct JournalRef {
     pub date: Date,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LargestJournalEntry {
+    pub id: Uuid,
+    pub number: String,
+    pub date: Date,
+    pub transaction_type: String,
+    pub description: String,
+    pub account_types: Vec<String>,
+    pub amount: Decimal,
+}
+
+pub struct LargestJournals {
+    pub amount: Decimal,
+    pub count: usize,
+    pub entries: Vec<LargestJournalEntry>,
+    pub journals: Vec<JournalRef>,
+}
+
 pub struct AccountActivity {
     pub debit: Decimal,
     pub credit: Decimal,
@@ -859,4 +877,132 @@ impl LedgerReadService {
             has_more,
         })
     }
+
+    fn collect_largest_journals(rows: Vec<LargestJournalRow>, limit: u32) -> LargestJournals {
+        let count = rows.first().map_or(0, |r| r.tie_count as usize);
+        let amount = rows.first().map_or_else(|| Decimal::from(0), |r| r.amount.clone());
+        let cap = limit as usize;
+        let mut entries = Vec::with_capacity(rows.len().min(cap));
+        let mut journals = Vec::with_capacity(rows.len().min(cap));
+        for row in rows.into_iter().take(cap) {
+            journals.push(JournalRef {
+                id: row.journal_id,
+                number: row.entry_number.clone(),
+                date: row.entry_date,
+            });
+            entries.push(LargestJournalEntry {
+                id: row.journal_id,
+                number: row.entry_number,
+                date: row.entry_date,
+                transaction_type: row.transaction_type,
+                description: row.description,
+                account_types: row.account_types,
+                amount: row.amount,
+            });
+        }
+        LargestJournals {
+            amount,
+            count,
+            entries,
+            journals,
+        }
+    }
+
+    /// Highest posted expense journal(s) in `[from, to]`, preserving ties from one atomic snapshot.
+    pub async fn largest_expense(ws: Uuid, from: Date, to: Date, limit: u32) -> laravel::Result<LargestJournals> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+        let query_limit = i64::from(limit.max(1));
+        let rows: Vec<LargestJournalRow> = db::query!(
+            "WITH per_journal AS (
+                 SELECT jh.id AS journal_id,
+                        jh.entry_number,
+                        jh.entry_date,
+                        jh.transaction_type,
+                        jh.description,
+                        SUM(jl.debit - jl.credit) AS amount,
+                        JSONB_AGG(DISTINCT a.account_type ORDER BY a.account_type) AS account_types
+                 FROM journal_headers jh
+                 INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {ws}
+                 INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+                 WHERE jh.workspace_id = {ws}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date >= {from}
+                   AND jh.entry_date <= {to}
+                   AND a.account_type IN ('expense', 'cost_of_revenue', 'other_expense')
+                 GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description
+                 HAVING SUM(jl.debit - jl.credit) > 0
+             ),
+             ranked AS (
+                 SELECT journal_id, entry_number, entry_date, transaction_type, description, amount, account_types
+                 FROM per_journal
+                 WHERE amount = (SELECT MAX(amount) FROM per_journal)
+             )
+             SELECT journal_id, entry_number, entry_date, transaction_type, description, amount, account_types,
+                    COUNT(*) OVER () AS tie_count
+             FROM ranked
+             ORDER BY entry_date DESC, entry_number ASC, journal_id ASC
+             LIMIT {query_limit}"
+        )
+        .select_as()
+        .await?;
+
+        Ok(Self::collect_largest_journals(rows, limit))
+    }
+
+    /// Highest posted journal(s) by total functional debit in `[from, to]`, preserving ties from one atomic snapshot.
+    pub async fn largest_journal(ws: Uuid, from: Date, to: Date, limit: u32) -> laravel::Result<LargestJournals> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+        let query_limit = i64::from(limit.max(1));
+        let rows: Vec<LargestJournalRow> = db::query!(
+            "WITH per_journal AS (
+                 SELECT jh.id AS journal_id,
+                        jh.entry_number,
+                        jh.entry_date,
+                        jh.transaction_type,
+                        jh.description,
+                        SUM(jl.debit) AS amount,
+                        JSONB_AGG(DISTINCT a.account_type ORDER BY a.account_type) AS account_types
+                 FROM journal_headers jh
+                 INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id AND jl.workspace_id = {ws}
+                 INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
+                 WHERE jh.workspace_id = {ws}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date >= {from}
+                   AND jh.entry_date <= {to}
+                 GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description
+                 HAVING SUM(jl.debit) > 0
+             ),
+             ranked AS (
+                 SELECT journal_id, entry_number, entry_date, transaction_type, description, amount, account_types
+                 FROM per_journal
+                 WHERE amount = (SELECT MAX(amount) FROM per_journal)
+             )
+             SELECT journal_id, entry_number, entry_date, transaction_type, description, amount, account_types,
+                    COUNT(*) OVER () AS tie_count
+             FROM ranked
+             ORDER BY entry_date DESC, entry_number ASC, journal_id ASC
+             LIMIT {query_limit}"
+        )
+        .select_as()
+        .await?;
+
+        Ok(Self::collect_largest_journals(rows, limit))
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct LargestJournalRow {
+    journal_id: Uuid,
+    entry_number: String,
+    entry_date: Date,
+    transaction_type: String,
+    description: String,
+    amount: Decimal,
+    #[db(json)]
+    account_types: Vec<String>,
+    tie_count: i64,
 }

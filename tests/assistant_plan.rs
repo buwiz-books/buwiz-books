@@ -46,10 +46,12 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
                 "ledger.account_activity",
                 "accounts.category_activity",
                 "reports.profit_and_loss",
+                "ledger.largest_expense",
+                "ledger.largest_journal",
             ]
         );
-        assert!(catalog.get("ledger.largest_expense").is_none());
         assert!(catalog.get("analysis.compare").is_none());
+        assert!(catalog.get("analysis.breakdown").is_none());
         assert!(catalog.get("migration.blockers").is_none());
     }
 }
@@ -160,6 +162,8 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
             "ledger.account_activity",
             "accounts.category_activity",
             "reports.profit_and_loss",
+            "ledger.largest_expense",
+            "ledger.largest_journal",
             null
         ])
     );
@@ -375,7 +379,7 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         WorkspaceRole::Owner,
         true,
         &TurnInput {
-            question: "Show largest expense and compare periods",
+            question: "Break down scope and compare periods",
             ..Default::default()
         },
     );
@@ -491,7 +495,7 @@ fn excluded_preview_mutating_empty_and_attachment_turns_fail_closed_without_prov
     // Preview-only operations stay unavailable with 0 provider calls.
     for (query, expected_id) in [
         ("Compare periods for Q4", "analysis.compare"),
-        ("What was the largest expense in December?", "ledger.largest_expense"),
+        ("Break down scope for December", "analysis.breakdown"),
         ("Show review exceptions", "exceptions.summary"),
     ] {
         let decision = route_books_turn(
@@ -675,6 +679,8 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "ledger.account_activity".to_string(),
                         "accounts.category_activity".to_string(),
                         "reports.profit_and_loss".to_string(),
+                        "ledger.largest_expense".to_string(),
+                        "ledger.largest_journal".to_string(),
                     ]
                 );
                 assert_eq!(schema["additionalProperties"], json!(false));
@@ -684,6 +690,8 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "ledger.account_activity",
                         "accounts.category_activity",
                         "reports.profit_and_loss",
+                        "ledger.largest_expense",
+                        "ledger.largest_journal",
                         null
                     ])
                 );
@@ -1037,14 +1045,12 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
     // Preview-only / disallowed operation rejected.
     let disallowed_op = ModelPlan {
         kind: PlanKind::Propose,
-        operation: Some("ledger.largest_expense".into()),
+        operation: Some("analysis.compare".into()),
         hints: vec![],
     };
     assert_eq!(
-        validate_model_plan(&disallowed_op, "Show largest expense", &catalog, &[], calendar),
-        Err(PlanValidationError::OperationNotAllowed(
-            "ledger.largest_expense".into()
-        ))
+        validate_model_plan(&disallowed_op, "Compare periods", &catalog, &[], calendar),
+        Err(PlanValidationError::OperationNotAllowed("analysis.compare".into()))
     );
 
     // Invalid enum / period values rejected.

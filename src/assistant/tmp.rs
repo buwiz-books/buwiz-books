@@ -710,6 +710,41 @@ fn build_books_registry() -> Registry {
             evidence: vec![],
         },
         Operation {
+            id: "ledger.largest_journal".to_string(),
+            label: "Largest journal".to_string(),
+            slash: "/topjournal".to_string(),
+            description: "Highest posted journal entries in a period, preserving ties.".to_string(),
+            surface: Surface::Service,
+            intent: vec![
+                "largest journal".to_string(),
+                "largest transaction".to_string(),
+                "biggest journal".to_string(),
+                "biggest entry".to_string(),
+            ],
+            parameters: vec![param(
+                "period",
+                "Inclusive date range",
+                TokenKind::Period,
+                true,
+                Some(KnownResolver::BooksPeriods),
+                Some("@view"),
+            )],
+            policy: OperationPolicy::DraftJournals,
+            effect: Effect::ReadOnly,
+            risk: Risk::Low,
+            approval: Approval::NotRequired,
+            limits: PILOT_LIMITS,
+            output_policy: OutputPolicyConfig {
+                mode: OutputMode::RankingCard,
+                evidence: Some(OutputMode::JournalList),
+            },
+            metric_version: 1,
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
+        },
+        Operation {
             id: "analysis.compare".to_string(),
             label: "Compare periods".to_string(),
             slash: "/compare".to_string(),
@@ -922,7 +957,7 @@ mod tests {
     #[test]
     fn static_previews_are_never_invokable_even_with_approval() {
         let registry = books_registry();
-        assert_eq!(registry.previews_for_role(WorkspaceRole::Owner).count(), 8);
+        assert_eq!(registry.previews_for_role(WorkspaceRole::Owner).count(), 9);
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
         for op in registry.previews_for_role(WorkspaceRole::Owner) {
             assert!(op.preview_only && !op.verified && !op.enabled && op.evidence.is_empty());

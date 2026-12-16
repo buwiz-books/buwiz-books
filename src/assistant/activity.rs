@@ -29,6 +29,8 @@ use crate::tenancy::{CurrentWorkspace, WorkspaceContext, with_workspace_context}
 const ACCOUNT: &str = "ledger.account_activity";
 const CATEGORY: &str = "accounts.category_activity";
 const PROFIT_AND_LOSS: &str = "reports.profit_and_loss";
+const LARGEST_EXPENSE: &str = "ledger.largest_expense";
+const LARGEST_JOURNAL: &str = "ledger.largest_journal";
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
 pub type Fields = BTreeMap<String, Value>;
@@ -124,10 +126,14 @@ pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: boo
 }
 
 fn supported_read(op: &Operation) -> bool {
-    matches!(op.id.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS)
-        && op.metric_version == 1
+    let expected_mode = match op.id.as_str() {
+        ACCOUNT | CATEGORY | PROFIT_AND_LOSS => OutputMode::MetricCard,
+        LARGEST_EXPENSE | LARGEST_JOURNAL => OutputMode::RankingCard,
+        _ => return false,
+    };
+    op.metric_version == 1
         && op.effect == Effect::ReadOnly
-        && op.output_policy.mode == OutputMode::MetricCard
+        && op.output_policy.mode == expected_mode
         && op.output_policy.evidence == Some(OutputMode::JournalList)
         && op.limits.max_days == Some(MAX_DAYS as u32)
         && (1..=10).contains(&op.limits.max_refs)
@@ -806,7 +812,7 @@ impl PreparedRead {
         match self.draft.operation.as_str() {
             ACCOUNT => json!({"status": self.status}),
             CATEGORY => json!({"include_children": self.children}),
-            PROFIT_AND_LOSS => json!({"status": "posted"}),
+            PROFIT_AND_LOSS | LARGEST_EXPENSE | LARGEST_JOURNAL => json!({"status": "posted"}),
             _ => json!({}),
         }
     }
@@ -1000,6 +1006,37 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                     refs,
                 )
             }
+            LARGEST_EXPENSE | LARGEST_JOURNAL => {
+                let largest = if op.id == LARGEST_EXPENSE {
+                    LedgerReadService::largest_expense(owner.workspace, from, to, remaining).await?
+                } else {
+                    LedgerReadService::largest_journal(owner.workspace, from, to, remaining).await?
+                };
+                let entries: Vec<Value> = largest
+                    .entries
+                    .into_iter()
+                    .map(|e| {
+                        json!({
+                            "id": e.id,
+                            "number": e.number,
+                            "date": e.date,
+                            "transaction_type": e.transaction_type,
+                            "description": e.description,
+                            "account_types": e.account_types,
+                            "amount": e.amount.to_string(),
+                        })
+                    })
+                    .collect();
+                (
+                    json!({
+                        "amount": largest.amount.to_string(),
+                        "tied": largest.count > 1,
+                        "entries": entries,
+                    }),
+                    largest.count,
+                    largest.journals,
+                )
+            }
             _ => return Ok(unavailable()),
         };
         journals.truncate(remaining as usize);
@@ -1117,7 +1154,10 @@ mod tests {
             assert!(eligible_operation(op, WorkspaceRole::Viewer, true).is_none());
             assert_eq!(
                 eligible_operation(op, role, true).is_some(),
-                matches!(op.id.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS)
+                matches!(
+                    op.id.as_str(),
+                    ACCOUNT | CATEGORY | PROFIT_AND_LOSS | LARGEST_EXPENSE | LARGEST_JOURNAL
+                )
             );
         }
         let mut op = eligible_operation(books_registry().get(ACCOUNT).unwrap(), role, true).unwrap();
