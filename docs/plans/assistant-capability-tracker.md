@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F11.1 ([PR #153][f11-1-pr], `devin/1797442677-assistant-exceptions-be`, all 4 Devin Review findings resolved) and F11.2 (`devin/1797443403-assistant-exceptions-fe`, FE `Exceptions` catalog card + Dashboard `Needs review` strip `≤3` with Review link, zero model calls on load, desktop + 390px Chrome E2E verified with screenshots & recording) are built and stacked above [PR #152][f10-2-pr], not main. **Next:** F12 (Voice: F12.1 fallback/dictation hardening, F12.2 conversation mode with spoken-token F4 resolve and stop-wins barge-in, F12.3 auto read-aloud toggle + voice/rate picker). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F11.1 ([PR #153][f11-1-pr]), F11.2 ([PR #154][f11-2-pr], both Devin Review findings resolved, CI green), and F12.1–F12.3 (`devin/1797444290-assistant-voice-fe`, Voice fallback, Conversation mode with auto-send through F4/F5 resolve + Stop-always-wins barge-in, Auto read-aloud first-line-only toggle + Voice/Rate picker, desktop + 390px Chrome E2E verified with screenshots & recording) are built and stacked above [PR #152][f10-2-pr], not main. **Next:** F13 (Rollout and measurement: F13.1–F13.5 domain policy/read parity, guided vs planned metrics, V1–V7 provider/tenancy/failure checks, surface/exclusion tests). Hardware gap on F12.1: real physical-mic recordings on Android Chrome and iOS Safari require physical devices. Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -282,6 +282,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f10-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/151
 [f10-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/152
 [f11-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/153
+[f11-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/154
 
 ### F6 · Operation gate (approval)
 
@@ -329,15 +330,15 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
 | F11.1 | BE | Operations `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` | Full server counts | [x] | [x] | [x] | [x] | [#153][f11-1-pr] |
-| F11.2 | FE | Catalog `Exceptions` card + Dashboard/Review strip (≤3, Review link), no model call on load | Grouped by source ID | [x] | [ ] | [ ] | [x] | draft pending |
+| F11.2 | FE | Catalog `Exceptions` card + Dashboard/Review strip (≤3, Review link), no model call on load | Grouped by source ID | [x] | [x] | [x] | [x] | [#154][f11-2-pr] |
 
 ### F12 · Voice
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F12.1 | FE | Real-mic dictation on Chrome desktop, Android Chrome, iOS Safari; unsupported fallback | Real-device recording | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F12.2 | FE | Conversation mode: auto-send after pause, spoken short answer, barge-in stop; spoken tokens go through F4 resolve | Stop always wins | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F12.3 | FE | Auto read-aloud toggle + voice/rate picker | Reads first line only | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F12.1 | FE | Real-mic dictation on Chrome desktop, Android Chrome, iOS Safari; unsupported fallback | Real-device recording | [x] | [ ] | [ ] | [ ] | draft pending |
+| F12.2 | FE | Conversation mode: auto-send after pause, spoken short answer, barge-in stop; spoken tokens go through F4 resolve | Stop always wins | [x] | [ ] | [ ] | [x] | draft pending |
+| F12.3 | FE | Auto read-aloud toggle + voice/rate picker | Reads first line only | [x] | [ ] | [ ] | [x] | draft pending |
 
 ### F13 · Rollout and measurement
 
@@ -350,6 +351,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F12.1–F12.3 built** (`devin/1797444290-assistant-voice-fe`, stacked above [PR #154][f11-2-pr]). Added `speechSupport()` HTTPS/browser fallback, `firstSpokenLine()` (strips Markdown/tables, reads first line only), `VoicePreferences` (`autoReadAloud`, `voiceURI`, `rate` in `localStorage`), `speakFirstLine()` + `stopAllSpeech()`, and `startConversation()` (auto-send after silence pause routed through Books F4/F5 `enqueue` resolver + barge-in TTS cancel + Stop-always-wins guard) in `resources/js/components/assistant/speech.ts`, wired controls into `Media.tsx` & `Assistant.tsx`, and added 5 unit tests in `speech.test.ts`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (165/165), `npm run build`, and Chrome desktop (1280×800) + 390×844 E2E on Manila Trading (Live voice controls, preference persistence across reload, blocked-mic fallback with 0 uncaught errors, 0px overflow, screenshots + recording). Hardware gap: live physical-mic recording on real Android Chrome and iOS Safari and OS TTS voice playback could not be exercised on this headless Linux VM. PR/review/CI pending.
+
+16 Dec 2026 · **F11.2 review fixes & green CI** ([PR #154][f11-2-pr]). Fixed both Devin Review findings: read `envelope_id` in `Review/Transactions.tsx` and `proposal_id` in `Review/Approvals.tsx` with `?proposal_id=<source_id>` on `/review` links (`cc9399a`), and deduplicated/merged `selectTopExceptions` by `source_id` across exception categories (`0904c7b`, 160/160 frontend tests). Rust & Frontend CI green.
 
 16 Dec 2026 · **F11.2 built** (`devin/1797443403-assistant-exceptions-fe`, stacked above [PR #153][f11-1-pr]). Added strict Zod exception schemas & `fetchExceptionsOverview` in `resources/js/components/assistant/persistence.ts`, registered the `Exceptions` json-render catalog card (`ExceptionsCard` grouped by `source_id` with exact server `total_count`, truncation notice, and direct `Review →` links) in `resources/js/components/assistant/Cards.tsx`, added `ExceptionsStrip` (`selectTopExceptions` capping at ≤3 groups, zero model calls on load) mounted in `resources/js/pages/Dashboard/Index.tsx` (gated on `allowDraft`), and added unit tests in `persistence.test.ts`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (159/159), `npm run build`, and live Chrome desktop (1280×800) + 390×844 E2E on Manila Trading (`/w/manila-trading`: `GET /assistant/exceptions` 200, **5 open** in 1 source group `79c2ed27`, 0 `POST /assistant/messages` calls on load, Review navigated to `/reconciliations/79c2ed27...` 200 with BPI Corporate Checking 5 unmatched, 0px overflow on 390px) with screenshots and screen recording. PR/review/CI pending.
 
