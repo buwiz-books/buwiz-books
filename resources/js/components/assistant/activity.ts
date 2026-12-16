@@ -9,14 +9,14 @@ const category = 'accounts.category_activity';
 const operation = z.enum([account, category]);
 const release = z
     .strictObject({
-        id: operation,
+        id: z.string().min(1),
         metric_version: z.literal(1),
         effect: z.literal('read_only'),
         evidence: z.array(z.enum(['parity_test', 'human_review'])),
         pilot: z.boolean(),
     })
     .refine((r) => r.evidence.includes('parity_test') && (r.pilot || r.evidence.includes('human_review')));
-const catalog = z.strictObject({ version: z.literal(2), operations: z.array(release).max(2) });
+const catalog = z.strictObject({ version: z.literal(2), operations: z.array(release).max(20) });
 
 export function runnableOperations(payload: unknown, previews: TmpOperation[]) {
     const parsed = catalog.safeParse(payload);
@@ -24,15 +24,17 @@ export function runnableOperations(payload: unknown, previews: TmpOperation[]) {
     const { operations } = parsed.data;
     if (new Set(operations.map((o) => o.id)).size !== operations.length) return [];
     return operations
-        .filter((r) =>
-            previews.some(
-                (p) =>
-                    p.id === r.id &&
-                    p.metric_version === r.metric_version &&
-                    p.effect === 'read_only' &&
-                    p.risk === 'low' &&
-                    !p.requires_approval,
-            ),
+        .filter(
+            (r) =>
+                operation.safeParse(r.id).success &&
+                previews.some(
+                    (p) =>
+                        p.id === r.id &&
+                        p.metric_version === r.metric_version &&
+                        p.effect === 'read_only' &&
+                        p.risk === 'low' &&
+                        !p.requires_approval,
+                ),
         )
         .map((r) => r.id);
 }
@@ -161,16 +163,22 @@ const choice = z
             (!candidates.length || missing.includes(key))
         );
     });
-const operationChoice = z.strictObject({
-    kind: z.literal('choose'),
-    missing: z.tuple([z.literal('operation')]),
-    operations: z
-        .array(operation)
-        .min(1)
-        .max(2)
-        .refine((ids) => new Set(ids).size === ids.length),
-    candidates: z.tuple([]),
-});
+const operationChoice = z
+    .strictObject({
+        kind: z.literal('choose'),
+        missing: z.tuple([z.literal('operation')]),
+        operations: z
+            .array(z.string().min(1))
+            .min(1)
+            .max(10)
+            .refine((ids) => new Set(ids).size === ids.length),
+        candidates: z.tuple([]),
+    })
+    .transform((value) => ({
+        ...value,
+        operations: value.operations.filter((id): id is z.infer<typeof operation> => operation.safeParse(id).success),
+    }))
+    .refine((value) => value.operations.length > 0);
 export type PendingChoice = z.infer<typeof choice> | z.infer<typeof operationChoice>;
 const envelope = z.strictObject({
     version: z.literal(2),

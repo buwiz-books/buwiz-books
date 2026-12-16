@@ -1,5 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
-import { cancelQuestion, checkedActivity, metric, questionView, sourcePath, type ActivityRequest } from './activity';
+import {
+    cancelQuestion,
+    checkedActivity,
+    metric,
+    questionView,
+    readQuestion,
+    runnableOperations,
+    sourcePath,
+    type ActivityRequest,
+} from './activity';
 import { parseReply } from './catalog';
 import {
     newThread,
@@ -481,6 +490,79 @@ describe('Books activity', () => {
             expect(body.message.actions[1].fields.status).toBe('draft');
             expect(body).not.toHaveProperty('history');
             expect(history(finish(queued, queued.queue[0], reply))).toEqual([]);
+        } finally {
+            fetch.mockRestore();
+        }
+    });
+    it('keeps existing guided reads runnable and preserves choices when backend adds reports.profit_and_loss', async () => {
+        const release = (op: string) => ({
+            id: op,
+            metric_version: 1,
+            effect: 'read_only',
+            evidence: ['parity_test'],
+            pilot: true,
+        });
+        const preview = (op: string) => ({
+            id: op,
+            label: op,
+            slash: `/${op}`,
+            description: op,
+            surface: 'service' as const,
+            intent: [op],
+            parameters: [],
+            controls: {},
+            effect: 'read_only' as const,
+            risk: 'low' as const,
+            approval: 'not_required' as const,
+            requires_approval: false,
+            output_mode: 'metric_card' as const,
+            metric_version: 1,
+            preview_only: true as const,
+            verified: false as const,
+            enabled: false as const,
+            evidence: [] as [],
+        });
+        expect(
+            runnableOperations(
+                {
+                    version: 2,
+                    operations: [
+                        release('ledger.account_activity'),
+                        release('accounts.category_activity'),
+                        release('reports.profit_and_loss'),
+                    ],
+                },
+                [
+                    preview('ledger.account_activity'),
+                    preview('accounts.category_activity'),
+                    preview('reports.profit_and_loss'),
+                ],
+            ),
+        ).toEqual(['ledger.account_activity', 'accounts.category_activity']);
+
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            Response.json({
+                ...response,
+                result: {
+                    kind: 'choose',
+                    missing: ['operation'],
+                    operations: ['ledger.account_activity', 'accounts.category_activity', 'reports.profit_and_loss'],
+                    candidates: [],
+                },
+            }),
+        );
+        try {
+            const reply = await readQuestion(
+                'demo',
+                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'total' } },
+                new AbortController().signal,
+            );
+            expect('pending' in reply ? reply.pending : undefined).toEqual({
+                kind: 'choose',
+                missing: ['operation'],
+                operations: ['ledger.account_activity', 'accounts.category_activity'],
+                candidates: [],
+            });
         } finally {
             fetch.mockRestore();
         }
