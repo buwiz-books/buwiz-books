@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.1–F5.4 on [PR #140][f5-pr] (`devin/1797346123-tmp-ordinary-chat`, stacked on [F4 guided chat][f4-pr]). The latest routing review covered names containing conjunctions, polite follow-ups and repeated amount questions. Formatting, strict Clippy, 15 router tests and 777 full Rust tests passed (3 ignored). Confirm review and CI before [F5.5](#f5--minimal-books-ai-harness-rev-2-p23) parity fixtures. Stop for approval after F5.8. No production release.
+**Last checkpoint:** F5.1–F5.4 reviewed on [PR #140][f5-pr] above [F4][f4-pr]. Next: F5.5 parity and failure fixtures. Stop for approval after F5.8. No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -257,10 +257,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F5.1 | BE | Project eligible F3 operations into a narrow planning schema. Add pure routing tests for exact, ambiguous, unsupported, attachment and multi-intent turns. | No second catalog. Empty eligible set → no provider. Explicit and exact reads bypass inference. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
-| F5.2 | BE | Add `assistant_plan` via the existing gateway with a planner-only strict parser and shared attempt/deadline budget. Integrate existing quota reservations. | Count retries, repairs and fallback HTTP sends. No mixed tools/schema, new credentials or open DB transaction. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
-| F5.3 | BE | Convert one validated proposal to the same F4 draft. Reject invented source words, unknown fields, multiple proposals and out-of-scope references. | Prose or malformed output never becomes a verified answer. Books resolves actual dates, entities and filters. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
-| F5.4 | BE | Connect v2 questions to F2 resolve and F3 dispatch. Resume only missing inputs using the bound draft. Recheck policy and cancellation before execution. | No inference on resume. Dismiss, stale view, role change, replay, preview and elevated operation tests. | [x] | [ ] | [ ] | [x] | [#140][f5-pr] draft |
+| F5.1 | BE | Project eligible F3 operations into a narrow planning schema. Add pure routing tests for exact, ambiguous, unsupported, attachment and multi-intent turns. | No second catalog. Empty eligible set → no provider. Explicit and exact reads bypass inference. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
+| F5.2 | BE | Add `assistant_plan` via the existing gateway with a planner-only strict parser and shared attempt/deadline budget. Integrate existing quota reservations. | Count retries, repairs and fallback HTTP sends. No mixed tools/schema, new credentials or open DB transaction. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
+| F5.3 | BE | Convert one validated proposal to the same F4 draft. Reject invented source words, unknown fields, multiple proposals and out-of-scope references. | Prose or malformed output never becomes a verified answer. Books resolves actual dates, entities and filters. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
+| F5.4 | BE | Connect v2 questions to F2 resolve and F3 dispatch. Resume only missing inputs using the bound draft. Recheck policy and cancellation before execution. | No inference on resume. Dismiss, stale view, role change, replay, preview and elevated operation tests. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 | F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F5.7 | FE | Reuse F3 steps, cards and evidence. Show resolved scope, Edit, retry or guided fallback only when allowed. | Same card for both paths. No fabricated totals, no automatic navigation, no approval from a model card. | [ ] | [ ] | [ ] | [ ] | [ ] |
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F5.1–F5.4 reviewed** ([PR #140][f5-pr], [aedcb0e](https://github.com/buwiz-books/buwiz-books/commit/aedcb0e78acb8bfea3aa8cea142d899be109533e)): Rust, Frontend and Devin Review green. 777 Rust tests passed (3 ignored). Compound requests now check each clause. Ambiguous wording such as “Theatre and show Tickets category activity” deliberately asks for an operation instead of dropping a possible read. Next: F5.5 parity and failure fixtures.
 
 16 Dec 2026 · **F5.1–F5.4 second review** ([PR #140][f5-pr]): distinguish a separate amount clause from a category prefix, share user/workspace inference limits, retry 504 within budget and honor HTTP-date retry delays. The same gateway owns retries and quota reservations; no new concurrency or recovery protocol. Formatting, strict Clippy, 32 focused and 777 full Rust tests passed (3 ignored, two test workers). Fake HTTP only. Next: F5.5 after review and CI.
 
