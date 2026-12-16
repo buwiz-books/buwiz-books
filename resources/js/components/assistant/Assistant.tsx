@@ -108,6 +108,13 @@ import {
     type Thread,
 } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
+import {
+    loadVoicePreferences,
+    saveVoicePreferences,
+    speakFirstLine,
+    stopAllSpeech,
+    type VoicePreferences,
+} from './speech';
 import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
 import './assistant.css';
@@ -206,6 +213,7 @@ function Conversation({
     catalog,
     composing,
     focus,
+    voicePrefs,
 }: {
     thread: Thread;
     slug: string;
@@ -215,6 +223,7 @@ function Conversation({
     composing: boolean;
     focus: () => void;
     catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
+    voicePrefs: VoicePreferences;
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     const [cancellingTurn, setCancellingTurn] = useState<string | null>(null);
@@ -325,7 +334,7 @@ function Conversation({
                                 )}
                                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                                     {message.model}
-                                    {message.text && <ReadAloud text={message.text} />}
+                                    {message.text && <ReadAloud text={message.text} voicePrefs={voicePrefs} />}
                                 </div>
                             </div>
                         )}
@@ -693,6 +702,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }
 
     function stopThread(t: Thread) {
+        stopAllSpeech();
         const active = t.queue[0];
         if (active?.workflow) {
             if (active.workflow.started) cancelWorkflow(slug, active.workflow);
@@ -907,7 +917,25 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         open(null);
     }
 
+    const [voicePrefs, setVoicePrefs] = useState<VoicePreferences>(() => loadVoicePreferences());
+    const lastSpokenRef = useRef<string>('');
+
+    function updateVoicePrefs(nextPrefs: VoicePreferences) {
+        setVoicePrefs(nextPrefs);
+        saveVoicePreferences(nextPrefs);
+    }
+
+    function sendSpoken(words: string) {
+        stopAllSpeech();
+        const cleaned = words.trim();
+        if (!cleaned || isCommand(cleaned) || uploading) return;
+        const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
+        update(selected, (t) => enqueue({ ...t, draft: cleaned }, available, view, ids));
+        if (!expanded) setReading('expanded');
+    }
+
     function send() {
+        stopAllSpeech();
         if (isCommand(thread.draft)) return;
         if (stale) {
             inspect(stale.id);
@@ -938,6 +966,21 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             setUploading(false);
         }
     }
+
+    useEffect(() => {
+        if (!visible) stopAllSpeech();
+    }, [visible]);
+
+    useEffect(() => {
+        if (!visible || (!voicePrefs.autoReadAloud && panel !== 'live')) return;
+        const last = thread.messages[thread.messages.length - 1];
+        if (!last || !last.text || last.error || thread.queue.length > 0) return;
+        const key = `${thread.id}:${thread.messages.length}:${last.text}`;
+        if (lastSpokenRef.current === key) return;
+        lastSpokenRef.current = key;
+        const handle = speakFirstLine(last.text, voicePrefs);
+        return () => handle.stop();
+    }, [visible, voicePrefs, panel, thread.id, thread.messages, thread.queue.length]);
 
     useEffect(() => {
         if (visible && expanded && thread.unread) update(selected, (t) => ({ ...t, unread: false }));
@@ -1180,6 +1223,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     catalog={{ operations, runnable, calendar, loading: loadingOperations }}
                     key={thread.id}
                     thread={thread}
+                    voicePrefs={voicePrefs}
                     slug={slug}
                     navigate={close}
                     update={update}
@@ -1673,6 +1717,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         <Voice
                             key={panel}
                             live={panel === 'live'}
+                            voicePrefs={voicePrefs}
+                            onVoicePrefsChange={updateVoicePrefs}
+                            autoSend={sendSpoken}
                             close={() => open(null)}
                             accept={(words) => {
                                 update(selected, (t) => ({ ...t, draft: `${t.draft} ${words}`.trim() }));

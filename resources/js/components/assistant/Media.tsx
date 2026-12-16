@@ -1,4 +1,15 @@
-import { listen, type Recognition } from './speech';
+import {
+    clampVoiceRate,
+    DEFAULT_VOICE_PREFERENCES,
+    listAvailableVoices,
+    listen,
+    speakFirstLine,
+    speechSupport,
+    startConversation,
+    stopAllSpeech,
+    VOICE_RATES,
+    type VoicePreferences,
+} from './speech';
 import { useEffect, useRef, useState } from 'react';
 import { AudioLines, Mic, Square, Volume2, X } from 'lucide-react';
 
@@ -23,72 +34,226 @@ export async function prepareImage(file: File): Promise<string> {
     }
 }
 
-export function Voice({ live, accept, close }: { live: boolean; accept: (text: string) => void; close: () => void }) {
-    const active = useRef<ReturnType<typeof listen> | null>(null);
+function useAvailableVoices(): SpeechSynthesisVoice[] {
+    const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() => listAvailableVoices());
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.speechSynthesis) return;
+        const sync = () => setVoices(listAvailableVoices(window.speechSynthesis));
+        sync();
+        window.speechSynthesis.addEventListener?.('voiceschanged', sync);
+        return () => {
+            window.speechSynthesis.removeEventListener?.('voiceschanged', sync);
+        };
+    }, []);
+    return voices;
+}
+
+export function Voice({
+    live,
+    voicePrefs = DEFAULT_VOICE_PREFERENCES,
+    onVoicePrefsChange,
+    accept,
+    autoSend,
+    close,
+}: {
+    live: boolean;
+    voicePrefs?: VoicePreferences;
+    onVoicePrefsChange?: (next: VoicePreferences) => void;
+    accept: (text: string) => void;
+    autoSend?: (text: string) => void;
+    close: () => void;
+}) {
+    const active = useRef<{ stop(): void; abort?: () => void } | null>(null);
     const [listening, setListening] = useState(false);
     const [words, setWords] = useState('');
     const [error, setError] = useState('');
     const [attempt, setAttempt] = useState(0);
-    const engine =
-        typeof window === 'undefined'
-            ? undefined
-            : (window as Window & {
-                  SpeechRecognition?: new () => Recognition;
-                  webkitSpeechRecognition?: new () => Recognition;
-              });
-    const Speech = engine?.SpeechRecognition ?? engine?.webkitSpeechRecognition;
+    const [autoSendEnabled, setAutoSendEnabled] = useState(live);
+    const [sentNotice, setSentNotice] = useState('');
+    const voices = useAvailableVoices();
+    const support = speechSupport();
+    const Speech = support.Speech;
+
+    const autoSendRef = useRef(autoSend);
+    autoSendRef.current = autoSend;
+
     useEffect(() => {
         if (!Speech || document.hidden) return;
         setListening(true);
         setWords('');
         setError('');
-        const session = listen(Speech, live, setWords, (problem) => {
-            setError(problem);
-            setListening(false);
-        });
+        setSentNotice('');
+
+        const session =
+            live && autoSendEnabled && autoSendRef.current
+                ? startConversation(Speech, {
+                      pauseMs: 1600,
+                      onTranscript: (text) => setWords(text),
+                      onSend: (text) => {
+                          setListening(false);
+                          setSentNotice('Sent to Books resolver');
+                          autoSendRef.current?.(text);
+                      },
+                      onEnd: (problem) => {
+                          setError(problem);
+                          setListening(false);
+                      },
+                  })
+                : listen(Speech, live, setWords, (problem) => {
+                      setError(problem);
+                      setListening(false);
+                  });
+
         active.current = session;
         function pause() {
             if (!document.hidden) return;
-            session.abort();
+            stopAllSpeech();
+            if ('abort' in session && typeof session.abort === 'function') session.abort();
+            else session.stop();
             setListening(false);
         }
         document.addEventListener('visibilitychange', pause);
         return () => {
             document.removeEventListener('visibilitychange', pause);
-            session.abort();
+            if ('abort' in session && typeof session.abort === 'function') session.abort();
+            else session.stop();
             active.current = null;
         };
-    }, [Speech, live, attempt]);
+    }, [Speech, live, autoSendEnabled, attempt]);
+
+    function handleStopAll() {
+        stopAllSpeech();
+        active.current?.stop();
+        setListening(false);
+    }
 
     return (
-        <div className="space-y-2 p-2">
+        <div className="space-y-2.5 p-2.5" data-testid="assistant-voice-panel">
             <div className="flex items-center gap-2 font-semibold">
                 {live ? <AudioLines size={16} /> : <Mic size={16} />}
-                {live ? 'Live voice · continuous transcription' : 'Dictate a message'}
-                <button className="ml-auto" aria-label="End voice" onClick={close}>
+                <span>{live ? 'Live voice · conversation mode' : 'Dictate a message'}</span>
+                <button
+                    type="button"
+                    className="ml-auto"
+                    aria-label="End voice"
+                    onClick={() => {
+                        handleStopAll();
+                        close();
+                    }}
+                >
                     <X size={16} />
                 </button>
             </div>
-            <p role="status">
-                {!Speech
-                    ? 'Speech recognition is unavailable. Try Chrome or Edge over HTTPS, or type a message.'
-                    : error || (listening ? 'Listening…' : 'Microphone off')}
+
+            <p role="status" className="text-xs text-slate-700 dark:text-slate-200">
+                {!support.supported
+                    ? support.fallbackMessage
+                    : error ||
+                      sentNotice ||
+                      (listening
+                          ? live && autoSendEnabled
+                              ? 'Listening… pauses auto-send through Books resolver. Stop always wins.'
+                              : 'Listening…'
+                          : 'Microphone off')}
             </p>
-            {words && <p className="max-h-28 overflow-y-auto">{words}</p>}
+
+            {words && (
+                <p className="max-h-28 overflow-y-auto rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700/70 dark:bg-slate-900/60">
+                    {words}
+                </p>
+            )}
+
+            {live && (
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <input
+                        type="checkbox"
+                        checked={autoSendEnabled}
+                        onChange={(e) => {
+                            stopAllSpeech();
+                            setAutoSendEnabled(e.target.checked);
+                        }}
+                        data-testid="voice-conversation-autosend"
+                    />
+                    Auto-send after pause (runs Books token resolve)
+                </label>
+            )}
+
+            {onVoicePrefsChange && (
+                <div
+                    className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 p-2 text-xs sm:grid-cols-2 dark:border-slate-700/70 dark:bg-slate-900/50"
+                    data-testid="voice-preferences-bar"
+                >
+                    <label className="flex items-center gap-2 sm:col-span-2">
+                        <input
+                            type="checkbox"
+                            checked={voicePrefs.autoReadAloud}
+                            onChange={(e) => {
+                                if (!e.target.checked) stopAllSpeech();
+                                onVoicePrefsChange({ ...voicePrefs, autoReadAloud: e.target.checked });
+                            }}
+                            data-testid="voice-auto-read-aloud"
+                        />
+                        Auto read-aloud (first line only)
+                    </label>
+                    <label className="flex min-w-0 flex-col gap-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Voice</span>
+                        <select
+                            aria-label="Voice"
+                            data-testid="voice-picker"
+                            value={voicePrefs.voiceURI}
+                            onChange={(e) => onVoicePrefsChange({ ...voicePrefs, voiceURI: e.target.value })}
+                            className="min-w-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                            <option value="">Default local voice</option>
+                            {voices.map((v) => (
+                                <option key={v.voiceURI} value={v.voiceURI}>
+                                    {v.name} ({v.lang})
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <label className="flex min-w-0 flex-col gap-1">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Rate</span>
+                        <select
+                            aria-label="Speech rate"
+                            data-testid="voice-rate-picker"
+                            value={String(clampVoiceRate(voicePrefs.rate))}
+                            onChange={(e) =>
+                                onVoicePrefsChange({
+                                    ...voicePrefs,
+                                    rate: clampVoiceRate(Number(e.target.value)),
+                                })
+                            }
+                            className="min-w-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                            {VOICE_RATES.map((rate) => (
+                                <option key={rate} value={String(rate)}>
+                                    {rate}×
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                </div>
+            )}
+
             <p className="text-xs text-[var(--muted)]">
-                Your browser may send audio to its speech service. Review the text before sending.
+                Your browser may send audio to its speech service. Review the text before sending, or press Stop at any
+                time.
             </p>
-            {Speech && (
+
+            {support.supported && (
                 <div className="flex flex-wrap gap-x-4 *:min-h-10">
                     <button
+                        type="button"
+                        data-testid="voice-stop-or-retry"
                         className="flex items-center gap-2 font-semibold text-violet-600 dark:text-violet-300"
-                        onClick={() => (listening ? active.current?.stop() : setAttempt(attempt + 1))}
+                        onClick={() => (listening ? handleStopAll() : setAttempt(attempt + 1))}
                     >
                         {listening && <Square size={12} fill="currentColor" />}
-                        {listening ? 'Stop listening' : words ? 'Start over' : 'Retry microphone'}
+                        {listening ? 'Stop' : words ? 'Start over' : 'Retry microphone'}
                     </button>
                     {words && !listening && (
-                        <button className="font-semibold" onClick={() => accept(words)}>
+                        <button type="button" className="font-semibold" onClick={() => accept(words)}>
                             Use transcript
                         </button>
                     )}
@@ -98,37 +263,46 @@ export function Voice({ live, accept, close }: { live: boolean; accept: (text: s
     );
 }
 
-export function ReadAloud({ text }: { text: string }) {
+export function ReadAloud({
+    text,
+    voicePrefs = DEFAULT_VOICE_PREFERENCES,
+}: {
+    text: string;
+    voicePrefs?: VoicePreferences;
+}) {
     const [playing, setPlaying] = useState(false);
     const [error, setError] = useState(false);
-    const current = useRef<SpeechSynthesisUtterance | null>(null);
+    const handle = useRef<{ stop(): void } | null>(null);
     useEffect(
         () => () => {
-            if (current.current) window.speechSynthesis.cancel();
+            handle.current?.stop();
+            handle.current = null;
         },
         [],
     );
     function toggle() {
-        const speaker = window.speechSynthesis;
-        const voice = speaker?.getVoices().find((v) => v.localService && v.lang.startsWith('en'));
-        if (!voice) return setError(true);
-        speaker.cancel();
-        if (playing) return setPlaying(false);
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.voice = voice;
-        current.current = utterance;
-        utterance.onend = utterance.onerror = () => {
-            if (current.current === utterance) {
-                current.current = null;
-                setPlaying(false);
-            }
-        };
-        setPlaying(true);
+        if (playing) {
+            handle.current?.stop();
+            handle.current = null;
+            setPlaying(false);
+            return;
+        }
         setError(false);
-        speaker.speak(utterance);
+        handle.current = speakFirstLine(text, voicePrefs, {
+            onStart: () => setPlaying(true),
+            onEnd: () => {
+                handle.current = null;
+                setPlaying(false);
+            },
+            onError: () => {
+                handle.current = null;
+                setPlaying(false);
+                setError(true);
+            },
+        });
     }
     return (
-        <button onClick={toggle} className="ba-read inline-flex items-center gap-1">
+        <button type="button" onClick={toggle} className="ba-read inline-flex items-center gap-1">
             <Volume2 size={14} />
             {error ? 'Local voice unavailable' : playing ? 'Stop reading' : 'Read aloud'}
         </button>
