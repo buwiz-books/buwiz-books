@@ -314,6 +314,37 @@ async fn shared_budget_counts_prose_rejection_and_repair_and_stops_at_two_http_s
 }
 
 #[laravel::test]
+async fn retry_after_http_dates_respect_remaining_planning_time(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "plan-date").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let planner = model(ws_id, conn, "gpt-4o-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[planner]).await?;
+    for (status, delay, fits) in [
+        (429, "Wed, 21 Oct 2015 07:28:30 GMT", true),
+        (503, "Fri, 01 Jan 2100 00:00:00 GMT", false),
+        (503, "3600", false),
+    ] {
+        let http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                client::sequence()
+                    .push(client::response().status(status).header("retry-after", delay))
+                    .push(openai_reply(valid_propose_json())),
+            )
+            .prevent_stray_requests();
+        let plan = plan_question(ws_id, None, WorkspaceRole::Owner, true, "Cash in Bank this month", &[]).await?;
+        if fits {
+            assert_eq!(plan.unwrap().http_attempts, 2);
+            http.assert_sent_count(2);
+        } else {
+            assert_eq!(plan.unwrap_err(), PlanCallError::Provider(AiError::Timeout));
+            http.assert_sent_count(1);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn gateway_timeout_retries_once_and_records_timeout_usage(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "plan-504").await?;
     let conn = connection(ws_id, "openai", None, true).await?;

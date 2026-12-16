@@ -184,6 +184,17 @@ pub(crate) fn endpoint(target: &ProviderTarget<'_>, path: &str) -> String {
     )
 }
 
+fn retry_after_delay(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = laravel::time::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
+    Some(Duration::try_from(date.duration_since(laravel::now().timestamp())).unwrap_or_default())
+}
+
 /// Sends with retries on connection failures, 429 and 5xx (honouring `Retry-After`), and maps any
 /// failure to an `AiError` without echoing the response body, which may contain the key.
 pub(crate) async fn send(
@@ -211,11 +222,7 @@ pub(crate) async fn send(
             && let Some(delay) = response.headers().get("retry-after")
             && budget.can_attempt()
         {
-            let wait = delay
-                .to_str()
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .map(Duration::from_secs);
+            let wait = delay.to_str().ok().and_then(retry_after_delay);
             let Some(wait) = wait.filter(|d| budget.remaining_time().is_some_and(|left| *d < left)) else {
                 return Err(AiError::Timeout);
             };
