@@ -78,6 +78,7 @@ describe('Thread ownership', () => {
         const route = (draft: string) => enqueue({ ...newThread(1), draft }, available).queue[0].request;
         expect(route('Where do I find the trial balance?')).toBeUndefined();
         expect(route('How do I export a report?')).toBeUndefined();
+        expect(route('How do I export a report, please?')).toBeUndefined();
         expect(route('What is our trial balance?')).toBeDefined();
         expect(route('Where do I find the ledger and how much was spent?')).toBeDefined();
         expect(route('Where can I find account activity, can you show category activity for Travel?')).toBeDefined();

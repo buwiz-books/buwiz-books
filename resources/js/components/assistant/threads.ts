@@ -83,13 +83,16 @@ export function enqueueActivity(
 }
 
 function plainConversation(question: string) {
+    const single = question
+        .replace(/^(?:please|hi|hey|hello),?\s+/i, '')
+        .replace(/,\s*(?:please|thanks|thank you)[?.!]*$/i, '');
     if (/^(?:hi|hello|hey|thanks|thank you|help|choose|what can you do|how are you)[!.? ]*$/i.test(question))
         return true;
     const help =
         /^(?:where (?:do i|can i|to) (?:find|see|open|locate)|how (?:do i|can i|to)|what does .+ mean|explain (?:how|what)|what is (?:a|an))\b/i;
     return (
-        help.test(question) &&
-        /^[\p{L}\p{N} '-]+[?.!]*$/u.test(question) &&
+        help.test(single) &&
+        /^[\p{L}\p{N} '-]+[?.!]*$/u.test(single) &&
         !/\b(?:and|then|also|how much|calculate|sum|my|our|this month|last month|can you|could you|please show)\b/i.test(
             question,
         )
