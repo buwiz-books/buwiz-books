@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use laravel::{
     config::app::Environment,
@@ -824,7 +824,9 @@ async fn execute_workflow(
                 workflow_status = "cancelled";
                 break;
             }
-            if started.elapsed().as_millis() >= latency_cap_ms {
+            let cap = Duration::from_millis(latency_cap_ms.min(u64::MAX as u128) as u64);
+            let remaining = cap.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
                 steps_out.push(json!({
                     "index": idx,
                     "operation": step.operation,
@@ -927,15 +929,21 @@ async fn execute_workflow(
                 fields,
                 record_version: None,
             };
-            let read = match prepare(context.clone(), owner, &op, draft, calendar, true).await? {
-                Preflight::Ready(read) => read,
-                Preflight::Stop(stop) => {
+            let remaining = cap.saturating_sub(started.elapsed());
+            let read = match tokio::time::timeout(
+                remaining,
+                prepare(context.clone(), owner, &op, draft, calendar, true),
+            )
+            .await
+            {
+                Err(_) => {
                     steps_out.push(json!({
                         "index": idx,
                         "operation": op.id,
                         "status": "failed",
+                        "reason": "latency_cap",
                         "elapsed_ms": step_start.elapsed().as_millis(),
-                        "result": bounded(stop, &op),
+                        "result": unavailable(),
                     }));
                     for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
                         steps_out.push(json!({
@@ -947,6 +955,27 @@ async fn execute_workflow(
                     workflow_status = "failed";
                     break;
                 }
+                Ok(res) => match res? {
+                    Preflight::Ready(read) => read,
+                    Preflight::Stop(stop) => {
+                        steps_out.push(json!({
+                            "index": idx,
+                            "operation": op.id,
+                            "status": "failed",
+                            "elapsed_ms": step_start.elapsed().as_millis(),
+                            "result": bounded(stop, &op),
+                        }));
+                        for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                            steps_out.push(json!({
+                                "index": j,
+                                "operation": rem.operation,
+                                "status": "skipped",
+                            }));
+                        }
+                        workflow_status = "failed";
+                        break;
+                    }
+                },
             };
             if is_turn_cancelled(owner) {
                 for (j, rem) in steps.iter().enumerate().skip(idx) {
@@ -959,7 +988,48 @@ async fn execute_workflow(
                 workflow_status = "cancelled";
                 break;
             }
-            let result = bounded(run(owner, &op, read, &currency).await?, &op);
+            let remaining = cap.saturating_sub(started.elapsed());
+            let result = match tokio::time::timeout(remaining, run(owner, &op, read, &currency)).await {
+                Err(_) => {
+                    steps_out.push(json!({
+                        "index": idx,
+                        "operation": op.id,
+                        "status": "failed",
+                        "reason": "latency_cap",
+                        "elapsed_ms": step_start.elapsed().as_millis(),
+                        "result": unavailable(),
+                    }));
+                    for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                        steps_out.push(json!({
+                            "index": j,
+                            "operation": rem.operation,
+                            "status": "skipped",
+                        }));
+                    }
+                    workflow_status = "failed";
+                    break;
+                }
+                Ok(res) => bounded(res?, &op),
+            };
+            if started.elapsed() >= cap {
+                steps_out.push(json!({
+                    "index": idx,
+                    "operation": op.id,
+                    "status": "failed",
+                    "reason": "latency_cap",
+                    "elapsed_ms": step_start.elapsed().as_millis(),
+                    "result": unavailable(),
+                }));
+                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                    steps_out.push(json!({
+                        "index": j,
+                        "operation": rem.operation,
+                        "status": "skipped",
+                    }));
+                }
+                workflow_status = "failed";
+                break;
+            }
             if matches!(result["kind"].as_str(), Some("result" | "empty")) {
                 step_scopes[idx] = result
                     .get("scope")
