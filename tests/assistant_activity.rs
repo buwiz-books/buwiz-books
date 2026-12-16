@@ -142,6 +142,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
         ("version", json!(3)),
         ("images", json!([])),
         ("question", json!("chat")),
+        ("user_approved", json!(true)),
     ] {
         let mut bad = req.clone();
         bad[key] = value;
@@ -152,6 +153,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
         ("include_children", json!("no")),
         ("period", json!({"mode":"ranges","ranges":[]})),
         ("total", json!(100)),
+        ("user_approved", json!(true)),
     ] {
         let mut bad = req.clone();
         bad["message"]["fields"][key] = value;

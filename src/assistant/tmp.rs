@@ -221,10 +221,12 @@ pub struct Operation {
     pub evidence: Vec<EvidenceKind>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ApprovalDecision {
-    pub allowed: bool,
-    pub reason: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvocationGate {
+    Denied,
+    ApprovalRequired,
+    Allowed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,35 +256,19 @@ pub fn needs_approval(op: &Operation) -> bool {
     op.approval == Approval::Required || op.effect != Effect::ReadOnly || op.risk == Risk::High
 }
 
-pub fn check_invocation_gate(op: &Operation, user_approved: bool) -> ApprovalDecision {
-    if op.preview_only || !op.verified {
-        return ApprovalDecision {
-            allowed: false,
-            reason: format!("Draft operation '{}' cannot be invoked", op.id),
-        };
-    }
-    if !op.enabled {
-        return ApprovalDecision {
-            allowed: false,
-            reason: format!("Operation '{}' is disabled", op.id),
-        };
-    }
-    if needs_approval(op) && !user_approved {
-        return ApprovalDecision {
-            allowed: false,
-            reason: format!(
-                "Operation '{}' requires explicit approval (effect: {:?}, risk: {:?})",
-                op.id, op.effect, op.risk
-            ),
-        };
-    }
-    ApprovalDecision {
-        allowed: true,
-        reason: if needs_approval(op) {
-            "User approved operation".to_string()
-        } else {
-            "No approval required".to_string()
-        },
+pub fn check_invocation_gate(op: &Operation, role: WorkspaceRole) -> InvocationGate {
+    if op.preview_only
+        || !op.verified
+        || !op.enabled
+        || op.evidence.is_empty()
+        || !op.policy.allows(role)
+        || op.effect != Effect::ReadOnly
+    {
+        InvocationGate::Denied
+    } else if needs_approval(op) {
+        InvocationGate::ApprovalRequired
+    } else {
+        InvocationGate::Allowed
     }
 }
 
@@ -829,7 +815,7 @@ mod tests {
             assert!(op.preview_only && !op.verified && !op.enabled && op.evidence.is_empty());
             assert_eq!(op.effect, Effect::ReadOnly, "F1 ships read-only ops only");
             assert!(registry.invokable(&op.id).is_err());
-            assert!(!check_invocation_gate(op, true).allowed);
+            assert_eq!(check_invocation_gate(op, WorkspaceRole::Owner), InvocationGate::Denied);
         }
     }
 
@@ -864,7 +850,10 @@ mod tests {
             registry.invokable(&draft.id),
             Err(RegistryError::UnverifiedDraft(draft.id.clone()))
         );
-        assert!(!check_invocation_gate(&draft, true).allowed);
+        assert_eq!(
+            check_invocation_gate(&draft, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
     }
 
@@ -879,7 +868,10 @@ mod tests {
             registry.invokable(&disabled.id),
             Err(RegistryError::Disabled(disabled.id.clone()))
         );
-        assert!(!check_invocation_gate(&disabled, true).allowed);
+        assert_eq!(
+            check_invocation_gate(&disabled, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
     }
 
@@ -899,20 +891,32 @@ mod tests {
         high_risk.risk = Risk::High;
         high_risk.approval = Approval::Required;
         assert!(needs_approval(&high_risk));
-        assert!(!check_invocation_gate(&high_risk, false).allowed);
-        assert!(check_invocation_gate(&high_risk, true).allowed);
+        assert_eq!(
+            check_invocation_gate(&high_risk, WorkspaceRole::Owner),
+            InvocationGate::ApprovalRequired
+        );
+        assert_eq!(
+            check_invocation_gate(&high_risk, WorkspaceRole::Viewer),
+            InvocationGate::Denied
+        );
 
         let mut recommended_high = sample_op();
         recommended_high.risk = Risk::High;
         recommended_high.approval = Approval::Recommended;
         assert!(needs_approval(&recommended_high));
-        assert!(!check_invocation_gate(&recommended_high, false).allowed);
+        assert_eq!(
+            check_invocation_gate(&recommended_high, WorkspaceRole::Owner),
+            InvocationGate::ApprovalRequired
+        );
 
         let mut unguarded_write = sample_op();
         unguarded_write.effect = Effect::StagedWrite;
         unguarded_write.approval = Approval::NotRequired;
         assert!(needs_approval(&unguarded_write));
-        assert!(!check_invocation_gate(&unguarded_write, false).allowed);
+        assert_eq!(
+            check_invocation_gate(&unguarded_write, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
         assert!(matches!(
             Registry::new(vec![unguarded_write]),
             Err(RegistryError::Validation(_))

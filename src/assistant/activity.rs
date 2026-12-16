@@ -15,7 +15,9 @@ use super::plan::{
     PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_question,
     route_books_turn, validate_model_plan,
 };
-use super::tmp::{Approval, Effect, EvidenceKind, Operation, OutputMode, Risk, books_registry, check_invocation_gate};
+use super::tmp::{
+    Approval, Effect, EvidenceKind, InvocationGate, Operation, OutputMode, Risk, books_registry, check_invocation_gate,
+};
 use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver};
 use crate::accounting::{CategoryActivityService, LedgerReadService};
 use crate::config::services::Assistant;
@@ -96,7 +98,6 @@ fn pilot() -> bool {
 pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: bool) -> Option<Operation> {
     if !matches!(op.id.as_str(), ACCOUNT | CATEGORY)
         || op.metric_version != 1
-        || !op.policy.allows(role)
         || op.risk != Risk::Low
         || op.approval != Approval::NotRequired
         || op.effect != Effect::ReadOnly
@@ -115,7 +116,7 @@ pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: boo
         op.enabled = true;
         op.evidence.push(EvidenceKind::ParityTest);
     }
-    (check_invocation_gate(&op, false).allowed
+    (check_invocation_gate(&op, role) == InvocationGate::Allowed
         && op.evidence.contains(&EvidenceKind::ParityTest)
         && (local || op.evidence.contains(&EvidenceKind::HumanReview)))
     .then_some(op)

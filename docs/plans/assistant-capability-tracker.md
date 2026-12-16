@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.1–F5.8 verified on [PR #140][f5-pr] above [F4][f4-pr]. Guided, no-model, live Claude and live Savant returned matching results on desktop and 390 px. Savant also failed intermittently under the unchanged ten-second budget (see continuation log). **Paused before F6.1 pending explicit approval.** No production release.
+**Last checkpoint:** F6.1 approved and in progress above [F5][f5-pr]. No restricted operations enabled. F5.1–F5.8 verified, including live parity and intermittent Savant failures under the unchanged ten-second budget (see continuation log). No production release.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -335,6 +335,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F6.1 gate checkpoint**. Replaced the approval boolean with explicit outcomes. PostgreSQL stores nonce and resolved-action digests under actor/workspace RLS. One matching delete wins; invocation rechecks membership, policy, version, payload and expiry. The audit links outcomes to a review without logging inputs or nonces. Formatting, strict Clippy and 83 focused tests passed, including eight approval tests on inert fixtures. Pending: v2 dispatcher integration, full Rust suite, review and CI.
 
 16 Dec 2026 · **F5.8 verified · live Savant parity** ([a6862f1](https://github.com/buwiz-books/buwiz-books/commit/a6862f10d6921968a3fd0ee03cc32b4a83a5d4c0), documentation only since the runs below). “Show account activity for Cash in Bank” on disposable synthetic demo copies, `subq-savant-1.4` with low effort and the normal ten-second deadline:
 
