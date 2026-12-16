@@ -254,9 +254,29 @@ export function cardForMetric(
 
 export type CardAction = 'compare' | 'breakdown' | 'include_drafts';
 
+export function includeDraftsDraft(result: Metric): GuidedDraft | undefined {
+    const targetOp =
+        result.operation === compare || result.operation === breakdown ? result.target_operation : result.operation;
+    if (targetOp !== account || !('record' in result) || !result.record) return;
+    if (!('status' in result.filter) || result.filter.status !== 'posted') return;
+    const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
+    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const baseTags: Tag[] = [
+        { name: 'account', label: result.record.label, value: { id: result.record.id } },
+        { name: 'period', label, value: { mode: 'ranges', ranges }, ranges },
+    ];
+    return {
+        active: 0,
+        actions: [
+            { operation: account, tags: [...baseTags, { name: 'status', label: 'posted', value: 'posted' }] },
+            { operation: account, tags: [...baseTags, { name: 'status', label: 'draft', value: 'draft' }] },
+        ],
+    };
+}
+
 export function cardActionRequest(
     result: Metric,
-    action: CardAction,
+    action: Exclude<CardAction, 'include_drafts'>,
     thread: string,
     turn: string,
 ): { question: string; request: QuestionRequest } | undefined {
@@ -273,49 +293,24 @@ export function cardActionRequest(
             },
         };
     }
-    if (action === 'breakdown') {
-        if (
-            result.operation !== account &&
-            result.operation !== category &&
-            result.operation !== profitAndLoss &&
-            result.operation !== compare
-        )
-            return;
-        return {
-            question: `Break down ${label}`,
-            request: {
-                thread,
-                turn,
-                expected: breakdown,
-                message: {
-                    kind: 'operation',
-                    operation: breakdown,
-                    metric_version: 1,
-                    fields: { scope: result.scope },
-                },
-            },
-        };
-    }
-    const targetOp =
-        result.operation === compare || result.operation === breakdown ? result.target_operation : result.operation;
-    if (targetOp !== account || !('record' in result) || !result.record) return;
-    if (!('status' in result.filter) || result.filter.status !== 'posted') return;
-    const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
+    if (
+        result.operation !== account &&
+        result.operation !== category &&
+        result.operation !== profitAndLoss &&
+        result.operation !== compare
+    )
+        return;
     return {
-        question: `Include drafts for ${label}`,
+        question: `Break down ${label}`,
         request: {
             thread,
             turn,
-            expected: account,
+            expected: breakdown,
             message: {
                 kind: 'operation',
-                operation: account,
+                operation: breakdown,
                 metric_version: 1,
-                fields: {
-                    account: { id: result.record.id },
-                    period: { mode: 'ranges', ranges },
-                    status: 'draft',
-                },
+                fields: { scope: result.scope },
             },
         },
     };

@@ -7,6 +7,8 @@ import {
     cardActionRequest,
     choiceFields,
     editRead,
+    includeDraftsDraft,
+    metricTitle,
     questionView,
     readActivity,
     readQuestion,
@@ -273,6 +275,19 @@ export function enqueueCardAction(
 ): Thread {
     if (thread.queue.length) return thread;
     const reference = thread.reference ?? ids.thread;
+    if (action === 'include_drafts') {
+        const draft = includeDraftsDraft(result);
+        if (!draft) return thread;
+        const activity = { thread: reference, turn: ids.turn, draft };
+        return {
+            ...thread,
+            reference,
+            queue: [
+                ...thread.queue,
+                { activity, question: `Include drafts for ${metricTitle(result)}`, context: [], images: [] },
+            ],
+        };
+    }
     const built = cardActionRequest(result, action, reference, ids.turn);
     if (!built) return thread;
     return {

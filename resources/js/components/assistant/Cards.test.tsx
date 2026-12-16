@@ -321,7 +321,9 @@ describe('Books catalog', () => {
         });
         const queued = enqueueCardAction(newThread(1), accountMetric, 'include_drafts');
         expect(queued.queue).toHaveLength(1);
-        expect(queued.queue[0].request?.expected).toBe('ledger.account_activity');
+        expect(
+            queued.queue[0].activity?.draft.actions.map((a) => a.tags.find((t) => t.name === 'status')?.value),
+        ).toEqual(['posted', 'draft']);
     });
 });
 
