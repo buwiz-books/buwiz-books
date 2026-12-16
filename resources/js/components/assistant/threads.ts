@@ -232,7 +232,11 @@ function needsSeparateRead(question: string) {
     if (read.test(question)) return true;
     const amount =
         /\b(?:totals?|balances?|how much|spent|spending|net (?:change|movement)|turnover|inflows?|outflows?)\b/i;
-    if (/\bdrafts?\b/i.test(question) && amount.test(question)) return true;
+    if (
+        /\bdrafts?\b/i.test(question) &&
+        (amount.test(question) || /\b(?:list|find|transactions?|entries|journals?)\b/i.test(question))
+    )
+        return true;
     const compare = /\b(?:compare|verify|check|against|versus|match(?:es)?|agree|equal|differ)\b/i;
     if (!amount.test(question))
         return compare.test(question) && /\b(?:accounts?|categor(?:y|ies)|journals?|transactions?)\b/i.test(question);
