@@ -4,6 +4,7 @@ import { workspacePath } from '@/types/books';
 import { changed, snapshot, type ContextItem, type Snapshot } from './api';
 import type { AppliedView, GuidedDraft, Tag } from './tokens';
 import {
+    choiceFields,
     questionView,
     readActivity,
     readQuestion,
@@ -137,7 +138,12 @@ export function answerChoice(thread: Thread, turn: Turn, answer: Tag | string): 
         next = {
             ...request,
             expected: answer,
-            message: { kind: 'operation', operation: answer, metric_version: 1, fields: {} },
+            message: {
+                kind: 'operation',
+                operation: answer,
+                metric_version: 1,
+                fields: choiceFields(answer, turn.view),
+            },
         };
     } else {
         if (typeof answer === 'string' || !pending.missing.some((field) => field === answer.name)) return thread;

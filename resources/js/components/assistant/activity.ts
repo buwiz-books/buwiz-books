@@ -135,10 +135,16 @@ export interface QuestionRequest {
     turn: string;
     message:
         | { kind: 'question'; question: string; view?: ReturnType<typeof questionView>; scope?: string }
-        | { kind: 'operation'; operation: string; metric_version: 1; fields: Record<string, never> }
+        | { kind: 'operation'; operation: string; metric_version: 1; fields: Record<string, Tag['value']> }
         | { kind: 'resume'; draft: string; fields: Record<string, Tag['value']> };
     expected?: string;
     selected?: Tag[];
+}
+
+export function choiceFields(operationId: string, view?: AppliedView) {
+    const values = appliedValues(view);
+    const keys = operationId === account ? ['account', 'status', 'period'] : ['category', 'include_children', 'period'];
+    return Object.fromEntries(keys.flatMap((key) => (values[key] === undefined ? [] : [[key, values[key]] as const])));
 }
 
 export function questionView(view?: AppliedView) {

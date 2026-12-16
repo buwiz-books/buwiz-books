@@ -59,6 +59,30 @@ const response = {
 };
 
 describe('Books activity', () => {
+    it('carries only compatible applied fields into an operation selection', () => {
+        const filter = { account_id: id, date_from: period.from, date_to: period.to, statuses: ['posted'] };
+        const initial = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), { page: 'ledger', filter }, req);
+        filter.account_id = crypto.randomUUID();
+        const waiting = finish(initial, initial.queue[0], {
+            pending: {
+                kind: 'choose',
+                missing: ['operation'],
+                operations: ['ledger.account_activity', 'accounts.category_activity'],
+                candidates: [],
+            },
+        });
+        const select = (op: string) => answerChoice(waiting, waiting.queue[0], op).queue[0].request?.message;
+        const dates = { mode: 'ranges', ranges: [period] };
+        expect(select(result.operation)).toMatchObject({
+            fields: { account: { id }, period: dates, status: 'posted' },
+        });
+        expect(select('accounts.category_activity')).toEqual({
+            kind: 'operation',
+            operation: 'accounts.category_activity',
+            metric_version: 1,
+            fields: { period: dates },
+        });
+    });
     it('never converts a broader Ledger view to posted-only activity', () => {
         for (const statuses of [undefined, [], ['posted', 'draft'], ['draft']]) {
             expect(questionView({ page: 'ledger', filter: { account_id: id, statuses } })).toBeNull();
