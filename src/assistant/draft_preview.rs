@@ -16,6 +16,8 @@ pub const CREATE_DRAFT_OP: &str = "journals.create_draft";
 pub const MAX_PREVIEW_LINES: usize = 50;
 pub const MAX_DESCRIPTION_LEN: usize = 240;
 pub const MAX_MEMO_LEN: usize = 240;
+const MONEY_SCALE: i64 = 8;
+const MAX_STORABLE_WHOLE: i64 = 1_000_000_000_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +132,7 @@ pub async fn preview_draft_journal(
     }
 
     let zero = Decimal::from(0_i64);
+    let max_storable = Decimal::from(MAX_STORABLE_WHOLE);
     let mut total_debit = zero.clone();
     let mut total_credit = zero.clone();
 
@@ -137,8 +140,16 @@ pub async fn preview_draft_journal(
         if line.debit < zero || line.credit < zero {
             laravel::abort!(422, "Debit and credit amounts must be non-negative");
         }
-        let has_debit = line.debit > zero;
-        let has_credit = line.credit > zero;
+        let rounded_debit = line.debit.round(MONEY_SCALE);
+        let rounded_credit = line.credit.round(MONEY_SCALE);
+        if line.debit != rounded_debit || line.credit != rounded_credit {
+            laravel::abort!(422, "Amounts must have at most 8 decimal places");
+        }
+        if rounded_debit >= max_storable || rounded_credit >= max_storable {
+            laravel::abort!(422, "Amount exceeds storable ledger range");
+        }
+        let has_debit = rounded_debit > zero;
+        let has_credit = rounded_credit > zero;
         if has_debit == has_credit {
             laravel::abort!(422, "Each journal line must have strictly one positive debit or credit");
         }
@@ -147,8 +158,11 @@ pub async fn preview_draft_journal(
         {
             laravel::abort!(422, "Line memo must be at most 240 characters");
         }
-        total_debit += line.debit.clone();
-        total_credit += line.credit.clone();
+        total_debit += rounded_debit;
+        total_credit += rounded_credit;
+        if total_debit >= max_storable || total_credit >= max_storable {
+            laravel::abort!(422, "Total amount exceeds storable ledger range");
+        }
     }
 
     if total_debit != total_credit {

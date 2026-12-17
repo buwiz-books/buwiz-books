@@ -125,6 +125,36 @@ async fn draft_journal_preview_rejects_unbalanced_closed_period_and_foreign_acco
         .await;
     assert_eq!(unbalanced.status().as_u16(), 422);
 
+    // Sub-scale precision (>8 decimal places, would round to 0 on store) -> 422.
+    let sub_scale = app
+        .post(PREVIEW_PATH)
+        .acting_as(&user)
+        .json(json!({
+            "entry_date": "2026-12-20",
+            "description": "Sub-scale precision test",
+            "lines": [
+                { "account_id": acct_a, "debit": "0.000000001", "credit": "0.00" },
+                { "account_id": acct_b, "debit": "0.00", "credit": "0.000000001" }
+            ]
+        }))
+        .await;
+    assert_eq!(sub_scale.status().as_u16(), 422);
+
+    // Overflow beyond NUMERIC(20,8) range -> 422.
+    let overflow = app
+        .post(PREVIEW_PATH)
+        .acting_as(&user)
+        .json(json!({
+            "entry_date": "2026-12-20",
+            "description": "Overflow amount test",
+            "lines": [
+                { "account_id": acct_a, "debit": "1000000000000.00", "credit": "0.00" },
+                { "account_id": acct_b, "debit": "0.00", "credit": "1000000000000.00" }
+            ]
+        }))
+        .await;
+    assert_eq!(overflow.status().as_u16(), 422);
+
     // Closed accounting period -> 422 (Manila Trading is closed through 2026-10-31).
     let closed = app
         .post(PREVIEW_PATH)
