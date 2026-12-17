@@ -882,6 +882,7 @@ function ExceptionsCard({ report }: { report: ExceptionReport }) {
 }
 
 function QueryResultCard({ result }: { result: QueryResult }) {
+    const navigate = useContext(InteractionContext)?.source?.navigate;
     const isMonetary =
         result.measure === 'net_activity' || result.measure === 'total_debit' || result.measure === 'total_credit';
     const formatValue = (value: string) =>
@@ -982,6 +983,7 @@ function QueryResultCard({ result }: { result: QueryResult }) {
                         <Link
                             key={ref.id}
                             href={ref.href}
+                            onClick={navigate}
                             className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-app-header-teal)] hover:underline dark:border-slate-700 dark:bg-slate-900"
                         >
                             {ref.entry_number}
