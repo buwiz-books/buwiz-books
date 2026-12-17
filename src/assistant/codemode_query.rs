@@ -18,6 +18,7 @@ pub const MAX_GROUP_DIMENSIONS: usize = 2;
 pub const MAX_FILTER_IDS: usize = 25;
 pub const MAX_SOURCE_REFS: i64 = 10;
 pub const MAX_RESPONSE_BYTES: usize = 32_768;
+const ENVELOPE_HEADROOM_BYTES: usize = 512;
 pub const DEFAULT_TIMEOUT_MS: u32 = 3_000;
 
 const SENSITIVE_KEY_FRAGMENTS: &[&str] = &[
@@ -186,7 +187,7 @@ impl OrderBy {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryFilters {
     #[serde(default)]
@@ -199,6 +200,18 @@ pub struct QueryFilters {
     pub transaction_types: Vec<TransactionTypeFilter>,
     #[serde(default = "default_true")]
     pub exclude_reversals: bool,
+}
+
+impl Default for QueryFilters {
+    fn default() -> Self {
+        Self {
+            account_types: Vec::new(),
+            account_ids: Vec::new(),
+            dimension_ids: Vec::new(),
+            transaction_types: Vec::new(),
+            exclude_reversals: true,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -243,13 +256,10 @@ impl QueryPlan {
         if self.limit == 0 || self.limit > MAX_QUERY_ROWS {
             laravel::abort!(422, "Query row limit must be between 1 and 200");
         }
-        if self.currency_mode == CurrencyMode::Original
-            && self.measure.is_monetary()
-            && !self.group_by.contains(&GroupDimension::Currency)
-        {
+        if self.currency_mode == CurrencyMode::Original && !self.group_by.contains(&GroupDimension::Currency) {
             laravel::abort!(
                 422,
-                "Original-currency monetary queries must group by currency to avoid summing mixed currencies"
+                "Original-currency queries must group by currency to avoid mixing unlike currencies in row totals"
             );
         }
         Ok(())
@@ -322,7 +332,7 @@ pub struct PlannerQuerySummary {
     pub total_matching_journals: i64,
 }
 
-#[derive(db::FromRow)]
+#[derive(Deserialize)]
 struct RawGroupedRow {
     g1_key: Option<String>,
     g1_label: Option<String>,
@@ -335,7 +345,7 @@ struct RawGroupedRow {
     journal_count: i64,
 }
 
-#[derive(db::FromRow)]
+#[derive(Deserialize)]
 struct RawScopeTotals {
     total_debit: Decimal,
     total_credit: Decimal,
@@ -344,15 +354,32 @@ struct RawScopeTotals {
     journal_count: i64,
 }
 
-#[derive(db::FromRow)]
+#[derive(Deserialize)]
 struct RawSourceRef {
     journal_header_id: Uuid,
     entry_number: String,
     entry_date: Date,
 }
 
+#[derive(Deserialize)]
+struct RawSnapshot {
+    rows: Vec<RawGroupedRow>,
+    totals: RawScopeTotals,
+    refs: Vec<RawSourceRef>,
+}
+
 fn decimal_string(d: &Decimal) -> String {
-    d.round(2).to_string()
+    let raw = d.to_string();
+    if let Some((whole, frac)) = raw.split_once('.') {
+        let trimmed = frac.trim_end_matches('0');
+        if trimmed.len() <= 2 {
+            format!("{whole}.{:0<2}", trimmed)
+        } else {
+            format!("{whole}.{trimmed}")
+        }
+    } else {
+        format!("{raw}.00")
+    }
 }
 
 fn join_csv<T: AsRef<str>>(items: &[T]) -> Option<String> {
@@ -442,13 +469,16 @@ pub async fn execute_query_plan(
     let measure_mode = plan.measure.as_str().to_string();
     let order_mode = plan.order_by.as_str().to_string();
     let fetch_limit = i64::from(plan.limit) + 1;
+    let max_refs = MAX_SOURCE_REFS;
 
-    let (raw_rows, raw_totals, raw_refs) =
+    let snapshot: RawSnapshot =
         with_assistant_readonly_context(workspace_id, actor_id, role, timeout_ms, async move |_| {
-            let rows: Vec<RawGroupedRow> = db::query!(
+            let snapshot_json: Option<String> = db::query!(
                 "WITH filtered AS (
                      SELECT
                          journal_header_id,
+                         entry_number,
+                         entry_date,
                          CASE {g1_dim}
                              WHEN 'account' THEN account_id::text
                              WHEN 'account_type' THEN account_type
@@ -513,96 +543,89 @@ pub async fn execute_query_plan(
                          COUNT(DISTINCT journal_header_id)::bigint AS journal_count
                      FROM filtered
                      GROUP BY g1_key, g1_label, g2_key, g2_label
+                 ),
+                 ordered_rows AS (
+                     SELECT
+                         g1_key,
+                         g1_label,
+                         g2_key,
+                         g2_label,
+                         total_debit,
+                         total_credit,
+                         net_activity,
+                         line_count,
+                         journal_count
+                     FROM grouped
+                     ORDER BY
+                         CASE WHEN {order_mode} = 'measure_desc' THEN
+                             CASE {measure_mode}
+                                 WHEN 'net_activity' THEN net_activity
+                                 WHEN 'total_debit' THEN total_debit
+                                 WHEN 'total_credit' THEN total_credit
+                                 WHEN 'line_count' THEN line_count::numeric(20,8)
+                                 ELSE journal_count::numeric(20,8)
+                             END
+                         END DESC NULLS LAST,
+                         CASE WHEN {order_mode} = 'measure_asc' THEN
+                             CASE {measure_mode}
+                                 WHEN 'net_activity' THEN net_activity
+                                 WHEN 'total_debit' THEN total_debit
+                                 WHEN 'total_credit' THEN total_credit
+                                 WHEN 'line_count' THEN line_count::numeric(20,8)
+                                 ELSE journal_count::numeric(20,8)
+                             END
+                         END ASC NULLS LAST,
+                         CASE WHEN {order_mode} = 'group_desc' THEN g1_label END DESC NULLS LAST,
+                         CASE WHEN {order_mode} = 'group_desc' THEN g1_key END DESC NULLS LAST,
+                         CASE WHEN {order_mode} = 'group_desc' THEN g2_label END DESC NULLS LAST,
+                         CASE WHEN {order_mode} = 'group_desc' THEN g2_key END DESC NULLS LAST,
+                         g1_label ASC NULLS LAST,
+                         g1_key ASC NULLS LAST,
+                         g2_label ASC NULLS LAST,
+                         g2_key ASC NULLS LAST
+                     LIMIT {fetch_limit}
+                 ),
+                 totals AS (
+                     SELECT
+                         COALESCE(SUM(amt_debit), 0::numeric(20,8))::text AS total_debit,
+                         COALESCE(SUM(amt_credit), 0::numeric(20,8))::text AS total_credit,
+                         COALESCE(SUM(amt_debit - amt_credit), 0::numeric(20,8))::text AS net_activity,
+                         COUNT(*)::bigint AS line_count,
+                         COUNT(DISTINCT journal_header_id)::bigint AS journal_count
+                     FROM filtered
+                 ),
+                 refs AS (
+                     SELECT DISTINCT journal_header_id, entry_number, entry_date
+                     FROM filtered
+                     ORDER BY entry_date DESC, entry_number DESC, journal_header_id ASC
+                     LIMIT {max_refs}
                  )
-                 SELECT
-                     g1_key,
-                     g1_label,
-                     g2_key,
-                     g2_label,
-                     total_debit,
-                     total_credit,
-                     net_activity,
-                     line_count,
-                     journal_count
-                 FROM grouped
-                 ORDER BY
-                     CASE WHEN {order_mode} = 'measure_desc' THEN
-                         CASE {measure_mode}
-                             WHEN 'net_activity' THEN net_activity
-                             WHEN 'total_debit' THEN total_debit
-                             WHEN 'total_credit' THEN total_credit
-                             WHEN 'line_count' THEN line_count::numeric(20,8)
-                             ELSE journal_count::numeric(20,8)
-                         END
-                     END DESC NULLS LAST,
-                     CASE WHEN {order_mode} = 'measure_asc' THEN
-                         CASE {measure_mode}
-                             WHEN 'net_activity' THEN net_activity
-                             WHEN 'total_debit' THEN total_debit
-                             WHEN 'total_credit' THEN total_credit
-                             WHEN 'line_count' THEN line_count::numeric(20,8)
-                             ELSE journal_count::numeric(20,8)
-                         END
-                     END ASC NULLS LAST,
-                     CASE WHEN {order_mode} = 'group_desc' THEN g1_label END DESC NULLS LAST,
-                     CASE WHEN {order_mode} = 'group_desc' THEN g1_key END DESC NULLS LAST,
-                     CASE WHEN {order_mode} = 'group_desc' THEN g2_label END DESC NULLS LAST,
-                     CASE WHEN {order_mode} = 'group_desc' THEN g2_key END DESC NULLS LAST,
-                     g1_label ASC NULLS LAST,
-                     g1_key ASC NULLS LAST,
-                     g2_label ASC NULLS LAST,
-                     g2_key ASC NULLS LAST
-                 LIMIT {fetch_limit}"
+                 SELECT jsonb_build_object(
+                     'rows', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                         'g1_key', g1_key,
+                         'g1_label', g1_label,
+                         'g2_key', g2_key,
+                         'g2_label', g2_label,
+                         'total_debit', total_debit::text,
+                         'total_credit', total_credit::text,
+                         'net_activity', net_activity::text,
+                         'line_count', line_count,
+                         'journal_count', journal_count
+                     )) FROM ordered_rows), '[]'::jsonb),
+                     'totals', (SELECT to_jsonb(totals) FROM totals),
+                     'refs', COALESCE((SELECT jsonb_agg(to_jsonb(refs)) FROM refs), '[]'::jsonb)
+                 )::text"
             )
-            .select_as()
+            .scalar()
             .await?;
 
-            let totals: RawScopeTotals = db::query!(
-                "SELECT
-                     COALESCE(SUM(CASE WHEN {original_currency} THEN foreign_debit ELSE debit END), 0::numeric(20,8)) AS total_debit,
-                     COALESCE(SUM(CASE WHEN {original_currency} THEN foreign_credit ELSE credit END), 0::numeric(20,8)) AS total_credit,
-                     COALESCE(SUM(CASE WHEN {original_currency} THEN foreign_debit - foreign_credit ELSE debit - credit END), 0::numeric(20,8)) AS net_activity,
-                     COUNT(*)::bigint AS line_count,
-                     COUNT(DISTINCT journal_header_id)::bigint AS journal_count
-                 FROM posted_ledger_lines
-                 WHERE entry_date >= {from}
-                   AND entry_date <= {to}
-                   AND (NOT {exclude_reversals} OR (reverses_journal_id IS NULL AND reversed_by_journal_id IS NULL))
-                   AND ({account_types_csv}::text IS NULL OR account_type = ANY(string_to_array({account_types_csv}, ',')))
-                   AND ({account_ids_csv}::text IS NULL OR account_id = ANY(string_to_array({account_ids_csv}, ',')::uuid[]))
-                   AND ({dimension_ids_csv}::text IS NULL OR dimension_id = ANY(string_to_array({dimension_ids_csv}, ',')::uuid[]) OR location_dimension_id = ANY(string_to_array({dimension_ids_csv}, ',')::uuid[]))
-                   AND ({tx_types_csv}::text IS NULL OR transaction_type = ANY(string_to_array({tx_types_csv}, ',')))"
-            )
-            .select_one_as()
-            .await?
-            .unwrap_or(RawScopeTotals {
-                total_debit: Decimal::from(0_i64),
-                total_credit: Decimal::from(0_i64),
-                net_activity: Decimal::from(0_i64),
-                line_count: 0,
-                journal_count: 0,
-            });
-
-            let max_refs = MAX_SOURCE_REFS;
-            let refs: Vec<RawSourceRef> = db::query!(
-                "SELECT DISTINCT journal_header_id, entry_number, entry_date
-                 FROM posted_ledger_lines
-                 WHERE entry_date >= {from}
-                   AND entry_date <= {to}
-                   AND (NOT {exclude_reversals} OR (reverses_journal_id IS NULL AND reversed_by_journal_id IS NULL))
-                   AND ({account_types_csv}::text IS NULL OR account_type = ANY(string_to_array({account_types_csv}, ',')))
-                   AND ({account_ids_csv}::text IS NULL OR account_id = ANY(string_to_array({account_ids_csv}, ',')::uuid[]))
-                   AND ({dimension_ids_csv}::text IS NULL OR dimension_id = ANY(string_to_array({dimension_ids_csv}, ',')::uuid[]) OR location_dimension_id = ANY(string_to_array({dimension_ids_csv}, ',')::uuid[]))
-                   AND ({tx_types_csv}::text IS NULL OR transaction_type = ANY(string_to_array({tx_types_csv}, ',')))
-                 ORDER BY entry_date DESC, entry_number DESC, journal_header_id ASC
-                 LIMIT {max_refs}"
-            )
-            .select_as()
-            .await?;
-
-            Ok((rows, totals, refs))
+            let raw = snapshot_json.ok_or_else(|| laravel::Error::msg("Missing query snapshot"))?;
+            let parsed: RawSnapshot =
+                serde_json::from_str(&raw).map_err(|e| laravel::Error::msg(format!("Snapshot decode failed: {e}")))?;
+            Ok(parsed)
         })
         .await?;
+    let (raw_rows, raw_totals, raw_refs) = (snapshot.rows, snapshot.totals, snapshot.refs);
 
     let rows_truncated = raw_rows.len() > usize::from(plan.limit);
     let rows: Vec<QueryRowDto> = raw_rows
@@ -682,9 +705,11 @@ pub async fn execute_query_plan(
         source_refs,
     };
 
-    // Enforce 32 KiB response cap, setting bytes_truncated separately from rows_truncated.
+    // Enforce 32 KiB response cap with headroom for caller envelope fields (card, scope, kind),
+    // setting bytes_truncated separately from rows_truncated.
+    let byte_budget = MAX_RESPONSE_BYTES - ENVELOPE_HEADROOM_BYTES;
     let mut serialized = json!(&dto);
-    while serialized.to_string().len() > MAX_RESPONSE_BYTES && !dto.rows.is_empty() {
+    while serialized.to_string().len() > byte_budget && !dto.rows.is_empty() {
         dto.rows.pop();
         dto.returned_rows = dto.rows.len();
         dto.bytes_truncated = true;
