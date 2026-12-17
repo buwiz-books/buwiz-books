@@ -111,7 +111,7 @@ pub async fn preview_draft_journal(
     }
 
     let description = input.description.trim();
-    if description.is_empty() || description.len() > MAX_DESCRIPTION_LEN {
+    if description.is_empty() || description.chars().count() > MAX_DESCRIPTION_LEN {
         laravel::abort!(422, "Description must be between 1 and 240 characters");
     }
 
@@ -154,7 +154,7 @@ pub async fn preview_draft_journal(
             laravel::abort!(422, "Each journal line must have strictly one positive debit or credit");
         }
         if let Some(memo) = &line.memo
-            && memo.trim().len() > MAX_MEMO_LEN
+            && memo.trim().chars().count() > MAX_MEMO_LEN
         {
             laravel::abort!(422, "Line memo must be at most 240 characters");
         }

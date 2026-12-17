@@ -97,6 +97,22 @@ async fn draft_journal_preview_validates_balanced_entry_with_zero_writes(app: Ap
     assert_eq!(res2.status().as_u16(), 200);
     assert_eq!(res2.json()["binding_hash"], hash_1);
 
+    // 240 multibyte Unicode characters (>240 UTF-8 bytes) are accepted.
+    let unicode_240 = "₱".repeat(240);
+    let unicode_res = app
+        .post(PREVIEW_PATH)
+        .acting_as(&user)
+        .json(json!({
+            "entry_date": "2026-12-20",
+            "description": unicode_240,
+            "lines": [
+                { "account_id": acct_a, "debit": "10.00", "credit": "0.00", "memo": unicode_240 },
+                { "account_id": acct_b, "debit": "0.00", "credit": "10.00" }
+            ]
+        }))
+        .await;
+    assert_eq!(unicode_res.status().as_u16(), 200, "body: {}", unicode_res.text());
+
     // Zero writes performed.
     let after_count = journal_header_count(manila.id, user.id as i64).await?;
     assert_eq!(before_count, after_count, "preview must never insert journal rows");
