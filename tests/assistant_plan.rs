@@ -54,6 +54,7 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
                 "exceptions.stale_proposals",
                 "analysis.compare",
                 "analysis.breakdown",
+                "codemode.query",
             ]
         );
         assert!(catalog.get("exceptions.summary").is_none());
@@ -176,6 +177,7 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
             "exceptions.stale_proposals",
             "analysis.compare",
             "analysis.breakdown",
+            "codemode.query",
             null
         ])
     );
@@ -185,7 +187,15 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     assert_eq!(hint_item["required"], json!(["field", "source", "text"]));
     assert_eq!(
         hint_item["properties"]["field"]["enum"],
-        json!(["account", "category", "include_children", "period", "scope", "status"])
+        json!([
+            "account",
+            "category",
+            "include_children",
+            "period",
+            "plan",
+            "scope",
+            "status"
+        ])
     );
     assert_eq!(hint_item["properties"]["source"]["enum"], json!(["question"]));
 
@@ -698,6 +708,7 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "exceptions.stale_proposals".to_string(),
                         "analysis.compare".to_string(),
                         "analysis.breakdown".to_string(),
+                        "codemode.query".to_string(),
                     ]
                 );
                 assert_eq!(schema["additionalProperties"], json!(false));
@@ -715,6 +726,7 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "exceptions.stale_proposals",
                         "analysis.compare",
                         "analysis.breakdown",
+                        "codemode.query",
                         null
                     ])
                 );

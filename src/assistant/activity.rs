@@ -37,6 +37,7 @@ const EXC_STATEMENT_LINES: &str = "exceptions.statement_lines";
 const EXC_DUPLICATES: &str = "exceptions.duplicates";
 const EXC_STAGED_MISSING: &str = "exceptions.staged_missing";
 const EXC_STALE_PROPOSALS: &str = "exceptions.stale_proposals";
+const CODEMODE_QUERY: &str = "codemode.query";
 const BREAKDOWN_TOP_N: usize = 5;
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
@@ -168,9 +169,10 @@ fn supported_read(op: &Operation) -> bool {
         COMPARE => OutputMode::ComparisonCard,
         BREAKDOWN => OutputMode::BreakdownCard,
         EXC_STATEMENT_LINES | EXC_DUPLICATES | EXC_STAGED_MISSING | EXC_STALE_PROPOSALS => OutputMode::ExceptionsCard,
+        CODEMODE_QUERY => OutputMode::JsonProjection,
         _ => return false,
     };
-    let evidence_ok = if expected_mode == OutputMode::ExceptionsCard {
+    let evidence_ok = if matches!(expected_mode, OutputMode::ExceptionsCard | OutputMode::JsonProjection) {
         op.output_policy.evidence.is_none()
     } else {
         op.output_policy.evidence == Some(OutputMode::JournalList)
@@ -734,6 +736,7 @@ async fn dispatch_using(
                     execute_drafts(
                         registry,
                         owner,
+                        &current.workspace.slug,
                         &current.workspace.functional_currency,
                         calendar,
                         vec![Some(draft)],
@@ -746,6 +749,7 @@ async fn dispatch_using(
             execute_drafts(
                 registry,
                 owner,
+                &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 vec![IntentDraft::from_action(action)],
@@ -760,6 +764,7 @@ async fn dispatch_using(
             execute_drafts(
                 registry,
                 owner,
+                &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 drafts,
@@ -786,6 +791,7 @@ async fn dispatch_using(
             execute_drafts(
                 registry,
                 owner,
+                &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 vec![resumed],
@@ -801,6 +807,7 @@ async fn dispatch_using(
             execute_drafts(
                 registry,
                 owner,
+                &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 vec![resumed],
@@ -875,13 +882,106 @@ async fn dispatch_using(
     )
 }
 
+async fn execute_codemode_query(
+    registry: &Registry,
+    owner: Owner,
+    workspace_slug: &str,
+    currency: &str,
+    calendar: Calendar,
+    draft: IntentDraft,
+) -> laravel::Result<Value> {
+    if !live_role_matches(owner).await? {
+        return Ok(json!({"kind":"denied"}));
+    }
+    if is_turn_cancelled(owner) {
+        return Ok(unavailable());
+    }
+    let Some(op) = registry
+        .get(CODEMODE_QUERY)
+        .and_then(|op| eligible_operation(op, owner.role, pilot()))
+    else {
+        return Ok(unavailable());
+    };
+    if op.metric_version != draft.metric_version {
+        return Ok(unavailable());
+    }
+    if json!(draft.fields).to_string().len() > 4096
+        || draft
+            .fields
+            .iter()
+            .any(|(k, v)| v.is_null() || !op.parameters.iter().any(|p| p.name == *k))
+    {
+        laravel::abort!(422, "Unexpected activity field")
+    }
+    let Some(period_val) = draft.fields.get("period") else {
+        let missing = vec!["period".to_owned()];
+        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+            return Ok(unavailable());
+        };
+        return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}));
+    };
+    let period: Period =
+        serde_json::from_value(period_val.clone()).map_err(|_| laravel::Error::msg("Invalid period"))?;
+    let Some(ranges) = period.resolve(calendar) else {
+        laravel::abort!(422, "Period exceeds 366-day limit or is invalid")
+    };
+    if ranges.len() != 1 {
+        laravel::abort!(422, "Exploratory query requires a single date range")
+    }
+    let range = ranges[0];
+    let Some(plan_val) = draft.fields.get("plan") else {
+        let missing = vec!["plan".to_owned()];
+        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+            return Ok(unavailable());
+        };
+        return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}));
+    };
+    let plan: super::codemode_query::QueryPlan = match plan_val {
+        Value::String(raw) => serde_json::from_str(raw).map_err(|_| laravel::Error::msg("Invalid query plan"))?,
+        other => serde_json::from_value(other.clone()).map_err(|_| laravel::Error::msg("Invalid query plan"))?,
+    };
+    plan.validate()?;
+
+    let period_label = format!("{} to {}", range.from, range.to);
+    let mut query_result = super::codemode_query::execute_query_plan(
+        owner.workspace,
+        workspace_slug,
+        owner.actor,
+        owner.role,
+        currency,
+        &plan,
+        range,
+        &period_label,
+        super::codemode_query::DEFAULT_TIMEOUT_MS,
+    )
+    .await?;
+
+    let total_lines = query_result["total_matching_lines"].as_i64().unwrap_or(0);
+    if let Some(scope) = save(owner, draft, Purpose::Scope) {
+        query_result["scope"] = json!(scope);
+    }
+    query_result["card"] = json!("query_result");
+    query_result["kind"] = json!(if total_lines == 0 { "empty" } else { "result" });
+    Ok(bounded(query_result, &op))
+}
+
 async fn execute_drafts(
     registry: &Registry,
     owner: Owner,
+    workspace_slug: &str,
     currency: &str,
     calendar: Calendar,
     drafts: Vec<Option<IntentDraft>>,
 ) -> laravel::Result<Value> {
+    if drafts.len() == 1
+        && let Some(Some(draft)) = drafts.first()
+        && draft.operation == CODEMODE_QUERY
+    {
+        return execute_codemode_query(registry, owner, workspace_slug, currency, calendar, draft.clone()).await;
+    }
+    if drafts.iter().flatten().any(|draft| draft.operation == CODEMODE_QUERY) {
+        laravel::abort!(422, "Exploratory query cannot be combined inside a batch")
+    }
     let currency = currency.to_owned();
     with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |context| {
         let ws = owner.workspace;
@@ -2017,6 +2117,7 @@ mod tests {
                         | EXC_DUPLICATES
                         | EXC_STAGED_MISSING
                         | EXC_STALE_PROPOSALS
+                        | CODEMODE_QUERY
                 )
             );
         }
