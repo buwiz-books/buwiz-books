@@ -609,6 +609,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         if (queryBusy || !codemodeQueryAvailable) return;
         setQueryBusy(true);
         const threadRef = thread.reference ?? crypto.randomUUID();
+        if (!thread.reference) {
+            update(selected, (t) => (t.reference ? t : { ...t, reference: threadRef }));
+        }
         const turnId = crypto.randomUUID();
         const label = `Exploratory query · ${queryMeasure.replace('_', ' ')} by ${queryGroupBy.replace('_', ' ')} (${queryFrom} to ${queryTo})`;
         const controller = new AbortController();
