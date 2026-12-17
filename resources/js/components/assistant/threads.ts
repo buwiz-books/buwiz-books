@@ -19,6 +19,7 @@ import {
     type CardAction,
     type Metric,
     type PendingChoice,
+    type QueryResult,
     type QuestionRequest,
     type ServerReview,
     type WorkflowRequest,
@@ -58,6 +59,7 @@ interface Reply {
     fallback?: boolean;
     pending?: PendingChoice;
     readings?: Metric[];
+    queryResult?: QueryResult;
     elapsed?: number;
     answer?: string;
     text?: string;

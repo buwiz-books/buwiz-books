@@ -29,6 +29,7 @@ const parameter = z.discriminatedUnion('kind', [
     field.extend({ kind: z.literal('period'), resolver: z.literal('books:periods') }),
     field.extend({ kind: z.literal('view'), resolver: z.literal('view:current') }),
     field.extend({ kind: z.literal('boolean'), default: z.enum(['true', 'false']).optional() }),
+    field.extend({ kind: z.literal('string') }),
     field
         .extend({ kind: z.literal('enum'), values: z.array(text).min(1) })
         .refine((p) => !p.default || p.values.includes(p.default)),
@@ -40,6 +41,7 @@ const controlsByKind = {
     period: 'period',
     view: 'view',
     boolean: 'choice',
+    string: 'search',
     enum: 'choice',
 };
 

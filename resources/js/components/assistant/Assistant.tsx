@@ -31,6 +31,7 @@ import {
     Search,
     Sparkles,
     Square,
+    Table2,
     Trash2,
     X,
 } from 'lucide-react';
@@ -81,7 +82,10 @@ import {
     cardForMetric,
     expiredReview,
     metricTitle,
+    runExploratoryQuery,
     runnableOperations,
+    type QueryPlanDimension,
+    type QueryPlanMeasure,
 } from './activity';
 import { QuestionPicker } from './QuestionPicker';
 import {
@@ -127,6 +131,7 @@ type Panel =
     | 'threads'
     | 'memory'
     | 'tasks'
+    | 'query'
     | 'dictate'
     | 'live'
     | null;
@@ -292,6 +297,12 @@ function Conversation({
                         {message.workflow && <WorkflowChecklist workflow={message.workflow} />}
                         {message.error ? (
                             <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
+                        ) : message.queryResult ? (
+                            <BooksCard
+                                card={{ type: 'QueryResult', result: message.queryResult }}
+                                source={{ slug, navigate }}
+                                decide={() => {}}
+                            />
                         ) : message.readings ? (
                             message.readings.map((result, i) => (
                                 <div key={result.scope} className="space-y-1">
@@ -586,6 +597,57 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         ['reports.profit_and_loss', 'ledger.largest_expense', 'ledger.largest_journal'].every((op) =>
             runnable.includes(op),
         );
+    const codemodeQueryAvailable = !loadingOperations && runnable.includes('codemode.query');
+    const [queryMeasure, setQueryMeasure] = useState<QueryPlanMeasure>('total_debit');
+    const [queryGroupBy, setQueryGroupBy] = useState<QueryPlanDimension>('account_type');
+    const [queryFrom, setQueryFrom] = useState('2026-12-01');
+    const [queryTo, setQueryTo] = useState('2026-12-31');
+    const [queryExcludeReversals, setQueryExcludeReversals] = useState(true);
+    const [queryBusy, setQueryBusy] = useState(false);
+
+    async function submitExploratoryQuery() {
+        if (queryBusy || !codemodeQueryAvailable) return;
+        setQueryBusy(true);
+        const threadRef = thread.reference ?? crypto.randomUUID();
+        const turnId = crypto.randomUUID();
+        const label = `Exploratory query · ${queryMeasure.replace('_', ' ')} by ${queryGroupBy.replace('_', ' ')} (${queryFrom} to ${queryTo})`;
+        const controller = new AbortController();
+        try {
+            const outcome = await runExploratoryQuery(
+                slug,
+                {
+                    thread: threadRef,
+                    turn: turnId,
+                    from: queryFrom,
+                    to: queryTo,
+                    measure: queryMeasure,
+                    groupBy: [queryGroupBy],
+                    excludeReversals: queryExcludeReversals,
+                },
+                controller.signal,
+            );
+            update(selected, (t) => ({
+                ...t,
+                reference: threadRef,
+                messages: [
+                    ...t.messages,
+                    {
+                        question: label,
+                        context: [],
+                        imageCount: 0,
+                        queryResult: outcome.queryResult,
+                        elapsed: outcome.elapsed,
+                        error: outcome.error,
+                    },
+                ],
+                unread: false,
+            }));
+            open(null);
+            if (!expanded) setReading('expanded');
+        } finally {
+            setQueryBusy(false);
+        }
+    }
     const totalRunning = running + bgRunning;
     const totalReady = ready + bgReady;
     const busy = thread.queue.length > 0;
@@ -1224,6 +1286,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 >
                     <ListTodo />
                 </Tool>
+                {codemodeQueryAvailable && (
+                    <Tool
+                        name="Explore ledger"
+                        onClick={() => open(panel === 'query' ? null : 'query')}
+                        className={panel === 'query' ? 'ba-on' : ''}
+                    >
+                        <Table2 />
+                    </Tool>
+                )}
                 <div className="ml-auto" />
                 {busy && (
                     <Tool name="Stop this thread and its queue" onClick={() => stopThread(thread)}>
@@ -1750,6 +1821,95 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                 {latest && <button onClick={() => replace(picked.id, latest)}>Use latest</button>}
                                 <button onClick={() => replace(picked.id)}>Remove</button>
                             </div>
+                        </div>
+                    )}
+                    {panel === 'query' && codemodeQueryAvailable && (
+                        <div className="space-y-2 p-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold">Exploratory posted-ledger query</span>
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                                    Read-only
+                                </span>
+                            </div>
+                            <form
+                                className="space-y-2"
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void submitExploratoryQuery();
+                                }}
+                            >
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">Measure</span>
+                                        <select
+                                            className="ba-inline-input"
+                                            aria-label="Query measure"
+                                            value={queryMeasure}
+                                            onChange={(e) => setQueryMeasure(e.target.value as QueryPlanMeasure)}
+                                        >
+                                            <option value="total_debit">Total debits</option>
+                                            <option value="total_credit">Total credits</option>
+                                            <option value="net_activity">Net activity</option>
+                                            <option value="line_count">Line count</option>
+                                            <option value="journal_count">Journal count</option>
+                                        </select>
+                                    </label>
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">Group by</span>
+                                        <select
+                                            className="ba-inline-input"
+                                            aria-label="Query group by"
+                                            value={queryGroupBy}
+                                            onChange={(e) => setQueryGroupBy(e.target.value as QueryPlanDimension)}
+                                        >
+                                            <option value="account_type">Account type</option>
+                                            <option value="account">Account</option>
+                                            <option value="dimension">Dimension</option>
+                                            <option value="location">Location</option>
+                                            <option value="month">Month</option>
+                                            <option value="transaction_type">Transaction type</option>
+                                            <option value="currency">Currency</option>
+                                        </select>
+                                    </label>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">From</span>
+                                        <input
+                                            type="date"
+                                            className="ba-inline-input"
+                                            aria-label="Query from date"
+                                            value={queryFrom}
+                                            onChange={(e) => setQueryFrom(e.target.value)}
+                                        />
+                                    </label>
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">To</span>
+                                        <input
+                                            type="date"
+                                            className="ba-inline-input"
+                                            aria-label="Query to date"
+                                            value={queryTo}
+                                            onChange={(e) => setQueryTo(e.target.value)}
+                                        />
+                                    </label>
+                                </div>
+                                <label className="flex items-center gap-1.5 text-[11px]">
+                                    <input
+                                        type="checkbox"
+                                        checked={queryExcludeReversals}
+                                        onChange={(e) => setQueryExcludeReversals(e.target.checked)}
+                                    />
+                                    Exclude reversals (posted entries only)
+                                </label>
+                                <button
+                                    type="submit"
+                                    className="ba-action ba-action-primary w-full"
+                                    disabled={queryBusy}
+                                >
+                                    {queryBusy ? 'Running query…' : 'Run exploratory query'}
+                                </button>
+                            </form>
                         </div>
                     )}
                     {(panel === 'dictate' || panel === 'live') && (
