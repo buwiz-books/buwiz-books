@@ -470,7 +470,7 @@ function Conversation({
                                 </button>
                             ) : (
                                 catalog.operations
-                                    .filter((op) => catalog.runnable.includes(op.id))
+                                    .filter((op) => catalog.runnable.includes(op.id) && op.id !== 'codemode.query')
                                     .map((op) => (
                                         <button
                                             key={op.id}
