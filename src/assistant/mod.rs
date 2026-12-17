@@ -2,6 +2,7 @@ pub mod activity;
 mod approval;
 pub mod attachments;
 pub mod codemode_query;
+pub mod draft_preview;
 pub mod exceptions;
 pub mod memories;
 pub mod periods;

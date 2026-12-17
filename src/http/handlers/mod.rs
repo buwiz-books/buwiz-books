@@ -7,6 +7,7 @@ pub mod ai_model_verifications;
 pub mod ai_models;
 pub mod ai_settings;
 pub mod assistant;
+pub mod assistant_draft_preview;
 pub mod assistant_exceptions;
 pub mod assistant_memories;
 pub mod assistant_operations;
