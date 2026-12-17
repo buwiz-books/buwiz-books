@@ -607,7 +607,7 @@ describe('Human review', () => {
                                 debit: '1250.50',
                                 credit: '0.00',
                                 memo: 'Utility expense',
-                                href: '/w/manila-trading/accounts/00000000-0000-0000-0000-000000000001',
+                                href: '/w/manila-trading/transactions?account_id=00000000-0000-0000-0000-000000000001',
                             },
                             {
                                 account_id: '00000000-0000-0000-0000-000000000002',
@@ -617,7 +617,7 @@ describe('Human review', () => {
                                 debit: '0.00',
                                 credit: '1250.50',
                                 memo: null,
-                                href: '/w/manila-trading/accounts/00000000-0000-0000-0000-000000000002',
+                                href: '/w/manila-trading/transactions?account_id=00000000-0000-0000-0000-000000000002',
                             },
                         ],
                         reversibility: {

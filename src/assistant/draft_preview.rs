@@ -214,7 +214,7 @@ pub async fn preview_draft_journal(
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .map(str::to_string),
-            href: format!("/w/{}/accounts/{}", workspace.slug, acct.id),
+            href: format!("/w/{}/transactions?account_id={}", workspace.slug, acct.id),
         });
     }
 

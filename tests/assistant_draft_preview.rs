@@ -87,7 +87,7 @@ async fn draft_journal_preview_validates_balanced_entry_with_zero_writes(app: Ap
         body["lines"][0]["href"]
             .as_str()
             .unwrap()
-            .starts_with("/w/manila-trading/accounts/")
+            .starts_with("/w/manila-trading/transactions?account_id=")
     );
     let hash_1 = body["binding_hash"].as_str().unwrap().to_string();
     assert_eq!(hash_1.len(), 64);
