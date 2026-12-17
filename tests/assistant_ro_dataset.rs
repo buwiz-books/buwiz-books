@@ -50,14 +50,56 @@ async fn assistant_ro_posted_ledger_lines_returns_workspace_posted_rows_for_perm
         "demo workspace must have posted ledger lines so nonempty read is verified"
     );
 
-    // Every permitted assistant role sees exact posted line count (never always-empty)
+    // Owner sees exact posted line count
+    let owner_count: i64 =
+        with_assistant_readonly_context(manila.id, uid, WorkspaceRole::Owner, 3_000, async move |_| {
+            let c: Option<i64> = db::query!("SELECT COUNT(*)::bigint FROM posted_ledger_lines")
+                .scalar()
+                .await?;
+            Ok(c.unwrap_or(0))
+        })
+        .await?;
+    assert_eq!(owner_count, expected_posted_lines);
+
+    // Non-owner permitted roles (Admin, Accountant, Bookkeeper) see exact posted line count via real membership rows
+    let member_uid: i64 = with_admin_context(async move || {
+        let ws = manila.id;
+        let email = format!("ro-member-{}@books.local", laravel::str::uuid());
+        let new_uid: i64 = db::query!(
+            "INSERT INTO users (name, email, password, created_at, updated_at)
+             VALUES ('RO Member', {email}, 'unused', NOW(), NOW())
+             RETURNING id"
+        )
+        .scalar()
+        .await?
+        .expect("inserted user id");
+        db::query!(
+            "INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at)
+             VALUES (gen_random_uuid(), {ws}, {new_uid}, 'admin', NOW(), NOW())"
+        )
+        .insert()
+        .await?;
+        Ok(new_uid)
+    })
+    .await?;
+
     for role in [
-        WorkspaceRole::Owner,
         WorkspaceRole::Admin,
         WorkspaceRole::Accountant,
         WorkspaceRole::Bookkeeper,
     ] {
-        let count: i64 = with_assistant_readonly_context(manila.id, uid, role, 3_000, async move |_| {
+        let role_str = role.as_str().to_string();
+        with_admin_context(async move || {
+            let ws = manila.id;
+            db::query!(
+                "UPDATE workspace_members SET role = {role_str} WHERE workspace_id = {ws} AND user_id = {member_uid}"
+            )
+            .statement()
+            .await?;
+            Ok(())
+        })
+        .await?;
+        let count: i64 = with_assistant_readonly_context(manila.id, member_uid, role, 3_000, async move |_| {
             let c: Option<i64> = db::query!("SELECT COUNT(*)::bigint FROM posted_ledger_lines")
                 .scalar()
                 .await?;
