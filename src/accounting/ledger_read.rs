@@ -321,7 +321,100 @@ pub struct LedgerReadContext<'a> {
 
 pub struct LedgerReadService;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct JournalRef {
+    pub id: Uuid,
+    pub number: String,
+    pub date: Date,
+}
+
+pub struct AccountActivity {
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub net: Decimal,
+    pub opening: Decimal,
+    pub closing: Decimal,
+    pub count: usize,
+    pub journals: Vec<JournalRef>,
+}
+
 impl LedgerReadService {
+    /// Same account, functional amounts and posted balance rules as flat Ledger.
+    /// Aggregate before limiting evidence, including multiple lines on one journal.
+    pub async fn activity(
+        ws: Uuid,
+        account: Uuid,
+        from: Date,
+        to: Date,
+        status: &str,
+        limit: u32,
+    ) -> laravel::Result<AccountActivity> {
+        #[derive(FromRow)]
+        struct Row {
+            account_type: String,
+            opening_debit: Decimal,
+            opening_credit: Decimal,
+            closing_debit: Decimal,
+            closing_credit: Decimal,
+            debit: Decimal,
+            credit: Decimal,
+            journal_count: i64,
+            journal_id: Option<Uuid>,
+            entry_number: Option<String>,
+            entry_date: Option<Date>,
+        }
+        let limit = i64::from(limit.max(1));
+        let rows: Vec<Row> = db::query!(
+            "WITH journals AS (
+                SELECT h.id, h.entry_number, h.entry_date, h.status, SUM(l.debit) AS debit, SUM(l.credit) AS credit
+                FROM journal_lines l JOIN journal_headers h ON h.id=l.journal_header_id
+                WHERE l.workspace_id={ws} AND h.workspace_id={ws} AND l.account_id={account}
+                  AND h.entry_date <= {to} AND (h.status='posted' OR (h.entry_date >= {from} AND h.status={status}))
+                GROUP BY h.id
+            ), balances AS (
+                SELECT COALESCE(SUM(debit) FILTER (WHERE entry_date < {from}),0) AS opening_debit,
+                       COALESCE(SUM(credit) FILTER (WHERE entry_date < {from}),0) AS opening_credit,
+                       COALESCE(SUM(debit),0) AS closing_debit, COALESCE(SUM(credit),0) AS closing_credit
+                FROM journals WHERE status='posted'
+            ), matches AS (
+                SELECT id AS journal_id, entry_number, entry_date, COUNT(*) OVER () AS journal_count,
+                       SUM(debit) OVER () AS debit, SUM(credit) OVER () AS credit
+                FROM journals WHERE entry_date >= {from} AND status={status}
+                ORDER BY entry_date DESC, id DESC LIMIT {limit}
+            )
+            SELECT a.account_type,b.*,m.journal_id,m.entry_number,m.entry_date,
+                   COALESCE(m.debit,0) AS debit, COALESCE(m.credit,0) AS credit,
+                   COALESCE(m.journal_count,0) AS journal_count
+            FROM accounts a CROSS JOIN balances b LEFT JOIN matches m ON true
+            WHERE a.workspace_id={ws} AND a.id={account}
+            ORDER BY m.entry_date DESC,m.journal_id DESC"
+        )
+        .select_as()
+        .await?;
+        let Some(row) = rows.first() else {
+            laravel::abort!(403, "Account unavailable")
+        };
+        let signed = |d, c| signed_balance(&row.account_type, d, c);
+        Ok(AccountActivity {
+            opening: signed(&row.opening_debit, &row.opening_credit),
+            closing: signed(&row.closing_debit, &row.closing_credit),
+            net: signed(&row.debit, &row.credit),
+            debit: row.debit.clone(),
+            credit: row.credit.clone(),
+            count: row.journal_count as usize,
+            journals: rows
+                .into_iter()
+                .filter_map(|r| {
+                    Some(JournalRef {
+                        id: r.journal_id?,
+                        number: r.entry_number?,
+                        date: r.entry_date?,
+                    })
+                })
+                .collect(),
+        })
+    }
+
     pub async fn query(ctx: &LedgerReadContext<'_>, filter: &LedgerQueryFilter) -> laravel::Result<LedgerReadResult> {
         Self::query_with_limit(ctx, filter, Some(DEFAULT_GROUP_LIMIT)).await
     }

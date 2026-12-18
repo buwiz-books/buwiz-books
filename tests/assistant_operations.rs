@@ -239,6 +239,125 @@ async fn add_member(workspace_id: Uuid, role: &str) -> laravel::Result<User> {
 }
 
 #[laravel::test]
+async fn activity_counts_journals_before_limiting_evidence_and_honors_children(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "tmp-totals").await?;
+    let (parent, child, other) = (str::uuid(), str::uuid(), str::uuid());
+    db::query!(
+        "INSERT INTO accounts(id,workspace_id,account_number,name,parent_id,account_type,normal_balance) VALUES
+        ({parent},{ws},'TMP0','Facilities',NULL,'expense','debit'),
+        ({child},{ws},'TMP1','TMP Utilities',{parent},'expense','debit'),
+        ({other},{ws},'TMP2','TMP Utilities',NULL,'expense','debit')"
+    )
+    .insert()
+    .await?;
+    for n in 1..=12 {
+        let id = str::uuid();
+        let number = format!("TEST-{n}");
+        db::query!(
+            "INSERT INTO journal_headers(id,workspace_id,entry_number,entry_date,transaction_type,description)
+            VALUES ({id},{ws},{number},'2026-01-01','journal','Split')"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO journal_lines(id,workspace_id,journal_header_id,line_number,account_id,debit,credit) VALUES
+            (gen_random_uuid(),{ws},{id},1,{child},1,0),
+            (gen_random_uuid(),{ws},{id},2,{child},2,0),
+            (gen_random_uuid(),{ws},{id},3,{other},0,3)"
+        )
+        .insert()
+        .await?;
+        let actor = owner.id as i64;
+        db::query!("UPDATE journal_headers SET status='posted',posted_at=now(),posted_by={actor} WHERE id={id}")
+            .update()
+            .await?;
+    }
+    let path = "/w/tmp-totals/assistant/messages";
+    let period = json!({"mode":"ranges","ranges":[{"from":"2026-01-01","to":"2026-01-01"},{"from":"2026-02-01","to":"2026-02-28"}]});
+    let mut req = json!({"version":2,"thread":str::uuid(),"turn":str::uuid(),"message":{"kind":"operation","operation":"accounts.category_activity","metric_version":1,"fields":{"category":"TMP Utilities","period":period}}});
+    let choice = app.post(path).acting_as(&owner).json(req.clone()).await.json();
+    assert_eq!(choice["result"]["kind"], "choose");
+    assert_eq!(choice["result"]["candidates"].as_array().unwrap().len(), 2);
+    req["message"]["fields"] = json!({"category":{"id":parent},"period":period,"include_children":false});
+    let empty = app.post(path).acting_as(&owner).json(req.clone()).await.json();
+    assert_eq!(empty["result"]["kind"], "empty");
+    req["message"]["fields"]["include_children"] = json!(true);
+    for operation in ["accounts.category_activity", "ledger.account_activity"] {
+        if operation == "ledger.account_activity" {
+            req["message"]["operation"] = json!(operation);
+            req["message"]["fields"] = json!({"account":{"id":child},"period":period});
+        }
+        let response = app.post(path).acting_as(&owner).json(req.clone()).await.json();
+        let rows = &response["result"]["metrics"];
+        assert_eq!(rows[0]["count"], 12);
+        assert_eq!(rows[0]["journals"].as_array().unwrap().len(), 10);
+        assert_eq!(rows[0]["omitted"], 2);
+        assert_eq!(
+            rows[0]["net"]
+                .as_str()
+                .unwrap()
+                .parse::<laravel::numeric::Decimal>()
+                .unwrap(),
+            laravel::numeric::Decimal::from(36)
+        );
+        assert_eq!(rows[1]["count"], 0);
+    }
+    req["message"]["metric_version"] = json!(2);
+    assert_eq!(
+        app.post(path).acting_as(&owner).json(req).await.json()["result"]["kind"],
+        "unavailable"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn activity_pilot_rechecks_identity_role_and_tenant_on_resume(app: Application) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "tmp-pilot").await?;
+    let accountant = add_member(ws, "accountant").await?;
+    let second = add_member(ws, "bookkeeper").await?;
+    let viewer = add_member(ws, "viewer").await?;
+    let (other, outsider) = workspace_with_owner(&app, "tmp-elsewhere").await?;
+    let id = str::uuid();
+    db::query!("INSERT INTO accounts(id,workspace_id,account_number,name,account_type,normal_balance) VALUES ({id},{other},'TMP9','Private','asset','debit')").insert().await?;
+    let catalog = "/w/tmp-pilot/assistant/operations?version=2";
+    let path = "/w/tmp-pilot/assistant/messages";
+    let mut request = json!({"version":2,"thread":str::uuid(),"turn":str::uuid(),"message":{"kind":"operation","operation":"ledger.account_activity","metric_version":1,"fields":{"account":{"id":id}}}});
+    for user in [&viewer, &outsider] {
+        app.get(catalog).acting_as(user).await.assert_status(403);
+        app.post(path)
+            .acting_as(user)
+            .json(request.clone())
+            .await
+            .assert_status(403);
+    }
+    let allowed = app.get(catalog).acting_as(&owner).await;
+    assert_eq!(allowed.json()["operations"].as_array().unwrap().len(), 2);
+    let denied = app.post(path).acting_as(&owner).json(request.clone()).await;
+    assert_eq!(denied.json()["result"], json!({"kind":"denied"}));
+    request["message"]["fields"] = json!({});
+    let pending = app.post(path).acting_as(&accountant).json(request.clone()).await;
+    let result = pending.json();
+    let draft = result["result"]["draft"].as_str().unwrap();
+    request["message"] = json!({"kind":"resume","draft":draft,"fields":{"period":{"mode":"this_month"}}});
+    for user in [&owner, &second] {
+        let response = app.post(path).acting_as(user).json(request.clone()).await;
+        assert_eq!(response.json()["result"]["kind"], "unavailable");
+    }
+    let uid = accountant.id as i64;
+    db::query!("UPDATE workspace_members SET role='viewer' WHERE workspace_id={ws} AND user_id={uid}")
+        .update()
+        .await?;
+    app.post(path)
+        .acting_as(&accountant)
+        .json(request)
+        .await
+        .assert_status(403);
+    Ok(())
+}
+
+#[laravel::test]
 async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Application) -> laravel::Result<()> {
     let (ws, owner) = workspace_with_owner(&app, "tmp-ops").await?;
     let (_, outsider) = workspace_with_owner(&app, "tmp-ops-outside").await?;

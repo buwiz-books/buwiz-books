@@ -232,6 +232,8 @@ export default function LedgerRow({
             <div
                 data-assistant={editMode ? undefined : ledgerKey(accountId, row)}
                 data-testid={`ledger-row-${row.id}`}
+                data-journal-ref={row.id}
+                tabIndex={-1}
                 className={`flex w-full items-start gap-2 border-b border-slate-100 px-3 py-2.5 transition-colors dark:border-slate-800 ${
                     isChecked || isSelected
                         ? 'bg-emerald-50/70 dark:bg-emerald-950/30'
@@ -381,6 +383,7 @@ export default function LedgerRow({
                       }
             }
             data-testid={`ledger-row-${row.id}`}
+            data-journal-ref={row.id}
             style={{ gridTemplateColumns: cols, minWidth: `${minW}px` }}
             className={`group grid items-center border-b border-slate-100 text-xs transition-colors dark:border-slate-800 ${
                 editMode ? '' : 'cursor-pointer'

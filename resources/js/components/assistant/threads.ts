@@ -3,6 +3,7 @@ import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 import { changed, snapshot, type ContextItem, type Snapshot } from './api';
 import type { AppliedView, GuidedDraft } from './tokens';
+import { readActivity, type ActivityRequest, type Metric } from './activity';
 
 export const questionLimit = 4000;
 
@@ -15,6 +16,7 @@ export function canSend(draft: string) {
 }
 
 interface Turn {
+    activity?: ActivityRequest;
     view?: AppliedView;
     question: string;
     context: Snapshot[];
@@ -23,6 +25,8 @@ interface Turn {
 }
 
 interface Reply {
+    metric?: Metric;
+    elapsed?: number;
     answer?: string;
     text?: string;
     card?: Card;
@@ -33,6 +37,7 @@ interface Reply {
 
 export interface Thread {
     id: number;
+    reference?: string;
     guided?: GuidedDraft;
     draft: string;
     items: ContextItem[];
@@ -44,6 +49,25 @@ export interface Thread {
 
 export function newThread(id: number): Thread {
     return { id, draft: '', items: [], images: [], queue: [], messages: [], unread: false };
+}
+
+export function enqueueActivity(
+    thread: Thread,
+    draft: GuidedDraft,
+    label: string,
+    threadId: string,
+    turn: string,
+): Thread {
+    if (thread.guided !== draft || thread.items.length || thread.images.length) return thread;
+    const reference = thread.reference ?? threadId;
+    const activity = { thread: reference, turn, draft: structuredClone(draft) };
+    return {
+        ...thread,
+        reference,
+        draft: '',
+        guided: undefined,
+        queue: [...thread.queue, { activity, question: label, context: [], images: [] }],
+    };
 }
 
 export function enqueue(thread: Thread, available: Map<string, ContextItem>, view?: AppliedView): Thread {
@@ -64,7 +88,8 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
     if (thread.queue[0] !== turn) return thread;
     const message = {
         ...result,
-        ...(result.answer ? parseReply(result.answer, turn.context) : {}),
+        activity: turn.activity,
+        ...(!turn.activity && result.answer ? parseReply(result.answer, turn.context) : {}),
         revisions: turn.revisions,
         question: turn.question,
         context: turn.context,
@@ -94,7 +119,8 @@ export function stop(thread: Thread): Thread {
         queue: [],
         messages: [
             ...thread.messages,
-            ...thread.queue.map(({ question, context, images }) => ({
+            ...thread.queue.map(({ question, context, images, activity }) => ({
+                activity,
                 question,
                 context,
                 imageCount: images.length,
@@ -106,13 +132,17 @@ export function stop(thread: Thread): Thread {
 
 export function history(thread: Thread) {
     return thread.messages
-        .filter(({ answer }) => answer && new TextEncoder().encode(answer).length <= 16_384)
+        .filter(
+            ({ answer, activity, metric }) =>
+                !activity && !metric && answer && new TextEncoder().encode(answer).length <= 16_384,
+        )
         .slice(-4)
         .map(({ question, context, answer }) => ({ question, context, answer }));
 }
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
-    const { question, context, images } = thread.queue[0];
+    const { question, context, images, activity } = thread.queue[0];
+    if (activity) return readActivity(slug, activity, signal);
     if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',

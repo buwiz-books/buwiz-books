@@ -20,6 +20,7 @@ export interface Tag {
     name: string;
     label: string;
     value: Literal;
+    ranges?: Pair[];
 }
 export interface GuidedDraft {
     operation: string;
@@ -128,6 +129,17 @@ export async function resolveTag(target: Target, value: Literal, signal: AbortSi
         throw new Error(result.status === 'denied' ? 'Access denied' : 'No matching record');
     if (result.kind !== target.field.kind) throw new Error('Unexpected field. Try again.');
     let label = result.label;
+    if (target.field.kind === 'period') {
+        const { ranges } = z
+            .object({
+                ranges: z
+                    .array(z.strictObject({ from: z.iso.date(), to: z.iso.date() }))
+                    .min(1)
+                    .max(4),
+            })
+            .parse(result.data);
+        return { name: target.field.name, label, value, ranges };
+    }
     if (target.field.kind === 'category' || target.field.kind === 'account') {
         const record = candidate.parse(result.data);
         if (typeof value !== 'object' || !('id' in value) || record.value !== value.id)

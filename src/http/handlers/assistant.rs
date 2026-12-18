@@ -2,10 +2,11 @@ use laravel::auth::{Auth, Authorizable};
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::rate_limit::{self, Limit};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::workspaces::current_workspace;
 use crate::ai::{Ai, AiRequest, AiTask};
+use crate::assistant::activity;
 use crate::assistant::attachments::{Snapshot, decode_images, validate_snapshots};
 use crate::http::json::parse_json;
 use crate::models::{AiCapability, User, WorkspacePolicy};
@@ -30,6 +31,21 @@ struct Message {
     images: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Input {
+    Activity(activity::Request),
+    Legacy(Message),
+}
+
+pub(super) fn private_json(value: Value) -> Response {
+    let mut response = Json(value).into_response();
+    response
+        .headers_mut()
+        .insert("Cache-Control", "private, no-store".parse().unwrap());
+    response
+}
+
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
@@ -37,7 +53,18 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
-    let message: Message = parse_json(&request)?;
+    let message = match parse_json(&request)? {
+        Input::Legacy(message) => message,
+        Input::Activity(input) => {
+            user.authorize(WorkspacePolicy::view, &current.workspace).await?;
+            rate_limit::attempt(
+                &format!("assistant:activity:{}:{}", current.workspace.id, user.id),
+                Limit::per_minute(30),
+            )
+            .await??;
+            return Ok(private_json(activity::dispatch(current, user.id as i64, input).await?));
+        }
+    };
     let prompt = build_request(message)?;
     rate_limit::attempt(&format!("assistant:user:{}", user.id), Limit::per_minute(20)).await??;
     rate_limit::attempt(
