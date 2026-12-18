@@ -130,6 +130,13 @@ pub fn routes(route: &mut Router) {
                 "/assistant/memories/{memory_id}",
                 crate::http::handlers::assistant_memories::destroy,
             );
+            route.get("/assistant/runs", crate::http::handlers::assistant_runs::index);
+            route.post("/assistant/runs", crate::http::handlers::assistant_runs::store);
+            route.get("/assistant/runs/{run_id}", crate::http::handlers::assistant_runs::show);
+            route.post(
+                "/assistant/runs/{run_id}/cancel",
+                crate::http::handlers::assistant_runs::cancel,
+            );
             route.post("/assistant/tokens", crate::http::handlers::assistant_tokens::store);
             route.post(
                 "/assistant/tokens/resolve",

@@ -18,4 +18,7 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(crate::jobs::recover_completed_extraction_bridges_task)
         .every_minute();
+    schedule
+        .call(crate::jobs::recover_stale_assistant_runs_task)
+        .every_minute();
 }

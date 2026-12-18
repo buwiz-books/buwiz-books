@@ -9,6 +9,7 @@ pub mod ai_settings;
 pub mod assistant;
 pub mod assistant_memories;
 pub mod assistant_operations;
+pub mod assistant_runs;
 pub mod assistant_threads;
 pub mod assistant_tokens;
 pub mod auth;

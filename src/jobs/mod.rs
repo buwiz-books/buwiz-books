@@ -471,3 +471,22 @@ pub async fn sweep_stale_apply_proposals() -> laravel::Result<usize> {
     }
     Ok(handled)
 }
+
+#[derive(Debug, Clone, Queueable)]
+pub struct ExecuteAssistantRunJob {
+    pub workspace_id: Uuid,
+    pub actor_id: i64,
+    pub run_id: Uuid,
+}
+
+#[job(queue = "ai", tries = 3)]
+impl ExecuteAssistantRunJob {
+    pub async fn handle(self) -> laravel::Result<()> {
+        crate::assistant::runs::execute_run(self.workspace_id, self.actor_id, self.run_id).await
+    }
+}
+
+pub async fn recover_stale_assistant_runs_task() -> laravel::Result<()> {
+    let _ = crate::assistant::runs::recover_stale_runs().await?;
+    Ok(())
+}
