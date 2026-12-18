@@ -854,7 +854,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }, [bgRunning, refreshBackgroundRuns]);
 
     function open(value: Panel) {
-        if (!value) setTooShort(false);
+        setTooShort(false);
         if (value !== 'approval') setPending(undefined);
         setPanel(value);
         setFilter('');
