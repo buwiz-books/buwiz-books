@@ -25,7 +25,12 @@ import {
     type BreakdownMetric,
     type CardAction,
     type ComparisonMetric,
+    type DraftJournalDiscardPreview,
     type DraftJournalPreview,
+    type DraftJournalReceipt,
+    approveDiscardDraftJournal,
+    approveDraftJournalPreview,
+    previewDiscardDraftJournal,
     type Metric,
     type QueryResult,
     type RankingMetric,
@@ -1002,14 +1007,78 @@ function QueryResultCard({ result }: { result: QueryResult }) {
 }
 
 function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
-    const navigate = useContext(InteractionContext)?.source?.navigate;
+    const source = useContext(InteractionContext)?.source;
+    const navigate = source?.navigate;
+    const slug = source?.slug;
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [receipt, setReceipt] = useState<DraftJournalReceipt | null>(null);
+    const [discardPreview, setDiscardPreview] = useState<DraftJournalDiscardPreview | null>(null);
+    const [discardReceipt, setDiscardReceipt] = useState<DraftJournalReceipt | null>(null);
+
+    const canApproveCreate = Boolean(preview.writes_enabled && preview.review && slug && !receipt);
+
+    async function handleApproveCreate() {
+        if (!slug || !preview.review || busy) return;
+        setBusy(true);
+        setError(null);
+        const result = await approveDraftJournalPreview(slug, preview.review.review_id, preview.review.nonce);
+        setBusy(false);
+        if (result.error) {
+            setError(result.error);
+            return;
+        }
+        if (result.receipt) setReceipt(result.receipt);
+    }
+
+    async function handleRequestDiscardPreview() {
+        if (!slug || !receipt || busy) return;
+        setBusy(true);
+        setError(null);
+        const result = await previewDiscardDraftJournal(slug, receipt.receipt_id);
+        setBusy(false);
+        if (result.error) {
+            setError(result.error);
+            return;
+        }
+        if (result.preview) setDiscardPreview(result.preview);
+    }
+
+    async function handleConfirmDiscard() {
+        if (!slug || !discardPreview?.review || busy) return;
+        setBusy(true);
+        setError(null);
+        const result = await approveDiscardDraftJournal(
+            slug,
+            discardPreview.review.review_id,
+            discardPreview.review.nonce,
+        );
+        setBusy(false);
+        if (result.error) {
+            setError(result.error);
+            return;
+        }
+        if (result.receipt) {
+            setDiscardReceipt(result.receipt);
+            setDiscardPreview(null);
+        }
+    }
+
+    const badge = discardReceipt
+        ? 'Draft discarded · ₱0 posted impact'
+        : receipt
+          ? `Draft created · ${receipt.entry_number}`
+          : preview.writes_enabled
+            ? 'Approval required · Draft only'
+            : 'Preview only · Writes disabled';
+
     return (
         <section className="ba-card" aria-label={`Draft journal preview: ${preview.description}`}>
             <div className="ba-card-head">
                 <ReceiptText className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
                 <span>Draft Journal Preview</span>
                 <span className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
-                    Preview only · Writes disabled
+                    {badge}
                 </span>
             </div>
             <p className="ba-note">
@@ -1071,14 +1140,81 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
                 Reversibility: {preview.reversibility.summary} · Binding{' '}
                 <code className="font-mono text-[11px]">{preview.binding_hash.slice(0, 12)}</code>
             </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button type="button" className="ba-card-btn" disabled>
-                    Approve &amp; create draft (writes disabled)
-                </button>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Separate write authorization is required before Books will persist drafts.
-                </span>
-            </div>
+            {error && (
+                <p className="ba-note text-rose-700 dark:text-rose-300" role="alert">
+                    {error}
+                </p>
+            )}
+            {discardReceipt ? (
+                <p className="ba-note">
+                    Discarded draft <strong>{discardReceipt.entry_number}</strong> · Posted impact:{' '}
+                    <strong>{formatMoney(discardReceipt.posted_impact, discardReceipt.currency)}</strong> · Receipt{' '}
+                    <code className="font-mono text-[11px]">{discardReceipt.receipt_id.slice(0, 12)}</code>
+                </p>
+            ) : receipt ? (
+                <div className="space-y-1.5 pt-1">
+                    <p className="ba-note">
+                        Created draft{' '}
+                        <Link
+                            href={receipt.href}
+                            onClick={navigate}
+                            className="font-medium text-[var(--color-app-header-teal)] hover:underline"
+                        >
+                            {receipt.entry_number}
+                        </Link>{' '}
+                        · Posted impact: <strong>{formatMoney(receipt.posted_impact, receipt.currency)}</strong> ·
+                        Receipt <code className="font-mono text-[11px]">{receipt.receipt_id.slice(0, 12)}</code>
+                    </p>
+                    {discardPreview?.review ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                className="ba-card-btn"
+                                disabled={busy}
+                                onClick={handleConfirmDiscard}
+                            >
+                                {busy ? 'Discarding…' : `Confirm discard ${discardPreview.entry_number}`}
+                            </button>
+                            <button
+                                type="button"
+                                className="ba-card-btn"
+                                disabled={busy}
+                                onClick={() => setDiscardPreview(null)}
+                            >
+                                Keep draft
+                            </button>
+                        </div>
+                    ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                className="ba-card-btn"
+                                disabled={busy || !receipt.can_discard}
+                                onClick={handleRequestDiscardPreview}
+                            >
+                                {busy ? 'Checking draft…' : 'Discard unchanged draft'}
+                            </button>
+                        </div>
+                    )}
+                </div>
+            ) : (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {canApproveCreate ? (
+                        <button type="button" className="ba-card-btn" disabled={busy} onClick={handleApproveCreate}>
+                            {busy ? 'Creating draft…' : 'Approve & create draft'}
+                        </button>
+                    ) : (
+                        <>
+                            <button type="button" className="ba-card-btn" disabled>
+                                Approve &amp; create draft (writes disabled)
+                            </button>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Separate write authorization is required before Books will persist drafts.
+                            </span>
+                        </>
+                    )}
+                </div>
+            )}
         </section>
     );
 }

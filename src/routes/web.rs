@@ -138,6 +138,18 @@ pub fn routes(route: &mut Router) {
                 "/assistant/draft-journal-preview",
                 crate::http::handlers::assistant_draft_preview::store,
             );
+            route.post(
+                "/assistant/draft-journal-preview/{review_id}/approve",
+                crate::http::handlers::assistant_draft_preview::approve,
+            );
+            route.post(
+                "/assistant/draft-journal-receipts/{receipt_id}/discard-preview",
+                crate::http::handlers::assistant_draft_preview::discard_preview,
+            );
+            route.post(
+                "/assistant/draft-journal-discard/{review_id}/approve",
+                crate::http::handlers::assistant_draft_preview::approve_discard,
+            );
             route.get("/assistant/runs", crate::http::handlers::assistant_runs::index);
             route.post("/assistant/runs", crate::http::handlers::assistant_runs::store);
             route.get("/assistant/runs/{run_id}", crate::http::handlers::assistant_runs::show);
