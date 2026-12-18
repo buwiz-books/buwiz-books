@@ -109,6 +109,27 @@ pub fn routes(route: &mut Router) {
                 "/assistant/threads/{thread_id}",
                 crate::http::handlers::assistant_threads::destroy,
             );
+            route.get("/assistant/memories", crate::http::handlers::assistant_memories::index);
+            route.post(
+                "/assistant/memories/propose",
+                crate::http::handlers::assistant_memories::propose,
+            );
+            route.post(
+                "/assistant/memories/approve",
+                crate::http::handlers::assistant_memories::approve,
+            );
+            route.post(
+                "/assistant/memories/dismiss",
+                crate::http::handlers::assistant_memories::dismiss,
+            );
+            route.patch(
+                "/assistant/memories/{memory_id}",
+                crate::http::handlers::assistant_memories::update,
+            );
+            route.delete(
+                "/assistant/memories/{memory_id}",
+                crate::http::handlers::assistant_memories::destroy,
+            );
             route.post("/assistant/tokens", crate::http::handlers::assistant_tokens::store);
             route.post(
                 "/assistant/tokens/resolve",

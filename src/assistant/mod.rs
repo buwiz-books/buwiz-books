@@ -1,6 +1,7 @@
 pub mod activity;
 mod approval;
 pub mod attachments;
+pub mod memories;
 pub mod periods;
 pub mod plan;
 pub mod threads;
