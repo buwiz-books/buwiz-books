@@ -720,6 +720,10 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         useMemo<AssistantSource>(
             () => ({
                 scope: 'page',
+                view:
+                    pageMode === 'view' && props.applied_filter
+                        ? { page: 'ledger', filter: props.applied_filter }
+                        : undefined,
                 commands: [
                     { access: 'read', label: 'Search ledger', run: () => searchInputRef.current?.focus() },
                     { access: 'read', label: 'Filter ledger', run: () => setFiltersOpen(true) },
@@ -737,7 +741,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                 ),
                             ),
             }),
-            [pageMode, selectedAccountId, selectedAccount, serverRows, mergedGroups, currency],
+            [pageMode, props.applied_filter, selectedAccountId, selectedAccount, serverRows, mergedGroups, currency],
         ),
     );
     const [isDeletingBatch, setIsDeletingBatch] = useState(false);

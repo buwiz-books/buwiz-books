@@ -8,6 +8,7 @@ pub mod ai_models;
 pub mod ai_settings;
 pub mod assistant;
 pub mod assistant_operations;
+pub mod assistant_tokens;
 pub mod auth;
 pub mod business_rules;
 pub mod ingestion;

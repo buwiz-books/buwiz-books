@@ -43,7 +43,15 @@ import {
     type AssistantSource,
     type ContextItem,
 } from './api';
-import { formatOperationHint, operationDraft, parseOperations, type TmpOperation } from './operations';
+import {
+    calendarSchema,
+    formatOperationHint,
+    operationDraft,
+    parseOperations,
+    type Calendar,
+    type TmpOperation,
+} from './operations';
+import { Guided } from './Guided';
 import {
     decide,
     ask,
@@ -230,6 +238,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const editor = sources.find((s) => s.editor)?.editor;
     const [pending, setPending] = useState<AssistantCommand>();
     const [operations, setOperations] = useState<TmpOperation[]>([]);
+    const [calendar, setCalendar] = useState<Calendar>();
+    const [loadingOperations, setLoadingOperations] = useState(false);
+    const guided = thread.draft.trimStart().startsWith('!');
+    const view = sources.find((s) => s.view)?.view;
     const [island, setIsland] = useState(false);
     const launcher = useRef<HTMLButtonElement>(null);
     const [palette, setPalette] = useState(false);
@@ -338,7 +350,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             return;
         }
         if (!canSend(thread.draft) || uploading) return;
-        update(selected, (t) => enqueue(t, available));
+        update(selected, (t) => enqueue(t, available, view));
         if (!expanded) setReading('expanded');
         open(null);
         focus();
@@ -384,6 +396,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }, [visible, modal]);
 
     const keyDown = useEffectEvent((event: KeyboardEvent) => {
+        if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('.ba-guided')) return;
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
             event.preventDefault();
             event.stopPropagation();
@@ -420,7 +433,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }, []);
     useLayoutEffect(() => {
         setOperations([]);
-        if (panel !== 'commands') return;
+        setCalendar(undefined);
+        if (panel !== 'commands' && !(visible && guided)) return;
+        setLoadingOperations(true);
         const controller = new AbortController();
         fetch(workspacePath(slug, '/assistant/operations'), {
             headers: { Accept: 'application/json' },
@@ -429,13 +444,22 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         })
             .then((response) => (response.ok ? response.json() : null))
             .then((payload) => {
-                if (!controller.signal.aborted) setOperations(parseOperations(payload));
+                if (!controller.signal.aborted) {
+                    const clock = calendarSchema.safeParse(payload?.calendar);
+                    if (clock.success) {
+                        setCalendar(clock.data);
+                        setOperations(parseOperations(payload));
+                    }
+                }
             })
             .catch(() => {
                 if (!controller.signal.aborted) setOperations([]);
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setLoadingOperations(false);
             });
         return () => controller.abort();
-    }, [slug, role, panel]);
+    }, [slug, role, panel, visible, guided]);
 
     useEffect(() => {
         document.body.classList.toggle('ba-picking', picking);
@@ -484,6 +508,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                           open(null);
                           update(selected, (current) => ({
                               ...current,
+                              guided: undefined,
                               draft: operationDraft(op, current.draft, operations),
                           }));
                           focus();
@@ -786,99 +811,122 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     Select a highlighted item · Cancel <X size={14} />
                 </button>
             )}
-            <div className={`ba-compose ${expanded ? 'ba-compose-expanded' : ''}`}>
-                <Tool name="Attach context" onClick={() => open(panel === 'context' ? null : 'context')}>
-                    <AtSign />
-                </Tool>
-                <Tool name="Attach images" disabled={uploading} onClick={() => file.current?.click()}>
-                    <Paperclip />
-                </Tool>
-                <input
-                    type="file"
-                    ref={file}
-                    hidden
-                    multiple
-                    accept="image/jpeg,image/png"
-                    onChange={(e) => {
-                        void upload(Array.from(e.target.files ?? []));
-                        e.target.value = '';
-                    }}
-                />
-                <textarea
-                    key={thread.id}
-                    ref={input}
-                    rows={expanded ? 2 : 1}
-                    wrap={expanded ? 'soft' : 'off'}
-                    aria-invalid={thread.draft.length > questionLimit}
-                    aria-label="Ask Books"
-                    placeholder={busy ? 'Queue a follow-up…' : 'Ask Books…'}
-                    value={thread.draft}
-                    onChange={(e) => {
-                        const draft = e.target.value;
-                        update(selected, (t) => ({ ...t, draft }));
-                        if (panel) open(null);
-                    }}
-                    onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing) return;
-                        if (e.key === 'Enter' && (!expanded || !e.shiftKey)) {
-                            e.preventDefault();
-                            if (!e.shiftKey) send();
-                        }
-                        if (e.key === '@' && !thread.draft) {
-                            e.preventDefault();
-                            open('context');
-                        }
-                    }}
-                />
-                <Tool name="Command palette · ⌘/Ctrl K" onClick={commands}>
-                    <Command />
-                </Tool>
-                <Tool name="Dictate a message" className="ba-speech" onClick={() => open('dictate')}>
-                    <Mic />
-                </Tool>
-                <Tool name="Live voice" className="ba-speech ba-voice" onClick={() => open('live')}>
-                    <AudioLines />
-                </Tool>
-                <Tool
-                    name={stale ? 'Review changed context' : busy ? 'Queue question' : 'Send question'}
-                    className="ba-send"
-                    disabled={!canSend(thread.draft) || uploading}
-                    onClick={send}
-                >
-                    <ArrowUp />
-                </Tool>
-            </div>
-            <footer className="flex items-center justify-between gap-2" role="status">
-                <span className="flex flex-wrap items-center gap-1">
-                    {error ||
-                        (isCommand(thread.draft) && 'Preview only. Remove the slash command to ask AI.') ||
-                        (thread.draft.length > questionLimit
-                            ? 'Shorten your question to 4,000 characters.'
-                            : uploading
-                              ? 'Preparing images…'
-                              : stale
-                                ? 'Review changed context before sending'
-                                : status ||
-                                  (!expanded &&
-                                      thread.draft.includes('\n') &&
-                                      `${thread.draft.split('\n').length} lines · Expand to review`) ||
-                                  (thread.items.length
-                                      ? `${thread.items.length} attached · tap to inspect`
-                                      : expanded
-                                        ? 'Draft changes require approval · Last 4 answers shared'
-                                        : '⌘/Ctrl-click to attach · @ to browse'))}
-                </span>
-                {threads.length > 1 && (
-                    <button className="shrink-0" onClick={() => open('threads')}>
-                        {running} running · {ready} ready
-                    </button>
-                )}
-                {threads.length === 1 && (
-                    <button className="shrink-0" onClick={commands}>
-                        ⌘/Ctrl K
-                    </button>
-                )}
-            </footer>
+            {guided ? (
+                !panel && (
+                    <Guided
+                        key={`${slug}:${role}:${thread.id}`}
+                        slug={slug}
+                        input={input}
+                        calendar={calendar}
+                        operations={operations}
+                        view={view}
+                        loading={loadingOperations}
+                        draft={thread.guided}
+                        initialQuery={thread.draft.trimStart().slice(1)}
+                        change={(draft) => update(selected, (t) => ({ ...t, draft: '!', guided: draft }))}
+                        exit={() => {
+                            update(selected, (t) => ({ ...t, draft: '', guided: undefined }));
+                            focus();
+                        }}
+                    />
+                )
+            ) : (
+                <>
+                    <div className={`ba-compose ${expanded ? 'ba-compose-expanded' : ''}`}>
+                        <Tool name="Attach context" onClick={() => open(panel === 'context' ? null : 'context')}>
+                            <AtSign />
+                        </Tool>
+                        <Tool name="Attach images" disabled={uploading} onClick={() => file.current?.click()}>
+                            <Paperclip />
+                        </Tool>
+                        <input
+                            type="file"
+                            ref={file}
+                            hidden
+                            multiple
+                            accept="image/jpeg,image/png"
+                            onChange={(e) => {
+                                void upload(Array.from(e.target.files ?? []));
+                                e.target.value = '';
+                            }}
+                        />
+                        <textarea
+                            key={thread.id}
+                            ref={input}
+                            rows={expanded ? 2 : 1}
+                            wrap={expanded ? 'soft' : 'off'}
+                            aria-invalid={thread.draft.length > questionLimit}
+                            aria-label="Ask Books"
+                            placeholder={busy ? 'Queue a follow-up…' : 'Ask Books or type ! to guide…'}
+                            value={thread.draft}
+                            onChange={(e) => {
+                                const draft = e.target.value;
+                                update(selected, (t) => ({ ...t, draft }));
+                                if (panel) open(null);
+                            }}
+                            onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing) return;
+                                if (e.key === 'Enter' && (!expanded || !e.shiftKey)) {
+                                    e.preventDefault();
+                                    if (!e.shiftKey) send();
+                                }
+                                if (e.key === '@' && !thread.draft) {
+                                    e.preventDefault();
+                                    open('context');
+                                }
+                            }}
+                        />
+                        <Tool name="Command palette · ⌘/Ctrl K" onClick={commands}>
+                            <Command />
+                        </Tool>
+                        <Tool name="Dictate a message" className="ba-speech" onClick={() => open('dictate')}>
+                            <Mic />
+                        </Tool>
+                        <Tool name="Live voice" className="ba-speech ba-voice" onClick={() => open('live')}>
+                            <AudioLines />
+                        </Tool>
+                        <Tool
+                            name={stale ? 'Review changed context' : busy ? 'Queue question' : 'Send question'}
+                            className="ba-send"
+                            disabled={!canSend(thread.draft) || uploading}
+                            onClick={send}
+                        >
+                            <ArrowUp />
+                        </Tool>
+                    </div>
+                    <footer className="flex items-center justify-between gap-2" role="status">
+                        <span className="flex flex-wrap items-center gap-1">
+                            {error ||
+                                (isCommand(thread.draft) && 'Preview only. Remove the slash command to ask AI.') ||
+                                (thread.draft.length > questionLimit
+                                    ? 'Shorten your question to 4,000 characters.'
+                                    : uploading
+                                      ? 'Preparing images…'
+                                      : stale
+                                        ? 'Review changed context before sending'
+                                        : status ||
+                                          (!expanded &&
+                                              thread.draft.includes('\n') &&
+                                              `${thread.draft.split('\n').length} lines · Expand to review`) ||
+                                          (thread.items.length
+                                              ? `${thread.items.length} attached · tap to inspect`
+                                              : expanded
+                                                ? 'Draft changes require approval · Last 4 answers shared'
+                                                : '⌘/Ctrl-click to attach · @ to browse'))}
+                        </span>
+                        {threads.length > 1 && (
+                            <button className="shrink-0" onClick={() => open('threads')}>
+                                {running} running · {ready} ready
+                            </button>
+                        )}
+                        {threads.length === 1 && (
+                            <button className="shrink-0" onClick={commands}>
+                                ⌘/Ctrl K
+                            </button>
+                        )}
+                    </footer>
+                </>
+            )}
         </section>
     );
 

@@ -7,6 +7,194 @@ use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde_json::json;
 
+#[laravel::test]
+async fn tokens_require_membership_and_current_policy(app: Application) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "tmp-roles").await?;
+    let (_, outsider) = workspace_with_owner(&app, "tmp-visitor").await?;
+    let viewer = add_member(ws, "viewer").await?;
+    let bookkeeper = add_member(ws, "bookkeeper").await?;
+    let accountant = add_member(ws, "accountant").await?;
+    let admin = add_member(ws, "admin").await?;
+    for (path, body) in [
+        ("/w/tmp-roles/assistant/tokens", json!({"token":{"kind":"account"}})),
+        (
+            "/w/tmp-roles/assistant/tokens/resolve",
+            json!({"token":{"kind":"account","value":"Cash"}}),
+        ),
+    ] {
+        app.post(path).json(body.clone()).await.assert_status(401);
+        for denied in [&viewer, &outsider] {
+            app.post(path)
+                .acting_as(denied)
+                .json(body.clone())
+                .await
+                .assert_status(403);
+        }
+        for permitted in [&bookkeeper, &accountant, &admin, &owner] {
+            app.post(path)
+                .acting_as(permitted)
+                .json(body.clone())
+                .await
+                .assert_status(200);
+        }
+        let restricted = json!({"binding":{"operation":"migration.blockers","field":"account"},"token":body["token"]});
+        app.post(path)
+            .acting_as(&bookkeeper)
+            .json(restricted)
+            .await
+            .assert_status(403);
+    }
+    let uid = bookkeeper.id as i64;
+    db::query!("UPDATE workspace_members SET role='viewer' WHERE workspace_id={ws} AND user_id={uid}")
+        .update()
+        .await?;
+    app.post("/w/tmp-roles/assistant/tokens")
+        .acting_as(&bookkeeper)
+        .json(json!({"token":{"kind":"report"}}))
+        .await
+        .assert_status(403);
+    Ok(())
+}
+
+#[laravel::test]
+async fn tokens_distinguish_exact_ambiguous_missing_and_foreign_values(app: Application) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "tmp-records").await?;
+    let (other, _) = workspace_with_owner(&app, "tmp-other").await?;
+    let (parent, a, b, foreign) = (str::uuid(), str::uuid(), str::uuid(), str::uuid());
+    db::query!(
+        "INSERT INTO accounts(id,workspace_id,account_number,name,parent_id,account_type,normal_balance) VALUES
+        ({parent},{ws},'X0','Facilities',NULL,'expense','debit'),
+        ({a},{ws},'X1','TMP Utilities',{parent},'expense','debit'),
+        ({b},{ws},'X2','TMP Utilities',NULL,'expense','debit'),
+        ({foreign},{other},'X3','TMP Utilities Secret',NULL,'expense','debit')"
+    )
+    .insert()
+    .await?;
+    let path = "/w/tmp-records/assistant/tokens/resolve";
+    let binding = json!({"operation":"accounts.category_activity","field":"category"});
+    let resp = app
+        .post("/w/tmp-records/assistant/tokens")
+        .acting_as(&owner)
+        .json(json!({"binding":binding,"token":{"kind":"category","query":"tmp util"}}))
+        .await;
+    resp.assert_status(200);
+    let choices = resp.json()["result"]["candidates"].as_array().unwrap().clone();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0]["detail"], "X1 · Facilities");
+    for (value, status) in [
+        (json!("tmp uTiLiTiEs"), "ambiguous"),
+        (json!("tmp util"), "not_mapped"),
+        (json!("X1"), "resolved"),
+        (json!({"id":a}), "resolved"),
+        (json!({"id":foreign}), "denied"),
+        (json!({"id":str::uuid()}), "denied"),
+    ] {
+        let resp = app
+            .post(path)
+            .acting_as(&owner)
+            .json(json!({"binding":binding,"token":{"kind":"category","value":value}}))
+            .await;
+        resp.assert_status(200);
+        let data = resp.json();
+        assert_eq!(data["result"]["status"], status);
+        assert!(!data.to_string().contains("Secret"));
+        if status == "resolved" {
+            assert_eq!(data["result"]["data"]["value"], a.to_string())
+        }
+        if status == "ambiguous" {
+            assert_eq!(data["result"]["candidates"], json!(choices))
+        }
+    }
+    for (id, status) in [(a, "resolved"), (foreign, "denied")] {
+        let view = json!({"page":"category","id":id,"tab":"transactions","period":{"from":"2026-02-01","to":"2026-02-28"},"include_children":true});
+        let res = app
+            .post(path)
+            .acting_as(&owner)
+            .json(json!({"token":{"kind":"view","value":view}}))
+            .await;
+        res.assert_status(200);
+        assert_eq!(res.json()["result"]["status"], status);
+    }
+    let (party, dept, journal) = (str::uuid(), str::uuid(), str::uuid());
+    db::query!("INSERT INTO parties(id,workspace_id,name,party_type,email) VALUES ({party},{ws},'Acme','vendor','omit@example.com')").insert().await?;
+    db::query!("INSERT INTO dimensions(id,workspace_id,code,name,dimension_type) VALUES ({dept},{ws},'OPS','Operations','department')").insert().await?;
+    db::query!("INSERT INTO journal_headers(id,workspace_id,entry_number,entry_date,transaction_type,description) VALUES ({journal},{ws},'JE-1234','2026-01-01','journal','omit@example.com')").insert().await?;
+    for (kind, value) in [
+        ("party", "Acme"),
+        ("department", "OPS"),
+        ("journal", "JE-1234"),
+        ("report", "profit-loss"),
+        ("account", "Facilities"),
+    ] {
+        let resp = app
+            .post(path)
+            .acting_as(&owner)
+            .json(json!({"token":{"kind":kind,"value":value}}))
+            .await;
+        resp.assert_status(200);
+        assert_eq!(resp.json()["result"]["status"], "resolved");
+        assert!(!resp.json().to_string().contains("omit@example.com"));
+    }
+    let res = app
+        .post(path)
+        .acting_as(&owner)
+        .json(json!({"token":{"kind":"location","value":{"id":dept}}}))
+        .await;
+    assert_eq!(res.json()["result"]["status"], "denied");
+    Ok(())
+}
+
+#[laravel::test]
+async fn tokens_validate_scope_ranges_and_unverified_attachments(app: Application) -> laravel::Result<()> {
+    let (_, owner) = workspace_with_owner(&app, "tmp-input").await?;
+    let path = "/w/tmp-input/assistant/tokens/resolve";
+    let day = json!({"from":"2024-02-29","to":"2024-02-29"});
+    let ranges =
+        json!({"kind":"period","value":{"mode":"ranges","ranges":[day,{"from":"2024-03-01","to":"2024-03-31"}]}});
+    let field = json!({"operation":"reports.profit_and_loss","field":"period"});
+    for bad in [
+        json!({"binding":field,"token":ranges}),
+        json!({"binding":field,"token":{"kind":"account","value":"X1"}}),
+        json!({"token":{"kind":"period","value":{"mode":"ranges","ranges":[day,day]}}}),
+        json!({"token":{"kind":"period","value":{"mode":"ranges","ranges":[{"from":"2024-02-01"}]}}}),
+        json!({"token":{"kind":"period","value":{"mode":"date","date":"2023-02-29"}}}),
+        json!({"token":{"kind":"view","value":{"page":"dashboard","total":100}}}),
+        json!({"token":{"kind":"account","value":{"id":str::uuid(),"name":"untrusted"}}}),
+        json!({"token":{"kind":"file","value":["not an image"]}}),
+        json!({"token":{"kind":"snapshot","value":[{"kind":"entry","label":"Text","data":{}}]}}),
+        json!({"token":{"kind":"enum","value":"posted"}}),
+        json!({"token":ranges,"approved":true}),
+    ] {
+        app.post(path)
+            .acting_as(&owner)
+            .json(bad.clone())
+            .await
+            .assert_status(422);
+    }
+    let res = app
+        .post(path)
+        .acting_as(&owner)
+        .json(json!({"binding":{"operation":"accounts.category_activity","field":"period"},"token":ranges}))
+        .await;
+    res.assert_status(200);
+    assert_eq!(res.json()["result"]["data"]["ranges"], ranges["value"]["ranges"]);
+    for input in [
+        json!({"kind":"file","value":["data:image/png;base64,iVBORw0KGgo="]}),
+        json!({"kind":"snapshot","value":[{"kind":"text","label":"Text","data":{"text":"private"}}]}),
+    ] {
+        let res = app.post(path).acting_as(&owner).json(json!({"token":input})).await;
+        res.assert_status(200);
+        assert_eq!(res.json()["result"]["status"], "unverified");
+        assert!(res.json()["result"].get("data").is_none());
+    }
+    app.post("/w/tmp-input/assistant/messages")
+        .acting_as(&owner)
+        .json(json!({"question":"!category"}))
+        .await
+        .assert_status(422);
+    Ok(())
+}
+
 async fn workspace_with_owner(app: &Application, slug: &str) -> laravel::Result<(Uuid, User)> {
     let pw = Password::from("TmpOps!2026");
     let email = format!("{slug}@example.com");

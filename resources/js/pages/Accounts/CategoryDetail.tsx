@@ -1,6 +1,7 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import { DollarSign, LayoutGrid, Maximize2, Minimize2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
 import { CategoryAreaChart } from '@/components/accounts/category-detail/CategoryAreaChart';
 import { CategoryDetailSidebar } from '@/components/accounts/category-detail/CategoryDetailSidebar';
 import { NestedSubcategoryTree } from '@/components/accounts/category-detail/NestedSubcategoryTree';
@@ -70,6 +71,24 @@ export default function CategoryDetailPage({
 
     const dateFrom = date_range?.from ?? '';
     const dateTo = date_range?.to ?? '';
+    useAssistantSource(
+        useMemo<AssistantSource>(
+            () => ({
+                scope: 'page',
+                view:
+                    category && dateFrom && dateTo
+                        ? {
+                              page: 'category',
+                              id: category.id,
+                              period: { from: dateFrom, to: dateTo },
+                              include_children,
+                              tab: activeTab,
+                          }
+                        : undefined,
+            }),
+            [category, dateFrom, dateTo, include_children, activeTab],
+        ),
+    );
     const showBottomTabBar = shouldShowCategoryDetailTabBar(childTree.length);
     // Reset tab when navigating to a category without subcategories
     useEffect(() => {

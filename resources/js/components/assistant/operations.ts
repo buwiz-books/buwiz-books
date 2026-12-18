@@ -1,6 +1,22 @@
 import { z } from 'zod';
 
 const text = z.string().trim().min(1);
+export const calendarSchema = z.strictObject({ today: z.iso.date(), fiscal_start: z.int().min(1).max(12) });
+export type Calendar = z.infer<typeof calendarSchema>;
+const control = z.strictObject({
+    control: z.enum(['search', 'period', 'choice', 'view']),
+    min: z.int().nonnegative(),
+    max: z.int().positive().nullable(),
+    repeatable: z.boolean(),
+    period: z
+        .strictObject({
+            modes: z.tuple([z.literal('month'), z.literal('quarter'), z.literal('date'), z.literal('ranges')]),
+            max_ranges: z.int().min(1).max(4),
+            max_days: z.int().min(1).max(366),
+        })
+        .optional(),
+});
+export type Control = z.infer<typeof control>;
 const field = z.strictObject({
     name: z.string().regex(/^[a-z][a-z0-9_]*$/),
     description: text,
@@ -17,6 +33,15 @@ const parameter = z.discriminatedUnion('kind', [
         .extend({ kind: z.literal('enum'), values: z.array(text).min(1) })
         .refine((p) => !p.default || p.values.includes(p.default)),
 ]);
+export type Field = z.infer<typeof parameter>;
+const controlsByKind = {
+    account: 'search',
+    category: 'search',
+    period: 'period',
+    view: 'view',
+    boolean: 'choice',
+    enum: 'choice',
+};
 
 const preview = z
     .object({
@@ -27,6 +52,7 @@ const preview = z
         surface: z.enum(['sql', 'service', 'workflow', 'ui']),
         intent: z.array(text).min(1),
         parameters: z.array(parameter).refine((params) => new Set(params.map((p) => p.name)).size === params.length),
+        controls: z.record(z.string(), control),
         effect: z.enum(['read_only', 'draft_write', 'staged_write', 'destructive']),
         risk: z.enum(['low', 'medium', 'high']),
         approval: z.enum(['not_required', 'recommended', 'required']),
@@ -37,6 +63,20 @@ const preview = z
         verified: z.literal(false),
         evidence: z.tuple([]),
     })
+    .refine(
+        (op) =>
+            Object.keys(op.controls).length === op.parameters.length &&
+            op.parameters.every((p) => {
+                const c = op.controls[p.name];
+                return (
+                    c?.control === controlsByKind[p.kind] &&
+                    Boolean(c.period) === (p.kind === 'period') &&
+                    c.min > 0 === p.required &&
+                    (c.max === null || c.max >= c.min) &&
+                    c.repeatable === (c.max !== 1)
+                );
+            }),
+    )
     .refine(
         (op) => op.requires_approval || (op.approval !== 'required' && op.risk !== 'high' && op.effect === 'read_only'),
     );

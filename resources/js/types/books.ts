@@ -1661,6 +1661,7 @@ export interface LedgerAccountGroup {
 }
 
 export interface LedgerIndexPageProps {
+    applied_filter?: Record<string, unknown>;
     can_draft?: boolean;
     can_create?: boolean;
     can_edit?: boolean;

@@ -95,6 +95,11 @@ pub fn routes(route: &mut Router) {
                 crate::http::handlers::assistant_operations::index,
             );
             route.post("/assistant/messages", crate::http::handlers::assistant::store);
+            route.post("/assistant/tokens", crate::http::handlers::assistant_tokens::store);
+            route.post(
+                "/assistant/tokens/resolve",
+                crate::http::handlers::assistant_tokens::resolve,
+            );
             route.patch("/ai", ai_settings::update);
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);

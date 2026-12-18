@@ -1,4 +1,5 @@
 import { Head, Link, usePage } from '@inertiajs/react';
+import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
 import { ArrowRight, BookOpen, FileSpreadsheet, Landmark, Plus, Scale, Wallet } from 'lucide-react';
 import { STATUS_BADGE_STYLES, STATUS_LABELS } from '@/components/transactions/constants';
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
@@ -21,7 +22,9 @@ const EMPTY_SUMMARY: DashboardSummaryData = {
     recent_transactions: [],
 };
 
+const dashboardSource: AssistantSource = { scope: 'page', view: { page: 'dashboard' } };
 export default function DashboardIndex({ summary = EMPTY_SUMMARY }: DashboardPageProps) {
+    useAssistantSource(dashboardSource);
     const { workspace } = usePage<SharedProps>().props;
     const slug = workspace?.slug ?? 'default';
     const currency = workspace?.functional_currency ?? 'PHP';

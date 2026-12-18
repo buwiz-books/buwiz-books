@@ -1,25 +1,14 @@
-use std::collections::BTreeMap;
-
-use base64::{Engine, engine::general_purpose::STANDARD};
 use laravel::auth::{Auth, Authorizable};
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::rate_limit::{self, Limit};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::workspaces::current_workspace;
 use crate::ai::{Ai, AiRequest, AiTask};
+use crate::assistant::attachments::{Snapshot, decode_images, validate_snapshots};
 use crate::http::json::parse_json;
 use crate::models::{AiCapability, User, WorkspacePolicy};
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    kind: String,
-    label: String,
-    // Request middleware normalizes blank draft fields to null.
-    data: BTreeMap<String, Option<String>>,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,39 +84,18 @@ When applicable end with ONE card: a fenced code block starting with ```books on
             .assistant(Some(turn.answer), vec![]);
     }
     request = request.text(question(&message.question, &message.context)?);
-    let mut size = 0;
-    for image in message.images {
-        size += image.len();
-        if size > 1_500_000 {
-            laravel::abort!(422, "Images exceed the attachment limit");
-        }
-        let Some((prefix, encoded)) = image.split_once(',') else {
-            laravel::abort!(422, "Invalid image");
-        };
-        let Ok(bytes) = STANDARD.decode(encoded) else {
-            laravel::abort!(422, "Invalid image encoding");
-        };
-        let mime = match prefix {
-            "data:image/png;base64" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
-            "data:image/jpeg;base64" if bytes.starts_with(b"\xff\xd8\xff") => "image/jpeg",
-            _ => laravel::abort!(422, "Attach a PNG or JPEG image"),
-        };
+    for (mime, bytes) in decode_images(&message.images)? {
         request = request.image(mime, bytes);
     }
     Ok(request)
 }
 
 fn question(text: &str, context: &[Snapshot]) -> laravel::Result<String> {
-    if text.trim_start().starts_with('/') {
-        laravel::abort!(422, "Slash commands cannot be sent to AI chat");
+    if text.trim_start().starts_with(['/', '!']) {
+        laravel::abort!(422, "Commands cannot be sent to AI chat");
     }
-    if text.trim().is_empty()
-        || text.chars().count() > 4000
-        || context.len() > 12
-        || context.iter().any(|item| {
-            item.kind.trim().is_empty() || item.label.trim().is_empty() || item.data.is_empty() || item.data.len() > 32
-        })
-    {
+    validate_snapshots(context)?;
+    if text.trim().is_empty() || text.chars().count() > 4000 {
         laravel::abort!(422, "Invalid question or context");
     }
     let content = json!({"question":text, "context":context}).to_string();
