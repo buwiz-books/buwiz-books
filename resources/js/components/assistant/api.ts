@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect } from 'react';
+import { createContext, useContext, useLayoutEffect, type RefObject } from 'react';
 import type { AppliedView, GuidedAction } from './tokens';
 
 export interface Snapshot {
@@ -30,6 +30,7 @@ export interface AssistantSource {
     view?: AppliedView;
     shortcut?: { slot: HTMLDivElement; label: string; action: GuidedAction };
     scope: 'global' | 'page';
+    scrollRegion?: RefObject<HTMLElement | null>;
     commands?: AssistantCommand[];
     editor?: DraftEditor;
     items?: ContextItem[];
