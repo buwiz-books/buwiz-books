@@ -48,10 +48,12 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
                 "reports.profit_and_loss",
                 "ledger.largest_expense",
                 "ledger.largest_journal",
+                "analysis.compare",
+                "analysis.breakdown",
             ]
         );
-        assert!(catalog.get("analysis.compare").is_none());
-        assert!(catalog.get("analysis.breakdown").is_none());
+        assert!(catalog.get("exceptions.summary").is_none());
+        assert!(catalog.get("close.checklist").is_none());
         assert!(catalog.get("migration.blockers").is_none());
     }
 }
@@ -164,6 +166,8 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
             "reports.profit_and_loss",
             "ledger.largest_expense",
             "ledger.largest_journal",
+            "analysis.compare",
+            "analysis.breakdown",
             null
         ])
     );
@@ -173,7 +177,7 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     assert_eq!(hint_item["required"], json!(["field", "source", "text"]));
     assert_eq!(
         hint_item["properties"]["field"]["enum"],
-        json!(["account", "category", "include_children", "period", "status"])
+        json!(["account", "category", "include_children", "period", "scope", "status"])
     );
     assert_eq!(hint_item["properties"]["source"]["enum"], json!(["question"]));
 
@@ -379,7 +383,7 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         WorkspaceRole::Owner,
         true,
         &TurnInput {
-            question: "Break down scope and compare periods",
+            question: "Show review exceptions and migration blockers",
             ..Default::default()
         },
     );
@@ -458,7 +462,7 @@ fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
         WorkspaceRole::Owner,
         true,
         &TurnInput {
-            question: "Show profit and loss and compare periods for December",
+            question: "Show profit and loss and review exceptions for December",
             ..Default::default()
         },
     );
@@ -494,9 +498,8 @@ fn excluded_preview_mutating_empty_and_attachment_turns_fail_closed_without_prov
 
     // Preview-only operations stay unavailable with 0 provider calls.
     for (query, expected_id) in [
-        ("Compare periods for Q4", "analysis.compare"),
-        ("Break down scope for December", "analysis.breakdown"),
         ("Show review exceptions", "exceptions.summary"),
+        ("Show migration blockers", "migration.blockers"),
     ] {
         let decision = route_books_turn(
             role,
@@ -681,6 +684,8 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "reports.profit_and_loss".to_string(),
                         "ledger.largest_expense".to_string(),
                         "ledger.largest_journal".to_string(),
+                        "analysis.compare".to_string(),
+                        "analysis.breakdown".to_string(),
                     ]
                 );
                 assert_eq!(schema["additionalProperties"], json!(false));
@@ -692,6 +697,8 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "reports.profit_and_loss",
                         "ledger.largest_expense",
                         "ledger.largest_journal",
+                        "analysis.compare",
+                        "analysis.breakdown",
                         null
                     ])
                 );
@@ -1045,12 +1052,12 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
     // Preview-only / disallowed operation rejected.
     let disallowed_op = ModelPlan {
         kind: PlanKind::Propose,
-        operation: Some("analysis.compare".into()),
+        operation: Some("exceptions.summary".into()),
         hints: vec![],
     };
     assert_eq!(
-        validate_model_plan(&disallowed_op, "Compare periods", &catalog, &[], calendar),
-        Err(PlanValidationError::OperationNotAllowed("analysis.compare".into()))
+        validate_model_plan(&disallowed_op, "Show review exceptions", &catalog, &[], calendar),
+        Err(PlanValidationError::OperationNotAllowed("exceptions.summary".into()))
     );
 
     // Invalid enum / period values rejected.

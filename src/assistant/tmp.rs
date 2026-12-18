@@ -753,6 +753,7 @@ fn build_books_registry() -> Registry {
             intent: vec![
                 "compare periods".to_string(),
                 "why is that lower".to_string(),
+                "why lower".to_string(),
                 "why did that change".to_string(),
             ],
             parameters: vec![param(
