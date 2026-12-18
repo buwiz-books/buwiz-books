@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::activity::{Fields, IntentDraft, eligible_operation, eligible_operations};
 use super::codemode_query::{
     AccountTypeFilter, CurrencyMode, Dataset, GroupDimension, Measure, OrderBy, QueryFilters, QueryPlan,
+    TransactionTypeFilter,
 };
 use super::periods::{Calendar, Period, Range};
 use super::tmp::{Effect, Operation, Parameter, TokenKind, books_registry};
@@ -1217,9 +1218,17 @@ fn contains_mutation_phrase(normalized: &str) -> bool {
         .any(|phrase| contains_word_phrase(normalized, phrase))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelQueryPlanKind {
+    Plan,
+    Unsupported,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelQueryPlan {
+    pub kind: ModelQueryPlanKind,
     pub measure: Measure,
     pub group_by: Vec<GroupDimension>,
     pub currency_mode: CurrencyMode,
@@ -1228,16 +1237,22 @@ pub struct ModelQueryPlan {
     pub limit: u16,
     #[serde(default)]
     pub account_types: Vec<AccountTypeFilter>,
+    #[serde(default)]
+    pub transaction_types: Vec<TransactionTypeFilter>,
 }
 
 impl ModelQueryPlan {
-    pub fn into_validated_query_plan(self) -> laravel::Result<QueryPlan> {
+    pub fn into_validated_query_plan(self) -> laravel::Result<Option<QueryPlan>> {
+        if self.kind == ModelQueryPlanKind::Unsupported {
+            return Ok(None);
+        }
         let plan = QueryPlan {
             dataset: Dataset::PostedLedgerLines,
             measure: self.measure,
             group_by: self.group_by,
             filters: QueryFilters {
                 account_types: self.account_types,
+                transaction_types: self.transaction_types,
                 exclude_reversals: self.exclude_reversals,
                 ..QueryFilters::default()
             },
@@ -1246,7 +1261,7 @@ impl ModelQueryPlan {
             limit: self.limit,
         };
         plan.validate()?;
-        Ok(plan)
+        Ok(Some(plan))
     }
 }
 
@@ -1258,8 +1273,22 @@ pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
     let schema = json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["measure", "group_by", "currency_mode", "exclude_reversals", "order_by", "limit", "account_types"],
+        "required": [
+            "kind",
+            "measure",
+            "group_by",
+            "currency_mode",
+            "exclude_reversals",
+            "order_by",
+            "limit",
+            "account_types",
+            "transaction_types"
+        ],
         "properties": {
+            "kind": {
+                "type": "string",
+                "enum": ["plan", "unsupported"]
+            },
             "measure": {
                 "type": "string",
                 "enum": ["net_activity", "total_debit", "total_credit", "line_count", "journal_count"]
@@ -1290,20 +1319,42 @@ pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
             },
             "account_types": {
                 "type": "array",
-                "maxItems": 5,
+                "maxItems": 8,
                 "items": {
                     "type": "string",
-                    "enum": ["asset", "liability", "equity", "revenue", "expense"]
+                    "enum": [
+                        "asset",
+                        "liability",
+                        "equity",
+                        "revenue",
+                        "expense",
+                        "cost_of_revenue",
+                        "other_income",
+                        "other_expense"
+                    ]
+                }
+            },
+            "transaction_types": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                    "type": "string",
+                    "enum": ["pay_in", "pay_out", "transfer", "journal"]
                 }
             }
         }
     });
     let system = concat!(
         "You translate a read-only accounting exploration question into a typed Books posted_ledger_lines query plan. ",
-        "Never write SQL, never invent IDs or totals. ",
+        "Never write SQL, never invent IDs or totals, and NEVER silently drop a filter requested by the user. ",
+        "If the question asks for a filter or scope this schema cannot represent (such as a specific account, ",
+        "dimension, location, counterparty, memo text, draft/unposted entries, or amount threshold), return ",
+        "kind \"unsupported\" instead of omitting the filter. Otherwise return kind \"plan\". ",
+        "Use transaction_types when the question restricts to pay_in, pay_out, transfer, or journal entries, ",
+        "and account_types when restricting by account type. ",
         "Use currency_mode \"functional\" unless the question asks for original transaction currencies; ",
         "when currency_mode is \"original\", group_by MUST include \"currency\". ",
-        "Default exclude_reversals to true, order_by to \"measure_desc\", limit to 50, and account_types to []. ",
+        "Default exclude_reversals to true, order_by to \"measure_desc\", limit to 50, account_types to [], and transaction_types to []. ",
         "Reply with a single JSON object matching the schema and nothing else."
     );
     Some(
@@ -1334,7 +1385,8 @@ pub async fn plan_codemode_query(
         .await?;
     Ok(match result {
         Ok(call) => match call.value.into_validated_query_plan() {
-            Ok(plan) => Ok(plan),
+            Ok(Some(plan)) => Ok(plan),
+            Ok(None) => Err(PlanCallError::NoEligibleOperations),
             Err(_) => Err(PlanCallError::Provider(AiError::SchemaInvalid)),
         },
         Err(err) => Err(PlanCallError::Provider(err)),
@@ -1361,8 +1413,9 @@ mod codemode_plan_tests {
     }
 
     #[test]
-    fn model_query_plan_validates_valid_and_rejects_invalid_original_currency() {
+    fn model_query_plan_validates_filters_and_fails_closed_on_unsupported_or_invalid() {
         let ok = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Plan,
             measure: Measure::TotalDebit,
             group_by: vec![GroupDimension::AccountType],
             currency_mode: CurrencyMode::Functional,
@@ -1370,11 +1423,30 @@ mod codemode_plan_tests {
             order_by: OrderBy::MeasureDesc,
             limit: 50,
             account_types: vec![],
+            transaction_types: vec![TransactionTypeFilter::PayOut],
         }
-        .into_validated_query_plan();
-        assert!(ok.is_ok());
+        .into_validated_query_plan()
+        .expect("valid plan")
+        .expect("supported plan");
+        assert_eq!(ok.filters.transaction_types, vec![TransactionTypeFilter::PayOut]);
+
+        let unsupported = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Unsupported,
+            measure: Measure::TotalDebit,
+            group_by: vec![GroupDimension::AccountType],
+            currency_mode: CurrencyMode::Functional,
+            exclude_reversals: true,
+            order_by: OrderBy::MeasureDesc,
+            limit: 50,
+            account_types: vec![],
+            transaction_types: vec![],
+        }
+        .into_validated_query_plan()
+        .expect("unsupported is not a schema error");
+        assert!(unsupported.is_none());
 
         let bad = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Plan,
             measure: Measure::NetActivity,
             group_by: vec![GroupDimension::AccountType],
             currency_mode: CurrencyMode::Original,
@@ -1382,6 +1454,7 @@ mod codemode_plan_tests {
             order_by: OrderBy::MeasureDesc,
             limit: 50,
             account_types: vec![],
+            transaction_types: vec![],
         }
         .into_validated_query_plan();
         assert!(bad.is_err());
