@@ -345,8 +345,14 @@ function RuleProvenancePanel({
 }
 
 export default function ReviewApprovals({ can_approve: canApprove = false }: ReviewApprovalsProps) {
-    const { workspace } = usePage<SharedProps>().props;
+    const page = usePage<SharedProps>();
+    const { workspace } = page.props;
     const slug = workspace?.slug ?? '';
+    const requestedProposalId = useMemo(() => {
+        const queryIndex = page.url.indexOf('?');
+        if (queryIndex < 0) return null;
+        return new URLSearchParams(page.url.slice(queryIndex + 1)).get('proposal_id');
+    }, [page.url]);
 
     const [proposals, setProposals] = useState<Proposal[] | null>(null);
     const [summaries, setSummaries] = useState<ProposalItemSummary[]>([]);
@@ -429,9 +435,12 @@ export default function ReviewApprovals({ can_approve: canApprove = false }: Rev
             return;
         }
         if (selectedProposalId && proposals.some((proposal) => proposal.id === selectedProposalId)) return;
-        const preferred = proposals.find((proposal) => proposal.status === 'pending_review') ?? proposals[0];
+        const preferred =
+            (requestedProposalId ? proposals.find((proposal) => proposal.id === requestedProposalId) : undefined) ??
+            proposals.find((proposal) => proposal.status === 'pending_review') ??
+            proposals[0];
         setSelectedProposalId(preferred.id);
-    }, [proposals, selectedProposalId]);
+    }, [proposals, requestedProposalId, selectedProposalId]);
 
     useEffect(() => {
         if (!selectedProposalId) {

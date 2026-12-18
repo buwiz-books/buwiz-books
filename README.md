@@ -19,6 +19,35 @@ Multi-workspace double-entry accounting built with **Laravel for Rust**, **Inert
 
 ## Getting Started (Development)
 
+### One-command setup
+
+Ubuntu:
+
+```bash
+scripts/setup.sh          # PostgreSQL 18, Poppler, npm deps, .env, key, migrations, demo data
+scripts/setup.sh --start  # same, then start the dev stack and Reverb
+```
+
+macOS:
+
+```bash
+scripts/setup-macos.sh
+scripts/setup-macos.sh --start
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 -Start
+```
+
+All three paths initialize `.env`, install npm dependencies, generate the app key, run migrations, and seed demo data. Rust `1.99+` and Node.js `24+` (or `22.18+`) are required before running them. Ubuntu additionally requires sudo access; macOS requires Homebrew; Windows requires PowerShell and winget 1.5+, and the PostgreSQL/Poppler package installations may require administrator approval.
+
+The Ubuntu script creates an isolated PostgreSQL cluster (`18/books`, port 55432) that grants the invoking OS user database admin rights through Unix-socket peer authentication, with no database password or TCP listener. The macOS script creates a user-local PostgreSQL 18 cluster under `~/Library/Application Support/Books/postgresql-18`, listens only on its Unix socket, and uses a generated local SCRAM password. The Windows script extracts missing PostgreSQL 18 binaries into user-local state with the PostgreSQL installer's extract-only mode, creates a user-local cluster under `%LOCALAPPDATA%\Books\postgresql-18`, listens only on `127.0.0.1:55432`, and uses a generated local SCRAM password. Generated passwords are local development secrets stored in the user-local cluster state and `.env`; they are not committed or shared. These setups are for local development only.
+
+Re-run as the same user; use the manual steps for a custom environment. The scripts refuse preexisting custom `.env`/database configuration rather than replacing it. Because dotenv loaders can keep the first assignment for a key, duplicate `APP_ENV`, `DATABASE_URL`, or `ADMIN_DATABASE_URL` assignments are refused before any dependency or database mutation instead of guessing which value is effective. BOM-encoded `.env` files are also refused because a hidden byte-order mark can otherwise make shell validation and dotenv parsing disagree about the first assignment. Sign in at `http://localhost:8000` as `demo@books.local` / `password` (override with `DEMO_SEED_PASSWORD`).
+
 ### Prerequisites
 
 - **Rust** `1.99+` (edition 2024)
@@ -28,8 +57,8 @@ Multi-workspace double-entry accounting built with **Laravel for Rust**, **Inert
 ### 1. Install dependencies & configure `.env`
 
 ```bash
-git clone https://github.com/fullstackcrabs/books.git
-cd books
+git clone https://github.com/buwiz-books/buwiz-books.git
+cd buwiz-books
 
 cp .env.example .env
 npm ci

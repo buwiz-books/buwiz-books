@@ -6,6 +6,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::{Date, Weekday};
 use serde::Serialize;
 
+use crate::accounting::ledger_read::JournalRef;
 use crate::accounting::reconciliation_smart::{date_diff_days, last_day_of_month};
 use crate::accounting::reports::date_in_timezone;
 use crate::migration::write_authority::assert_operational_write_allowed;
@@ -370,6 +371,21 @@ impl CategoryActivityService {
         to: Date,
         include_children: bool,
     ) -> laravel::Result<CategorySummary> {
+        Ok(
+            Self::summary_with_refs(workspace_id, account_id, from, to, include_children, 0)
+                .await?
+                .0,
+        )
+    }
+
+    pub async fn summary_with_refs(
+        workspace_id: Uuid,
+        account_id: Uuid,
+        from: Date,
+        to: Date,
+        include_children: bool,
+        limit: usize,
+    ) -> laravel::Result<(CategorySummary, Vec<JournalRef>)> {
         let granularity = resolve_granularity(from, to);
         let mut buckets = generate_bucket_specs(from, to, granularity);
 
@@ -377,6 +393,7 @@ impl CategoryActivityService {
         struct DailyJournalRow {
             entry_date: Date,
             journal_id: Uuid,
+            entry_number: String,
             account_type: String,
             total_debit: Decimal,
             total_credit: Decimal,
@@ -397,6 +414,7 @@ impl CategoryActivityService {
              )
              SELECT jh.entry_date,
                     jh.id AS journal_id,
+                    jh.entry_number,
                     a.account_type,
                     COALESCE(SUM(jl.debit), 0) AS total_debit,
                     COALESCE(SUM(jl.credit), 0) AS total_credit
@@ -411,12 +429,13 @@ impl CategoryActivityService {
                AND jh.reverses_journal_id IS NULL
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
-             GROUP BY jh.entry_date, jh.id, a.account_type
-             ORDER BY jh.entry_date ASC"
+             GROUP BY jh.entry_date, jh.id, jh.entry_number, a.account_type
+             ORDER BY jh.entry_date DESC, jh.id DESC"
         )
         .select_as()
         .await?;
 
+        let mut journals = Vec::new();
         for row in rows {
             let signed = signed_normal_amount(&row.account_type, row.total_debit, row.total_credit);
             if signed == Decimal::from(0) {
@@ -427,7 +446,13 @@ impl CategoryActivityService {
                 .find(|b| row.entry_date >= b.start && row.entry_date <= b.end)
             {
                 bucket.value += signed;
-                bucket.tx_ids.insert(row.journal_id);
+                if bucket.tx_ids.insert(row.journal_id) && journals.len() < limit {
+                    journals.push(JournalRef {
+                        id: row.journal_id,
+                        number: row.entry_number,
+                        date: row.entry_date,
+                    });
+                }
             }
         }
 
@@ -446,11 +471,14 @@ impl CategoryActivityService {
             })
             .collect();
 
-        Ok(CategorySummary {
-            granularity,
-            buckets: formatted_buckets,
-            total_amount: total_amount.to_string(),
-        })
+        Ok((
+            CategorySummary {
+                granularity,
+                buckets: formatted_buckets,
+                total_amount: total_amount.to_string(),
+            },
+            journals,
+        ))
     }
 
     pub async fn transactions(

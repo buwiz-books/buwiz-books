@@ -10,8 +10,8 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
     validate(target.kind, request)?;
     let native_schema = target.supports_json_schema && request.schema.is_some();
     match call(target, request, native_schema).await {
-        // Many compatible servers reject `json_schema`; retry once with the schema in the prompt.
-        Err(AiError::Unsupported) if native_schema => call(target, request, false).await,
+        // The bounded gateway reserves its own slot before switching to prompt schema.
+        Err(AiError::Unsupported) if native_schema && target.budget.is_none() => call(target, request, false).await,
         result => result,
     }
 }
@@ -209,11 +209,7 @@ fn part_body(part: &Part, kind: AiProviderKind) -> Value {
 }
 
 fn is_openai_reasoning_model(model_id: &str) -> bool {
-    let id = model_id.to_ascii_lowercase();
-    ["o1", "o3", "o4", "gpt-5"].iter().any(|family| {
-        id.strip_prefix(family)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('.'))
-    }) && !id.starts_with("gpt-5-chat")
+    super::is_reasoning_model(AiProviderKind::OpenAi, model_id)
 }
 
 pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderModel>, AiError> {

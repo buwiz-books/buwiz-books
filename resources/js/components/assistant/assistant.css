@@ -235,6 +235,175 @@
 .ba-compose:focus-within {
     box-shadow: 0 2px 0 var(--soft);
 }
+.ba-guided {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-block: 5px;
+    gap: 4px;
+}
+.ba-guided :is(button, select, input) {
+    min-height: 36px;
+    padding-inline: 9px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    color: inherit;
+}
+.ba-guided button:not(:disabled):hover,
+.ba-guided [aria-selected='true'],
+.ba-guided [aria-pressed='true'],
+.ba-tokens > button:not([aria-pressed]) {
+    background: var(--soft);
+    color: var(--accent);
+}
+.ba-strip,
+.ba-controls,
+.ba-entry,
+.ba-token {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    gap: 4px;
+    flex: none;
+}
+.ba-strip,
+.ba-controls,
+.ba-options button {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding: 2px;
+}
+.ba-token {
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    gap: 0;
+}
+.ba-tray {
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-block: 1px solid var(--rule);
+    max-height: min(34dvh, 260px);
+    padding-block: 5px;
+    min-height: 0;
+}
+.ba-options {
+    display: flex;
+    flex-direction: column-reverse;
+    max-height: min(29dvh, 220px);
+    overflow-y: auto;
+    padding: 2px;
+}
+.ba-options button {
+    justify-content: space-between;
+    white-space: nowrap;
+    min-height: 40px;
+    gap: 20px;
+    text-align: left;
+}
+.ba-guided small {
+    color: var(--muted);
+    font-size: 12px;
+}
+.ba-answer input[type='search'] {
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    min-width: 0;
+    font-size: 16px;
+}
+.ba-answer .ba-options {
+    flex-direction: column;
+}
+.ba-answer .ba-options button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    gap: 8px;
+}
+.ba-guided .ba-invalid {
+    color: #af2141;
+}
+.dark .ba-guided .ba-invalid {
+    color: #ffadba;
+}
+.ba-guided .ba-apply {
+    background: var(--accent);
+    color: var(--paper);
+    margin-left: auto;
+    font-weight: 600;
+    padding-inline: 15px;
+}
+.ba-period {
+    min-width: 0;
+}
+.ba-period :is(select, input) {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    font-variant-numeric: tabular-nums;
+}
+.ba-period label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.ba-entry {
+    box-shadow: 0 1px var(--rule);
+    min-height: 44px;
+}
+.ba-entry:focus-within {
+    box-shadow: 0 2px var(--accent);
+}
+.ba-entry textarea {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    overflow: hidden;
+    padding-inline: 6px;
+    font-size: 16px;
+    outline: none;
+}
+.ba-entry textarea::placeholder {
+    color: var(--muted);
+}
+.ba-controls {
+    min-height: 40px;
+}
+.ba-controls small {
+    min-width: 0;
+    overflow-x: auto;
+}
+.ba-tokens > button[aria-pressed] {
+    min-width: 36px;
+    justify-content: center;
+    border: 1px solid var(--rule);
+}
+.ba-tokens > button[aria-pressed='true'] {
+    border-color: currentColor;
+    font-weight: 600;
+}
+.ba-controls button:first-child:not(.ba-apply) {
+    color: var(--accent);
+    font-weight: 600;
+}
+@media (max-width: 540px) {
+    .ba-period label {
+        flex-direction: column;
+        align-items: start;
+        font-size: 12px;
+    }
+    .ba-period input {
+        max-width: 132px;
+        padding-inline: 3px;
+    }
+    .ba-guided button {
+        min-height: 40px;
+    }
+    .ba-controls small {
+        max-width: 40vw;
+        overflow-x: auto;
+    }
+}
 .ba-box footer {
     padding: 6px 5px 0;
     border-top: 1px solid var(--rule);
@@ -375,6 +544,93 @@
 .ba-card h3 svg {
     color: var(--accent);
 }
+.ba-metric a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.ba-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-block: 10px 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--rule);
+}
+.ba-card-actions .ba-card-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 550;
+    line-height: 1.2;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+        background-color 120ms ease,
+        border-color 120ms ease,
+        opacity 120ms ease;
+}
+.ba-card-actions .ba-card-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+}
+.ba-card-actions .ba-card-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.ba-workflow-steps {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.ba-workflow-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    background: var(--soft);
+}
+.ba-workflow-step small {
+    color: var(--muted);
+}
+.ba-wf-status {
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: none;
+}
+.ba-wf-done,
+.ba-wf-completed {
+    color: #0f766e;
+    border-color: color-mix(in srgb, #0f766e 35%, var(--rule));
+}
+.ba-wf-failed {
+    color: #b45309;
+    border-color: color-mix(in srgb, #b45309 35%, var(--rule));
+}
+.ba-wf-cancelled,
+.ba-wf-skipped {
+    color: var(--muted);
+}
+.ba-wf-running {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--rule));
+}
+[data-journal-ref]:focus {
+    outline: 2px solid var(--color-app-header-teal);
+    outline-offset: -2px;
+}
 .ba-note {
     margin: 3px 0 8px;
     color: var(--muted);
@@ -440,6 +696,17 @@
     background: var(--accent);
     color: var(--paper);
 }
+.ba-review {
+    overflow-wrap: anywhere;
+}
+.ba-review .ba-actions button:nth-child(2) {
+    background: var(--soft);
+    color: var(--ink);
+    margin-inline-start: auto;
+}
+.ba-history:has(.ba-review) {
+    max-height: 60dvh;
+}
 .ba-actions button:hover:not(:disabled) {
     text-decoration: underline;
     text-underline-offset: 3px;
@@ -481,6 +748,105 @@
         opacity: 0;
     }
 }
+.ba-panel-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ba-saved-section {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+}
+
+.ba-section-label {
+    display: block;
+    padding: 2px 8px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    opacity: 0.65;
+    text-transform: uppercase;
+}
+
+.ba-inline-input {
+    min-height: 32px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 12px;
+}
+
+.ba-memory-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ba-memory-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--background);
+}
+
+.ba-remember-fields {
+    display: grid;
+    gap: 4px;
+    margin: 6px 0;
+    font-size: 12px;
+}
+
+.ba-remember-fields > div {
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: 8px;
+}
+
+.ba-remember-fields dt {
+    opacity: 0.65;
+}
+
+.ba-task-item {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--background);
+}
+
+.ba-task-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    text-transform: capitalize;
+    background: color-mix(in oklch, var(--foreground) 8%, transparent);
+}
+
+.ba-task-completed {
+    color: var(--color-teal-700, #0f766e);
+    background: color-mix(in oklch, #0f766e 12%, transparent);
+}
+
+.ba-task-running,
+.ba-task-queued {
+    color: var(--color-violet-700, #6d28d9);
+    background: color-mix(in oklch, #6d28d9 12%, transparent);
+}
+
+.ba-task-failed {
+    color: var(--color-red-700, #b91c1c);
+    background: color-mix(in oklch, #b91c1c 12%, transparent);
+}
+
 @media (max-width: 540px) {
     .ba-history {
         padding: 8px;
@@ -489,7 +855,10 @@
     .ba-actions button {
         min-height: 44px;
     }
-    .ba-box header {
-        flex-wrap: wrap;
+    .ba-box header .ba-title {
+        flex: 1 1 0;
+    }
+    .ba-box header .ba-expand {
+        flex-shrink: 0;
     }
 }

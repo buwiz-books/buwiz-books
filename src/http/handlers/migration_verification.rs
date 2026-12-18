@@ -342,6 +342,54 @@ pub async fn show(
         .select_one_as()
         .await?
         .ok_or_else(|| laravel::abort_with(StatusCode::NOT_FOUND, "migration verification report not found"))?;
+        let mut corrective_create_allowed = false;
+        let mut corrective_recovery_required = false;
+        if report.verification_type == "post_commit_verification"
+            && matches!(report.overall_result.as_str(), "failed" | "unresolved")
+            && crate::migration::verification::post_commit_report_is_latest_remediable(
+                workspace_id,
+                report.batch_id,
+                report.id,
+            )
+            .await?
+        {
+            let batch_state: Option<(String, String)> = db::query!(
+                "SELECT batch_kind, status FROM migration_batches
+                 WHERE workspace_id = {workspace_id} AND id = {report.batch_id}"
+            )
+            .select_one_as()
+            .await?;
+            if let Some((batch_kind, batch_status)) = batch_state
+                && matches!(batch_kind.as_str(), "initial_migration" | "corrective_remediation")
+            {
+                let active_corrective_count: i64 = db::query!(
+                    "SELECT COUNT(*)::bigint
+                     FROM migration_batches
+                     WHERE workspace_id = {workspace_id}
+                       AND parent_batch_id = {report.batch_id}
+                       AND batch_kind = 'corrective_remediation'
+                       AND status NOT IN ('verified', 'failed', 'quarantined', 'cancelled')"
+                )
+                .scalar()
+                .await?
+                .unwrap_or(0);
+                corrective_recovery_required = batch_status == "remediating"
+                    && active_corrective_count == 0
+                    && crate::migration::remediation::stale_verified_corrective_batch_ids(
+                        workspace_id,
+                        report.batch_id,
+                        report.id,
+                    )
+                    .await?
+                    .is_some();
+                corrective_create_allowed = active_corrective_count == 0
+                    && (batch_status == "remediation_required" || corrective_recovery_required);
+            }
+        }
+        let corrective_remediation_eligibility = json!({
+            "create_allowed": corrective_create_allowed,
+            "recovery_required": corrective_recovery_required,
+        });
         let input_snapshot_id: Option<Uuid> = db::query!(
             "SELECT input_snapshot_id FROM migration_verification_report_inputs
              WHERE workspace_id = {workspace_id} AND verification_report_id = {report_id}
@@ -463,6 +511,7 @@ pub async fn show(
                 "summary": report.summary_json,
                 "report_sha256": report.report_sha256,
             },
+            "corrective_remediation_eligibility": corrective_remediation_eligibility,
             "control_totals": controls.into_iter().map(|row| json!({
                 "id": row.id,
                 "report_kind": row.report_kind,

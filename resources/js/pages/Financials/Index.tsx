@@ -1,6 +1,7 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { Download, Printer } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
+import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
 import { buildReportCsv, downloadCsv } from '@/components/financials/csvExport';
 import {
     BalanceSheetView,
@@ -63,6 +64,18 @@ export default function FinancialsIndex({
     const [activeTab, setActiveTab] = useState<FinancialReportTab>(initialTab);
     const [dateFrom, setDateFrom] = useState(initialFrom || defaultStart);
     const [dateTo, setDateTo] = useState(initialTo || defaultToday);
+    useAssistantSource(
+        useMemo<AssistantSource>(
+            () => ({
+                scope: 'page',
+                view:
+                    initialFrom && initialTo
+                        ? { page: 'financials', report: initialTab, period: { from: initialFrom, to: initialTo } }
+                        : undefined,
+            }),
+            [initialFrom, initialTo, initialTab],
+        ),
+    );
 
     useEffect(() => {
         setActiveTab(initialTab);

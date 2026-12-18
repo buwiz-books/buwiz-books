@@ -90,7 +90,78 @@ pub fn routes(route: &mut Router) {
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
             route.get("/ai", ai_settings::show);
+            route.get(
+                "/assistant/operations",
+                crate::http::handlers::assistant_operations::index,
+            );
             route.post("/assistant/messages", crate::http::handlers::assistant::store);
+            route.get("/assistant/threads", crate::http::handlers::assistant_threads::index);
+            route.post("/assistant/threads", crate::http::handlers::assistant_threads::store);
+            route.get(
+                "/assistant/threads/{thread_id}",
+                crate::http::handlers::assistant_threads::show,
+            );
+            route.patch(
+                "/assistant/threads/{thread_id}",
+                crate::http::handlers::assistant_threads::update,
+            );
+            route.delete(
+                "/assistant/threads/{thread_id}",
+                crate::http::handlers::assistant_threads::destroy,
+            );
+            route.get("/assistant/memories", crate::http::handlers::assistant_memories::index);
+            route.post(
+                "/assistant/memories/propose",
+                crate::http::handlers::assistant_memories::propose,
+            );
+            route.post(
+                "/assistant/memories/approve",
+                crate::http::handlers::assistant_memories::approve,
+            );
+            route.post(
+                "/assistant/memories/dismiss",
+                crate::http::handlers::assistant_memories::dismiss,
+            );
+            route.patch(
+                "/assistant/memories/{memory_id}",
+                crate::http::handlers::assistant_memories::update,
+            );
+            route.delete(
+                "/assistant/memories/{memory_id}",
+                crate::http::handlers::assistant_memories::destroy,
+            );
+            route.get(
+                "/assistant/exceptions",
+                crate::http::handlers::assistant_exceptions::index,
+            );
+            route.post(
+                "/assistant/draft-journal-preview",
+                crate::http::handlers::assistant_draft_preview::store,
+            );
+            route.post(
+                "/assistant/draft-journal-preview/{review_id}/approve",
+                crate::http::handlers::assistant_draft_preview::approve,
+            );
+            route.post(
+                "/assistant/draft-journal-receipts/{receipt_id}/discard-preview",
+                crate::http::handlers::assistant_draft_preview::discard_preview,
+            );
+            route.post(
+                "/assistant/draft-journal-discard/{review_id}/approve",
+                crate::http::handlers::assistant_draft_preview::approve_discard,
+            );
+            route.get("/assistant/runs", crate::http::handlers::assistant_runs::index);
+            route.post("/assistant/runs", crate::http::handlers::assistant_runs::store);
+            route.get("/assistant/runs/{run_id}", crate::http::handlers::assistant_runs::show);
+            route.post(
+                "/assistant/runs/{run_id}/cancel",
+                crate::http::handlers::assistant_runs::cancel,
+            );
+            route.post("/assistant/tokens", crate::http::handlers::assistant_tokens::store);
+            route.post(
+                "/assistant/tokens/resolve",
+                crate::http::handlers::assistant_tokens::resolve,
+            );
             route.patch("/ai", ai_settings::update);
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);

@@ -1,5 +1,6 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
 import { CategoryDetail, CategoryDetailEmpty } from '@/components/accounts/CategoryDetail';
 import { CategoryForm, type CategoryFormData, type ParentCategoryOption } from '@/components/accounts/CategoryForm';
 import { CategoryManagerLayout } from '@/components/accounts/CategoryManagerLayout';
@@ -267,6 +268,18 @@ export default function AccountsIndex({
     const [filters, setFiltersState] = useState<FilterState>(initialUrlState.filters);
     const [selectedId, setSelectedIdState] = useState<string | null>(initialUrlState.selectedId);
     const [panelMode, setPanelModeState] = useState<PanelMode>(initialUrlState.panelMode);
+    useAssistantSource(
+        useMemo<AssistantSource>(
+            () => ({
+                scope: 'page',
+                view:
+                    panelMode === 'view' || panelMode === 'empty'
+                        ? { page: 'accounts', id: selectedId, search, ...filters }
+                        : undefined,
+            }),
+            [panelMode, selectedId, search, filters],
+        ),
+    );
     const [createParentId, setCreateParentIdState] = useState<string | undefined>(initialUrlState.createParentId);
 
     const syncUrl = useCallback(

@@ -365,6 +365,7 @@ pub async fn index(
     let can_close_period = current.role.can_close_periods();
 
     if is_inertia {
+        let mut applied_filter = filter.clone();
         let initial_view = match q.view.as_deref() {
             Some("general_ledger") => "general_ledger",
             _ => "ledger",
@@ -399,6 +400,8 @@ pub async fn index(
             })
             .await?;
 
+        applied_filter.date_from = ledger.date_range.from.parse().ok();
+        applied_filter.date_to = ledger.date_range.to.parse().ok();
         let mut lines_by_header: HashMap<Uuid, Vec<JournalLine>> = HashMap::new();
         for line in all_lines {
             lines_by_header.entry(line.journal_header_id).or_default().push(line);
@@ -449,6 +452,7 @@ pub async fn index(
                     can_void => can_void,
                     can_close_period => can_close_period,
                     date_range => ledger.date_range,
+                    applied_filter => applied_filter,
                     accounts => accounts,
                     parties => party_options,
                     departments => department_options,

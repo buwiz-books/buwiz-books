@@ -69,7 +69,13 @@ function Session({ workspace, children }: { workspace: WorkspaceSummary; childre
         <Registry.Provider value={register}>
             <AssistantNavSlot.Provider value={setSlot}>{children}</AssistantNavSlot.Provider>
             <AppErrorBoundary contextLabel="Assistant">
-                <Assistant sources={[...sources, global]} slug={workspace.slug} slot={slot} />
+                <Assistant
+                    key={workspace.role}
+                    sources={[...sources, global]}
+                    slug={workspace.slug}
+                    role={workspace.role}
+                    slot={slot}
+                />
             </AppErrorBoundary>
         </Registry.Provider>
     );

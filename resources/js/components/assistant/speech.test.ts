@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { listen, type Recognition } from './speech';
+import {
+    clampVoiceRate,
+    firstSpokenLine,
+    listen,
+    speakFirstLine,
+    speechSupport,
+    startConversation,
+    stopAllSpeech,
+    type Recognition,
+} from './speech';
 
-function voice(live = true) {
-    vi.useFakeTimers();
+function createMockSpeechClass() {
     const sessions: Recognition[] = [];
     class Speech implements Recognition {
         continuous = false;
@@ -20,12 +28,20 @@ function voice(live = true) {
             this.onend();
         }
     }
+    return { Speech, sessions };
+}
+
+function voice(live = true) {
+    vi.useFakeTimers();
+    const { Speech, sessions } = createMockSpeechClass();
     const text = vi.fn(),
         end = vi.fn();
     const controls = listen(Speech, live, text, end);
     return { sessions, text, end, controls };
 }
+
 afterEach(() => vi.useRealTimers());
+
 describe('Microphone ownership', () => {
     it('starts immediately and only restarts live sessions after silence', () => {
         const { sessions, text, controls } = voice();
@@ -59,5 +75,230 @@ describe('Microphone ownership', () => {
         vi.runAllTimers();
         expect(sessions).toHaveLength(1);
         expect(once.sessions).toHaveLength(1);
+    });
+});
+
+describe('F12.1 speech support fallback', () => {
+    it('reports HTTPS requirement when insecure and browser fallback when unsupported', () => {
+        const insecure = speechSupport({ isSecureContext: false } as unknown as Window);
+        expect(insecure.supported).toBe(false);
+        expect(insecure.fallbackMessage).toContain('HTTPS');
+
+        const unsupported = speechSupport({ isSecureContext: true } as unknown as Window);
+        expect(unsupported.supported).toBe(false);
+        expect(unsupported.fallbackMessage).toContain('Chrome');
+
+        const { Speech } = createMockSpeechClass();
+        const webkit = speechSupport({
+            isSecureContext: true,
+            webkitSpeechRecognition: Speech,
+        } as unknown as Window & { webkitSpeechRecognition: typeof Speech });
+        expect(webkit.supported).toBe(true);
+        expect(webkit.Speech).toBe(Speech);
+    });
+});
+
+describe('F12.2 conversation mode (auto-send, barge-in, stop always wins)', () => {
+    it('auto-sends spoken transcript after pause and cancels active TTS on barge-in', () => {
+        vi.useFakeTimers();
+        const { Speech, sessions } = createMockSpeechClass();
+        const cancel = vi.fn();
+        const speaker = { cancel } as unknown as SpeechSynthesis;
+        const onTranscript = vi.fn();
+        const onSend = vi.fn();
+        const onEnd = vi.fn();
+
+        startConversation(Speech, {
+            pauseMs: 1200,
+            speaker,
+            onTranscript,
+            onSend,
+            onEnd,
+        });
+
+        sessions[0].onresult({ results: [[{ transcript: 'Show Cash in Bank for December' }]] });
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(onTranscript).toHaveBeenCalledWith('Show Cash in Bank for December');
+        expect(onSend).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1200);
+        expect(onSend).toHaveBeenCalledTimes(1);
+        expect(onSend).toHaveBeenCalledWith('Show Cash in Bank for December');
+    });
+
+    it('enforces Stop always wins during pause countdown and ignores late speech', () => {
+        vi.useFakeTimers();
+        const { Speech, sessions } = createMockSpeechClass();
+        const cancel = vi.fn();
+        const speaker = { cancel } as unknown as SpeechSynthesis;
+        const onSend = vi.fn();
+        const onEnd = vi.fn();
+
+        const conv = startConversation(Speech, {
+            pauseMs: 1200,
+            speaker,
+            onTranscript: vi.fn(),
+            onSend,
+            onEnd,
+        });
+
+        sessions[0].onresult({ results: [[{ transcript: 'Account activity' }]] });
+        vi.advanceTimersByTime(600);
+        conv.stop();
+        vi.advanceTimersByTime(2000);
+        sessions[0].onresult({ results: [[{ transcript: 'Late trailing words' }]] });
+
+        expect(onSend).not.toHaveBeenCalled();
+        expect(cancel).toHaveBeenCalled();
+        expect(onEnd).toHaveBeenCalledWith('');
+    });
+});
+
+describe('F12.3 first-line read-aloud and voice/rate preferences', () => {
+    it('extracts only the first non-empty spoken line and strips Markdown', () => {
+        const reply = [
+            '',
+            '---',
+            '## **Cash in Bank** moved `₱106,550` in [December 2026](/w/manila-trading/ledger).',
+            'Second line with table details that should never be spoken.',
+            '| Account | Amount |',
+        ].join('\n');
+        expect(firstSpokenLine(reply)).toBe('Cash in Bank moved ₱106,550 in December 2026.');
+    });
+
+    it('speaks only the first line with chosen voice and clamped rate, and Stop cancels cleanly', () => {
+        const spoken: Array<{ text: string; rate: number; voice?: SpeechSynthesisVoice | null }> = [];
+        const cancel = vi.fn();
+        const localVoice = {
+            voiceURI: 'voice-en-local',
+            name: 'Local EN',
+            lang: 'en-US',
+            localService: true,
+        } as SpeechSynthesisVoice;
+        const altVoice = {
+            voiceURI: 'voice-en-alt',
+            name: 'Alt EN',
+            lang: 'en-GB',
+            localService: true,
+        } as SpeechSynthesisVoice;
+        const speaker = {
+            getVoices: () => [localVoice, altVoice],
+            cancel,
+            speak(u: SpeechSynthesisUtterance) {
+                spoken.push({ text: u.text, rate: u.rate, voice: u.voice });
+            },
+        } as unknown as SpeechSynthesis;
+
+        class FakeUtterance {
+            text: string;
+            voice: SpeechSynthesisVoice | null = null;
+            rate = 1;
+            onend: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            constructor(text: string) {
+                this.text = text;
+            }
+        }
+
+        const onStart = vi.fn();
+        const onEnd = vi.fn();
+        const handle = speakFirstLine(
+            'First line answer.\nSecond line details.',
+            { voiceURI: 'voice-en-alt', rate: 2.5 },
+            {
+                speaker,
+                Utterance: FakeUtterance as unknown as new (text: string) => SpeechSynthesisUtterance,
+                onStart,
+                onEnd,
+            },
+        );
+
+        expect(onStart).toHaveBeenCalledTimes(1);
+        expect(spoken).toHaveLength(1);
+        expect(spoken[0].text).toBe('First line answer.');
+        expect(spoken[0].rate).toBe(1.5);
+        expect(spoken[0].voice?.voiceURI).toBe('voice-en-alt');
+        expect(clampVoiceRate(0.2)).toBe(0.75);
+
+        handle.stop();
+        stopAllSpeech(speaker);
+        expect(cancel).toHaveBeenCalled();
+    });
+
+    it('never falls back to a remote voice when Default local voice is selected', () => {
+        const speak = vi.fn();
+        const remoteVoice = {
+            voiceURI: 'voice-remote-cloud',
+            name: 'Cloud EN',
+            lang: 'en-US',
+            localService: false,
+        } as SpeechSynthesisVoice;
+        const speaker = {
+            getVoices: () => [remoteVoice],
+            cancel: vi.fn(),
+            speak,
+        } as unknown as SpeechSynthesis;
+        class FakeUtterance {
+            text: string;
+            constructor(text: string) {
+                this.text = text;
+            }
+        }
+        const onError = vi.fn();
+        const handle = speakFirstLine(
+            'Confidential workspace total.',
+            { voiceURI: '', rate: 1 },
+            {
+                speaker,
+                Utterance: FakeUtterance as unknown as new (text: string) => SpeechSynthesisUtterance,
+                onError,
+            },
+        );
+        expect(speak).not.toHaveBeenCalled();
+        expect(handle.spoken).toBe('');
+        expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('rearms conversation mode after auto-send so follow-ups and barge-in keep working', () => {
+        vi.useFakeTimers();
+        try {
+            const sessions: Array<{
+                onresult: (e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
+                abort: () => void;
+            }> = [];
+            class FakeSpeech {
+                continuous = false;
+                interimResults = false;
+                onresult: (e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void = () => {};
+                onerror: (e: { error: string }) => void = () => {};
+                onend: () => void = () => {};
+                start() {
+                    sessions.push(this);
+                }
+                stop() {}
+                abort() {}
+            }
+            const onSend = vi.fn(() => true);
+            const conv = startConversation(FakeSpeech, {
+                pauseMs: 800,
+                speaker: { cancel: vi.fn() } as unknown as SpeechSynthesis,
+                onTranscript: vi.fn(),
+                onSend,
+                onEnd: vi.fn(),
+            });
+
+            sessions[0].onresult({ results: [[{ transcript: 'First question' }]] });
+            vi.advanceTimersByTime(800);
+            expect(onSend).toHaveBeenCalledWith('First question');
+            expect(sessions).toHaveLength(2);
+
+            sessions[1].onresult({ results: [[{ transcript: 'Follow-up question' }]] });
+            vi.advanceTimersByTime(800);
+            expect(onSend).toHaveBeenCalledWith('Follow-up question');
+
+            conv.stop();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

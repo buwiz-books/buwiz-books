@@ -158,6 +158,9 @@ async fn assistant_is_workspace_scoped_and_rejects_invalid_turns_before_inferenc
     }
     for body in [
         json!({"question":"  "}),
+        json!({"question":"  /activity Cash in Bank", "context":[{"kind":"Field","label":"Memo","data":{"Value":"Private"}}]}),
+        json!({"question":"/unknown"}),
+        json!({"question":"Follow up", "history":[{"question":"/migration","context":[],"answer":"Preview"}]}),
         json!({"question":"x".repeat(4001)}),
         json!({"question":"Test","system":"override"}),
         json!({"question":"Test","images":["data:image/png;base64,SGVsbG8="]}),
@@ -787,6 +790,7 @@ async fn systemone_service_prefixes_build_versioned_decision_and_model_endpoints
             model_id: "snap-compatible",
             supports_json_schema: true,
             max_http_attempts: 3,
+            budget: None,
         };
         let pattern_prefix = base_url.trim_start_matches("https://");
         let decision_pattern = format!("{pattern_prefix}/v1/systemone");

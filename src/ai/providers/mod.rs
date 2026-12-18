@@ -6,6 +6,10 @@ mod systemone;
 
 pub(crate) use systemone::validate_base_url as validate_systemone_base_url;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
 use laravel::config::app::Environment;
 use laravel::http::client::{self, Backoff, PendingRequest, Response};
 use laravel::prelude::*;
@@ -18,6 +22,74 @@ use crate::ai::request::{AiRequest, AiToolCall};
 use crate::http::outbound::{ParsedOutboundUrl, pin_to_checked_addrs, validate_outbound_url, verify_outbound_target};
 use crate::models::{AiCapability, AiProviderKind};
 
+/// Shared wall-clock deadline and total HTTP attempt cap enforced across
+/// transport retries, native-schema fallback, JSON repair, and model fallback.
+#[derive(Clone, Debug)]
+pub struct RequestBudget {
+    inner: Arc<RequestBudgetInner>,
+}
+
+#[derive(Debug)]
+struct RequestBudgetInner {
+    max_http_attempts: u32,
+    http_attempts: AtomicU32,
+    deadline: Instant,
+}
+
+impl RequestBudget {
+    pub fn new(max_http_attempts: u32, deadline: Duration) -> Self {
+        Self {
+            inner: Arc::new(RequestBudgetInner {
+                max_http_attempts,
+                http_attempts: AtomicU32::new(0),
+                deadline: Instant::now() + deadline,
+            }),
+        }
+    }
+
+    pub fn max_http_attempts(&self) -> u32 {
+        self.inner.max_http_attempts
+    }
+
+    pub fn http_attempts_used(&self) -> u32 {
+        self.inner.http_attempts.load(Ordering::Acquire)
+    }
+
+    pub fn remaining_http_attempts(&self) -> u32 {
+        self.inner.max_http_attempts.saturating_sub(self.http_attempts_used())
+    }
+
+    pub fn remaining_time(&self) -> Option<Duration> {
+        let now = Instant::now();
+        (now < self.inner.deadline).then(|| self.inner.deadline.saturating_duration_since(now))
+    }
+
+    pub fn can_attempt(&self) -> bool {
+        self.remaining_http_attempts() > 0 && self.remaining_time().is_some()
+    }
+
+    pub(crate) fn try_consume_http_attempt(&self) -> Result<Duration, AiError> {
+        let Some(remaining) = self.remaining_time() else {
+            return Err(AiError::Timeout);
+        };
+        let mut current = self.inner.http_attempts.load(Ordering::Acquire);
+        loop {
+            if current >= self.inner.max_http_attempts {
+                return Err(AiError::Timeout);
+            }
+            match self.inner.http_attempts.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(remaining),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
 /// Everything an adapter needs for one call. The key is decrypted by the caller just before the call.
 pub struct ProviderTarget<'a> {
     pub kind: AiProviderKind,
@@ -27,6 +99,8 @@ pub struct ProviderTarget<'a> {
     pub supports_json_schema: bool,
     /// Maximum HTTP attempts inside one logical provider call, including the first.
     pub max_http_attempts: u32,
+    /// Optional shared attempt + deadline budget across retries, schema fallback, repair, and model fallback.
+    pub budget: Option<&'a RequestBudget>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,7 +128,50 @@ pub struct ProviderModel {
     pub capability_hints: Vec<AiCapability>,
 }
 
+/// Minimum completion token budget for mandatory-reasoning models that charge
+/// internal thinking tokens against `max_tokens` / `max_completion_tokens`.
+pub const REASONING_MIN_MAX_TOKENS: u32 = 2048;
+
+/// Returns true for models that always perform internal chain-of-thought reasoning
+/// (such as SubQ Savant and OpenAI o1/o3/o4/gpt-5 reasoning families) and count
+/// reasoning tokens against the completion token cap.
+pub fn is_reasoning_model(kind: AiProviderKind, model_id: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    match kind {
+        AiProviderKind::SubQ => id.starts_with("subq-savant"),
+        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => {
+            ["o1", "o3", "o4", "gpt-5"].iter().any(|family| {
+                id.strip_prefix(family)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('.'))
+            }) && !id.starts_with("gpt-5-chat")
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn prepare_reasoning_request(target: &ProviderTarget<'_>, request: &AiRequest) -> Option<AiRequest> {
+    if !is_reasoning_model(target.kind, target.model_id) || target.budget.is_none() {
+        return None;
+    }
+    let mut adjusted = request.clone();
+    let mut changed = false;
+    // Reasoning models default to higher thinking budgets, which can exhaust bounded deadlines.
+    if adjusted.reasoning_effort.is_none() {
+        adjusted = adjusted.reasoning_effort("low");
+        changed = true;
+    }
+    // Mandatory-reasoning models charge thinking tokens against max_tokens / max_completion_tokens;
+    // small bounded planner caps like 256 truncate structured JSON before completion.
+    if adjusted.max_tokens < REASONING_MIN_MAX_TOKENS {
+        adjusted = adjusted.max_tokens(REASONING_MIN_MAX_TOKENS);
+        changed = true;
+    }
+    changed.then_some(adjusted)
+}
+
 pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Result<ProviderReply, AiError> {
+    let adjusted = prepare_reasoning_request(target, request);
+    let request = adjusted.as_ref().unwrap_or(request);
     match target.kind {
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => openai::complete(target, request).await,
         AiProviderKind::Anthropic => anthropic::complete(target, request).await,
@@ -110,6 +227,17 @@ pub(crate) fn endpoint(target: &ProviderTarget<'_>, path: &str) -> String {
     )
 }
 
+fn retry_after_delay(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = laravel::time::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
+    Some(Duration::try_from(date.duration_since(laravel::now().timestamp())).unwrap_or_default())
+}
+
 /// Sends with retries on connection failures, 429 and 5xx (honouring `Retry-After`), and maps any
 /// failure to an `AiError` without echoing the response body, which may contain the key.
 pub(crate) async fn send(
@@ -121,20 +249,45 @@ pub(crate) async fn send(
         Some(checked) => pin_to_checked_addrs(request, &checked),
         None => request,
     };
-    let response = request
-        .timeout(timeout)
-        .retry(target.max_http_attempts, Backoff::exponential(250.milliseconds()))
-        .retry_when(|error, _attempt| match error {
-            client::Error::Connection(_) => true,
-            client::Error::Status(response) => {
-                let status = response.status().as_u16();
-                status == 429 || status >= 500
-            }
-            _ => false,
-        })
-        .total_timeout(timeout * 2)
-        .await
-        .map_err(AiError::from_client)?;
+    let response = if let Some(budget) = target.budget {
+        let remaining = budget.try_consume_http_attempt()?;
+        // Bounded retries belong to the gateway: each send needs a fresh usage reservation.
+        let response = request
+            .timeout(timeout.min(remaining))
+            .total_timeout(remaining)
+            .await
+            .map_err(AiError::from_client)?;
+        // Preserve the transient HTTP status until the gateway decides whether to retry.
+        if response.status().as_u16() == 504 {
+            return Err(AiError::Provider(504));
+        }
+        if matches!(response.status().as_u16(), 429 | 503)
+            && let Some(delay) = response.headers().get("retry-after")
+            && budget.can_attempt()
+        {
+            let wait = delay.to_str().ok().and_then(retry_after_delay);
+            let Some(wait) = wait.filter(|d| budget.remaining_time().is_some_and(|left| *d < left)) else {
+                return Err(AiError::Timeout);
+            };
+            tokio::time::sleep(wait).await;
+        }
+        response
+    } else {
+        request
+            .timeout(timeout)
+            .retry(target.max_http_attempts, Backoff::exponential(250.milliseconds()))
+            .retry_when(|error, _attempt| match error {
+                client::Error::Connection(_) => true,
+                client::Error::Status(response) => {
+                    let status = response.status().as_u16();
+                    status == 429 || status >= 500
+                }
+                _ => false,
+            })
+            .total_timeout(timeout * 2)
+            .await
+            .map_err(AiError::from_client)?
+    };
     if !response.successful() {
         return Err(AiError::from_status(response.status().as_u16()));
     }

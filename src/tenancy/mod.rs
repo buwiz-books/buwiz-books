@@ -100,6 +100,90 @@ where
     .await
 }
 
+const ASSISTANT_READONLY_MAX_TIMEOUT_MS: u32 = 3_000;
+
+/// Runs a strictly read-only assistant dataset query inside a rolled-back transaction
+/// (or savepoint in test transactions) under `app_assistant_readonly` with
+/// `transaction_read_only = on`, bounded timeouts/memory, `search_path = assistant_ro`,
+/// and transaction-scoped RLS GUCs.
+pub async fn with_assistant_readonly_context<T, F, Fut>(
+    workspace_id: Uuid,
+    user_id: i64,
+    role: WorkspaceRole,
+    statement_timeout_ms: u32,
+    f: F,
+) -> laravel::Result<T>
+where
+    F: FnOnce(WorkspaceContext) -> Fut,
+    Fut: Future<Output = laravel::Result<T>>,
+{
+    if !role.can_draft_journals() {
+        laravel::abort!(403, "Assistant read-only dataset is not available for this role");
+    }
+
+    let ws_id_str = workspace_id.to_string();
+    let user_id_str = user_id.to_string();
+    let role_str = role.as_str().to_string();
+    let timeout_str = format!("{}ms", statement_timeout_ms.clamp(1, ASSISTANT_READONLY_MAX_TIMEOUT_MS));
+
+    let mut tx = db::begin().await?;
+    let outcome = tx
+        .scope(async move |tx| {
+            db::query!(tx, "SELECT set_config('app.current_workspace_id', {ws_id_str}, true)")
+                .statement()
+                .await?;
+            db::query!(tx, "SELECT set_config('app.current_user_id', {user_id_str}, true)")
+                .statement()
+                .await?;
+            db::query!(tx, "SELECT set_config('app.current_user_role', {role_str}, true)")
+                .statement()
+                .await?;
+            let live_role: Option<String> = db::query!(
+                tx,
+                "SELECT role FROM public.workspace_members WHERE workspace_id = {workspace_id} AND user_id = {user_id} FOR SHARE"
+            )
+            .scalar()
+            .await?;
+            if live_role.as_deref() != Some(role.as_str()) {
+                laravel::abort!(403, "Workspace membership is no longer valid for this role");
+            }
+            db::query!(tx, "SET LOCAL transaction_read_only = on")
+                .statement()
+                .await?;
+            db::query!(tx, "SELECT set_config('statement_timeout', {timeout_str}, true)")
+                .statement()
+                .await?;
+            db::query!(tx, "SET LOCAL lock_timeout = '500ms'").statement().await?;
+            db::query!(tx, "SET LOCAL work_mem = '8MB'").statement().await?;
+            db::query!(tx, "SET LOCAL search_path = assistant_ro")
+                .statement()
+                .await?;
+            db::query!(tx, "SET LOCAL ROLE app_assistant_readonly")
+                .statement()
+                .await?;
+
+            f(WorkspaceContext {
+                workspace_id,
+                user_id: Some(user_id),
+                role,
+            })
+            .await
+        })
+        .await;
+
+    let rollback = tx.rollback().await;
+    match outcome {
+        Ok(value) => {
+            rollback?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = rollback;
+            Err(err)
+        }
+    }
+}
+
 /// Explicit admin-context transaction for context-free paths (workspace creation,
 /// auth lookups, invitation token validation, seeding).
 ///

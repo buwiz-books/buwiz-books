@@ -131,6 +131,12 @@ struct ExistingCorrectiveRow {
 }
 
 #[derive(db::FromRow)]
+struct VerifiedCorrectiveBindingRow {
+    id: Uuid,
+    bound_report_id: Option<String>,
+}
+
+#[derive(db::FromRow)]
 struct SourceObjectRow {
     object_version_number: i32,
     presence_state: String,
@@ -272,7 +278,6 @@ impl MigrationRemediationService {
                 "corrective remediation must reference the parent batch's failed or unresolved post-commit report",
             ));
         }
-
         let existing: Option<ExistingCorrectiveRow> = db::query!(
             "SELECT id, batch_config_json
              FROM migration_batches
@@ -312,11 +317,21 @@ impl MigrationRemediationService {
                 idempotent_replay: true,
             });
         }
+        if !crate::migration::verification::post_commit_report_is_latest_remediable(
+            input.workspace_id,
+            input.parent_batch_id,
+            input.remediates_verification_report_id,
+        )
+        .await?
+        {
+            return Err(unprocessable(
+                "corrective remediation must reference the parent batch's latest failed or unresolved post-commit report",
+            ));
+        }
         if !matches!(
             parent.batch_kind.as_str(),
             "initial_migration" | "corrective_remediation"
-        ) || parent.status != "remediation_required"
-        {
+        ) {
             return Err(conflict(
                 "corrective remediation requires an initial or corrective migration parent in remediation_required status",
             ));
@@ -335,6 +350,31 @@ impl MigrationRemediationService {
         if active_count != 0 {
             return Err(conflict(
                 "an active corrective remediation child already exists for this parent batch",
+            ));
+        }
+        if parent.status == "remediating" {
+            let Some(stale_corrective_batch_ids) = stale_verified_corrective_batch_ids(
+                input.workspace_id,
+                input.parent_batch_id,
+                input.remediates_verification_report_id,
+            )
+            .await?
+            else {
+                return Err(conflict(
+                    "corrective remediation requires an initial or corrective migration parent in remediation_required status",
+                ));
+            };
+            transition_parent_for_stale_corrective_recovery(
+                input.workspace_id,
+                input.parent_batch_id,
+                input.remediates_verification_report_id,
+                &stale_corrective_batch_ids,
+                input.actor_user_id,
+            )
+            .await?;
+        } else if parent.status != "remediation_required" {
+            return Err(conflict(
+                "corrective remediation requires an initial or corrective migration parent in remediation_required status",
             ));
         }
 
@@ -396,6 +436,14 @@ impl MigrationRemediationService {
             ));
         }
         if !mapping_decision_ids.is_empty() {
+            validate_corrective_mapping_decisions(
+                input.workspace_id,
+                parent.root_batch_id,
+                Some(input.parent_batch_id),
+                input.remediates_verification_report_id,
+                &mapping_decision_ids,
+            )
+            .await?;
             selected_versions.extend(
                 mapping_object_versions(input.workspace_id, parent.root_batch_id, &mapping_decision_ids).await?,
             );
@@ -1045,6 +1093,91 @@ async fn load_batch_for_update(workspace_id: Uuid, batch_id: Uuid) -> laravel::R
     .select_one_as()
     .await?
     .ok_or_else(|| laravel::abort_with(StatusCode::NOT_FOUND, "migration batch not found"))
+}
+
+pub(crate) async fn stale_verified_corrective_batch_ids(
+    workspace_id: Uuid,
+    parent_batch_id: Uuid,
+    latest_report_id: Uuid,
+) -> laravel::Result<Option<Vec<Uuid>>> {
+    let verified: Vec<VerifiedCorrectiveBindingRow> = db::query!(
+        "SELECT id, batch_config_json #>> '{{inventory,remediates_verification_report_id}}' AS bound_report_id
+         FROM migration_batches
+         WHERE workspace_id = {workspace_id}
+           AND parent_batch_id = {parent_batch_id}
+           AND batch_kind = 'corrective_remediation'
+           AND status = 'verified'
+         ORDER BY id ASC"
+    )
+    .select_as()
+    .await?;
+    if verified.is_empty() {
+        return Ok(None);
+    }
+    let mut stale_ids = Vec::new();
+    let mut has_current_or_malformed_binding = false;
+    for row in verified {
+        match row
+            .bound_report_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok())
+        {
+            Some(bound_report_id) if bound_report_id == latest_report_id => {
+                has_current_or_malformed_binding = true;
+            }
+            Some(_) => stale_ids.push(row.id),
+            None => has_current_or_malformed_binding = true,
+        }
+    }
+    if has_current_or_malformed_binding || stale_ids.is_empty() {
+        return Ok(None);
+    }
+    stale_ids.sort();
+    Ok(Some(stale_ids))
+}
+
+async fn transition_parent_for_stale_corrective_recovery(
+    workspace_id: Uuid,
+    parent_batch_id: Uuid,
+    latest_report_id: Uuid,
+    stale_corrective_batch_ids: &[Uuid],
+    actor_user_id: i64,
+) -> laravel::Result<()> {
+    let event_id = str::uuid();
+    let correlation_id = str::uuid();
+    let metadata = json!({
+        "stale_corrective_binding_recovery": {
+            "latest_remediable_verification_report_id": latest_report_id,
+            "stale_corrective_batch_ids": stale_corrective_batch_ids,
+        }
+    });
+    let reason = "stale corrective binding superseded by newer post-commit report";
+    db::query!(
+        "INSERT INTO migration_batch_events (
+             id, workspace_id, batch_id, event_type, previous_status, next_status,
+             batch_version, verification_report_id, reason, metadata, actor_type, actor_user_id, correlation_id
+         ) VALUES (
+             {event_id}, {workspace_id}, {parent_batch_id}, 'status_transition', 'remediating', 'remediation_required',
+             (SELECT version + 1 FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {parent_batch_id}),
+             {latest_report_id}, {reason}, {metadata}, 'user', {actor_user_id}, {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    let transitioned: Option<Uuid> = db::query!(
+        "UPDATE migration_batches
+         SET status = 'remediation_required', version = version + 1, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {parent_batch_id} AND status = 'remediating'
+         RETURNING id"
+    )
+    .scalar()
+    .await?;
+    if transitioned.is_none() {
+        return Err(conflict(format!(
+            "migration batch {parent_batch_id} was not in expected status remediating"
+        )));
+    }
+    Ok(())
 }
 
 async fn transition_batch(

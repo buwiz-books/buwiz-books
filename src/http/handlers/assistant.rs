@@ -1,25 +1,15 @@
-use std::collections::BTreeMap;
-
-use base64::{Engine, engine::general_purpose::STANDARD};
 use laravel::auth::{Auth, Authorizable};
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::rate_limit::{self, Limit};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::workspaces::current_workspace;
 use crate::ai::{Ai, AiRequest, AiTask};
+use crate::assistant::activity;
+use crate::assistant::attachments::{Snapshot, decode_images, validate_snapshots};
 use crate::http::json::parse_json;
 use crate::models::{AiCapability, User, WorkspacePolicy};
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    kind: String,
-    label: String,
-    // Request middleware normalizes blank draft fields to null.
-    data: BTreeMap<String, Option<String>>,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +31,21 @@ struct Message {
     images: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Input {
+    Activity(activity::Request),
+    Legacy(Message),
+}
+
+pub(super) fn private_json(value: Value) -> Response {
+    let mut response = Json(value).into_response();
+    response
+        .headers_mut()
+        .insert("Cache-Control", "private, no-store".parse().unwrap());
+    response
+}
+
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
@@ -48,14 +53,20 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
-    let message: Message = parse_json(&request)?;
+    let message = match parse_json(&request)? {
+        Input::Legacy(message) => message,
+        Input::Activity(input) => {
+            user.authorize(WorkspacePolicy::view, &current.workspace).await?;
+            rate_limit::attempt(
+                &format!("assistant:activity:{}:{}", current.workspace.id, user.id),
+                Limit::per_minute(30),
+            )
+            .await??;
+            return Ok(private_json(activity::dispatch(current, user.id as i64, input).await?));
+        }
+    };
     let prompt = build_request(message)?;
-    rate_limit::attempt(&format!("assistant:user:{}", user.id), Limit::per_minute(20)).await??;
-    rate_limit::attempt(
-        &format!("assistant:workspace:{}", current.workspace.id),
-        Limit::per_minute(60),
-    )
-    .await??;
+    crate::assistant::limit_inference(current.workspace.id, user.id as i64).await?;
     let task = AiTask {
         name: "workspace_assistant",
         capability: if prompt.has_images() {
@@ -95,36 +106,18 @@ When applicable end with ONE card: a fenced code block starting with ```books on
             .assistant(Some(turn.answer), vec![]);
     }
     request = request.text(question(&message.question, &message.context)?);
-    let mut size = 0;
-    for image in message.images {
-        size += image.len();
-        if size > 1_500_000 {
-            laravel::abort!(422, "Images exceed the attachment limit");
-        }
-        let Some((prefix, encoded)) = image.split_once(',') else {
-            laravel::abort!(422, "Invalid image");
-        };
-        let Ok(bytes) = STANDARD.decode(encoded) else {
-            laravel::abort!(422, "Invalid image encoding");
-        };
-        let mime = match prefix {
-            "data:image/png;base64" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
-            "data:image/jpeg;base64" if bytes.starts_with(b"\xff\xd8\xff") => "image/jpeg",
-            _ => laravel::abort!(422, "Attach a PNG or JPEG image"),
-        };
+    for (mime, bytes) in decode_images(&message.images)? {
         request = request.image(mime, bytes);
     }
     Ok(request)
 }
 
 fn question(text: &str, context: &[Snapshot]) -> laravel::Result<String> {
-    if text.trim().is_empty()
-        || text.chars().count() > 4000
-        || context.len() > 12
-        || context.iter().any(|item| {
-            item.kind.trim().is_empty() || item.label.trim().is_empty() || item.data.is_empty() || item.data.len() > 32
-        })
-    {
+    if text.trim_start().starts_with(['/', '!']) {
+        laravel::abort!(422, "Commands cannot be sent to AI chat");
+    }
+    validate_snapshots(context)?;
+    if text.trim().is_empty() || text.chars().count() > 4000 {
         laravel::abort!(422, "Invalid question or context");
     }
     let content = json!({"question":text, "context":context}).to_string();
