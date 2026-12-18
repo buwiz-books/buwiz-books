@@ -567,4 +567,54 @@ describe('Books activity', () => {
             fetch.mockRestore();
         }
     });
+
+    it('falls back cleanly when the server returns an unrendered ranking operation', async () => {
+        const draft = crypto.randomUUID();
+        const fetch = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(
+                Response.json({
+                    ...response,
+                    result: {
+                        kind: 'choose',
+                        operation: 'ledger.largest_expense',
+                        draft,
+                        missing: ['period'],
+                        candidates: [],
+                    },
+                }),
+            )
+            .mockResolvedValueOnce(
+                Response.json({
+                    ...response,
+                    result: {
+                        kind: 'result',
+                        operation: 'ledger.largest_expense',
+                        scope: crypto.randomUUID(),
+                        as_of: '2026-12-16T00:00:00Z',
+                        currency: 'PHP',
+                        metric_version: 1,
+                        filter: { status: 'posted' },
+                        metrics: [],
+                    },
+                }),
+            );
+        try {
+            const chooseReply = await readQuestion(
+                'demo',
+                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'largest expense' } },
+                new AbortController().signal,
+            );
+            expect(chooseReply).toEqual({ error: 'Books couldn’t verify this request.', fallback: true });
+
+            const resultReply = await readQuestion(
+                'demo',
+                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'largest expense' } },
+                new AbortController().signal,
+            );
+            expect(resultReply).toEqual({ error: 'Books couldn’t verify this request.', fallback: true });
+        } finally {
+            fetch.mockRestore();
+        }
+    });
 });

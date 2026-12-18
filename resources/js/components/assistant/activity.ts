@@ -253,6 +253,17 @@ const questionEnvelope = envelope.extend({
         z.strictObject({ kind: z.enum(['denied', 'unavailable']) }),
     ]),
 });
+const unsupportedOperationEnvelope = z.object({
+    version: z.literal(2),
+    thread: z.uuid(),
+    turn: z.uuid(),
+    invocation: z.uuid(),
+    elapsed_ms: z.int().nonnegative(),
+    result: z.object({
+        kind: z.enum(['choose', 'result', 'empty', 'approval_required']),
+        operation: z.string().min(1),
+    }),
+});
 
 type TurnRef = Pick<QuestionRequest, 'thread' | 'turn'>;
 
@@ -319,7 +330,8 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     const response = await postQuestion(slug, request, request.message, signal);
     if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
     if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
-    const parsed = response.ok ? questionEnvelope.safeParse(await response.json()) : undefined;
+    const raw = response.ok ? await response.json() : undefined;
+    const parsed = raw !== undefined ? questionEnvelope.safeParse(raw) : undefined;
     const data =
         parsed?.success && parsed.data.thread === request.thread && parsed.data.turn === request.turn
             ? parsed.data
@@ -328,7 +340,19 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     if (response.status === 403 || result?.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
     if (result?.kind === 'unavailable') return { error: 'Books couldn’t verify this request.', fallback: true };
-    if (!result || (request.expected && (!('operation' in result) || result.operation !== request.expected)))
+    if (!result) {
+        const unsupported = unsupportedOperationEnvelope.safeParse(raw);
+        if (
+            !request.expected &&
+            unsupported.success &&
+            unsupported.data.thread === request.thread &&
+            unsupported.data.turn === request.turn &&
+            !operation.safeParse(unsupported.data.result.operation).success
+        )
+            return { error: 'Books couldn’t verify this request.', fallback: true };
+        return { error: 'Books couldn’t verify this request.' };
+    }
+    if (request.expected && (!('operation' in result) || result.operation !== request.expected))
         return { error: 'Books couldn’t verify this request.' };
     if (result.kind === 'choose') return { pending: result };
     if (!('record' in result)) return { error: 'Unexpected response from Books.' };

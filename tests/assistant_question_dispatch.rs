@@ -680,7 +680,7 @@ async fn preview_elevated_and_mutating_questions_fail_closed_with_zero_ai_calls(
     let http = client::fake().prevent_stray_requests();
 
     for question in [
-        "largest expense",
+        "compare periods",
         "migration blockers",
         "Change this entry",
         "Delete journal",
@@ -782,6 +782,103 @@ async fn profit_and_loss_exact_question_bypasses_provider_and_matches_guided_dec
     .await;
     assert_eq!(resumed["metrics"], guided["metrics"]);
     assert_eq!(resumed["filter"], guided["filter"]);
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn largest_expense_and_largest_journal_exact_questions_bypass_provider(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+
+    let http = client::fake().prevent_stray_requests();
+
+    // Exact "largest expense" asks for missing period and resumes to the PO-000014 / PO-000015 tie.
+    let thread = str::uuid();
+    let turn = str::uuid();
+    let choose_exp = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": turn,
+            "message": { "kind": "question", "question": "largest expense" }
+        }),
+    )
+    .await;
+    assert_eq!(choose_exp["kind"], "choose");
+    assert_eq!(choose_exp["operation"], "ledger.largest_expense");
+    assert_eq!(choose_exp["missing"], json!(["period"]));
+
+    let nov_exp = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": turn,
+            "message": {
+                "kind": "resume",
+                "draft": choose_exp["draft"],
+                "fields": { "period": { "mode": "month", "year": 2026, "month": 11 } }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(nov_exp["kind"], "result");
+    assert_eq!(nov_exp["operation"], "ledger.largest_expense");
+    assert_eq!(nov_exp["metrics"][0]["tied"], true);
+    assert_eq!(nov_exp["metrics"][0]["count"], 2);
+    let numbers: Vec<&str> = nov_exp["metrics"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["number"].as_str().unwrap())
+        .collect();
+    assert_eq!(numbers, vec!["PO-000015", "PO-000014"]);
+
+    // Exact "largest journal" asks for missing period and resumes to JE-000001 (capital infusion).
+    let thread2 = str::uuid();
+    let turn2 = str::uuid();
+    let choose_jrnl = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread2,
+            "turn": turn2,
+            "message": { "kind": "question", "question": "largest journal" }
+        }),
+    )
+    .await;
+    assert_eq!(choose_jrnl["kind"], "choose");
+    assert_eq!(choose_jrnl["operation"], "ledger.largest_journal");
+    assert_eq!(choose_jrnl["missing"], json!(["period"]));
+
+    let q4_jrnl = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread2,
+            "turn": turn2,
+            "message": {
+                "kind": "resume",
+                "draft": choose_jrnl["draft"],
+                "fields": { "period": { "mode": "quarter", "year": 2026, "quarter": 4 } }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(q4_jrnl["kind"], "result");
+    assert_eq!(q4_jrnl["operation"], "ledger.largest_journal");
+    assert_eq!(q4_jrnl["metrics"][0]["entries"][0]["number"], "JE-000001");
+    assert_eq!(
+        q4_jrnl["metrics"][0]["entries"][0]["account_types"],
+        json!(["asset", "equity"])
+    );
+
     http.assert_nothing_sent();
     Ok(())
 }

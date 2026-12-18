@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F7.1 (`reports.profit_and_loss`) implemented, reviewed, and locally verified on [PR #142][f7-1-pr] (`devin/1797427728-assistant-profit-and-loss`) stacked above [PR #141][f6-pr] (`devin/1797418458-assistant-approval-gate`), not main. **Next after F7.1 review and CI settle:** F7.2 (`ledger.largest_expense`, `ledger.largest_journal` with ties; PO-000014/15 tie, JE-000001 = capital). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F7.2 (`ledger.largest_expense`, `ledger.largest_journal` with ties) implemented, reviewed, and locally verified on [PR #143][f7-2-pr] (`devin/1797430398-assistant-largest-reads`) stacked above [PR #142][f7-1-pr] (`devin/1797427728-assistant-profit-and-loss`), not main. **Next:** F7.3 (`analysis.compare`, `analysis.breakdown` on scope token; "Why lower?" −₱68,970), then F7.4 (FE cards & buttons with browser screenshots/recordings). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -271,6 +271,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f5-pr]: https://github.com/buwiz-books/buwiz-books/pull/140
 [f6-pr]: https://github.com/buwiz-books/buwiz-books/pull/141
 [f7-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/142
+[f7-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/143
 
 ### F6 · Operation gate (approval)
 
@@ -285,7 +286,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
 | F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [x] | [x] | [x] | [x] | [#142][f7-1-pr] |
-| F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [x] | [x] | [x] | [x] | [#143][f7-2-pr] |
 | F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [ ] | [ ] | [ ] | [ ] | [ ] |
 
@@ -339,6 +340,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F7.2 review fixes** ([PR #143][f7-2-pr]). Fixed both Devin Review findings: (1) excluded expenses reversed by a posted reversal within `[from, to]` in `LedgerReadService::largest_expense` (`src/accounting/ledger_read.rs`), verified with `reversed_expense_in_same_period_does_not_win_largest_expense`; (2) updated `readQuestion` in `resources/js/components/assistant/activity.ts` to return `{ fallback: true }` for valid v2 envelopes of backend-eligible operations not yet rendered by the frontend (restoring guided fallback until F7.4). Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, Rust assistant suites, `npm run types:check`, `npm run check`, and `npm run test:frontend` (153 passed).
+
+16 Dec 2026 · **F7.2 built** (`devin/1797430398-assistant-largest-reads`, stacked above [PR #142][f7-1-pr]). Added single-snapshot atomic CTE queries `LedgerReadService::largest_expense` and `LedgerReadService::largest_journal` in `src/accounting/ledger_read.rs`, registered `ledger.largest_journal` (`/topjournal`, `OutputMode::RankingCard`, preview-only in production) in `src/assistant/tmp.rs`, and wired both operations into `src/assistant/activity.rs` under `OperationPolicy::DraftJournals` with bounded `max_refs`/`max_bytes` evidence. Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and the full Rust test suite (799 passed, 0 failed, 3 ignored): Manila Trading Nov/Q4 2026 `ledger.largest_expense` preserves the `PO-000014` / `PO-000015` ₱85,000 tie (never returning capital or revenue); Q4 2026 `ledger.largest_journal` returns `JE-000001` (₱500,000 owner initial capital infusion, `["asset", "equity"]`). Also verified F7.1 live inference parity with both Anthropic (`claude-haiku-4-5-20251001`) and SubQ (`subq-savant-1.4`). Pending: stacked draft PR, Devin Review, CI, and any review fixes before F7.3.
 
 16 Dec 2026 · **F7.1 review fixes** ([PR #142][f7-1-pr]). Fixed all 3 Devin Review findings: (1) made `ReportService::profit_and_loss_with_refs` a single atomic SQL CTE snapshot so totals and journal evidence cannot skew across concurrent commits; (2) relaxed `runnableOperations` and `operationChoice` in `resources/js/components/assistant/activity.ts` to filter to client-supported operations when the backend adds `reports.profit_and_loss`, keeping Account Activity / Category Activity runnable and `"total"` choices intact until F7.4. Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, Rust assistant suites (41 passed), `npm run types:check`, `npm run check`, `npm run test:frontend` (152 passed), and `npm run build`.
 

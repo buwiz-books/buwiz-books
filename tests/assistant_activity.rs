@@ -86,7 +86,7 @@ async fn a_bad_action_rejects_the_whole_batch_without_partial_results(app: Appli
     }
     for key in [
         "account activ",
-        "ledger.largest_expense",
+        "analysis.compare",
         "category activity or account activity",
     ] {
         let mut bad = req.clone();
@@ -161,7 +161,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
     }
     req["message"]["fields"]["category"] = json!({"id":str::uuid()});
     assert_eq!(send(&app, &user, req.clone()).await["kind"], "denied");
-    for key in ["ledger.largest_expense", "not.a_handler"] {
+    for key in ["analysis.compare", "not.a_handler"] {
         req["message"]["operation"] = json!(key);
         assert_eq!(send(&app, &user, req.clone()).await["kind"], "unavailable");
     }
@@ -403,5 +403,246 @@ async fn profit_and_loss_matches_december_1_to_14_report_and_bounds_evidence(app
         Decimal::from(98500)
     );
     assert_eq!(batch_reply["results"][1]["operation"], "ledger.account_activity");
+    Ok(())
+}
+
+#[laravel::test]
+async fn largest_expense_preserves_ties_and_largest_journal_identifies_capital(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = demo().await?;
+
+    // November 2026 largest expense: PO-000014 and PO-000015 tie at PHP 85,000.
+    let nov = json!({"mode": "month", "year": 2026, "month": 11});
+    let nov_expense = send(&app, &user, operation("ledger.largest_expense", json!({"period": nov}))).await;
+    assert_eq!(nov_expense["kind"], "result");
+    assert_eq!(nov_expense["operation"], "ledger.largest_expense");
+    assert_eq!(nov_expense["currency"], "PHP");
+    assert_eq!(nov_expense["filter"], json!({"status": "posted"}));
+    assert!(nov_expense.get("record").is_none());
+
+    let nov_metric = &nov_expense["metrics"][0];
+    assert_eq!(nov_metric["from"], "2026-11-01");
+    assert_eq!(nov_metric["to"], "2026-11-30");
+    assert_eq!(amount(&nov_metric["amount"]), Decimal::from(85000));
+    assert_eq!(nov_metric["tied"], true);
+    assert_eq!(nov_metric["count"], 2);
+    assert_eq!(nov_metric["omitted"], 0);
+    let nov_entries = nov_metric["entries"].as_array().unwrap();
+    let nov_numbers: Vec<&str> = nov_entries.iter().map(|e| e["number"].as_str().unwrap()).collect();
+    assert_eq!(nov_numbers, vec!["PO-000015", "PO-000014"]);
+    for e in nov_entries {
+        assert_eq!(amount(&e["amount"]), Decimal::from(85000));
+        assert_eq!(e["transaction_type"], "pay_out");
+        assert_eq!(e["account_types"], json!(["expense"]));
+    }
+    let nov_journal_numbers: Vec<&str> = nov_metric["journals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["number"].as_str().unwrap())
+        .collect();
+    assert_eq!(nov_journal_numbers, nov_numbers);
+
+    // Q4 2026 largest expense still returns the PO-000014 / PO-000015 tie (never JE-000001 capital or revenue).
+    let q4 = json!({"mode": "quarter", "year": 2026, "quarter": 4});
+    let q4_expense = send(&app, &user, operation("ledger.largest_expense", json!({"period": q4}))).await;
+    assert_eq!(q4_expense["kind"], "result");
+    assert_eq!(amount(&q4_expense["metrics"][0]["amount"]), Decimal::from(85000));
+    assert_eq!(q4_expense["metrics"][0]["tied"], true);
+    assert_eq!(q4_expense["metrics"][0]["count"], 2);
+    let q4_expense_numbers: Vec<&str> = q4_expense["metrics"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["number"].as_str().unwrap())
+        .collect();
+    assert_eq!(q4_expense_numbers, vec!["PO-000015", "PO-000014"]);
+
+    // December 2026 largest expense: single winner PO-000016 (PHP 40,000 rent expense).
+    let dec = json!({"mode": "month", "year": 2026, "month": 12});
+    let dec_expense = send(&app, &user, operation("ledger.largest_expense", json!({"period": dec}))).await;
+    assert_eq!(dec_expense["kind"], "result");
+    assert_eq!(amount(&dec_expense["metrics"][0]["amount"]), Decimal::from(40000));
+    assert_eq!(dec_expense["metrics"][0]["tied"], false);
+    assert_eq!(dec_expense["metrics"][0]["count"], 1);
+    assert_eq!(dec_expense["metrics"][0]["entries"][0]["number"], "PO-000016");
+
+    // Q4 2026 largest journal: JE-000001 (PHP 500,000 owner initial capital infusion, asset + equity).
+    let q4_journal = send(&app, &user, operation("ledger.largest_journal", json!({"period": q4}))).await;
+    assert_eq!(q4_journal["kind"], "result");
+    assert_eq!(q4_journal["operation"], "ledger.largest_journal");
+    assert_eq!(q4_journal["currency"], "PHP");
+    assert_eq!(q4_journal["filter"], json!({"status": "posted"}));
+    assert!(q4_journal.get("record").is_none());
+    let j_metric = &q4_journal["metrics"][0];
+    assert_eq!(amount(&j_metric["amount"]), Decimal::from(500000));
+    assert_eq!(j_metric["tied"], false);
+    assert_eq!(j_metric["count"], 1);
+    assert_eq!(j_metric["omitted"], 0);
+    let je1 = &j_metric["entries"][0];
+    assert_eq!(je1["number"], "JE-000001");
+    assert_eq!(je1["date"], "2026-10-02");
+    assert_eq!(je1["transaction_type"], "journal");
+    assert!(je1["description"].as_str().unwrap().to_lowercase().contains("capital"));
+    assert_eq!(je1["account_types"], json!(["asset", "equity"]));
+    assert_eq!(j_metric["journals"][0]["number"], "JE-000001");
+
+    // Aliases resolve identically.
+    for alias in ["/largest", "Largest expense", "biggest spend"] {
+        let via_alias = send(&app, &user, operation(alias, json!({"period": nov}))).await;
+        assert_eq!(via_alias["operation"], "ledger.largest_expense");
+        assert_eq!(via_alias["metrics"], nov_expense["metrics"]);
+    }
+    for alias in ["/topjournal", "Largest journal", "biggest entry"] {
+        let via_alias = send(&app, &user, operation(alias, json!({"period": q4}))).await;
+        assert_eq!(via_alias["operation"], "ledger.largest_journal");
+        assert_eq!(via_alias["metrics"], q4_journal["metrics"]);
+    }
+
+    // Empty period returns kind="empty" with zero entries.
+    let empty_period = json!({"mode": "month", "year": 2026, "month": 1});
+    for op in ["ledger.largest_expense", "ledger.largest_journal"] {
+        let empty = send(&app, &user, operation(op, json!({"period": empty_period}))).await;
+        assert_eq!(empty["kind"], "empty");
+        assert_eq!(empty["metrics"][0]["count"], 0);
+        assert_eq!(empty["metrics"][0]["tied"], false);
+        assert_eq!(empty["metrics"][0]["entries"], json!([]));
+        assert_eq!(empty["metrics"][0]["journals"], json!([]));
+    }
+
+    // Unexpected fields are rejected with 422.
+    app.post(PATH)
+        .acting_as(&user)
+        .json(operation(
+            "ledger.largest_expense",
+            json!({"period": nov, "account": "10200"}),
+        ))
+        .await
+        .assert_status(422);
+    app.post(PATH)
+        .acting_as(&user)
+        .json(operation(
+            "ledger.largest_journal",
+            json!({"period": q4, "status": "draft"}),
+        ))
+        .await
+        .assert_status(422);
+
+    // Mixed batch combines largest_expense and largest_journal cleanly.
+    let mut batch = operation("ledger.largest_expense", json!({}));
+    batch["message"] = json!({
+        "kind": "batch",
+        "actions": [
+            {"operation": "ledger.largest_expense", "metric_version": 1, "fields": {"period": nov}},
+            {"operation": "ledger.largest_journal", "metric_version": 1, "fields": {"period": q4}}
+        ]
+    });
+    let batch_reply = send(&app, &user, batch).await;
+    assert_eq!(batch_reply["kind"], "batch");
+    assert_eq!(batch_reply["results"][0]["operation"], "ledger.largest_expense");
+    assert_eq!(batch_reply["results"][0]["metrics"][0]["tied"], true);
+    assert_eq!(batch_reply["results"][1]["operation"], "ledger.largest_journal");
+    assert_eq!(
+        batch_reply["results"][1]["metrics"][0]["entries"][0]["number"],
+        "JE-000001"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn reversed_expense_in_same_period_does_not_win_largest_expense(app: Application) -> laravel::Result<()> {
+    use app::accounting::{AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+    use app::tenancy::with_workspace_context;
+    use laravel::str::Uuid;
+    use laravel::time::civil::Date;
+
+    let user = demo().await?;
+    let (ws_id, cash_id, rent_id): (Uuid, Uuid, Uuid) = with_admin_context(async move || {
+        let ws_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = 'manila-trading'")
+            .scalar()
+            .await?
+            .expect("demo workspace");
+        let cash_id: Uuid =
+            db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '10200'")
+                .scalar()
+                .await?
+                .expect("cash account");
+        let rent_id: Uuid = db::query!(
+            "SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_type = 'expense' AND parent_id IS NOT NULL ORDER BY account_number ASC LIMIT 1"
+        )
+        .scalar()
+        .await?
+        .expect("expense account");
+        Ok((ws_id, cash_id, rent_id))
+    })
+    .await?;
+
+    let actor_id = i64::try_from(user.id).expect("user id fits i64");
+    with_workspace_context(
+        ws_id,
+        Some(actor_id),
+        app::models::WorkspaceRole::Owner,
+        async move |_| {
+            let orig = JournalService::create_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                CreateJournalInput {
+                    entry_date: "2026-12-10".parse::<Date>().unwrap(),
+                    transaction_type: TransactionKind::PayOut,
+                    description: "Canceled duplicate wire".to_string(),
+                    reference: Some("DUP-WIRE".to_string()),
+                    currency_code: "PHP".to_string(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines: vec![
+                        JournalLineInput {
+                            account_id: rent_id,
+                            description: None,
+                            debit: Decimal::from(999999),
+                            credit: Decimal::from(0),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                        JournalLineInput {
+                            account_id: cash_id,
+                            description: None,
+                            debit: Decimal::from(0),
+                            credit: Decimal::from(999999),
+                            party_id: None,
+                            tax_code_id: None,
+                            dimension_id: None,
+                        },
+                    ],
+                },
+                true,
+            )
+            .await?;
+
+            JournalService::amend_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                orig.header.id,
+                AmendJournalInput {
+                    amendment_date: "2026-12-11".parse::<Date>().unwrap(),
+                    reason: "Duplicate entry reversed".to_string(),
+                    replacement: None,
+                },
+            )
+            .await?;
+            Ok(())
+        },
+    )
+    .await?;
+
+    let dec = json!({"mode": "month", "year": 2026, "month": 12});
+    let dec_expense = send(&app, &user, operation("ledger.largest_expense", json!({"period": dec}))).await;
+    assert_eq!(dec_expense["kind"], "result");
+    assert_eq!(amount(&dec_expense["metrics"][0]["amount"]), Decimal::from(40000));
+    assert_eq!(dec_expense["metrics"][0]["entries"][0]["number"], "PO-000016");
     Ok(())
 }
