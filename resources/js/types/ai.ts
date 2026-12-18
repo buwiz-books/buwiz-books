@@ -33,10 +33,19 @@ export interface AiProviderKindOption {
     default_base_url: string | null;
 }
 
+export interface AiTaskSpec {
+    name: string;
+    capability: AiCapability;
+    label: string;
+    hint: string;
+}
+
 export interface AiSettingsPayload {
     connections: AiConnectionItem[];
     models: AiModelItem[];
     defaults: Record<AiCapability, string[]>;
+    task_overrides: Record<string, string[]>;
+    tasks: AiTaskSpec[];
     budget: { monthly_budget_usd: string | null; monthly_request_cap: number | null };
     provider_kinds: AiProviderKindOption[];
     capabilities: AiCapability[];

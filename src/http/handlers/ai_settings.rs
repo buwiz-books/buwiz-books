@@ -6,6 +6,7 @@ use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::ai::ROUTABLE_TASKS;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{
     AiCapability, AiCapabilityDefault, AiConnection, AiModel, AiProviderKind, User, WorkspacePolicy, WorkspaceRole,
@@ -62,6 +63,12 @@ struct BudgetRow {
     request_cap: Option<i32>,
 }
 
+#[derive(db::FromRow)]
+struct TaskOverrideRow {
+    task: String,
+    model_ids: DbJson<Vec<Uuid>>,
+}
+
 /// Everything the Settings → AI tab renders. Keys are never included: connections carry only their mask.
 pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
     let connections: Vec<AiConnection> = db::query!(
@@ -81,6 +88,10 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
     .await?;
     let defaults: Vec<AiCapabilityDefault> =
         db::query!("SELECT * FROM ai_capability_defaults WHERE workspace_id = {ws_id}")
+            .select_as()
+            .await?;
+    let task_override_rows: Vec<TaskOverrideRow> =
+        db::query!("SELECT task, model_ids FROM ai_task_overrides WHERE workspace_id = {ws_id}")
             .select_as()
             .await?;
     let budget: Option<BudgetRow> = db::query!(
@@ -113,10 +124,39 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         })
         .collect();
 
+    let task_overrides: serde_json::Map<String, Value> = ROUTABLE_TASKS
+        .iter()
+        .map(|spec| {
+            let ids: Vec<Uuid> = task_override_rows
+                .iter()
+                .find(|row| row.task == spec.name)
+                .map(|row| {
+                    row.model_ids
+                        .0
+                        .iter()
+                        .copied()
+                        .filter(|id| models.iter().any(|m| m.id == *id && m.declares(spec.capability)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (spec.name.to_string(), json!(ids))
+        })
+        .collect();
+
     Ok(json!({
         "connections": connections,
         "models": models,
         "defaults": defaults,
+        "task_overrides": task_overrides,
+        "tasks": ROUTABLE_TASKS
+            .iter()
+            .map(|spec| json!({
+                "name": spec.name,
+                "capability": spec.capability.as_str(),
+                "label": spec.label,
+                "hint": spec.hint,
+            }))
+            .collect::<Vec<_>>(),
         "budget": {
             "monthly_budget_usd": budget.budget_usd,
             "monthly_request_cap": budget.request_cap,

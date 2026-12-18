@@ -1,3 +1,5 @@
+use app::ai::Ai;
+use app::assistant::plan::ASSISTANT_PLAN;
 use app::models::{AiCapabilities, User, WorkspaceRole};
 use app::tenancy::with_admin_context;
 use laravel::db;
@@ -705,10 +707,119 @@ async fn only_owners_and_admins_can_manage_ai_settings(app: Application) -> lara
         .json(json!({ "model_ids": [] }))
         .await
         .assert_status(403);
+    app.put("/w/ai-rbac/ai/tasks/assistant_plan")
+        .acting_as(&bookkeeper)
+        .json(json!({ "model_ids": [] }))
+        .await
+        .assert_status(403);
     app.patch("/w/ai-rbac/ai")
         .acting_as(&bookkeeper)
         .json(json!({ "monthly_budget_usd": "1", "monthly_request_cap": 1 }))
         .await
         .assert_status(403);
+    Ok(())
+}
+
+#[laravel::test]
+async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-tasks.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-tasks").await;
+    let connection_id = add_openai(&app, &owner, "ai-tasks").await;
+
+    // Fast non-reasoning text model + reasoning text model.
+    let fast_resp = app
+        .post("/w/ai-tasks/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": connection_id,
+            "model_id": "gpt-4.1-mini",
+            "display_name": "Fast Mini",
+            "capabilities": ["text"],
+        }))
+        .await;
+    fast_resp.assert_status(201);
+    let fast_id = fast_resp.json()["models"][0]["id"].as_str().unwrap().to_string();
+
+    let reasoning_resp = app
+        .post("/w/ai-tasks/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": connection_id,
+            "model_id": "o3-mini",
+            "display_name": "Reasoning O3",
+            "capabilities": ["text"],
+        }))
+        .await;
+    reasoning_resp.assert_status(201);
+    let reasoning_id = reasoning_resp.json()["models"][1]["id"].as_str().unwrap().to_string();
+
+    // GET /ai includes routable tasks and empty task_overrides.
+    let initial: Value = app.get("/w/ai-tasks/ai").acting_as(&owner).await.json();
+    let task_names: Vec<&str> = initial["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(task_names.contains(&"assistant_plan"));
+    assert!(task_names.contains(&"assistant_query_plan"));
+    assert_eq!(initial["task_overrides"]["assistant_plan"], json!([]));
+
+    // Unknown task -> 404; wrong capability (text-only model on vision task) -> 422.
+    app.put("/w/ai-tasks/ai/tasks/does_not_exist")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [fast_id] }))
+        .await
+        .assert_status(404);
+    app.put("/w/ai-tasks/ai/tasks/statement_extraction")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [fast_id] }))
+        .await
+        .assert_status(422);
+
+    // Set text capability default to reasoning model, then override assistant_plan to fast model.
+    app.put("/w/ai-tasks/ai/defaults/text")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [reasoning_id] }))
+        .await
+        .assert_status(200);
+    assert!(
+        Ai::for_workspace(ws_id, None)
+            .has_reasoning_candidate(ASSISTANT_PLAN)
+            .await?
+    );
+
+    let updated = app
+        .put("/w/ai-tasks/ai/tasks/assistant_plan")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [fast_id, fast_id] }))
+        .await;
+    updated.assert_status(200);
+    let updated_json: Value = updated.json();
+    assert_eq!(updated_json["task_overrides"]["assistant_plan"], json!([fast_id]));
+    assert!(
+        !Ai::for_workspace(ws_id, None)
+            .has_reasoning_candidate(ASSISTANT_PLAN)
+            .await?,
+        "assistant_plan override must take precedence over text capability default"
+    );
+
+    // Clearing the override restores fallback to the text capability default.
+    let cleared = app
+        .put("/w/ai-tasks/ai/tasks/assistant_plan")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [] }))
+        .await;
+    cleared.assert_status(200);
+    assert_eq!(cleared.json()["task_overrides"]["assistant_plan"], json!([]));
+    assert!(
+        Ai::for_workspace(ws_id, None)
+            .has_reasoning_candidate(ASSISTANT_PLAN)
+            .await?,
+        "clearing task override must fall back to capability default"
+    );
+
     Ok(())
 }

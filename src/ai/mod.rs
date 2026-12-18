@@ -31,6 +31,64 @@ pub struct AiTask {
     pub capability: AiCapability,
 }
 
+/// Metadata for an AI task that workspace admins can route to a specific model chain.
+#[derive(Clone, Copy, Debug)]
+pub struct AiTaskSpec {
+    pub name: &'static str,
+    pub capability: AiCapability,
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+pub const ROUTABLE_TASKS: &[AiTaskSpec] = &[
+    AiTaskSpec {
+        name: "assistant_plan",
+        capability: AiCapability::Text,
+        label: "Assistant routing & planning",
+        hint: "Fast non-reasoning model recommended for Books AI intent routing and single-pass planning.",
+    },
+    AiTaskSpec {
+        name: "assistant_query_plan",
+        capability: AiCapability::Text,
+        label: "Assistant ledger query planning",
+        hint: "Builds typed read-only ledger queries (codemode.query) when planning runs in two steps.",
+    },
+    AiTaskSpec {
+        name: "workspace_assistant",
+        capability: AiCapability::Text,
+        label: "Assistant chat",
+        hint: "General Books assistant replies and explanations.",
+    },
+    AiTaskSpec {
+        name: "rule_scan",
+        capability: AiCapability::Text,
+        label: "Business rule scan notes",
+        hint: "Explains suggested accounting rule matches during scans.",
+    },
+    AiTaskSpec {
+        name: "statement_extraction",
+        capability: AiCapability::Vision,
+        label: "Statement OCR & extraction",
+        hint: "Reads uploaded bank statement scans and PDFs.",
+    },
+    AiTaskSpec {
+        name: "bank_import_classification",
+        capability: AiCapability::Decision,
+        label: "Bank import classification",
+        hint: "Fast category decisions for imported bank lines.",
+    },
+    AiTaskSpec {
+        name: "bank_import_classification_structured",
+        capability: AiCapability::Text,
+        label: "Bank import structured fallback",
+        hint: "Structured text fallback when no decision model is configured.",
+    },
+];
+
+pub fn find_routable_task(name: &str) -> Option<&'static AiTaskSpec> {
+    ROUTABLE_TASKS.iter().find(|spec| spec.name == name)
+}
+
 #[derive(Debug)]
 pub struct AiOutcome<T> {
     pub value: T,
