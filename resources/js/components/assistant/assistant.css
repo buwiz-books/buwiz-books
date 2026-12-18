@@ -540,6 +540,41 @@
     text-decoration: underline;
     text-underline-offset: 3px;
 }
+.ba-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-block: 10px 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--rule);
+}
+.ba-card-actions .ba-card-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 550;
+    line-height: 1.2;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+        background-color 120ms ease,
+        border-color 120ms ease,
+        opacity 120ms ease;
+}
+.ba-card-actions .ba-card-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+}
+.ba-card-actions .ba-card-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
 [data-journal-ref]:focus {
     outline: 2px solid var(--color-app-header-teal);
     outline-offset: -2px;

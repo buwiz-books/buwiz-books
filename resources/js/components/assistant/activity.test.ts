@@ -530,15 +530,17 @@ describe('Books activity', () => {
                         release('ledger.account_activity'),
                         release('accounts.category_activity'),
                         release('reports.profit_and_loss'),
+                        release('reports.balance_sheet'),
                     ],
                 },
                 [
                     preview('ledger.account_activity'),
                     preview('accounts.category_activity'),
                     preview('reports.profit_and_loss'),
+                    preview('reports.balance_sheet'),
                 ],
             ),
-        ).toEqual(['ledger.account_activity', 'accounts.category_activity']);
+        ).toEqual(['ledger.account_activity', 'accounts.category_activity', 'reports.profit_and_loss']);
 
         const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
             Response.json({
@@ -546,7 +548,12 @@ describe('Books activity', () => {
                 result: {
                     kind: 'choose',
                     missing: ['operation'],
-                    operations: ['ledger.account_activity', 'accounts.category_activity', 'reports.profit_and_loss'],
+                    operations: [
+                        'ledger.account_activity',
+                        'accounts.category_activity',
+                        'reports.profit_and_loss',
+                        'reports.balance_sheet',
+                    ],
                     candidates: [],
                 },
             }),
@@ -560,7 +567,7 @@ describe('Books activity', () => {
             expect('pending' in reply ? reply.pending : undefined).toEqual({
                 kind: 'choose',
                 missing: ['operation'],
-                operations: ['ledger.account_activity', 'accounts.category_activity'],
+                operations: ['ledger.account_activity', 'accounts.category_activity', 'reports.profit_and_loss'],
                 candidates: [],
             });
         } finally {
@@ -568,7 +575,7 @@ describe('Books activity', () => {
         }
     });
 
-    it('falls back cleanly when the server returns an unrendered ranking operation', async () => {
+    it('falls back cleanly when the server returns an unrendered future operation', async () => {
         const draft = crypto.randomUUID();
         const fetch = vi
             .spyOn(globalThis, 'fetch')
@@ -577,7 +584,7 @@ describe('Books activity', () => {
                     ...response,
                     result: {
                         kind: 'choose',
-                        operation: 'ledger.largest_expense',
+                        operation: 'reports.balance_sheet',
                         draft,
                         missing: ['period'],
                         candidates: [],
@@ -589,7 +596,7 @@ describe('Books activity', () => {
                     ...response,
                     result: {
                         kind: 'result',
-                        operation: 'ledger.largest_expense',
+                        operation: 'reports.balance_sheet',
                         scope: crypto.randomUUID(),
                         as_of: '2026-12-16T00:00:00Z',
                         currency: 'PHP',
@@ -602,19 +609,131 @@ describe('Books activity', () => {
         try {
             const chooseReply = await readQuestion(
                 'demo',
-                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'largest expense' } },
+                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'balance sheet' } },
                 new AbortController().signal,
             );
             expect(chooseReply).toEqual({ error: 'Books couldn’t verify this request.', fallback: true });
 
             const resultReply = await readQuestion(
                 'demo',
-                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'largest expense' } },
+                { thread: req.thread, turn: req.turn, message: { kind: 'question', question: 'balance sheet' } },
                 new AbortController().signal,
             );
             expect(resultReply).toEqual({ error: 'Books couldn’t verify this request.', fallback: true });
         } finally {
             fetch.mockRestore();
         }
+    });
+
+    it('validates Comparison, Breakdown, Ranking, and P&L responses and builds card action requests', () => {
+        const scope = crypto.randomUUID();
+        const accountId = crypto.randomUUID();
+        const j1 = crypto.randomUUID();
+        const j2 = crypto.randomUUID();
+
+        const pnl = metric.parse({
+            kind: 'result',
+            operation: 'reports.profit_and_loss',
+            metric_version: 1,
+            scope,
+            as_of: '2026-12-16T00:00:00Z',
+            currency: 'PHP',
+            filter: { status: 'posted' },
+            metrics: [
+                {
+                    from: '2026-12-01',
+                    to: '2026-12-14',
+                    count: 1,
+                    omitted: 0,
+                    journals: [{ id: j1, number: 'INV-000010', date: '2026-12-10' }],
+                    revenue: '178500',
+                    cost_of_revenue: '0',
+                    gross_profit: '178500',
+                    expenses: '80000',
+                    operating_income: '98500',
+                    other_income: '0',
+                    other_expenses: '0',
+                    net_other_income: '0',
+                    net: '98500',
+                },
+            ],
+        });
+        expect(sourcePath('manila-trading', pnl, 0)).toBe(
+            '/w/manila-trading/financials?tab=profit-loss&from=2026-12-01&to=2026-12-14',
+        );
+        expect(sourcePath('manila-trading', pnl, 0, 0)).toBe(`/w/manila-trading/transactions/${j1}`);
+
+        const cmp = metric.parse({
+            kind: 'result',
+            operation: 'analysis.compare',
+            target_operation: 'ledger.account_activity',
+            metric_version: 1,
+            scope: crypto.randomUUID(),
+            as_of: '2026-12-16T00:00:00Z',
+            currency: 'PHP',
+            record: { id: accountId, label: '10200 Cash in Bank', detail: 'Asset' },
+            filter: { status: 'posted' },
+            metrics: [
+                {
+                    from: '2026-12-01',
+                    to: '2026-12-14',
+                    prior_from: '2026-11-01',
+                    prior_to: '2026-11-14',
+                    count: 2,
+                    omitted: 0,
+                    journals: [
+                        { id: j1, number: 'INV-000010', date: '2026-12-10' },
+                        { id: j2, number: 'INV-000005', date: '2026-11-08' },
+                    ],
+                    current: {
+                        from: '2026-12-01',
+                        to: '2026-12-14',
+                        net: '106550',
+                        debit: '178500',
+                        credit: '71950',
+                        opening: '0',
+                        closing: '106550',
+                        count: 1,
+                    },
+                    previous: {
+                        from: '2026-11-01',
+                        to: '2026-11-14',
+                        net: '175520',
+                        debit: '200000',
+                        credit: '24480',
+                        opening: '0',
+                        closing: '175520',
+                        count: 1,
+                    },
+                    delta: '-68970',
+                    debit_delta: '-21500',
+                    credit_delta: '47470',
+                    percent: '-39.29',
+                    current_count: 1,
+                    previous_count: 1,
+                },
+            ],
+        });
+        expect(sourcePath('manila-trading', cmp, 0, 1)).toContain('date_from=2026-11-01&date_to=2026-11-14');
+
+        // Adjacent-period comparison slices may legitimately share a journal as current in one slice and prior in the next.
+        expect(() =>
+            metric.parse({
+                ...cmp,
+                metrics: [
+                    {
+                        ...cmp.metrics[0],
+                        from: '2026-11-01',
+                        to: '2026-11-30',
+                        prior_from: '2026-10-01',
+                        prior_to: '2026-10-31',
+                        count: 1,
+                        omitted: 0,
+                        journals: [{ id: j2, number: 'INV-000005', date: '2026-11-08' }],
+                    },
+                    cmp.metrics[0],
+                ],
+            }),
+        ).not.toThrow();
     });
 });

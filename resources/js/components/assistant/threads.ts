@@ -4,13 +4,17 @@ import { workspacePath } from '@/types/books';
 import { changed, editableField, snapshot, type ContextItem, type Snapshot } from './api';
 import type { AppliedView, GuidedDraft, Tag } from './tokens';
 import {
+    cardActionRequest,
     choiceFields,
     editRead,
+    includeDraftsDraft,
+    metricTitle,
     questionView,
     readActivity,
     readQuestion,
     submitReview,
     type ActivityRequest,
+    type CardAction,
     type Metric,
     type PendingChoice,
     type QuestionRequest,
@@ -263,6 +267,36 @@ export function respond(thread: Thread, turn: Turn, response: 'approve' | 'revok
 
 type Message = Thread['messages'][number];
 
+export function enqueueCardAction(
+    thread: Thread,
+    result: Metric,
+    action: CardAction,
+    ids: { thread: string; turn: string } = { thread: crypto.randomUUID(), turn: crypto.randomUUID() },
+): Thread {
+    if (thread.queue.length) return thread;
+    const reference = thread.reference ?? ids.thread;
+    if (action === 'include_drafts') {
+        const draft = includeDraftsDraft(result);
+        if (!draft) return thread;
+        const activity = { thread: reference, turn: ids.turn, draft };
+        return {
+            ...thread,
+            reference,
+            queue: [
+                ...thread.queue,
+                { activity, question: `Include drafts for ${metricTitle(result)}`, context: [], images: [] },
+            ],
+        };
+    }
+    const built = cardActionRequest(result, action, reference, ids.turn);
+    if (!built) return thread;
+    return {
+        ...thread,
+        reference,
+        queue: [...thread.queue, { request: built.request, question: built.question, context: [], images: [] }],
+    };
+}
+
 export function readControl(thread: Thread, message: Message, runnable: string[]) {
     if (
         !thread.reference ||
@@ -277,7 +311,8 @@ export function readControl(thread: Thread, message: Message, runnable: string[]
         return;
     const { activity, request, readings } = message;
     if ((activity ?? request)?.thread !== thread.reference) return;
-    if (readings?.length && readings.every((r) => runnable.includes(r.operation))) return 'Edit';
+    if (readings?.length && readings.every((r) => editRead(r) !== undefined && runnable.includes(r.operation)))
+        return 'Edit';
     if (activity && !activity.draft.actions.every((a) => runnable.includes(a.operation))) return;
     if (request?.expected && !runnable.includes(request.expected)) return;
     if (message.retryable && request?.message.kind !== 'resume') return 'Retry';
@@ -287,8 +322,11 @@ export function readControl(thread: Thread, message: Message, runnable: string[]
 export function reopenRead(thread: Thread, message: Message, runnable: string[], turn: string): Thread {
     const control = readControl(thread, message, runnable);
     if (!control) return thread;
-    if (control === 'Edit' && message.readings)
-        return { ...thread, draft: '!', guided: { active: 0, actions: message.readings.map(editRead) } };
+    if (control === 'Edit' && message.readings) {
+        const actions = message.readings.map(editRead).filter((a): a is NonNullable<typeof a> => a !== undefined);
+        if (actions.length !== message.readings.length) return thread;
+        return { ...thread, draft: '!', guided: { active: 0, actions } };
+    }
     if (control === 'Use guided chat') return { ...thread, draft: '!' };
     const { activity, request, question } = message;
     if (!turn || turn === (activity ?? request)?.turn) return thread;

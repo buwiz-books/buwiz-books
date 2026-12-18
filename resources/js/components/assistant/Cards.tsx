@@ -3,16 +3,54 @@ import { defineCatalog } from '@json-render/core';
 import { defineRegistry, JSONUIProvider, Renderer } from '@json-render/react';
 import { schema } from '@json-render/react/schema';
 import { z } from 'zod';
-import { ShieldCheck, ListChecks, ReceiptText } from 'lucide-react';
+import { ArrowLeftRight, ListChecks, PieChart, ReceiptText, ShieldCheck, Trophy } from 'lucide-react';
 import { choice, financial, type Card } from './catalog';
-import { metric, type Metric, type ServerReview, sourcePath } from './activity';
+import {
+    metric,
+    metricTitle,
+    sourcePath,
+    type BreakdownMetric,
+    type CardAction,
+    type ComparisonMetric,
+    type Metric,
+    type RankingMetric,
+    type ServerReview,
+    type StandardMetric,
+} from './activity';
 import { Link } from '@inertiajs/react';
 import { formatMoney } from '@/lib/money';
 import type { Snapshot } from './api';
 
+const standardResult = metric.refine(
+    (r): r is StandardMetric =>
+        r.operation === 'ledger.account_activity' ||
+        r.operation === 'accounts.category_activity' ||
+        r.operation === 'reports.profit_and_loss',
+);
+const comparisonResult = metric.refine((r): r is ComparisonMetric => r.operation === 'analysis.compare');
+const breakdownResult = metric.refine((r): r is BreakdownMetric => r.operation === 'analysis.breakdown');
+const rankingResult = metric.refine(
+    (r): r is RankingMetric => r.operation === 'ledger.largest_expense' || r.operation === 'ledger.largest_journal',
+);
+
 const catalog = defineCatalog(schema, {
     components: {
-        Metric: { props: z.strictObject({ result: metric }), description: 'Books activity from a typed read only' },
+        Metric: {
+            props: z.strictObject({ result: standardResult }),
+            description: 'Books activity from a typed read only',
+        },
+        Comparison: {
+            props: z.strictObject({ result: comparisonResult }),
+            description: 'Books period comparison on a verified scope',
+        },
+        Breakdown: {
+            props: z.strictObject({ result: breakdownResult }),
+            description: 'Books top contributors and remainder on a verified scope',
+        },
+        Ranking: {
+            props: z.strictObject({ result: rankingResult }),
+            description: 'Books largest entries with ties preserved',
+        },
         Financial: { props: financial, description: 'A snapshot selected by the user' },
         Choice: { props: choice, description: 'One or several answers and optional free text' },
         Approval: { props: z.strictObject({}), description: 'A Books-controlled, one-time permission request' },
@@ -29,11 +67,149 @@ export interface Approval {
 }
 interface Interaction {
     source?: { slug: string; navigate: () => void };
+    runnable?: string[];
+    actionsDisabled?: boolean;
+    onAction?: (result: Metric, action: CardAction) => void;
     snapshots?: Snapshot[];
     approval?: Approval;
     decide: (decision: string, answer?: string) => void;
 }
 const InteractionContext = createContext<Interaction | null>(null);
+
+function JournalEvidence({
+    slug,
+    navigate,
+    result,
+    sliceIndex,
+    count,
+    omitted,
+    journals,
+}: {
+    slug: string;
+    navigate: () => void;
+    result: Metric;
+    sliceIndex: number;
+    count: number;
+    omitted: number;
+    journals: { id: string; number: string; date: string }[];
+}) {
+    if (count === 0) return null;
+    return (
+        <details>
+            <summary className="cursor-pointer">
+                {count} {count === 1 ? 'journal' : 'journals'}
+            </summary>
+            {journals.map((j, k) => (
+                <Link
+                    key={j.id}
+                    href={sourcePath(slug, result, sliceIndex, k)}
+                    onClick={navigate}
+                    className="flex justify-between gap-2 py-1"
+                    onSuccess={() => {
+                        requestAnimationFrame(() => {
+                            const row = document.querySelector<HTMLElement>(`[data-journal-ref="${j.id}"]`);
+                            row?.scrollIntoView({ block: 'center' });
+                            row?.focus({ preventScroll: true });
+                        });
+                    }}
+                >
+                    {j.number}
+                    <span>{j.date}</span>
+                </Link>
+            ))}
+            {omitted > 0 && <small>{omitted} more on the source page</small>}
+        </details>
+    );
+}
+
+function CardActions({ result, sliceIndex = 0 }: { result: Metric; sliceIndex?: number }) {
+    const interaction = useContext(InteractionContext);
+    const source = interaction?.source;
+    if (!source) return null;
+    const { slug, navigate } = source;
+    const runnable = interaction.runnable ?? [];
+    const onAction = interaction.onAction;
+    const disabled = Boolean(interaction.actionsDisabled);
+    const singleSlice = result.metrics.length === 1;
+    const isScopedTarget =
+        result.operation === 'ledger.account_activity' ||
+        result.operation === 'accounts.category_activity' ||
+        result.operation === 'reports.profit_and_loss';
+    const canCompare = Boolean(onAction && singleSlice && isScopedTarget && runnable.includes('analysis.compare'));
+    const canBreakdown = Boolean(
+        onAction &&
+        singleSlice &&
+        (isScopedTarget || result.operation === 'analysis.compare') &&
+        runnable.includes('analysis.breakdown'),
+    );
+    const targetOp =
+        result.operation === 'analysis.compare' || result.operation === 'analysis.breakdown'
+            ? result.target_operation
+            : result.operation;
+    const canIncludeDrafts = Boolean(
+        onAction &&
+        targetOp === 'ledger.account_activity' &&
+        'record' in result &&
+        result.record &&
+        'status' in result.filter &&
+        result.filter.status === 'posted' &&
+        runnable.includes('ledger.account_activity'),
+    );
+
+    const showSource = singleSlice;
+    if (!canCompare && !canBreakdown && !canIncludeDrafts && !showSource) return null;
+
+    return (
+        <div className="ba-card-actions" role="group" aria-label="Card actions">
+            {canCompare && (
+                <button
+                    type="button"
+                    className="ba-card-btn"
+                    disabled={disabled}
+                    onClick={() => onAction?.(result, 'compare')}
+                >
+                    Compare
+                </button>
+            )}
+            {canBreakdown && (
+                <button
+                    type="button"
+                    className="ba-card-btn"
+                    disabled={disabled}
+                    onClick={() => onAction?.(result, 'breakdown')}
+                >
+                    Break down
+                </button>
+            )}
+            {canIncludeDrafts && (
+                <button
+                    type="button"
+                    className="ba-card-btn"
+                    disabled={disabled}
+                    onClick={() => onAction?.(result, 'include_drafts')}
+                >
+                    Include drafts
+                </button>
+            )}
+            {showSource && (
+                <>
+                    <Link className="ba-card-btn" href={sourcePath(slug, result, sliceIndex)} onClick={navigate}>
+                        Open source
+                    </Link>
+                    {result.operation === 'analysis.compare' && (
+                        <Link
+                            className="ba-card-btn"
+                            href={sourcePath(slug, result, sliceIndex, undefined, 'prior')}
+                            onClick={navigate}
+                        >
+                            Prior source
+                        </Link>
+                    )}
+                </>
+            )}
+        </div>
+    );
+}
 
 function Financial({ index }: { index: number }) {
     const item = useContext(InteractionContext)?.snapshots?.[index];
@@ -266,36 +442,41 @@ function ApprovalCard() {
     );
 }
 
-function MetricCard({ result }: { result: Metric }) {
+function MetricCard({ result }: { result: StandardMetric }) {
     const source = useContext(InteractionContext)?.source;
     if (!source) return null;
     const { slug, navigate } = source;
     const value = (amount: string) => formatMoney(amount, result.currency);
     const ledger = result.operation === 'ledger.account_activity';
+    const pnl = result.operation === 'reports.profit_and_loss';
+    const subtitle = ledger
+        ? `${result.filter.status} · Ledger`
+        : pnl
+          ? 'Posted · Profit & Loss'
+          : result.filter.include_children
+            ? 'Posted · Includes children'
+            : 'Posted · This category only';
     return (
         <section className="ba-card ba-metric">
             <h3>
                 <ReceiptText size={18} />
-                {result.record.label}
+                {metricTitle(result)}
             </h3>
             <p className="ba-note">
-                {ledger
-                    ? `${result.filter.status} · Ledger`
-                    : result.filter.include_children
-                      ? 'Posted · Includes children'
-                      : 'Posted · This category only'}{' '}
-                · {result.currency}
+                {subtitle} · {result.currency}
             </p>
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
-                    <div className="flex flex-wrap justify-between gap-x-3">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
                         <span>
                             {m.from}
                             {m.to !== m.from && ` – ${m.to}`}
                         </span>
-                        <Link href={sourcePath(slug, result, i)} onClick={navigate}>
-                            Open {ledger ? 'Ledger' : 'category'}
-                        </Link>
+                        {result.metrics.length > 1 && (
+                            <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                Open source
+                            </Link>
+                        )}
                     </div>
                     {m.count === 0 ? (
                         <>
@@ -317,7 +498,9 @@ function MetricCard({ result }: { result: Metric }) {
                         <>
                             <p className="my-1 text-lg font-semibold tabular-nums">
                                 {value(m.net)}{' '}
-                                <span className="text-xs font-normal">{ledger ? 'Net change' : 'Category total'}</span>
+                                <span className="text-xs font-normal">
+                                    {ledger ? 'Net change' : pnl ? 'Net income' : 'Category total'}
+                                </span>
                             </p>
                             {'debit' in m && (
                                 <dl>
@@ -339,36 +522,267 @@ function MetricCard({ result }: { result: Metric }) {
                                     </div>
                                 </dl>
                             )}
-                            <details>
-                                <summary className="cursor-pointer">
-                                    {m.count} {m.count === 1 ? 'journal' : 'journals'}
-                                </summary>
-                                {m.journals.map((j, k) => (
-                                    <Link
-                                        key={j.id}
-                                        href={sourcePath(slug, result, i, k)}
-                                        onClick={navigate}
-                                        className="flex justify-between gap-2 py-1"
-                                        onSuccess={() => {
-                                            requestAnimationFrame(() => {
-                                                const row = document.querySelector<HTMLElement>(
-                                                    `[data-journal-ref="${j.id}"]`,
-                                                );
-                                                row?.scrollIntoView({ block: 'center' });
-                                                row?.focus({ preventScroll: true });
-                                            });
-                                        }}
-                                    >
-                                        {j.number}
-                                        <span>{j.date}</span>
-                                    </Link>
-                                ))}
-                                {m.omitted > 0 && <small>{m.omitted} more on the source page</small>}
-                            </details>
+                            {'revenue' in m && (
+                                <dl>
+                                    <div>
+                                        <dt>Revenue</dt>
+                                        <dd>{value(m.revenue)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Cost of revenue</dt>
+                                        <dd>{value(m.cost_of_revenue)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Gross profit</dt>
+                                        <dd>{value(m.gross_profit)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Expenses</dt>
+                                        <dd>{value(m.expenses)}</dd>
+                                    </div>
+                                </dl>
+                            )}
+                            <JournalEvidence
+                                slug={slug}
+                                navigate={navigate}
+                                result={result}
+                                sliceIndex={i}
+                                count={m.count}
+                                omitted={m.omitted}
+                                journals={m.journals}
+                            />
                         </>
                     )}
                 </div>
             ))}
+            <CardActions result={result} />
+            <small className="ba-note">Books · As of {new Date(result.as_of).toLocaleString()}</small>
+        </section>
+    );
+}
+
+function ComparisonCard({ result }: { result: ComparisonMetric }) {
+    const source = useContext(InteractionContext)?.source;
+    if (!source) return null;
+    const { slug, navigate } = source;
+    const value = (amount: string) => formatMoney(amount, result.currency);
+    const signedDelta = (amount: string) => (amount.startsWith('-') ? value(amount) : `+${value(amount)}`);
+    return (
+        <section className="ba-card ba-metric ba-comparison">
+            <h3>
+                <ArrowLeftRight size={18} />
+                {metricTitle(result)}
+            </h3>
+            <p className="ba-note">Period comparison · {result.currency}</p>
+            {result.metrics.map((m, i) => (
+                <div key={m.from} className="mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
+                        <p className="my-1 text-lg font-semibold tabular-nums">
+                            {signedDelta(m.delta)}{' '}
+                            {m.percent !== null && (
+                                <span className="text-xs font-normal">
+                                    ({m.percent.startsWith('-') ? m.percent : `+${m.percent}`}%)
+                                </span>
+                            )}
+                        </p>
+                        {result.metrics.length > 1 && (
+                            <span className="flex items-center gap-1.5">
+                                <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                    Open source
+                                </Link>
+                                <Link
+                                    className="ba-card-btn"
+                                    href={sourcePath(slug, result, i, undefined, 'prior')}
+                                    onClick={navigate}
+                                >
+                                    Prior source
+                                </Link>
+                            </span>
+                        )}
+                    </div>
+                    <dl>
+                        <div>
+                            <dt>
+                                Current ({m.from}
+                                {m.to !== m.from ? ` – ${m.to}` : ''})
+                            </dt>
+                            <dd>{value(m.current.net)}</dd>
+                        </div>
+                        <div>
+                            <dt>
+                                Prior ({m.prior_from}
+                                {m.prior_to !== m.prior_from ? ` – ${m.prior_to}` : ''})
+                            </dt>
+                            <dd>{value(m.previous.net)}</dd>
+                        </div>
+                        {'debit_delta' in m && (
+                            <>
+                                <div>
+                                    <dt>Debit change</dt>
+                                    <dd>{signedDelta(m.debit_delta)}</dd>
+                                </div>
+                                <div>
+                                    <dt>Credit change</dt>
+                                    <dd>{signedDelta(m.credit_delta)}</dd>
+                                </div>
+                            </>
+                        )}
+                        {'revenue_delta' in m && (
+                            <>
+                                <div>
+                                    <dt>Revenue change</dt>
+                                    <dd>{signedDelta(m.revenue_delta)}</dd>
+                                </div>
+                                <div>
+                                    <dt>Expenses change</dt>
+                                    <dd>{signedDelta(m.expenses_delta)}</dd>
+                                </div>
+                            </>
+                        )}
+                    </dl>
+                    <JournalEvidence
+                        slug={slug}
+                        navigate={navigate}
+                        result={result}
+                        sliceIndex={i}
+                        count={m.count}
+                        omitted={m.omitted}
+                        journals={m.journals}
+                    />
+                </div>
+            ))}
+            <CardActions result={result} />
+            <small className="ba-note">Books · As of {new Date(result.as_of).toLocaleString()}</small>
+        </section>
+    );
+}
+
+function BreakdownCard({ result }: { result: BreakdownMetric }) {
+    const source = useContext(InteractionContext)?.source;
+    if (!source) return null;
+    const { slug, navigate } = source;
+    const value = (amount: string) => formatMoney(amount, result.currency);
+    return (
+        <section className="ba-card ba-metric ba-breakdown">
+            <h3>
+                <PieChart size={18} />
+                {metricTitle(result)}
+            </h3>
+            <p className="ba-note">Breakdown · {result.currency}</p>
+            {result.metrics.map((m, i) => (
+                <div key={m.from} className="mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
+                        <span>
+                            {m.from}
+                            {m.to !== m.from && ` – ${m.to}`}
+                        </span>
+                        {result.metrics.length > 1 && (
+                            <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                Open source
+                            </Link>
+                        )}
+                    </div>
+                    {m.count === 0 ? (
+                        <p className="ba-note">No matching journals.</p>
+                    ) : (
+                        <>
+                            <p className="my-1 text-lg font-semibold tabular-nums">
+                                {value(m.total)} <span className="text-xs font-normal">Total</span>
+                            </p>
+                            <dl>
+                                {m.contributors.map((c) => (
+                                    <div key={c.id}>
+                                        <dt>
+                                            <bdi>{c.label}</bdi>
+                                            {c.detail && <small className="block">{c.detail}</small>}
+                                        </dt>
+                                        <dd>{value(c.amount)}</dd>
+                                    </div>
+                                ))}
+                                {m.remainder_count > 0 && (
+                                    <div>
+                                        <dt>Remainder ({m.remainder_count} more)</dt>
+                                        <dd>{value(m.remainder)}</dd>
+                                    </div>
+                                )}
+                            </dl>
+                            <JournalEvidence
+                                slug={slug}
+                                navigate={navigate}
+                                result={result}
+                                sliceIndex={i}
+                                count={m.count}
+                                omitted={m.omitted}
+                                journals={m.journals}
+                            />
+                        </>
+                    )}
+                </div>
+            ))}
+            <CardActions result={result} />
+            <small className="ba-note">Books · As of {new Date(result.as_of).toLocaleString()}</small>
+        </section>
+    );
+}
+
+function RankingCard({ result }: { result: RankingMetric }) {
+    const source = useContext(InteractionContext)?.source;
+    if (!source) return null;
+    const { slug, navigate } = source;
+    const value = (amount: string) => formatMoney(amount, result.currency);
+    return (
+        <section className="ba-card ba-metric ba-ranking">
+            <h3>
+                <Trophy size={18} />
+                {metricTitle(result)}
+            </h3>
+            <p className="ba-note">Posted · {result.currency}</p>
+            {result.metrics.map((m, i) => (
+                <div key={m.from} className="mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3">
+                        <span>
+                            {m.from}
+                            {m.to !== m.from && ` – ${m.to}`}
+                        </span>
+                        <span className="flex items-center gap-2">
+                            {m.tied && <small className="font-medium">Tied · {m.count} entries</small>}
+                            {result.metrics.length > 1 && (
+                                <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
+                                    Open source
+                                </Link>
+                            )}
+                        </span>
+                    </div>
+                    {m.count === 0 ? (
+                        <p className="ba-note">No matching journals.</p>
+                    ) : (
+                        <>
+                            <p className="my-1 text-lg font-semibold tabular-nums">{value(m.amount)}</p>
+                            <dl>
+                                {m.entries.map((e) => (
+                                    <div key={e.id}>
+                                        <dt>
+                                            <strong>{e.number}</strong> · {e.date}
+                                            {e.description && <small className="block">{e.description}</small>}
+                                        </dt>
+                                        <dd>{value(e.amount)}</dd>
+                                    </div>
+                                ))}
+                            </dl>
+                            <JournalEvidence
+                                slug={slug}
+                                navigate={navigate}
+                                result={result}
+                                sliceIndex={i}
+                                count={m.count}
+                                omitted={m.omitted}
+                                journals={m.journals}
+                            />
+                        </>
+                    )}
+                </div>
+            ))}
+            <CardActions result={result} />
             <small className="ba-note">Books · As of {new Date(result.as_of).toLocaleString()}</small>
         </section>
     );
@@ -377,16 +791,24 @@ function MetricCard({ result }: { result: Metric }) {
 const { registry } = defineRegistry(catalog, {
     components: {
         Metric: ({ props }) => <MetricCard {...props} />,
+        Comparison: ({ props }) => <ComparisonCard {...props} />,
+        Breakdown: ({ props }) => <BreakdownCard {...props} />,
+        Ranking: ({ props }) => <RankingCard {...props} />,
         Financial: ({ props }) => <Financial {...props} />,
         Choice: ({ props }) => <Choice {...props} />,
         Approval: ApprovalCard,
     },
 });
 
-export function BooksCard({
-    card,
-    ...interaction
-}: Interaction & { card: Card | { type: 'Approval' } | { type: 'Metric'; result: Metric } }) {
+export type RenderableCard =
+    | Card
+    | { type: 'Approval' }
+    | { type: 'Metric'; result: StandardMetric }
+    | { type: 'Comparison'; result: ComparisonMetric }
+    | { type: 'Breakdown'; result: BreakdownMetric }
+    | { type: 'Ranking'; result: RankingMetric };
+
+export function BooksCard({ card, ...interaction }: Interaction & { card: RenderableCard }) {
     const { type, ...values } = card;
     const props = type === 'Approval' ? {} : values;
     return (

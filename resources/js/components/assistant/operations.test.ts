@@ -70,7 +70,7 @@ describe('TMP operations client helpers', () => {
         expect(project(pilot)).toEqual([sampleOp.id]);
         expect(project({ ...pilot, pilot: false })).toEqual([]);
         expect(project({ ...pilot, evidence: [] })).toEqual([]);
-        expect(project({ ...pilot, id: earnings.id })).toEqual([]);
+        expect(project({ ...pilot, id: 'reports.balance_sheet' })).toEqual([]);
         expect(project({ ...pilot, effect: 'draft_write' })).toEqual([]);
         expect(project({ ...pilot, metric_version: 2 })).toEqual([]);
     });
