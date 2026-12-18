@@ -183,6 +183,7 @@ async fn p6_create_draft_approve_idempotent_replay_and_fresh_discard() -> larave
             assert_eq!(receipt["can_discard"], true);
             let receipt_id = receipt["receipt_id"].as_str().unwrap().to_string();
             let journal_id: Uuid = receipt["journal_id"].as_str().unwrap().parse().unwrap();
+            assert_eq!(receipt["href"], format!("/w/manila-trading/transactions/{journal_id}"));
             assert_eq!(journal_header_count(manila.id, user.id as i64).await?, before + 1);
 
             let status: StatusRow =
@@ -207,6 +208,7 @@ async fn p6_create_draft_approve_idempotent_replay_and_fresh_discard() -> larave
             assert_eq!(replay["replayed"], true);
             assert_eq!(replay["receipt_id"], receipt_id);
             assert_eq!(replay["journal_id"], journal_id.to_string());
+            assert_eq!(replay["href"], format!("/w/manila-trading/transactions/{journal_id}"));
             assert_eq!(journal_header_count(manila.id, user.id as i64).await?, before + 1);
 
             // 5. Fresh-approval discard preview + execution removes only the unchanged draft.

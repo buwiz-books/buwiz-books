@@ -669,7 +669,7 @@ pub async fn approve_create_draft(
                     currency: ws_fresh.functional_currency,
                     replayed: true,
                     can_discard: true,
-                    href: format!("/w/{}/transactions?journal_id={}", workspace_slug, existing.journal_id),
+                    href: format!("/w/{}/transactions/{}", workspace_slug, existing.journal_id),
                 }));
             }
 
@@ -810,7 +810,7 @@ pub async fn approve_create_draft(
                     currency: ws_fresh.functional_currency,
                     replayed: false,
                     can_discard: true,
-                    href: format!("/w/{}/transactions?journal_id={}", workspace_slug, journal_id),
+                    href: format!("/w/{}/transactions/{}", workspace_slug, journal_id),
                 }))
             },
         )

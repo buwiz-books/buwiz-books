@@ -17,6 +17,7 @@ import {
     workflowPlanRequest,
     type ActivityRequest,
     type CardAction,
+    type DraftJournalPreview,
     type Metric,
     type PendingChoice,
     type QueryResult,
@@ -60,6 +61,7 @@ interface Reply {
     pending?: PendingChoice;
     readings?: Metric[];
     queryResult?: QueryResult;
+    draftPreview?: DraftJournalPreview;
     elapsed?: number;
     answer?: string;
     text?: string;

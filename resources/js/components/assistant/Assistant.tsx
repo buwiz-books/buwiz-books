@@ -28,6 +28,7 @@ import {
     Paperclip,
     Pencil,
     Plus,
+    ReceiptText,
     Search,
     Sparkles,
     Square,
@@ -82,11 +83,13 @@ import {
     cardForMetric,
     expiredReview,
     metricTitle,
+    previewDraftJournal,
     runExploratoryQuery,
     runnableOperations,
     type QueryPlanDimension,
     type QueryPlanMeasure,
 } from './activity';
+import { candidates } from './tokens';
 import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
@@ -132,6 +135,7 @@ type Panel =
     | 'memory'
     | 'tasks'
     | 'query'
+    | 'draft'
     | 'dictate'
     | 'live'
     | null;
@@ -300,6 +304,12 @@ function Conversation({
                         ) : message.queryResult ? (
                             <BooksCard
                                 card={{ type: 'QueryResult', result: message.queryResult }}
+                                source={{ slug, navigate }}
+                                decide={() => {}}
+                            />
+                        ) : message.draftPreview ? (
+                            <BooksCard
+                                card={{ type: 'ApprovalPreview', preview: message.draftPreview }}
                                 source={{ slug, navigate }}
                                 decide={() => {}}
                             />
@@ -604,6 +614,86 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [queryTo, setQueryTo] = useState('2026-12-31');
     const [queryExcludeReversals, setQueryExcludeReversals] = useState(true);
     const [queryBusy, setQueryBusy] = useState(false);
+
+    const [draftAccountsSlug, setDraftAccountsSlug] = useState<string | null>(null);
+    const [draftAccounts, setDraftAccounts] = useState<Array<{ value: string; label: string; detail: string }>>([]);
+    const [draftDate, setDraftDate] = useState('2026-12-20');
+    const [draftDescription, setDraftDescription] = useState('Accrue December office utilities');
+    const [draftDebitAccount, setDraftDebitAccount] = useState('');
+    const [draftCreditAccount, setDraftCreditAccount] = useState('');
+    const [draftAmount, setDraftAmount] = useState('1250.50');
+    const [draftBusy, setDraftBusy] = useState(false);
+
+    useEffect(() => {
+        if (panel !== 'draft') return;
+        if (draftAccountsSlug === slug && draftAccounts.length > 0) return;
+        const controller = new AbortController();
+        void candidates(
+            {
+                slug,
+                operation: 'ledger.account_activity',
+                field: {
+                    name: 'account',
+                    description: 'Account',
+                    kind: 'account',
+                    resolver: 'books:accounts',
+                    required: true,
+                },
+            },
+            '',
+            controller.signal,
+        )
+            .then((items) => {
+                if (controller.signal.aborted) return;
+                setDraftAccountsSlug(slug);
+                setDraftAccounts(items);
+                setDraftDebitAccount(items[0]?.value ?? '');
+                setDraftCreditAccount(items[1]?.value ?? '');
+            })
+            .catch(() => {});
+        return () => controller.abort();
+    }, [panel, slug, draftAccountsSlug, draftAccounts.length]);
+
+    async function submitDraftJournalPreview() {
+        if (draftBusy || thread.queue.length > 0 || !draftDebitAccount || !draftCreditAccount) return;
+        setDraftBusy(true);
+        const threadRef = thread.reference ?? crypto.randomUUID();
+        const label = `Draft journal preview · ${draftDescription.trim() || 'Untitled'} (${draftDate}, ${draftAmount})`;
+        const controller = new AbortController();
+        try {
+            const outcome = await previewDraftJournal(
+                slug,
+                {
+                    entry_date: draftDate,
+                    description: draftDescription.trim(),
+                    lines: [
+                        { account_id: draftDebitAccount, debit: draftAmount.trim(), credit: '0.00' },
+                        { account_id: draftCreditAccount, debit: '0.00', credit: draftAmount.trim() },
+                    ],
+                },
+                controller.signal,
+            );
+            update(selected, (t) => ({
+                ...t,
+                reference: threadRef,
+                messages: [
+                    ...t.messages,
+                    {
+                        question: label,
+                        context: [],
+                        imageCount: 0,
+                        draftPreview: outcome.preview,
+                        error: outcome.error,
+                    },
+                ],
+                unread: false,
+            }));
+            open(null);
+            if (!expanded) setReading('expanded');
+        } finally {
+            setDraftBusy(false);
+        }
+    }
 
     async function submitExploratoryQuery() {
         if (queryBusy || thread.queue.length > 0 || !codemodeQueryAvailable) return;
@@ -1295,6 +1385,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         <Table2 />
                     </Tool>
                 )}
+                {codemodeQueryAvailable && (
+                    <Tool
+                        name="Draft journal"
+                        onClick={() => open(panel === 'draft' ? null : 'draft')}
+                        className={panel === 'draft' ? 'ba-on' : ''}
+                    >
+                        <ReceiptText />
+                    </Tool>
+                )}
                 <div className="ml-auto" />
                 {busy && (
                     <Tool name="Stop this thread and its queue" onClick={() => stopThread(thread)}>
@@ -1908,6 +2007,95 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     disabled={queryBusy || busy}
                                 >
                                     {queryBusy ? 'Running query…' : 'Run exploratory query'}
+                                </button>
+                            </form>
+                        </div>
+                    )}
+                    {panel === 'draft' && codemodeQueryAvailable && (
+                        <div className="space-y-2 p-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold">Draft journal preview</span>
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                                    Approval gated · ₱0 posted
+                                </span>
+                            </div>
+                            <form
+                                className="space-y-2"
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void submitDraftJournalPreview();
+                                }}
+                            >
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">Entry date</span>
+                                        <input
+                                            type="date"
+                                            className="ba-inline-input"
+                                            aria-label="Draft entry date"
+                                            value={draftDate}
+                                            onChange={(e) => setDraftDate(e.target.value)}
+                                        />
+                                    </label>
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">Amount</span>
+                                        <input
+                                            type="text"
+                                            className="ba-inline-input"
+                                            aria-label="Draft amount"
+                                            value={draftAmount}
+                                            onChange={(e) => setDraftAmount(e.target.value)}
+                                        />
+                                    </label>
+                                </div>
+                                <label className="flex flex-col gap-0.5">
+                                    <span className="text-[11px] opacity-75">Description</span>
+                                    <input
+                                        type="text"
+                                        className="ba-inline-input"
+                                        aria-label="Draft description"
+                                        value={draftDescription}
+                                        onChange={(e) => setDraftDescription(e.target.value)}
+                                    />
+                                </label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">Debit account</span>
+                                        <select
+                                            className="ba-inline-input"
+                                            aria-label="Draft debit account"
+                                            value={draftDebitAccount}
+                                            onChange={(e) => setDraftDebitAccount(e.target.value)}
+                                        >
+                                            {draftAccounts.map((a) => (
+                                                <option key={a.value} value={a.value}>
+                                                    {a.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                    <label className="flex flex-col gap-0.5">
+                                        <span className="text-[11px] opacity-75">Credit account</span>
+                                        <select
+                                            className="ba-inline-input"
+                                            aria-label="Draft credit account"
+                                            value={draftCreditAccount}
+                                            onChange={(e) => setDraftCreditAccount(e.target.value)}
+                                        >
+                                            {draftAccounts.map((a) => (
+                                                <option key={a.value} value={a.value}>
+                                                    {a.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                </div>
+                                <button
+                                    type="submit"
+                                    className="ba-action ba-action-primary w-full"
+                                    disabled={draftBusy || busy || !draftDebitAccount || !draftCreditAccount}
+                                >
+                                    {draftBusy ? 'Validating preview…' : 'Preview draft journal'}
                                 </button>
                             </form>
                         </div>
