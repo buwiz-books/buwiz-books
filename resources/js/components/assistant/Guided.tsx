@@ -103,8 +103,11 @@ export function Guided({
     const checks = actions.map((action) => actionState(action, operations, view));
     const fallbackLabel = loading ? 'Loading…' : 'Unavailable';
     const { op, tags, states } = checks.at(current) ?? { op: undefined, tags: [], states: [] };
+    const guidedOperations = operations.filter((item) => item.id !== 'codemode.query');
     const guidedRunnable = runnable.filter(
-        (id) => !operations.some((item) => item.id === id && item.parameters.some((p) => p.kind === 'view')),
+        (id) =>
+            id !== 'codemode.query' &&
+            !operations.some((item) => item.id === id && item.parameters.some((p) => p.kind === 'view')),
     );
     const direct = checks.every(({ op }) => op && guidedRunnable.includes(op.id) && !op.requires_approval);
     const [search, setSearch] = useState(draft ? '' : initialQuery);
@@ -223,7 +226,7 @@ export function Guided({
 
     let options: PickerOption[] = [];
     if (adding) {
-        options = actionOptions(operations, guidedRunnable, query, view?.page, (o) => {
+        options = actionOptions(guidedOperations, guidedRunnable, query, view?.page, (o) => {
             change({ actions: [...actions, { operation: o.id, tags: [] }], active: actions.length });
             reset();
         });

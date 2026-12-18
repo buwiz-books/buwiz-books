@@ -514,4 +514,69 @@ describe('Human review', () => {
         const dismissed = decide(result, 0, 'Dismissed');
         expect(decide(dismissed, 0, 'Answered', 'late').queue).toHaveLength(0);
     });
+    it('renders QueryResult card with exploratory badge, scope totals, truncation note, and source links', () => {
+        const jId = crypto.randomUUID();
+        const html = renderToStaticMarkup(
+            <BooksCard
+                card={{
+                    type: 'QueryResult',
+                    result: {
+                        kind: 'result',
+                        card: 'query_result',
+                        operation: 'codemode.query',
+                        exploratory: true,
+                        dataset: 'posted_ledger_lines',
+                        measure: 'total_debit',
+                        measure_label: 'Total debits',
+                        group_by: ['account_type'],
+                        currency_mode: 'functional',
+                        functional_currency: 'PHP',
+                        period_label: '2026-12-01 to 2026-12-14',
+                        from: '2026-12-01',
+                        to: '2026-12-14',
+                        status_scope: 'posted',
+                        exclude_reversals: true,
+                        as_of: '1797465000',
+                        duration_ms: 12,
+                        returned_rows: 1,
+                        rows: [
+                            {
+                                group_keys: ['expense'],
+                                group_labels: ['expense'],
+                                measure_value: '80000.00',
+                                total_debit: '80000.00',
+                                total_credit: '0.00',
+                                net_activity: '80000.00',
+                                line_count: 5,
+                                journal_count: 3,
+                            },
+                        ],
+                        rows_truncated: true,
+                        bytes_truncated: false,
+                        total_matching_lines: 18,
+                        total_matching_journals: 9,
+                        scope_net_activity: '0.00',
+                        scope_total_debit: '258500.00',
+                        scope_total_credit: '258500.00',
+                        source_refs: [
+                            {
+                                id: jId,
+                                entry_number: 'JE-000010',
+                                entry_date: '2026-12-10',
+                                href: `/w/manila-trading/transactions/${jId}`,
+                            },
+                        ],
+                    },
+                }}
+                decide={vi.fn()}
+            />,
+        );
+        expect(html).toContain('Exploratory · Read-only');
+        expect(html).toContain('Posted only');
+        expect(html).toContain('Showing 1 row (truncated)');
+        expect(html).toContain('18');
+        expect(html).toContain('9');
+        expect(html).toContain('JE-000010');
+        expect(html).toContain(`/w/manila-trading/transactions/${jId}`);
+    });
 });

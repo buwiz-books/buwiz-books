@@ -11,7 +11,17 @@ const largestExpense = 'ledger.largest_expense';
 const largestJournal = 'ledger.largest_journal';
 const compare = 'analysis.compare';
 const breakdown = 'analysis.breakdown';
-const operation = z.enum([account, category, profitAndLoss, largestExpense, largestJournal, compare, breakdown]);
+const codemodeQuery = 'codemode.query';
+const operation = z.enum([
+    account,
+    category,
+    profitAndLoss,
+    largestExpense,
+    largestJournal,
+    compare,
+    breakdown,
+    codemodeQuery,
+]);
 const targetOperation = z.enum([account, category, profitAndLoss]);
 const release = z
     .strictObject({
@@ -232,6 +242,137 @@ export type ComparisonMetric = Extract<Metric, { operation: typeof compare }>;
 export type BreakdownMetric = Extract<Metric, { operation: typeof breakdown }>;
 export type RankingMetric = Extract<Metric, { operation: typeof largestExpense | typeof largestJournal }>;
 export type StandardMetric = Extract<Metric, { operation: typeof account | typeof category | typeof profitAndLoss }>;
+
+export const queryPlanMeasure = z.enum(['net_activity', 'total_debit', 'total_credit', 'line_count', 'journal_count']);
+export type QueryPlanMeasure = z.infer<typeof queryPlanMeasure>;
+
+export const queryPlanDimension = z.enum([
+    'account',
+    'account_type',
+    'dimension',
+    'location',
+    'month',
+    'transaction_type',
+    'currency',
+]);
+export type QueryPlanDimension = z.infer<typeof queryPlanDimension>;
+
+export const queryRowSchema = z.strictObject({
+    group_keys: z.array(z.string()).max(2),
+    group_labels: z.array(z.string()).max(2),
+    measure_value: z.string(),
+    total_debit: z.string(),
+    total_credit: z.string(),
+    net_activity: z.string(),
+    line_count: z.int().nonnegative(),
+    journal_count: z.int().nonnegative(),
+});
+
+export const querySourceRefSchema = z.strictObject({
+    id: z.uuid(),
+    entry_number: z.string().min(1),
+    entry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    href: z.string().regex(/^\/w\/[a-z0-9-]+\/transactions\/[0-9a-f-]+$/i),
+});
+
+export const queryResultSchema = z.strictObject({
+    kind: z.enum(['result', 'empty']),
+    card: z.literal('query_result'),
+    operation: z.literal(codemodeQuery),
+    exploratory: z.literal(true),
+    dataset: z.literal('posted_ledger_lines'),
+    measure: queryPlanMeasure,
+    measure_label: z.string().min(1),
+    group_by: z.array(queryPlanDimension).max(2),
+    currency_mode: z.enum(['functional', 'original']),
+    functional_currency: z.string().regex(/^[A-Z]{3}$/),
+    period_label: z.string().min(1),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    status_scope: z.literal('posted'),
+    exclude_reversals: z.boolean(),
+    as_of: z.string().min(1),
+    duration_ms: z.int().nonnegative(),
+    returned_rows: z.int().nonnegative(),
+    rows: z.array(queryRowSchema).max(200),
+    rows_truncated: z.boolean(),
+    bytes_truncated: z.boolean(),
+    total_matching_lines: z.int().nonnegative(),
+    total_matching_journals: z.int().nonnegative(),
+    scope_net_activity: z.string().nullable(),
+    scope_total_debit: z.string().nullable(),
+    scope_total_credit: z.string().nullable(),
+    source_refs: z.array(querySourceRefSchema).max(10),
+    scope: z.uuid().optional(),
+});
+export type QueryResult = z.infer<typeof queryResultSchema>;
+
+export interface ExploratoryQueryInput {
+    thread: string;
+    turn: string;
+    from: string;
+    to: string;
+    measure: QueryPlanMeasure;
+    groupBy: QueryPlanDimension[];
+    currencyMode?: 'functional' | 'original';
+    excludeReversals?: boolean;
+    limit?: number;
+}
+
+const queryEnvelope = z.strictObject({
+    version: z.literal(2),
+    thread: z.uuid(),
+    turn: z.uuid(),
+    invocation: z.uuid(),
+    elapsed_ms: z.int().nonnegative(),
+    result: z.union([queryResultSchema, z.strictObject({ kind: z.enum(['denied', 'unavailable']) })]),
+});
+
+export async function runExploratoryQuery(
+    slug: string,
+    input: ExploratoryQueryInput,
+    signal: AbortSignal,
+): Promise<{ queryResult?: QueryResult; elapsed?: number; error?: string }> {
+    const response = await fetch(workspacePath(slug, '/assistant/messages'), {
+        method: 'POST',
+        headers: getJsonHeaders(),
+        credentials: 'same-origin',
+        signal,
+        body: JSON.stringify({
+            version: 2,
+            thread: input.thread,
+            turn: input.turn,
+            message: {
+                kind: 'operation',
+                operation: codemodeQuery,
+                metric_version: 1,
+                fields: {
+                    period: { mode: 'ranges', ranges: [{ from: input.from, to: input.to }] },
+                    plan: {
+                        dataset: 'posted_ledger_lines',
+                        measure: input.measure,
+                        group_by: input.groupBy,
+                        filters: { exclude_reversals: input.excludeReversals ?? true },
+                        currency_mode: input.currencyMode ?? 'functional',
+                        order_by: 'measure_desc',
+                        limit: input.limit ?? 50,
+                    },
+                },
+            },
+        }),
+    });
+    const raw: unknown = await response.json().catch(() => undefined);
+    if (response.status === 403) return { error: 'You do not have access to exploratory ledger queries.' };
+    const parsed = queryEnvelope.safeParse(raw);
+    if (!parsed.success || parsed.data.thread !== input.thread || parsed.data.turn !== input.turn) {
+        return { error: 'Books could not verify this exploratory query.' };
+    }
+    const { result, elapsed_ms } = parsed.data;
+    if (result.kind === 'denied') return { error: 'You do not have access to exploratory ledger queries.' };
+    if (result.kind === 'unavailable' || !('card' in result))
+        return { error: 'Exploratory ledger queries are currently unavailable.' };
+    return { queryResult: result, elapsed: elapsed_ms };
+}
 
 export function metricTitle(result: Metric) {
     if ('record' in result && result.record) return result.record.label;

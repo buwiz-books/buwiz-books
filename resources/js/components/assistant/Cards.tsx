@@ -19,11 +19,13 @@ import { workspacePath } from '@/types/books';
 import {
     metric,
     metricTitle,
+    queryResultSchema,
     sourcePath,
     type BreakdownMetric,
     type CardAction,
     type ComparisonMetric,
     type Metric,
+    type QueryResult,
     type RankingMetric,
     type ServerReview,
     type StandardMetric,
@@ -67,6 +69,10 @@ const catalog = defineCatalog(schema, {
         Exceptions: {
             props: z.strictObject({ report: exceptionReportSchema }),
             description: 'Books read-only exception report with full server counts grouped by source ID',
+        },
+        QueryResult: {
+            props: z.strictObject({ result: queryResultSchema }),
+            description: 'Books exploratory read-only posted-ledger query result',
         },
         Financial: { props: financial, description: 'A snapshot selected by the user' },
         Choice: { props: choice, description: 'One or several answers and optional free text' },
@@ -875,6 +881,120 @@ function ExceptionsCard({ report }: { report: ExceptionReport }) {
     );
 }
 
+function QueryResultCard({ result }: { result: QueryResult }) {
+    const navigate = useContext(InteractionContext)?.source?.navigate;
+    const isMonetary =
+        result.measure === 'net_activity' || result.measure === 'total_debit' || result.measure === 'total_credit';
+    const formatValue = (value: string) =>
+        isMonetary && result.currency_mode === 'functional' ? formatMoney(value, result.functional_currency) : value;
+    return (
+        <section className="ba-card" aria-label={`Exploratory query: ${result.measure_label}`}>
+            <div className="ba-card-head">
+                <ReceiptText className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
+                <span>{result.measure_label}</span>
+                <span className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                    Exploratory · Read-only
+                </span>
+            </div>
+            <p className="ba-note">
+                Posted only · {result.from} to {result.to} ·{' '}
+                {result.currency_mode === 'functional'
+                    ? `Functional (${result.functional_currency})`
+                    : 'Original currency'}
+                {result.exclude_reversals ? ' · Reversals excluded' : ' · Includes reversals'} · {result.duration_ms}ms
+            </p>
+            <div className="flex flex-wrap gap-3 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1.5 text-xs dark:border-slate-700/70 dark:bg-slate-800/40">
+                <span>
+                    <strong>{result.total_matching_lines}</strong> line{result.total_matching_lines === 1 ? '' : 's'}
+                </span>
+                <span>
+                    <strong>{result.total_matching_journals}</strong> journal
+                    {result.total_matching_journals === 1 ? '' : 's'}
+                </span>
+                {result.scope_total_debit && (
+                    <span>
+                        Dr <strong>{formatMoney(result.scope_total_debit, result.functional_currency)}</strong>
+                    </span>
+                )}
+                {result.scope_total_credit && (
+                    <span>
+                        Cr <strong>{formatMoney(result.scope_total_credit, result.functional_currency)}</strong>
+                    </span>
+                )}
+            </div>
+            {(result.rows_truncated || result.bytes_truncated) && (
+                <p className="ba-note">
+                    Showing {result.returned_rows} row{result.returned_rows === 1 ? '' : 's'} (truncated) — scope totals
+                    above reflect all {result.total_matching_lines} matching lines across{' '}
+                    {result.total_matching_journals} distinct journals.
+                </p>
+            )}
+            {result.kind === 'empty' || result.rows.length === 0 ? (
+                <p className="ba-note">No posted ledger lines matched this query scope.</p>
+            ) : (
+                <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                        <thead>
+                            <tr className="border-b border-slate-200 text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                                {result.group_by.length > 0 ? (
+                                    result.group_by.map((dim) => (
+                                        <th key={dim} className="py-1 pr-2 font-medium capitalize">
+                                            {dim.replace('_', ' ')}
+                                        </th>
+                                    ))
+                                ) : (
+                                    <th className="py-1 pr-2 font-medium">Scope</th>
+                                )}
+                                <th className="py-1 pr-2 text-right font-medium">{result.measure_label}</th>
+                                <th className="py-1 text-right font-medium">Lines / Jrnls</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {result.rows.map((row, index) => (
+                                <tr
+                                    key={`${row.group_keys.join('|')}-${index}`}
+                                    className="border-b border-slate-100 last:border-b-0 dark:border-slate-800"
+                                >
+                                    {row.group_labels.length > 0 ? (
+                                        row.group_labels.map((label, i) => (
+                                            <td key={i} className="py-1 pr-2 text-slate-800 dark:text-slate-200">
+                                                {label}
+                                            </td>
+                                        ))
+                                    ) : (
+                                        <td className="py-1 pr-2 text-slate-800 dark:text-slate-200">All posted</td>
+                                    )}
+                                    <td className="py-1 pr-2 text-right font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                        {formatValue(row.measure_value)}
+                                    </td>
+                                    <td className="py-1 text-right font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                        {row.line_count} / {row.journal_count}
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+            {result.source_refs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">Sources:</span>
+                    {result.source_refs.map((ref) => (
+                        <Link
+                            key={ref.id}
+                            href={ref.href}
+                            onClick={navigate}
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-app-header-teal)] hover:underline dark:border-slate-700 dark:bg-slate-900"
+                        >
+                            {ref.entry_number}
+                        </Link>
+                    ))}
+                </div>
+            )}
+        </section>
+    );
+}
+
 const { registry } = defineRegistry(catalog, {
     components: {
         Metric: ({ props }) => <MetricCard {...props} />,
@@ -882,6 +1002,7 @@ const { registry } = defineRegistry(catalog, {
         Breakdown: ({ props }) => <BreakdownCard {...props} />,
         Ranking: ({ props }) => <RankingCard {...props} />,
         Exceptions: ({ props }) => <ExceptionsCard {...props} />,
+        QueryResult: ({ props }) => <QueryResultCard {...props} />,
         Financial: ({ props }) => <Financial {...props} />,
         Choice: ({ props }) => <Choice {...props} />,
         Approval: ApprovalCard,
@@ -895,7 +1016,8 @@ export type RenderableCard =
     | { type: 'Comparison'; result: ComparisonMetric }
     | { type: 'Breakdown'; result: BreakdownMetric }
     | { type: 'Ranking'; result: RankingMetric }
-    | { type: 'Exceptions'; report: ExceptionReport };
+    | { type: 'Exceptions'; report: ExceptionReport }
+    | { type: 'QueryResult'; result: QueryResult };
 
 export function BooksCard({ card, ...interaction }: Interaction & { card: RenderableCard }) {
     const { type, ...values } = card;

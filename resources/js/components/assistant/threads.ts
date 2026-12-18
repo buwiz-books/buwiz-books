@@ -19,6 +19,7 @@ import {
     type CardAction,
     type Metric,
     type PendingChoice,
+    type QueryResult,
     type QuestionRequest,
     type ServerReview,
     type WorkflowRequest,
@@ -58,6 +59,7 @@ interface Reply {
     fallback?: boolean;
     pending?: PendingChoice;
     readings?: Metric[];
+    queryResult?: QueryResult;
     elapsed?: number;
     answer?: string;
     text?: string;
@@ -179,7 +181,13 @@ export function chooseSource(thread: Thread, turn: Turn, source: 'attachment' | 
 }
 
 export function chooseRead(thread: Thread, turn: Turn, operation: string, runnable: string[]): Thread {
-    if (thread.queue[0] !== turn || turn.source?.kind !== 'books' || !thread.reference || !runnable.includes(operation))
+    if (
+        thread.queue[0] !== turn ||
+        turn.source?.kind !== 'books' ||
+        !thread.reference ||
+        operation === 'codemode.query' ||
+        !runnable.includes(operation)
+    )
         return thread;
     const request: QuestionRequest = {
         thread: thread.reference,
