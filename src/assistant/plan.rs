@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::activity::{Fields, IntentDraft, eligible_operation, eligible_operations};
 use super::periods::{Calendar, Period, Range};
-use super::tmp::{Operation, Parameter, TokenKind, books_registry};
+use super::tmp::{Effect, Operation, Parameter, TokenKind, books_registry};
 use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
 use crate::config::services::Assistant;
 use crate::models::{AiCapability, WorkspaceRole};
@@ -870,7 +870,7 @@ pub fn route_turn(
         return resolve_matched_operations(&exact_matches, role, local_pilot, MatchSource::ExactPhrase, input);
     }
 
-    // 2. Reject explicit mutating/elevated write requests before planning (F6 owns writes).
+    // 2. Reject known mutations before planning.
     if contains_mutation_phrase(&normalized) {
         return RouteDecision::Unavailable {
             reason: UnavailableReason::UnsupportedMutation,
@@ -887,6 +887,12 @@ pub fn route_turn(
         })
         .collect();
 
+    // Don't silently discard a disabled write when selecting the reads in a mixed request.
+    if embedded_matches.iter().any(|op| op.effect != Effect::ReadOnly) {
+        return RouteDecision::Unavailable {
+            reason: UnavailableReason::UnsupportedMutation,
+        };
+    }
     if embedded_matches.len() >= 2 {
         let permitted: Vec<&Operation> = embedded_matches
             .iter()
@@ -1081,14 +1087,20 @@ fn exact_operation_match(op: &Operation, normalized: &str) -> bool {
 }
 
 fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
+    matches_word_phrase(haystack, needle, |_| true)
+}
+
+fn matches_word_phrase(haystack: &str, needle: &str, accept_prefix: impl Fn(&str) -> bool) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
     for (idx, _) in haystack.match_indices(needle) {
         let before_ok = idx == 0 || haystack.as_bytes()[idx - 1] == b' ';
         let end = idx + needle.len();
-        let after_ok = end == haystack.len() || haystack.as_bytes()[end] == b' ';
-        if before_ok && after_ok {
+        // A sentence-ending period is a boundary; a dot inside an operation ID isn't.
+        let rest = haystack[end..].trim_start_matches('.');
+        let after_ok = rest.is_empty() || rest.starts_with(' ');
+        if before_ok && after_ok && accept_prefix(&haystack[..idx]) {
             return true;
         }
     }
@@ -1105,14 +1117,39 @@ fn specific_phrases(op: &Operation) -> impl Iterator<Item = String> + '_ {
 }
 
 fn embedded_operation_match(op: &Operation, normalized: &str) -> bool {
-    specific_phrases(op).any(|phrase| contains_word_phrase(normalized, &phrase))
+    specific_phrases(op).any(|phrase| {
+        if op.effect == Effect::ReadOnly || phrase == op.id || phrase == op.slash {
+            return contains_word_phrase(normalized, &phrase);
+        }
+        matches_word_phrase(normalized, &phrase, is_write_request)
+    })
+}
+
+fn is_write_request(prefix: &str) -> bool {
+    // "Before I approve this proposal" / "before I can approve this proposal" describes
+    // the user's own action, not a command.
+    let mut words = prefix.split_ascii_whitespace().rev().peekable();
+    if matches!(
+        words.peek(),
+        Some(&("can" | "could" | "should" | "would" | "will" | "may" | "might"))
+    ) {
+        words.next();
+    }
+    !matches!(
+        (words.next(), words.next()),
+        (Some("i" | "we"), Some("before" | "after" | "when" | "if" | "once"))
+    )
 }
 
 fn separate_amount_clause(operations: &[Operation], normalized: &str) -> bool {
     if !contains_word_phrase(normalized, "how much in") {
         return false;
     }
-    let phrases: Vec<_> = operations.iter().flat_map(specific_phrases).collect();
+    let phrases: Vec<_> = operations
+        .iter()
+        .filter(|op| op.effect == Effect::ReadOnly)
+        .flat_map(specific_phrases)
+        .collect();
     let amount_only = |clause: &str| {
         contains_word_phrase(clause, "how much in")
             && !phrases.iter().any(|phrase| contains_word_phrase(clause, phrase))

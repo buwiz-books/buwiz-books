@@ -188,6 +188,12 @@ fn strict_planner_parser_rejects_prose_fences_and_unknown_fields_without_changin
     assert!(parse_json_strict::<ModelPlan>(&fenced).is_none());
     assert!(parse_json_strict::<ModelPlan>(&prose).is_none());
     assert!(parse_json_strict::<ModelPlan>(unknown_field).is_none());
+    assert!(
+        parse_json_strict::<ModelPlan>(
+            r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"user_approved":true}"#
+        )
+        .is_none()
+    );
     assert!(parse_json_strict::<ModelPlan>("[]").is_none());
     assert!(parse_json_strict::<ModelPlan>("").is_none());
 }

@@ -7,15 +7,19 @@ use laravel::{
     db,
     str::{self, Uuid},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::approval::{ApprovalGate, Review};
 use super::periods::{Calendar, MAX_DAYS, Period, Range};
 use super::plan::{
     PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_question,
     route_books_turn, validate_model_plan,
 };
-use super::tmp::{Approval, Effect, EvidenceKind, Operation, OutputMode, Risk, books_registry, check_invocation_gate};
+use super::tmp::{
+    Approval, Effect, EvidenceKind, InvocationGate, Operation, OutputMode, Registry, Risk, books_registry,
+    check_invocation_gate,
+};
 use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver};
 use crate::accounting::{CategoryActivityService, LedgerReadService};
 use crate::config::services::Assistant;
@@ -75,6 +79,14 @@ enum Message {
     Dismiss {
         draft: Uuid,
     },
+    Approve {
+        action_id: Uuid,
+        nonce: String,
+    },
+    Revoke {
+        action_id: Uuid,
+        nonce: String,
+    },
     Cancel,
     Question {
         question: String,
@@ -94,18 +106,7 @@ fn pilot() -> bool {
 // The v1 catalog stays preview-only. Only these parity-tested handlers have a
 // local test projection. Production requires separate, reviewed release evidence.
 pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: bool) -> Option<Operation> {
-    if !matches!(op.id.as_str(), ACCOUNT | CATEGORY)
-        || op.metric_version != 1
-        || !op.policy.allows(role)
-        || op.risk != Risk::Low
-        || op.approval != Approval::NotRequired
-        || op.effect != Effect::ReadOnly
-        || op.output_policy.mode != OutputMode::MetricCard
-        || op.output_policy.evidence != Some(OutputMode::JournalList)
-        || op.limits.max_days != Some(MAX_DAYS as u32)
-        || !(1..=10).contains(&op.limits.max_refs)
-        || !(1..=32768).contains(&op.limits.max_bytes)
-    {
+    if !supported_read(op) || op.risk != Risk::Low || op.approval != Approval::NotRequired {
         return None;
     }
     let mut op = op.clone();
@@ -115,10 +116,30 @@ pub(crate) fn eligible_operation(op: &Operation, role: WorkspaceRole, local: boo
         op.enabled = true;
         op.evidence.push(EvidenceKind::ParityTest);
     }
-    (check_invocation_gate(&op, false).allowed
+    (check_invocation_gate(&op, role) == InvocationGate::Allowed
         && op.evidence.contains(&EvidenceKind::ParityTest)
         && (local || op.evidence.contains(&EvidenceKind::HumanReview)))
     .then_some(op)
+}
+
+fn supported_read(op: &Operation) -> bool {
+    matches!(op.id.as_str(), ACCOUNT | CATEGORY)
+        && op.metric_version == 1
+        && op.effect == Effect::ReadOnly
+        && op.output_policy.mode == OutputMode::MetricCard
+        && op.output_policy.evidence == Some(OutputMode::JournalList)
+        && op.limits.max_days == Some(MAX_DAYS as u32)
+        && (1..=10).contains(&op.limits.max_refs)
+        && (1..=32768).contains(&op.limits.max_bytes)
+}
+
+// Never promote previews, include restricted reads in planning, or approve a batch.
+fn reviewable(op: &Operation, role: WorkspaceRole) -> bool {
+    pilot()
+        && supported_read(op)
+        && op.evidence.contains(&EvidenceKind::ParityTest)
+        && op.evidence.contains(&EvidenceKind::HumanReview)
+        && check_invocation_gate(op, role) == InvocationGate::ApprovalRequired
 }
 
 pub(crate) fn eligible_operations(role: WorkspaceRole, local: bool) -> Vec<Operation> {
@@ -146,7 +167,21 @@ struct Owner {
     role: WorkspaceRole,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Owner {
+    fn gate(self, registry: &Registry, action_id: Uuid) -> ApprovalGate<'_> {
+        ApprovalGate {
+            registry,
+            workspace: self.workspace,
+            actor: self.actor,
+            role: self.role,
+            thread: self.thread,
+            turn: self.turn,
+            action_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IntentDraft {
     pub operation: String,
     pub metric_version: u32,
@@ -194,7 +229,13 @@ struct Saved {
     owner: Owner,
     draft: IntentDraft,
     expires: i64,
-    missing: Vec<String>,
+    purpose: Purpose,
+}
+
+enum Purpose {
+    Picker(Vec<String>),
+    Scope,
+    Review,
 }
 
 type TurnKey = (Uuid, i64, Uuid, Uuid);
@@ -234,7 +275,7 @@ fn dismiss(id: Uuid, owner: Owner) -> bool {
     let Some(entry) = refs.get(&id) else {
         return false;
     };
-    if entry.expires <= now || entry.owner != owner || entry.missing.is_empty() {
+    if entry.expires <= now || entry.owner != owner || !matches!(entry.purpose, Purpose::Picker(_)) {
         return false;
     }
     refs.remove(&id);
@@ -252,14 +293,14 @@ fn peek_thread_scope(id: Uuid, owner: Owner) -> Option<(Fields, Option<String>)>
         || entry.owner.actor != owner.actor
         || entry.owner.thread != owner.thread
         || entry.owner.role != owner.role
-        || !entry.missing.is_empty()
+        || !matches!(entry.purpose, Purpose::Scope)
     {
         return None;
     }
     Some((entry.draft.fields.clone(), entry.draft.record_version.clone()))
 }
 
-fn save(owner: Owner, draft: IntentDraft, missing: Vec<String>) -> Option<Uuid> {
+fn save(owner: Owner, draft: IntentDraft, purpose: Purpose) -> Option<Uuid> {
     let now = laravel::now().timestamp().as_second();
     let mut refs = REFERENCES.lock().ok()?;
     refs.retain(|_, entry| entry.expires > now);
@@ -273,7 +314,7 @@ fn save(owner: Owner, draft: IntentDraft, missing: Vec<String>) -> Option<Uuid> 
             owner,
             draft,
             expires: now + TTL,
-            missing,
+            purpose,
         },
     );
     Some(id)
@@ -286,9 +327,10 @@ fn consume(id: Uuid, owner: Owner, answers: Option<Fields>) -> Option<IntentDraf
     if entry.expires <= now || entry.owner != owner {
         return None;
     }
-    match &answers {
-        Some(fields) if !fields.is_empty() && fields.keys().all(|k| entry.missing.contains(k)) => {}
-        None if entry.missing.is_empty() => {}
+    match (&answers, &entry.purpose) {
+        (Some(fields), Purpose::Picker(missing))
+            if !fields.is_empty() && fields.keys().all(|k| missing.contains(k)) => {}
+        (None, Purpose::Scope) => {}
         _ => return None,
     }
     let mut draft = refs.remove(&id)?.draft;
@@ -452,6 +494,15 @@ async fn plan_v2_question(
 }
 
 pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -> laravel::Result<Value> {
+    dispatch_using(books_registry(), current, actor, request).await
+}
+
+async fn dispatch_using(
+    registry: &Registry,
+    current: CurrentWorkspace,
+    actor: i64,
+    request: Request,
+) -> laravel::Result<Value> {
     if request.version != 2 {
         laravel::abort!(422, "Unsupported message version")
     }
@@ -465,7 +516,32 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
     let start = Instant::now();
     let calendar = Calendar::for_workspace(&current.workspace);
 
+    if !matches!(request.message, Message::Approve { .. } | Message::Revoke { .. })
+        && registry.all().iter().any(|op| reviewable(op, owner.role))
+        && let Some(id) = owner.gate(registry, Uuid::nil()).invalidate_turn().await?
+    {
+        take_review(id, owner);
+    }
     let result = match request.message {
+        Message::Approve { action_id, nonce } => {
+            approve(
+                owner,
+                registry,
+                action_id,
+                &nonce,
+                calendar,
+                &current.workspace.functional_currency,
+            )
+            .await?
+        }
+        Message::Revoke { action_id, nonce } => {
+            if owner.gate(registry, action_id).revoke(&nonce).await? {
+                take_review(action_id, owner);
+                json!({"kind":"revoked"})
+            } else {
+                unavailable()
+            }
+        }
         Message::Dismiss { draft } => {
             if !live_role_matches(owner).await? {
                 json!({"kind":"denied"})
@@ -488,6 +564,7 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
                 QuestionPlanResult::Stop(stop) => stop,
                 QuestionPlanResult::Draft(draft) => {
                     execute_drafts(
+                        registry,
                         owner,
                         &current.workspace.functional_currency,
                         calendar,
@@ -499,6 +576,7 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
         }
         Message::Operation(action) => {
             execute_drafts(
+                registry,
                 owner,
                 &current.workspace.functional_currency,
                 calendar,
@@ -511,7 +589,14 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
                 laravel::abort!(422, "Choose two to four actions")
             }
             let drafts = actions.into_iter().map(IntentDraft::from_action).collect();
-            execute_drafts(owner, &current.workspace.functional_currency, calendar, drafts).await?
+            execute_drafts(
+                registry,
+                owner,
+                &current.workspace.functional_currency,
+                calendar,
+                drafts,
+            )
+            .await?
         }
         Message::Resume { draft, fields } => {
             let resumed = if is_turn_cancelled(owner) {
@@ -519,7 +604,14 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
             } else {
                 consume(draft, owner, Some(fields))
             };
-            execute_drafts(owner, &current.workspace.functional_currency, calendar, vec![resumed]).await?
+            execute_drafts(
+                registry,
+                owner,
+                &current.workspace.functional_currency,
+                calendar,
+                vec![resumed],
+            )
+            .await?
         }
         Message::FollowUp { scope } => {
             let resumed = if is_turn_cancelled(owner) {
@@ -527,7 +619,14 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
             } else {
                 consume(scope, owner, None)
             };
-            execute_drafts(owner, &current.workspace.functional_currency, calendar, vec![resumed]).await?
+            execute_drafts(
+                registry,
+                owner,
+                &current.workspace.functional_currency,
+                calendar,
+                vec![resumed],
+            )
+            .await?
         }
     };
 
@@ -538,6 +637,7 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
 }
 
 async fn execute_drafts(
+    registry: &Registry,
     owner: Owner,
     currency: &str,
     calendar: Calendar,
@@ -561,10 +661,10 @@ async fn execute_drafts(
         let mut ready = Vec::with_capacity(drafts.len());
         for draft in drafts {
             let Some(draft) = draft else { return Ok(unavailable()) };
-            let Some(op) = books_registry()
-                .get(&draft.operation)
-                .and_then(|op| eligible_operation(op, owner.role, pilot()))
-            else {
+            let Some(op) = registry.get(&draft.operation).and_then(|op| {
+                eligible_operation(op, owner.role, pilot())
+                    .or_else(|| (!batch && reviewable(op, owner.role)).then(|| op.clone()))
+            }) else {
                 return Ok(unavailable());
             };
             if op.metric_version != draft.metric_version {
@@ -580,6 +680,25 @@ async fn execute_drafts(
             if is_turn_cancelled(owner) {
                 return Ok(unavailable());
             }
+            if check_invocation_gate(&op, owner.role) == InvocationGate::ApprovalRequired {
+                let Some(id) = save(owner, read.draft.clone(), Purpose::Review) else {
+                    return Ok(unavailable());
+                };
+                let gate = owner.gate(registry, id);
+                let review = gate.request_in_context(&read.draft).await?;
+                if matches!(review, Review::Denied) {
+                    take_review(id, owner);
+                    return Ok(json!(review));
+                }
+                let mut card = json!(review);
+                card["effect"] = json!(op.effect);
+                card["permission"] = json!(op.policy);
+                card["record"] =
+                    json!({"id": read.record.value, "label": read.record.label, "detail": read.record.detail});
+                card["ranges"] = json!(read.ranges);
+                card["filter"] = read.filter();
+                return Ok(bounded(card, &op));
+            }
             let result = run(owner, &op, read, &currency).await?;
             let result = bounded(result, &op);
             if !batch || result["kind"] == "unavailable" {
@@ -590,6 +709,73 @@ async fn execute_drafts(
         Ok(json!({"kind":"batch","results":results}))
     })
     .await
+}
+
+fn take_review(id: Uuid, owner: Owner) -> Option<IntentDraft> {
+    let mut refs = REFERENCES.lock().ok()?;
+    let entry = refs.get(&id)?;
+    if entry.owner != owner
+        || !matches!(entry.purpose, Purpose::Review)
+        || entry.expires <= laravel::now().timestamp().as_second()
+    {
+        return None;
+    }
+    Some(refs.remove(&id)?.draft)
+}
+
+async fn approve(
+    owner: Owner,
+    registry: &Registry,
+    action_id: Uuid,
+    nonce: &str,
+    calendar: Calendar,
+    currency: &str,
+) -> laravel::Result<Value> {
+    let result = owner
+        .gate(registry, action_id)
+        .approve_and_invoke(
+            nonce,
+            async |context, id| {
+                let Some(draft) = take_review(id, owner) else {
+                    return Ok(None);
+                };
+                let Some(op) = registry.get(&draft.operation).filter(|op| reviewable(op, owner.role)) else {
+                    return Ok(None);
+                };
+                if is_turn_cancelled(owner) {
+                    return Ok(None);
+                }
+                let field = if op.id == ACCOUNT { "account" } else { "category" };
+                let Some(id) = draft
+                    .fields
+                    .get(field)
+                    .and_then(|v| v["id"].as_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                else {
+                    return Ok(None);
+                };
+                let ws = owner.workspace;
+                if db::query!("SELECT id FROM accounts WHERE workspace_id={ws} AND id={id} FOR SHARE")
+                    .scalar::<Uuid>()
+                    .await?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                match prepare(context, owner, op, draft, calendar, false).await? {
+                    Preflight::Ready(read) if !is_turn_cancelled(owner) => Ok(Some(read)),
+                    _ => Ok(None),
+                }
+            },
+            async |_, read| {
+                let op = registry
+                    .get(&read.draft.operation)
+                    .ok_or_else(|| laravel::Error::msg("Missing activity operation"))?;
+                Ok(bounded(run(owner, op, read, currency).await?, op))
+            },
+        )
+        .await?;
+    Ok(result.unwrap_or_else(unavailable))
 }
 
 fn bounded(result: Value, op: &Operation) -> Value {
@@ -606,6 +792,22 @@ struct PreparedRead {
     record: Candidate,
     status: &'static str,
     children: bool,
+}
+
+impl PreparedRead {
+    fn filter(&self) -> Value {
+        if self.draft.operation == ACCOUNT {
+            json!({"status": self.status})
+        } else {
+            json!({"include_children": self.children})
+        }
+    }
+}
+
+impl AsRef<IntentDraft> for PreparedRead {
+    fn as_ref(&self) -> &IntentDraft {
+        &self.draft
+    }
 }
 
 enum Preflight {
@@ -701,7 +903,7 @@ async fn prepare(
         if batch {
             laravel::abort!(422, "Resolve every action before running the message")
         }
-        let Some(handle) = save(owner, draft, missing.clone()) else {
+        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
             return Ok(Preflight::Stop(unavailable()));
         };
         return Ok(Preflight::Stop(
@@ -721,6 +923,7 @@ async fn prepare(
 }
 
 async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -> laravel::Result<Value> {
+    let filter = read.filter();
     let PreparedRead {
         draft,
         ranges,
@@ -730,11 +933,6 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
     } = read;
     let account = op.id == ACCOUNT;
     let id = Uuid::parse_str(&record.value).map_err(|_| laravel::Error::msg("Invalid resolved record"))?;
-    let filter = if account {
-        json!({"status":status})
-    } else {
-        json!({"include_children":children})
-    };
     let as_of = laravel::now().timestamp().to_string();
     let mut remaining = op.limits.max_refs;
     let mut metrics = Vec::new();
@@ -768,7 +966,7 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         metric["journals"] = json!(journals);
         metrics.push(metric);
     }
-    let Some(scope) = save(owner, draft, vec![]) else {
+    let Some(scope) = save(owner, draft, Purpose::Scope) else {
         return Ok(unavailable());
     };
     Ok(
@@ -781,6 +979,87 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn restricted_fixture_requires_one_explicit_decision_before_the_same_f3_read() -> laravel::Result<()> {
+        use crate::models::{Workspace, WorkspaceMember};
+
+        crate::seeders::seed_demo_workspaces().await?;
+        let workspace: Workspace = db::query!("SELECT * FROM workspaces WHERE slug='manila-trading'")
+            .select_one_as()
+            .await?
+            .unwrap();
+        let ws = workspace.id;
+        let member: WorkspaceMember =
+            db::query!("SELECT * FROM workspace_members WHERE workspace_id={ws} AND role='owner' LIMIT 1")
+                .select_one_as()
+                .await?
+                .unwrap();
+        let actor = member.user_id;
+        let role = WorkspaceRole::Owner;
+        let current = CurrentWorkspace {
+            workspace,
+            member,
+            role,
+        };
+        let mut op = eligible_operation(books_registry().get(ACCOUNT).unwrap(), role, true).unwrap();
+        op.risk = Risk::High;
+        op.approval = Approval::Required;
+        assert!(!reviewable(&op, role));
+        op.evidence.push(EvidenceKind::HumanReview);
+        assert!(eligible_operation(&op, role, true).is_none());
+        let registry = Registry::new(vec![op]).unwrap();
+        let thread = str::uuid();
+        let turn = str::uuid();
+        let send = async |message: Value| -> laravel::Result<Value> {
+            let req = serde_json::from_value(json!({"version":2, "thread":thread, "turn":turn, "message":message}))?;
+            Ok(Box::pin(dispatch_using(&registry, current.clone(), actor, req)).await?["result"].clone())
+        };
+        let action = json!({"operation":ACCOUNT, "metric_version":1, "fields":{"account":"10200","period":{"mode":"month","year":2026,"month":12}}});
+        assert_eq!(
+            send(json!({"kind":"batch","actions":[action,action]})).await?,
+            unavailable()
+        );
+        let mut request = action;
+        request["kind"] = json!("operation");
+        let review = async || -> laravel::Result<Value> {
+            let card = send(request.clone()).await?;
+            assert_eq!(card["kind"], "approval_required");
+            assert_eq!(card["operation"], ACCOUNT);
+            assert_eq!(card["effect"], "read_only");
+            assert_eq!(card["permission"], "draft_journals");
+            assert_eq!(card["filter"], json!({"status":"posted"}));
+            assert_eq!(card["ranges"], json!([{"from":"2026-12-01","to":"2026-12-31"}]));
+            assert!(card["record"]["label"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(card["expires_at"].as_str().is_some_and(|s| s.ends_with('Z')));
+            assert_eq!(card["nonce"].as_str().unwrap().len(), 48);
+            assert!(card.get("metrics").is_none());
+            Ok(json!({"kind":"approve", "action_id":card["action_id"], "nonce":card["nonce"]}))
+        };
+        let first = review().await?;
+        let mut edit = request.clone();
+        edit["fields"] = json!({"account":"10200"});
+        assert_eq!(send(edit).await?["kind"], "choose");
+        assert_eq!(send(first).await?, unavailable());
+        let second = review().await?;
+        let mut revoke = second.clone();
+        revoke["kind"] = json!("revoke");
+        assert_eq!(send(revoke).await?["kind"], "revoked");
+        assert_eq!(send(second).await?, unavailable());
+        let stale = review().await?;
+        db::query!("UPDATE accounts SET updated_at=updated_at + interval '1 second' WHERE workspace_id={ws} AND account_number='10200'")
+            .update().await?;
+        assert_eq!(send(stale).await?, unavailable());
+        let decision = review().await?;
+        let card = send(decision.clone()).await?;
+        assert_eq!(card["kind"], "result");
+        assert_eq!(card["metrics"][0]["count"], 5);
+        assert_eq!(send(decision).await?, unavailable());
+        let cancelled = review().await?;
+        assert_eq!(send(json!({"kind":"cancel"})).await?["kind"], "cancelled");
+        assert_eq!(send(cancelled).await?, unavailable());
+        Ok(())
+    }
 
     #[test]
     fn production_needs_both_reviews_and_a_registered_safe_read() {

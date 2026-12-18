@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
 import { workspacePath, type WorkspaceRole } from '@/types/books';
-import { BooksCard } from './Cards';
+import { BooksCard, ReviewCard } from './Cards';
 import { draftApproval } from './catalog';
 import {
     changed,
@@ -52,7 +52,7 @@ import {
     type TmpOperation,
 } from './operations';
 import { Guided } from './Guided';
-import { cancelQuestion, runnableOperations } from './activity';
+import { cancelQuestion, expiredReview, runnableOperations } from './activity';
 import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
@@ -69,6 +69,7 @@ import {
     questionLimit,
     readControl,
     reopenRead,
+    respond,
     stop,
     waitingForSource,
     type Thread,
@@ -81,21 +82,34 @@ import './assistant.css';
 type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
+function waitingForApproval(thread: Thread) {
+    const turn = thread.queue[0];
+    return !!turn?.review && !turn.response;
+}
+
 function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
     const turn = thread.queue[0];
     const run = useEffectEvent(async (signal: AbortSignal) => {
         const result = await ask(slug, thread, signal).catch((error) => ({
             error: 'Connection lost. Try again.',
-            retryable: error instanceof TypeError && !!(turn.activity || turn.request),
+            retryable: !turn.review && error instanceof TypeError && !!(turn.activity || turn.request),
         }));
         if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
     });
     useEffect(() => {
         if (!turn || turn.pending || waitingForSource(turn)) return;
+        if (turn.review && !turn.response) {
+            const remaining = Date.parse(turn.review.expires_at) - Date.now();
+            const timer = setTimeout(
+                () => update(thread.id, (t) => finish(t, turn, { error: expiredReview })),
+                remaining,
+            );
+            return () => clearTimeout(timer);
+        }
         const controller = new AbortController();
         void run(controller.signal);
         return () => controller.abort();
-    }, [turn]);
+    }, [turn, thread.id, update]);
     return null;
 }
 
@@ -161,7 +175,11 @@ function Conversation({
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
-        if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+        const log = scroll.current;
+        if (!log) return;
+        const review = log.querySelector('.ba-review');
+        if (review) log.scrollTop += review.getBoundingClientRect().top - log.getBoundingClientRect().top - 8;
+        else log.scrollTop = log.scrollHeight;
     }, [thread.id, thread.messages, thread.queue]);
     return (
         <div ref={scroll} className="ba-history" role="log" aria-label="Conversation">
@@ -191,7 +209,14 @@ function Conversation({
                         {(message.activity || message.request) && (
                             <details className="ba-note">
                                 <summary className="cursor-pointer">
-                                    Books · {message.error ? 'Not completed' : 'Verified'}
+                                    Books ·{' '}
+                                    {message.error
+                                        ? 'Not completed'
+                                        : message.decision && !message.readings
+                                          ? 'Denied'
+                                          : message.decision
+                                            ? 'Approved · Verified'
+                                            : 'Verified'}
                                     {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
                                 </summary>
                                 {message.activity?.draft.actions.map((action, i) => (
@@ -276,6 +301,12 @@ function Conversation({
                         <small className="block">
                             {index ? (
                                 'Queued'
+                            ) : turn.review ? (
+                                turn.response ? (
+                                    'Confirming decision…'
+                                ) : (
+                                    'Waiting for approval'
+                                )
                             ) : turn.pending || waitingForSource(turn) ? (
                                 'Waiting for your choice'
                             ) : turn.activity || turn.request ? (
@@ -346,6 +377,17 @@ function Conversation({
                                     ))
                             )}
                         </section>
+                    )}
+                    {turn.review && !turn.response && (
+                        <ReviewCard
+                            review={turn.review}
+                            respond={(response) => update(thread.id, (t) => respond(t, turn, response))}
+                            dismiss={() => {
+                                const request = turn.request ?? turn.activity;
+                                if (request) cancelQuestion(slug, request);
+                                update(thread.id, (t) => finish(t, turn, { error: 'Dismissed without approval.' }));
+                            }}
+                        />
                     )}
                     {turn.pending && turn.request && (
                         <QuestionPicker
@@ -421,8 +463,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const modal = palette || full;
     const visible = island || modal;
     const expanded = reading !== 'mini';
-    const running = threads.filter((t) => t.queue.length).length;
-    const ready = threads.filter((t) => t.unread).length;
+    const running = threads.filter((t) => t.queue.length && !waitingForApproval(t)).length;
+    const ready = threads.filter((t) => t.unread || waitingForApproval(t)).length;
     const busy = thread.queue.length > 0;
     const stale = thread.items.find((item) => changed(item, available.get(item.id)));
     const picked = thread.items.find((item) => item.id === inspected);
@@ -474,7 +516,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     function stopThread(t: Thread) {
         const active = t.queue[0];
-        if (active?.request) cancelQuestion(slug, active.request, active.pending);
+        const request = active?.request ?? active?.activity;
+        if (request) cancelQuestion(slug, request, active.pending);
         update(t.id, stop);
     }
     function removeThread(id: number) {
@@ -688,20 +731,21 @@ export function Assistant({ sources, slug, role, slot }: Props) {
               ]
     ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
     const position = Math.min(cursor, Math.max(0, options.length - 1));
-    const status =
-        thread.queue[0] && (thread.queue[0].pending || waitingForSource(thread.queue[0])) ? (
-            'Waiting for your choice'
-        ) : busy ? (
-            <>
-                <LoaderCircle className="motion-safe:animate-spin" size={14} />
-                Working <Elapsed key={thread.messages.length} />
-                {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
-            </>
-        ) : thread.unread && !lastError ? (
-            'Reply ready'
-        ) : (
-            lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
-        );
+    const status = waitingForApproval(thread) ? (
+        'Waiting for approval'
+    ) : thread.queue[0] && (thread.queue[0].pending || waitingForSource(thread.queue[0])) ? (
+        'Waiting for your choice'
+    ) : busy ? (
+        <>
+            <LoaderCircle className="motion-safe:animate-spin" size={14} />
+            Working <Elapsed key={thread.messages.length} />
+            {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
+        </>
+    ) : thread.unread && !lastError ? (
+        'Reply ready'
+    ) : (
+        lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
+    );
 
     const content = (
         <section
@@ -868,13 +912,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     {selected === t.id && <Check size={14} />}
                                     <span className="truncate">{title(t)}</span>
                                     <small className="ml-auto shrink-0">
-                                        {t.queue.length
-                                            ? 'Working'
-                                            : t.messages.at(-1)?.error
-                                              ? 'Stopped or failed'
-                                              : t.unread
-                                                ? 'Reply ready'
-                                                : `#${t.id}`}
+                                        {waitingForApproval(t)
+                                            ? 'Waiting for approval'
+                                            : t.queue.length
+                                              ? 'Working'
+                                              : t.messages.at(-1)?.error
+                                                ? 'Stopped or failed'
+                                                : t.unread
+                                                  ? 'Reply ready'
+                                                  : `#${t.id}`}
                                     </small>
                                 </button>
                                 {t.queue.length ? (

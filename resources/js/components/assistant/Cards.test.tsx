@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { BooksCard } from './Cards';
+import { BooksCard, ReviewCard } from './Cards';
 import { decide, enqueue, finish, newThread } from './threads';
 import { draftApproval, parseReply } from './catalog';
 
@@ -10,6 +10,38 @@ function parse(value: unknown) {
 }
 
 describe('Books catalog', () => {
+    it('shows the server read scope and expiry without rendering the challenge identifiers', () => {
+        const review = {
+            kind: 'approval_required' as const,
+            version: 1 as const,
+            operation: 'accounts.category_activity' as const,
+            action_id: crypto.randomUUID(),
+            nonce: 'x'.repeat(48),
+            expires_at: '2026-12-17T00:01:05Z',
+            effect: 'read_only' as const,
+            record: { id: crypto.randomUUID(), label: 'Travel', detail: 'Expenses' },
+            filter: { include_children: false },
+            permission: 'draft_journals' as const,
+            ranges: [{ from: '2026-12-01', to: '2026-12-31' }],
+        };
+        const html = renderToStaticMarkup(<ReviewCard review={review} respond={vi.fn()} dismiss={vi.fn()} />);
+        for (const text of [
+            'Read category activity?',
+            'Travel',
+            'Expenses',
+            'This category only',
+            '2026-12-31',
+            'Draft journals',
+            review.expires_at,
+            'Approve',
+            'Deny',
+            'Dismiss',
+            'No records will change',
+        ])
+            expect(html).toContain(text);
+        expect(html).not.toContain(review.nonce);
+        expect(html).not.toContain(review.action_id);
+    });
     it('still shows the source row if a provider replies in prose alone', () => {
         const row = { ...snapshots[0], kind: 'Journal entry · account view' };
         expect(parseReply('Debit', [row]).card).toEqual({ type: 'Financial', index: 0 });

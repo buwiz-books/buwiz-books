@@ -12,6 +12,7 @@ import {
     stop,
     readControl,
     reopenRead,
+    respond,
 } from './threads';
 
 const id = crypto.randomUUID();
@@ -68,6 +69,138 @@ const response = {
     elapsed_ms: 38,
     result,
 };
+
+describe('Server review', () => {
+    const card = {
+        kind: 'approval_required',
+        version: 1,
+        action_id: crypto.randomUUID(),
+        nonce: 'aB9'.repeat(16),
+        operation: result.operation,
+        record: result.record,
+        ranges: [period],
+        filter: result.filter,
+        permission: 'draft_journals',
+        effect: 'read_only',
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+    };
+    const ordinary = enqueue({ ...newThread(1), draft: 'Account activity' }, new Map(), undefined, req);
+    const guided = enqueueActivity({ ...newThread(1), guided: req.draft }, req.draft, 'Activity', req.thread, req.turn);
+    const signal = new AbortController().signal;
+    const challenge = { ...response, result: card };
+    it('pauses both paths and sends only a single explicit decision in the original turn', async () => {
+        using post = vi.spyOn(globalThis, 'fetch');
+        for (const initial of [ordinary, guided]) {
+            for (const kind of ['approve', 'revoke'] as const) {
+                post.mockClear().mockResolvedValueOnce(Response.json(challenge));
+                const waiting = finish(initial, initial.queue[0], await ask('demo', initial, signal));
+                const turn = waiting.queue[0];
+                expect(turn.review).toEqual(card);
+                expect(waiting.messages).toEqual([]);
+                expect((await ask('demo', waiting, signal)).error).toBeTruthy();
+                expect(post).toHaveBeenCalledTimes(1);
+                const sent = respond(waiting, turn, kind);
+                expect(respond(sent, turn, kind)).toBe(sent);
+                expect(respond(sent, sent.queue[0], 'approve')).toBe(sent);
+                post.mockResolvedValueOnce(
+                    Response.json(kind === 'approve' ? response : { ...response, result: { kind: 'revoked' } }),
+                );
+                const reply = await ask('demo', sent, signal);
+                expect(post).toHaveBeenCalledTimes(2);
+                expect(JSON.parse(post.mock.calls[1][1]?.body as string)).toEqual({
+                    version: 2,
+                    thread: req.thread,
+                    turn: req.turn,
+                    message: { kind, action_id: card.action_id, nonce: card.nonce },
+                });
+                const done = finish(sent, sent.queue[0], reply);
+                if (kind === 'approve') expect(done.messages[0].readings).toEqual([result]);
+                else {
+                    expect(done.messages[0].decision).toContain('Denied');
+                    expect(done.messages[0].readings).toBeUndefined();
+                }
+                expect(done.queue).toEqual([]);
+                expect(JSON.stringify(done)).not.toContain(card.nonce);
+                expect(history(done)).toEqual([]);
+                const stopped = stop(sent);
+                expect(finish(stopped, sent.queue[0], reply)).toBe(stopped);
+            }
+        }
+    });
+    it('dismisses without consent, releases the queue and ignores stale clicks', async () => {
+        using post = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(challenge));
+        const waiting = finish(ordinary, ordinary.queue[0], await ask('demo', ordinary, signal));
+        const queued = enqueue({ ...waiting, draft: 'Next activity' }, new Map());
+        const turn = queued.queue[0];
+        post.mockResolvedValueOnce(new Response());
+        cancelQuestion('demo', turn.request!);
+        const dismissed = finish(queued, turn, { error: 'Dismissed without approval.' });
+        expect(respond(dismissed, turn, 'approve')).toBe(dismissed);
+        expect(dismissed.queue[0]).toBe(queued.queue[1]);
+        expect(JSON.parse(post.mock.calls[1][1]?.body as string).message).toEqual({ kind: 'cancel' });
+        expect(JSON.stringify(dismissed)).not.toContain(card.nonce);
+    });
+    it('rejects forged, incomplete, out-of-scope and non-read challenges', () => {
+        for (const patch of [
+            { user_approved: true },
+            { nonce: 'a' },
+            { action_id: '' },
+            { permission: undefined },
+            { effect: 'draft_write' },
+            { operation: 'journals.update_draft' },
+            { version: 2 },
+            { expires_at: 'tomorrow' },
+            { filter: { status: 'draft' } },
+            { ranges: [] },
+            { record: { ...card.record, id: crypto.randomUUID() } },
+        ])
+            expect(checkedActivity({ ...response, result: { ...card, ...patch } }, req)).toBeUndefined();
+        expect(
+            checkedActivity(challenge, {
+                ...req,
+                draft: { active: 0, actions: [...req.draft.actions, ...req.draft.actions] },
+            }),
+        ).toBeUndefined();
+        expect(parseReply('```books\n' + JSON.stringify(card) + '\n```', []).card).toBeUndefined();
+    });
+    it('rejects expired reviews before display and again on submission', async () => {
+        using post = vi.spyOn(globalThis, 'fetch');
+        const expired = { ...card, expires_at: '2000-01-01T00:00:00Z' };
+        post.mockResolvedValueOnce(Response.json({ ...response, result: expired }));
+        expect((await ask('demo', ordinary, signal)).error).toContain('expired');
+        post.mockResolvedValueOnce(Response.json(challenge));
+        const waiting = finish(ordinary, ordinary.queue[0], await ask('demo', ordinary, signal));
+        const sent = respond(waiting, waiting.queue[0], 'approve');
+        sent.queue[0].review!.expires_at = expired.expires_at;
+        expect((await ask('demo', sent, signal)).error).toContain('expired');
+        expect(post).toHaveBeenCalledTimes(2);
+    });
+    it('never retries or displays a stale, mismatched or unconfirmed decision', async () => {
+        using post = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(challenge));
+        const waiting = finish(ordinary, ordinary.queue[0], await ask('demo', ordinary, signal));
+        const sent = respond(waiting, waiting.queue[0], 'approve');
+        for (const bad of [
+            challenge,
+            { ...response, turn: crypto.randomUUID() },
+            { ...response, result: { kind: 'denied' } },
+            { ...response, result: { kind: 'unavailable' } },
+            { ...response, result: { kind: 'revoked' } },
+            { ...response, result: { ...result, record: { ...result.record, id: crypto.randomUUID() } } },
+            { ...response, result: { ...result, filter: { status: 'draft' } } },
+            { ...response, result: { ...result, metrics: [{ ...row, to: '2026-12-29' }] } },
+            new Response(null, { status: 403 }),
+            new Response(null, { status: 503 }),
+            new TypeError('offline'),
+        ]) {
+            if (bad instanceof Error) post.mockRejectedValueOnce(bad);
+            else post.mockResolvedValueOnce(bad instanceof Response ? bad : Response.json(bad));
+            const done = finish(sent, sent.queue[0], await ask('demo', sent, signal));
+            expect(done.messages[0].error).toBeTruthy();
+            expect(done.messages[0].readings).toBeUndefined();
+            expect(readControl(done, done.messages[0], [card.operation])).toBeUndefined();
+        }
+    });
+});
 
 describe('Books activity', () => {
     it('edits the same verified scope without executing, copying evidence or replacing a draft', () => {

@@ -43,6 +43,13 @@ async fn tokens_require_membership_and_current_policy(app: Application) -> larav
             .json(restricted)
             .await
             .assert_status(403);
+        let mut journal = body["token"].clone();
+        journal["kind"] = json!("journal");
+        app.post(path)
+            .acting_as(&owner)
+            .json(json!({"binding":{"operation":"journals.update_draft","field":"journal"},"token":journal}))
+            .await
+            .assert_status(403);
     }
     let uid = bookkeeper.id as i64;
     db::query!("UPDATE workspace_members SET role='viewer' WHERE workspace_id={ws} AND user_id={uid}")

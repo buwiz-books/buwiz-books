@@ -221,10 +221,12 @@ pub struct Operation {
     pub evidence: Vec<EvidenceKind>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ApprovalDecision {
-    pub allowed: bool,
-    pub reason: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvocationGate {
+    Denied,
+    ApprovalRequired,
+    Allowed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,35 +256,20 @@ pub fn needs_approval(op: &Operation) -> bool {
     op.approval == Approval::Required || op.effect != Effect::ReadOnly || op.risk == Risk::High
 }
 
-pub fn check_invocation_gate(op: &Operation, user_approved: bool) -> ApprovalDecision {
-    if op.preview_only || !op.verified {
-        return ApprovalDecision {
-            allowed: false,
-            reason: format!("Draft operation '{}' cannot be invoked", op.id),
-        };
-    }
-    if !op.enabled {
-        return ApprovalDecision {
-            allowed: false,
-            reason: format!("Operation '{}' is disabled", op.id),
-        };
-    }
-    if needs_approval(op) && !user_approved {
-        return ApprovalDecision {
-            allowed: false,
-            reason: format!(
-                "Operation '{}' requires explicit approval (effect: {:?}, risk: {:?})",
-                op.id, op.effect, op.risk
-            ),
-        };
-    }
-    ApprovalDecision {
-        allowed: true,
-        reason: if needs_approval(op) {
-            "User approved operation".to_string()
-        } else {
-            "No approval required".to_string()
-        },
+pub fn check_invocation_gate(op: &Operation, role: WorkspaceRole) -> InvocationGate {
+    if op.surface == Surface::Ui
+        || op.preview_only
+        || !op.verified
+        || !op.enabled
+        || op.evidence.is_empty()
+        || !op.policy.allows(role)
+        || op.effect != Effect::ReadOnly
+    {
+        InvocationGate::Denied
+    } else if needs_approval(op) {
+        InvocationGate::ApprovalRequired
+    } else {
+        InvocationGate::Allowed
     }
 }
 
@@ -322,6 +309,9 @@ impl Registry {
 
     pub fn invokable(&self, id: &str) -> Result<&Operation, RegistryError> {
         let op = self.get(id).ok_or_else(|| RegistryError::NotMapped(id.to_string()))?;
+        if op.effect != Effect::ReadOnly {
+            return Err(RegistryError::Disabled(op.id.clone()));
+        }
         if !op.verified {
             return Err(RegistryError::UnverifiedDraft(op.id.clone()));
         }
@@ -386,6 +376,25 @@ fn validate_operation(op: &Operation) -> Result<(), RegistryError> {
             op.id
         )));
     }
+    // Unsaved editor changes are client-only; P6 write authorization is separate from consent.
+    if op.surface == Surface::Ui {
+        return Err(RegistryError::Validation(
+            "UI actions belong to the local editor".into(),
+        ));
+    }
+    if op.effect != Effect::ReadOnly
+        && (op.enabled
+            || op.preview_only
+            || op.verified
+            || !op.evidence.is_empty()
+            || op.risk != Risk::High
+            || op.approval != Approval::Required)
+    {
+        return Err(RegistryError::Validation(format!(
+            "write '{}' must remain disabled, unpublished and approval-required until P6",
+            op.id
+        )));
+    }
     if op.preview_only && (op.enabled || op.verified || !op.evidence.is_empty()) {
         return Err(RegistryError::Validation(format!(
             "preview '{}' cannot be enabled or claim verification evidence",
@@ -398,7 +407,7 @@ fn validate_operation(op: &Operation) -> Result<(), RegistryError> {
             op.id
         )));
     }
-    if (op.effect != Effect::ReadOnly || op.risk == Risk::High) && op.approval == Approval::NotRequired {
+    if op.risk == Risk::High && op.approval == Approval::NotRequired {
         return Err(RegistryError::Validation(format!(
             "operation '{}' with effect {:?} and risk {:?} must require approval",
             op.id, op.effect, op.risk
@@ -478,7 +487,61 @@ fn enum_param(name: &str, description: &str, values: &[&str], default: &str) -> 
     }
 }
 
+fn disabled_write(
+    id: &str,
+    slash: &str,
+    label: &str,
+    intent: &str,
+    target: Parameter,
+    policy: OperationPolicy,
+    effect: Effect,
+) -> Operation {
+    Operation {
+        id: id.into(),
+        label: label.into(),
+        slash: slash.into(),
+        description: format!("{label} in the human review workflow. Unavailable to the assistant."),
+        surface: Surface::Service,
+        intent: vec![intent.into()],
+        parameters: vec![target],
+        policy,
+        effect,
+        risk: Risk::High,
+        approval: Approval::Required,
+        limits: Limits {
+            max_days: None,
+            max_refs: 1,
+            max_bytes: 4096,
+        },
+        output_policy: OutputPolicyConfig {
+            mode: OutputMode::JsonProjection,
+            evidence: None,
+        },
+        metric_version: 1,
+        preview_only: false,
+        verified: false,
+        enabled: false,
+        evidence: vec![],
+    }
+}
+
 fn build_books_registry() -> Registry {
+    let journal = param(
+        "journal",
+        "Saved draft journal",
+        TokenKind::Journal,
+        true,
+        Some(KnownResolver::BooksJournals),
+        None,
+    );
+    let proposal = param(
+        "proposal",
+        "Staged proposal",
+        TokenKind::Proposal,
+        true,
+        Some(KnownResolver::BooksProposals),
+        None,
+    );
     let operations = vec![
         Operation {
             id: "ledger.account_activity".to_string(),
@@ -773,6 +836,42 @@ fn build_books_registry() -> Registry {
             enabled: false,
             evidence: vec![],
         },
+        disabled_write(
+            "journals.update_draft",
+            "/update_draft",
+            "Update draft journal",
+            "edit draft journal",
+            journal.clone(),
+            OperationPolicy::DraftJournals,
+            Effect::DraftWrite,
+        ),
+        disabled_write(
+            "journals.delete_draft",
+            "/delete_draft",
+            "Delete draft journal",
+            "delete journal draft",
+            journal,
+            OperationPolicy::DraftJournals,
+            Effect::Destructive,
+        ),
+        disabled_write(
+            "proposals.approve",
+            "/approve_proposal",
+            "Approve proposal",
+            "approve this proposal",
+            proposal.clone(),
+            OperationPolicy::PostJournals,
+            Effect::StagedWrite,
+        ),
+        disabled_write(
+            "proposals.reject",
+            "/reject_proposal",
+            "Reject proposal",
+            "reject this proposal",
+            proposal,
+            OperationPolicy::PostJournals,
+            Effect::StagedWrite,
+        ),
     ];
 
     Registry::new(operations).expect("static Books TMP registry must satisfy all invariants")
@@ -823,14 +922,82 @@ mod tests {
     #[test]
     fn static_previews_are_never_invokable_even_with_approval() {
         let registry = books_registry();
-        assert_eq!(registry.all().len(), 8);
+        assert_eq!(registry.previews_for_role(WorkspaceRole::Owner).count(), 8);
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
-        for op in registry.all() {
+        for op in registry.previews_for_role(WorkspaceRole::Owner) {
             assert!(op.preview_only && !op.verified && !op.enabled && op.evidence.is_empty());
-            assert_eq!(op.effect, Effect::ReadOnly, "F1 ships read-only ops only");
+            assert_eq!(op.effect, Effect::ReadOnly);
             assert!(registry.invokable(&op.id).is_err());
-            assert!(!check_invocation_gate(op, true).allowed);
+            assert_eq!(check_invocation_gate(op, WorkspaceRole::Owner), InvocationGate::Denied);
         }
+    }
+
+    #[test]
+    fn writes_are_reserved_not_previewable_or_promotable_by_metadata() {
+        let registry = books_registry();
+        for (id, effect, policy) in [
+            (
+                "journals.update_draft",
+                Effect::DraftWrite,
+                OperationPolicy::DraftJournals,
+            ),
+            (
+                "journals.delete_draft",
+                Effect::Destructive,
+                OperationPolicy::DraftJournals,
+            ),
+            ("proposals.approve", Effect::StagedWrite, OperationPolicy::PostJournals),
+            ("proposals.reject", Effect::StagedWrite, OperationPolicy::PostJournals),
+        ] {
+            let op = registry.get(id).unwrap();
+            assert_eq!((op.effect, op.policy), (effect, policy));
+            assert_eq!((op.risk, op.approval), (Risk::High, Approval::Required));
+            assert!(!op.enabled && !op.preview_only && !op.verified && op.evidence.is_empty());
+            assert_eq!(registry.invokable(id), Err(RegistryError::Disabled(id.into())));
+            for altered in [
+                Operation {
+                    preview_only: true,
+                    ..op.clone()
+                },
+                Operation {
+                    enabled: true,
+                    ..op.clone()
+                },
+                Operation {
+                    approval: Approval::Recommended,
+                    ..op.clone()
+                },
+                Operation {
+                    enabled: true,
+                    verified: true,
+                    evidence: vec![EvidenceKind::HumanReview],
+                    ..op.clone()
+                },
+            ] {
+                assert_eq!(
+                    check_invocation_gate(&altered, WorkspaceRole::Owner),
+                    InvocationGate::Denied
+                );
+                assert!(matches!(
+                    Registry::new(vec![altered]),
+                    Err(RegistryError::Validation(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn local_editor_actions_cannot_become_server_operations() {
+        let editor = Operation {
+            surface: Surface::Ui,
+            ..sample_op()
+        };
+        assert_eq!(
+            check_invocation_gate(&editor, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
+        assert!(matches!(Registry::new(vec![editor]), Err(RegistryError::Validation(_))));
+        assert!(books_registry().all().iter().all(|op| op.surface != Surface::Ui));
     }
 
     #[test]
@@ -864,7 +1031,10 @@ mod tests {
             registry.invokable(&draft.id),
             Err(RegistryError::UnverifiedDraft(draft.id.clone()))
         );
-        assert!(!check_invocation_gate(&draft, true).allowed);
+        assert_eq!(
+            check_invocation_gate(&draft, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
     }
 
@@ -879,7 +1049,10 @@ mod tests {
             registry.invokable(&disabled.id),
             Err(RegistryError::Disabled(disabled.id.clone()))
         );
-        assert!(!check_invocation_gate(&disabled, true).allowed);
+        assert_eq!(
+            check_invocation_gate(&disabled, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
     }
 
@@ -899,20 +1072,32 @@ mod tests {
         high_risk.risk = Risk::High;
         high_risk.approval = Approval::Required;
         assert!(needs_approval(&high_risk));
-        assert!(!check_invocation_gate(&high_risk, false).allowed);
-        assert!(check_invocation_gate(&high_risk, true).allowed);
+        assert_eq!(
+            check_invocation_gate(&high_risk, WorkspaceRole::Owner),
+            InvocationGate::ApprovalRequired
+        );
+        assert_eq!(
+            check_invocation_gate(&high_risk, WorkspaceRole::Viewer),
+            InvocationGate::Denied
+        );
 
         let mut recommended_high = sample_op();
         recommended_high.risk = Risk::High;
         recommended_high.approval = Approval::Recommended;
         assert!(needs_approval(&recommended_high));
-        assert!(!check_invocation_gate(&recommended_high, false).allowed);
+        assert_eq!(
+            check_invocation_gate(&recommended_high, WorkspaceRole::Owner),
+            InvocationGate::ApprovalRequired
+        );
 
         let mut unguarded_write = sample_op();
         unguarded_write.effect = Effect::StagedWrite;
         unguarded_write.approval = Approval::NotRequired;
         assert!(needs_approval(&unguarded_write));
-        assert!(!check_invocation_gate(&unguarded_write, false).allowed);
+        assert_eq!(
+            check_invocation_gate(&unguarded_write, WorkspaceRole::Owner),
+            InvocationGate::Denied
+        );
         assert!(matches!(
             Registry::new(vec![unguarded_write]),
             Err(RegistryError::Validation(_))

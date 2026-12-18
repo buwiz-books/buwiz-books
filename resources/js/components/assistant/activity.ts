@@ -48,6 +48,8 @@ const slice = z.strictObject({
     net: amount,
 });
 const balance = slice.extend({ debit: amount, credit: amount, opening: amount, closing: amount });
+const accountFilter = z.strictObject({ status: z.enum(['posted', 'draft']) });
+const categoryFilter = z.strictObject({ include_children: z.boolean() });
 const base = z.strictObject({
     kind: z.enum(['result', 'empty']),
     scope: z.uuid(),
@@ -60,12 +62,12 @@ export const metric = z
     .discriminatedUnion('operation', [
         base.extend({
             operation: z.literal(account),
-            filter: z.strictObject({ status: z.enum(['posted', 'draft']) }),
+            filter: accountFilter,
             metrics: z.array(balance).min(1).max(4),
         }),
         base.extend({
             operation: z.literal(category),
-            filter: z.strictObject({ include_children: z.boolean() }),
+            filter: categoryFilter,
             metrics: z.array(slice).min(1).max(4),
         }),
     ])
@@ -84,6 +86,40 @@ export const metric = z
         );
     });
 export type Metric = z.infer<typeof metric>;
+
+const challenge = z.strictObject({
+    kind: z.literal('approval_required'),
+    effect: z.literal('read_only'),
+    version: z.literal(1),
+    action_id: z.uuid(),
+    nonce: z.string().regex(/^[A-Za-z0-9]{48}$/),
+    expires_at: z.iso.datetime(),
+    permission: z.enum([
+        'draft_journals',
+        'post_journals',
+        'reconcile',
+        'manage_settings',
+        'manage_coa',
+        'manage_migration',
+    ]),
+    record: base.shape.record,
+    ranges: z
+        .array(slice.pick({ from: true, to: true }).refine((r) => r.from <= r.to))
+        .min(1)
+        .max(4),
+});
+const review = z.discriminatedUnion('operation', [
+    challenge.extend({ operation: z.literal(account), filter: accountFilter }),
+    challenge.extend({ operation: z.literal(category), filter: categoryFilter }),
+]);
+export type ServerReview = z.infer<typeof review>;
+export const expiredReview = 'Approval expired. Ask again to review a new request.';
+export function reviewExpired(card: ServerReview) {
+    return !(Date.parse(card.expires_at) > Date.now());
+}
+function pendingReview(card: ServerReview) {
+    return reviewExpired(card) ? { error: expiredReview } : { review: card };
+}
 
 export function editRead(result: Metric): GuidedAction {
     const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
@@ -144,6 +180,7 @@ const envelope = z.strictObject({
     elapsed_ms: z.int().nonnegative(),
     result: z.union([
         metric,
+        review,
         choice,
         z.strictObject({ kind: z.enum(['denied', 'unavailable']) }),
         z.strictObject({ kind: z.literal('batch'), results: z.array(metric).min(2).max(maxActions) }),
@@ -200,10 +237,18 @@ export function questionView(view?: AppliedView, question = '') {
 }
 
 const questionEnvelope = envelope.extend({
-    result: z.union([metric, choice, operationChoice, z.strictObject({ kind: z.enum(['denied', 'unavailable']) })]),
+    result: z.union([
+        metric,
+        review,
+        choice,
+        operationChoice,
+        z.strictObject({ kind: z.enum(['denied', 'unavailable']) }),
+    ]),
 });
 
-function postQuestion(slug: string, { thread, turn }: QuestionRequest, message: unknown, signal?: AbortSignal) {
+type TurnRef = Pick<QuestionRequest, 'thread' | 'turn'>;
+
+function postQuestion(slug: string, { thread, turn }: TurnRef, message: unknown, signal?: AbortSignal) {
     return fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',
         headers: getJsonHeaders(),
@@ -213,9 +258,51 @@ function postQuestion(slug: string, { thread, turn }: QuestionRequest, message: 
     });
 }
 
-export function cancelQuestion(slug: string, request: QuestionRequest, pending?: PendingChoice) {
+export function cancelQuestion(slug: string, request: TurnRef, pending?: PendingChoice) {
     const message = pending && 'draft' in pending ? { kind: 'dismiss', draft: pending.draft } : { kind: 'cancel' };
     void postQuestion(slug, request, message).catch(() => {});
+}
+
+const decisionEnvelope = envelope.extend({ result: z.union([metric, z.strictObject({ kind: z.literal('revoked') })]) });
+
+export async function submitReview(
+    slug: string,
+    request: TurnRef,
+    card: ServerReview,
+    kind: 'approve' | 'revoke',
+    signal: AbortSignal,
+) {
+    if (reviewExpired(card)) return { error: expiredReview };
+    const failure = { error: 'Books couldn’t confirm this decision. Ask again for a new review.' };
+    const { action_id, nonce } = card;
+    try {
+        const response = await postQuestion(slug, request, { kind, action_id, nonce }, signal);
+        if (!response.ok) return failure;
+        const parsed = decisionEnvelope.safeParse(await response.json());
+        if (!parsed.success || parsed.data.thread !== request.thread || parsed.data.turn !== request.turn)
+            return failure;
+        const { result, elapsed_ms } = parsed.data;
+        if (kind === 'revoke')
+            return result.kind === 'revoked' ? { decision: 'Denied. No activity was read.' } : failure;
+        if (
+            result.kind === 'revoked' ||
+            result.operation !== card.operation ||
+            result.record.id !== card.record.id ||
+            !sameRanges(card.ranges, result.metrics) ||
+            (card.operation === account
+                ? result.operation !== account || result.filter.status !== card.filter.status
+                : result.operation !== category || result.filter.include_children !== card.filter.include_children)
+        )
+            return failure;
+        return { readings: [result], elapsed: elapsed_ms, decision: 'Approved' };
+    } catch {
+        // The server may already have consumed this review. Never retry it.
+        return failure;
+    }
+}
+
+function sameRanges(a: ServerReview['ranges'], b: ServerReview['ranges']) {
+    return a.length === b.length && a.every((r, i) => r.from === b[i].from && r.to === b[i].to);
 }
 
 export async function readQuestion(slug: string, request: QuestionRequest, signal: AbortSignal) {
@@ -236,16 +323,16 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     if (!result || (request.expected && (!('operation' in result) || result.operation !== request.expected)))
         return { error: 'Books couldn’t verify this request.' };
     if (result.kind === 'choose') return { pending: result };
-    if (!('metrics' in result)) return { error: 'Unexpected response from Books.' };
+    if (!('record' in result)) return { error: 'Unexpected response from Books.' };
+    const ranges = result.kind === 'approval_required' ? result.ranges : result.metrics;
     for (const tag of request.selected ?? []) {
         if (
             (typeof tag.value === 'object' && 'id' in tag.value && result.record.id !== tag.value.id) ||
-            (tag.ranges &&
-                (tag.ranges.length !== result.metrics.length ||
-                    tag.ranges.some((r, i) => r.from !== result.metrics[i].from || r.to !== result.metrics[i].to)))
+            (tag.ranges && !sameRanges(tag.ranges, ranges))
         )
             return { error: 'The result doesn’t match your selection.' };
     }
+    if (result.kind === 'approval_required') return pendingReview(result);
     return { readings: [result], elapsed: data.elapsed_ms };
 }
 export interface ActivityRequest {
@@ -272,18 +359,13 @@ export function checkedActivity(raw: unknown, { thread, turn, draft }: ActivityR
     return parsed.data;
 }
 
-function matchesAction(result: Metric, draft: GuidedAction) {
+function matchesAction(result: Metric | ServerReview, draft: GuidedAction) {
     if (result.operation !== draft.operation) return false;
     const key = result.operation === account ? 'account' : 'category';
     const input = draft.tags.find((t) => t.name === key)?.value;
     if (typeof input !== 'object' || !('id' in input) || input.id !== result.record.id) return;
     const ranges = draft.tags.find((t) => t.name === 'period')?.ranges;
-    if (
-        !ranges ||
-        ranges.length !== result.metrics.length ||
-        ranges.some((r, i) => r.from !== result.metrics[i].from || r.to !== result.metrics[i].to)
-    )
-        return;
+    if (!ranges || !sameRanges(ranges, result.kind === 'approval_required' ? result.ranges : result.metrics)) return;
     if (result.operation === account) {
         if (result.filter.status !== (draft.tags.find((t) => t.name === 'status')?.value ?? 'posted')) return;
     } else if (
@@ -324,6 +406,7 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
         return { error: 'You no longer have access to this activity.' };
     if (data?.result.kind === 'choose') return { error: 'Select the missing values in guided chat and try again.' };
     if (data?.result.kind === 'batch') return { readings: data.result.results, elapsed: data.elapsed_ms };
+    if (data?.result.kind === 'approval_required') return pendingReview(data.result);
     if (!data || !('metrics' in data.result))
         return { error: 'Books couldn’t verify this activity. Check the filters and try again.' };
     return { readings: [data.result], elapsed: data.elapsed_ms };

@@ -142,6 +142,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
         ("version", json!(3)),
         ("images", json!([])),
         ("question", json!("chat")),
+        ("user_approved", json!(true)),
     ] {
         let mut bad = req.clone();
         bad[key] = value;
@@ -152,6 +153,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
         ("include_children", json!("no")),
         ("period", json!({"mode":"ranges","ranges":[]})),
         ("total", json!(100)),
+        ("user_approved", json!(true)),
     ] {
         let mut bad = req.clone();
         bad["message"]["fields"][key] = value;
@@ -165,6 +167,28 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
     }
     req["message"] = json!({"kind":"question","question":"Show activity"});
     assert_eq!(send(&app, &user, req).await["kind"], "unavailable");
+    Ok(())
+}
+
+#[laravel::test]
+async fn approval_decisions_only_accept_an_authenticated_action_reference(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let mut req = operation("ledger.account_activity", json!({}));
+    for kind in ["approve", "revoke"] {
+        req["message"] = json!({"kind":kind, "action_id":str::uuid(), "nonce":str::random(48)});
+        app.post(PATH).json(req.clone()).await.assert_status(401);
+        assert_eq!(send(&app, &user, req.clone()).await, json!({"kind":"unavailable"}));
+        for (key, value) in [
+            ("user_approved", json!(true)),
+            ("fields", json!({"account":"10200"})),
+            ("operation", json!("ledger.account_activity")),
+            ("actor", json!(user.id)),
+        ] {
+            let mut bad = req.clone();
+            bad["message"][key] = value;
+            app.post(PATH).acting_as(&user).json(bad).await.assert_status(422);
+        }
+    }
     Ok(())
 }
 

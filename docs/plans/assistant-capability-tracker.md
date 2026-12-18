@@ -8,7 +8,9 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Last checkpoint:** F5.1–F5.8 verified on [PR #140][f5-pr] above [F4][f4-pr]. Guided, no-model, live Claude and live Savant returned matching results on desktop and 390 px. Savant also failed intermittently under the unchanged ten-second budget (see continuation log). **Paused before F6.1 pending explicit approval.** No production release.
+**Handover · 16 Dec 2026:** F6.3 implemented, reviewed and locally verified on [PR #141][f6-pr] (`devin/1797418458-assistant-approval-gate`) above [F5][f5-pr], not main. **Next implementation: F7.1 `reports.profit_and_loss`** (Dec 1–14 net ₱98,500, revenue ₱178,500). Check the latest stack and #141 CI/review first; fix any failures on their owning branch. The user authorized proceeding while CI finishes. Start a stacked draft above the latest applicable head. Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, live providers without authorization, production activation, financial writes, or unrelated Ledger/Category UI work.
+
+**New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
 **Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
 
@@ -267,14 +269,15 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [x] | [x] | [x] | [x] | [#140][f5-pr] draft |
 
 [f5-pr]: https://github.com/buwiz-books/buwiz-books/pull/140
+[f6-pr]: https://github.com/buwiz-books/buwiz-books/pull/141
 
 ### F6 · Operation gate (approval)
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [x] | [x] | [x] | [x] | [#141][f6-pr] draft |
+| F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [x] | [x] | [x] | [x] | [#141][f6-pr] draft |
+| F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [x] | [x] | [x] | [x] | [#141][f6-pr] draft; recheck CI |
 
 ### F7 · More operations (Rev 2 P2.2, P3.2)
 
@@ -335,6 +338,24 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F6.3 handover** ([810b318](https://github.com/buwiz-books/buwiz-books/commit/810b318fc14cb83b5c92dbd99f429d444238d492)). Formatting, strict Clippy, Rust (795 passed, 3 ignored), frontend types/check/build and 151 tests passed. Desktop and 390 CSS px with simulated v2 replies verified approval, denial and dismissal; expiry checked on mobile. Fixed the waiting indicator and date wrap, rechecked both layouts and mobile approval. Screens and recordings on #141. Real dispatcher tested separately with an inert restricted read. Frontend CI and Devin Review passed on the code revision; Rust CI was still pending at handover. Recheck the latest head including this tracker commit. No restricted actions enabled.
+
+16 Dec 2026 · **F6.3 card checkpoint**. A single v2 server review pauses the turn and shows its resolved record, dates, filter, required permission, expiry and read-only effect. Only Approve requests execution. Deny revokes; Dismiss cancels. Decisions are not retried or added to model history. The existing metric card requires a matching scope. The dispatcher fixture and 151 frontend tests passed, as did types, lint and build. No changes to release eligibility, local draft edits or server concurrency semantics.
+
+16 Dec 2026 · **F6.2 verified** ([PR #141][f6-pr], [4ef57fd](https://github.com/buwiz-books/buwiz-books/commit/4ef57fd66f77e743b668a54e3796db15b225ed83)). Rust and frontend CI passed. Devin Review findings addressed: first-person proposal context and two-read detection fixed; retained F5's conservative picker for a separate ambiguous “and how much in total” clause rather than inferring a category. All four server write registrations remain disabled pending P6. No change to local draft edits.
+
+16 Dec 2026 · **F6.2 compound read recheck**. A proposal reference could still hide the “how much in Savings” part of a category + account question. Only read phrases now disambiguate amount clauses. Both clause orders return the picker without planning. Formatting, strict Clippy and full Rust suite passed again (795 passed, 3 ignored).
+
+16 Dec 2026 · **F6.2 review fix**. Reproduced a read being blocked by “before I approve this proposal”. First-person timing clauses can now accompany a normal read; a separate write command in the same question still stops routing. The planner can propose only the existing eligible reads. Formatting, strict Clippy, Rust tests (795 passed, 3 ignored), frontend types/check/build and 145 frontend tests passed. No live inference or financial writes by the assistant. No new concurrency, persistence or recovery semantics; deterministic Rust and HTTP tests, not formal proof.
+
+16 Dec 2026 · **F6.2 registry checkpoint**. Reserved `journals.update_draft`, `journals.delete_draft`, `proposals.approve` and `proposals.reject` as disabled metadata only. No write handler, preview, picker binding, planner entry or approval challenge. Server registration rejects client-only `ui` actions and write activation; unsaved draft fields still use the local editor. Known write aliases in mixed questions stop before inference. Formatting, 78 focused Rust tests and 145 frontend tests passed, including stale consent, forged flags, model proposals and batches. Full Rust verification, review and CI pending.
+
+16 Dec 2026 · **F6.1 verified** ([PR #141][f6-pr], [7a0a9dd](https://github.com/buwiz-books/buwiz-books/commit/7a0a9dd831f2b8b5eef24a3bf11c6d6a3b6ebb43)). Rust formatting, Clippy with warnings denied, full Rust tests (791 passed, 3 ignored), frontend types/check/build and 145 frontend tests passed. CI passed. Devin Review reported no actionable findings: rolling back handler failure separately from consumption and audit is intentional to prevent replay. PostgreSQL owns one-use consumption; the competing-decisions test interleaves futures in a test transaction, not a distributed recovery proof. No new retry owner or multi-worker execution protocol. Test-only registry and disposable fixtures; no live inference, production activation or financial writes by the assistant.
+
+16 Dec 2026 · **F6.1 dispatcher checkpoint**. The authenticated v2 endpoint returns `approval_required` only for an eligible single restricted read after F2 resolution. `approve` and `revoke` take only the returned action ID and nonce in the original thread/turn. Approval locks and re-resolves the record, compares the exact canonical draft and invokes the same F3 handler. The draft stays in the bounded worker cache, distinct from pickers and result scopes; cache loss or a different worker fails closed. Same-turn replacement, dismissal or Stop retires the challenge. No restricted operation is registered as executable, no writes or UI changes. Formatting, strict Clippy, 22 assistant unit tests and six HTTP activity tests passed. Full suite, review and CI pending.
+
+16 Dec 2026 · **F6.1 gate checkpoint**. Replaced the approval boolean with explicit outcomes. PostgreSQL stores nonce and resolved-action digests under actor/workspace RLS. One matching delete wins; invocation rechecks membership, policy, version, payload and expiry. The audit links outcomes to a review without logging inputs or nonces. Formatting, strict Clippy and 83 focused tests passed, including eight approval tests on inert fixtures. Pending: v2 dispatcher integration, full Rust suite, review and CI.
 
 16 Dec 2026 · **F5.8 verified · live Savant parity** ([a6862f1](https://github.com/buwiz-books/buwiz-books/commit/a6862f10d6921968a3fd0ee03cc32b4a83a5d4c0), documentation only since the runs below). “Show account activity for Cash in Bank” on disposable synthetic demo copies, `subq-savant-1.4` with low effort and the normal ten-second deadline:
 
