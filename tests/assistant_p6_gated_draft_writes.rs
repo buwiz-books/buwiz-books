@@ -460,3 +460,164 @@ async fn p6_stale_account_edited_posted_and_cross_actor_fail_closed() -> laravel
     external_database::drop_database(db_name).await?;
     result
 }
+
+#[tokio::test]
+async fn p6_rejected_review_location_edit_and_currency_change_fail_closed() -> laravel::Result<()> {
+    let (writes_app, db_name) = migrated_draft_writes_app("p6_regression", true).await?;
+    let result: laravel::Result<()> = writes_app
+        .scope(async || {
+            let (owner, manila) = demo().await?;
+            let (acct_a, acct_b) = two_active_accounts(manila.id, owner.id as i64).await?;
+            let count_before_stale = journal_header_count(manila.id, owner.id as i64).await?;
+
+            // E. Rejected review remains permanently consumed even after restoring acct_a to active.
+            let p3 = writes_app
+                .post(PREVIEW_PATH)
+                .acting_as(&owner)
+                .json(json!({
+                    "entry_date": "2026-12-20",
+                    "description": "Will become stale then restored",
+                    "lines": [
+                        { "account_id": acct_a, "debit": "100.00", "credit": "0.00" },
+                        { "account_id": acct_b, "debit": "0.00", "credit": "100.00" }
+                    ]
+                }))
+                .await
+                .json();
+            with_workspace_context(manila.id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_| {
+                db::query!("UPDATE accounts SET is_active = false WHERE id = {acct_a}")
+                    .update()
+                    .await?;
+                Ok(())
+            })
+            .await?;
+            let stale_approve = writes_app
+                .post(format!(
+                    "{PREVIEW_PATH}/{}/approve",
+                    p3["review"]["review_id"].as_str().unwrap()
+                ))
+                .acting_as(&owner)
+                .json(json!({ "nonce": p3["review"]["nonce"].as_str().unwrap() }))
+                .await;
+            assert_eq!(stale_approve.status().as_u16(), 409, "body: {}", stale_approve.text());
+
+            with_workspace_context(manila.id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_| {
+                db::query!("UPDATE accounts SET is_active = true WHERE id = {acct_a}")
+                    .update()
+                    .await?;
+                Ok(())
+            })
+            .await?;
+            let retry_after_restore = writes_app
+                .post(format!(
+                    "{PREVIEW_PATH}/{}/approve",
+                    p3["review"]["review_id"].as_str().unwrap()
+                ))
+                .acting_as(&owner)
+                .json(json!({ "nonce": p3["review"]["nonce"].as_str().unwrap() }))
+                .await;
+            assert_eq!(
+                retry_after_restore.status().as_u16(),
+                409,
+                "rejected review must not become reusable: {}",
+                retry_after_restore.text()
+            );
+            assert_eq!(
+                journal_header_count(manila.id, owner.id as i64).await?,
+                count_before_stale
+            );
+
+            // F. Location-only line edit (updating journal_lines.updated_at) blocks discard.
+            let p4 = writes_app
+                .post(PREVIEW_PATH)
+                .acting_as(&owner)
+                .json(json!({
+                    "entry_date": "2026-12-20",
+                    "description": "Draft for location edit check",
+                    "lines": [
+                        { "account_id": acct_a, "debit": "75.00", "credit": "0.00" },
+                        { "account_id": acct_b, "debit": "0.00", "credit": "75.00" }
+                    ]
+                }))
+                .await
+                .json();
+            let r4 = writes_app
+                .post(format!(
+                    "{PREVIEW_PATH}/{}/approve",
+                    p4["review"]["review_id"].as_str().unwrap()
+                ))
+                .acting_as(&owner)
+                .json(json!({ "nonce": p4["review"]["nonce"].as_str().unwrap() }))
+                .await
+                .json();
+            let j4: Uuid = r4["journal_id"].as_str().unwrap().parse().unwrap();
+            let rec4 = r4["receipt_id"].as_str().unwrap();
+            with_workspace_context(manila.id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_| {
+                db::query!(
+                    "UPDATE journal_lines SET updated_at = updated_at + INTERVAL '5 seconds' WHERE journal_header_id = {j4}"
+                )
+                .update()
+                .await?;
+                Ok(())
+            })
+            .await?;
+            let loc_edited_discard = writes_app
+                .post(format!(
+                    "/w/manila-trading/assistant/draft-journal-receipts/{rec4}/discard-preview"
+                ))
+                .acting_as(&owner)
+                .await;
+            assert_eq!(
+                loc_edited_discard.status().as_u16(),
+                409,
+                "location/line edit must block discard: {}",
+                loc_edited_discard.text()
+            );
+
+            // G. Workspace currency change between preview and approval rejects with 409.
+            let count_before_fx = journal_header_count(manila.id, owner.id as i64).await?;
+            let p5 = writes_app
+                .post(PREVIEW_PATH)
+                .acting_as(&owner)
+                .json(json!({
+                    "entry_date": "2026-12-20",
+                    "description": "Draft before currency change",
+                    "lines": [
+                        { "account_id": acct_a, "debit": "90.00", "credit": "0.00" },
+                        { "account_id": acct_b, "debit": "0.00", "credit": "90.00" }
+                    ]
+                }))
+                .await
+                .json();
+            with_workspace_context(manila.id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_| {
+                db::query!("UPDATE workspaces SET functional_currency = 'USD' WHERE id = {manila.id}")
+                    .update()
+                    .await?;
+                Ok(())
+            })
+            .await?;
+            let currency_stale = writes_app
+                .post(format!(
+                    "{PREVIEW_PATH}/{}/approve",
+                    p5["review"]["review_id"].as_str().unwrap()
+                ))
+                .acting_as(&owner)
+                .json(json!({ "nonce": p5["review"]["nonce"].as_str().unwrap() }))
+                .await;
+            assert_eq!(
+                currency_stale.status().as_u16(),
+                409,
+                "currency change must invalidate preview: {}",
+                currency_stale.text()
+            );
+            assert_eq!(
+                journal_header_count(manila.id, owner.id as i64).await?,
+                count_before_fx
+            );
+            Ok(())
+        })
+        .await;
+    drop(writes_app);
+    external_database::drop_database(db_name).await?;
+    result
+}

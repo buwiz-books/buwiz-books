@@ -263,7 +263,8 @@ fn compute_create_binding_hash(
         "books_closed_through": workspace.books_closed_through,
         "entry_date": payload.entry_date,
         "description": payload.description,
-        "currency": payload.currency,
+        "currency": workspace.functional_currency,
+        "payload_currency": payload.currency,
         "posted_impact": "0.00",
         "lines": payload.lines,
     });
@@ -305,7 +306,9 @@ fn compute_journal_snapshot_hash(header: &JournalHeader, lines: &[JournalLine]) 
         "reference": header.reference,
         "currency_code": header.currency_code,
         "party_id": header.party_id,
+        "updated_at": header.updated_at,
         "lines": sorted.into_iter().map(|l| json!({
+            "id": l.id,
             "line_number": l.line_number,
             "account_id": l.account_id,
             "description": l.description,
@@ -313,9 +316,12 @@ fn compute_journal_snapshot_hash(header: &JournalHeader, lines: &[JournalLine]) 
             "credit": decimal_string(&l.credit),
             "currency_code": l.currency_code,
             "exchange_rate": decimal_string(&l.exchange_rate),
+            "foreign_debit": decimal_string(&l.foreign_debit),
+            "foreign_credit": decimal_string(&l.foreign_credit),
             "party_id": l.party_id,
             "tax_code_id": l.tax_code_id,
             "dimension_id": l.dimension_id,
+            "updated_at": l.updated_at,
         })).collect::<Vec<_>>(),
     });
     Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
@@ -628,43 +634,44 @@ pub async fn approve_create_draft(
         laravel::abort!(403, "Assistant draft writes are disabled");
     }
 
-    let receipt = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
-        let Some(member) = fetch_member_for_share(workspace_id, actor_id).await? else {
-            laravel::abort!(403, "Workspace membership not found");
-        };
-        if member.role != role.as_str() {
-            laravel::abort!(403, "Workspace role changed; request a fresh preview");
-        }
-        let ws_fresh = fetch_workspace_fresh(workspace_id).await?;
+    let outcome: Result<DraftJournalReceiptDto, (u16, String)> =
+        with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+            let Some(member) = fetch_member_for_share(workspace_id, actor_id).await? else {
+                laravel::abort!(403, "Workspace membership not found");
+            };
+            if member.role != role.as_str() {
+                laravel::abort!(403, "Workspace role changed; request a fresh preview");
+            }
+            let ws_fresh = fetch_workspace_fresh(workspace_id).await?;
 
-        // Lost-response / double-click idempotency: return existing authorized receipt if already committed.
-        let existing: Option<WriteReceiptRow> = db::query!(
-            "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
-             FROM assistant_write_receipts
-             WHERE workspace_id = {workspace_id}
-               AND actor_id = {actor_id}
-               AND review_id = {review_id}
-               AND operation = 'journals.create_draft'
-               AND nonce_hash = {nonce_hash}"
-        )
-        .select_one_as()
-        .await?;
-        if let Some(existing) = existing {
-            return Ok(DraftJournalReceiptDto {
-                kind: "draft_journal_receipt",
-                operation: existing.operation,
-                status: existing.status,
-                receipt_id: existing.receipt_id,
-                review_id: existing.review_id,
-                journal_id: existing.journal_id,
-                entry_number: existing.entry_number,
-                posted_impact: existing.posted_impact,
-                currency: ws_fresh.functional_currency,
-                replayed: true,
-                can_discard: true,
-                href: format!("/w/{}/transactions?journal_id={}", workspace_slug, existing.journal_id),
-            });
-        }
+            // Lost-response / double-click idempotency: return existing authorized receipt if already committed.
+            let existing: Option<WriteReceiptRow> = db::query!(
+                "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
+                 FROM assistant_write_receipts
+                 WHERE workspace_id = {workspace_id}
+                   AND actor_id = {actor_id}
+                   AND review_id = {review_id}
+                   AND operation = 'journals.create_draft'
+                   AND nonce_hash = {nonce_hash}"
+            )
+            .select_one_as()
+            .await?;
+            if let Some(existing) = existing {
+                return Ok(Ok(DraftJournalReceiptDto {
+                    kind: "draft_journal_receipt",
+                    operation: existing.operation,
+                    status: existing.status,
+                    receipt_id: existing.receipt_id,
+                    review_id: existing.review_id,
+                    journal_id: existing.journal_id,
+                    entry_number: existing.entry_number,
+                    posted_impact: existing.posted_impact,
+                    currency: ws_fresh.functional_currency,
+                    replayed: true,
+                    can_discard: true,
+                    href: format!("/w/{}/transactions?journal_id={}", workspace_slug, existing.journal_id),
+                }));
+            }
 
         // Consume single-use review atomically before attempting domain mutation.
         let pending: Option<PendingWriteReviewRow> = db::query!(
@@ -824,7 +831,7 @@ pub async fn approve_create_draft(
                     }),
                 )
                 .await?;
-                Ok(dto)
+                Ok(Ok(dto))
             }
             Ok(Err((outcome, code, msg))) => {
                 audit_write(
@@ -836,10 +843,7 @@ pub async fn approve_create_draft(
                     json!({ "review_id": pending.review_id }),
                 )
                 .await?;
-                if code == 409 {
-                    laravel::abort!(409, msg);
-                }
-                laravel::abort!(422, msg);
+                Ok(Err((code, msg)))
             }
             Err(err) => {
                 audit_write(
@@ -856,6 +860,12 @@ pub async fn approve_create_draft(
         }
     })
     .await?;
+
+    let receipt = match outcome {
+        Ok(dto) => dto,
+        Err((409, msg)) => laravel::abort!(409, msg),
+        Err((_, msg)) => laravel::abort!(422, msg),
+    };
 
     assert_no_sensitive_keys(&serde_json::to_value(&receipt)?)?;
     Ok(receipt)
@@ -1078,42 +1088,43 @@ pub async fn approve_discard_draft(
         laravel::abort!(403, "Assistant draft writes are disabled");
     }
 
-    let receipt = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
-        let Some(member) = fetch_member_for_share(workspace_id, actor_id).await? else {
-            laravel::abort!(403, "Workspace membership not found");
-        };
-        if member.role != role.as_str() {
-            laravel::abort!(403, "Workspace role changed; request a fresh discard preview");
-        }
-        let ws_fresh = fetch_workspace_fresh(workspace_id).await?;
+    let outcome: Result<DraftJournalReceiptDto, String> =
+        with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+            let Some(member) = fetch_member_for_share(workspace_id, actor_id).await? else {
+                laravel::abort!(403, "Workspace membership not found");
+            };
+            if member.role != role.as_str() {
+                laravel::abort!(403, "Workspace role changed; request a fresh discard preview");
+            }
+            let ws_fresh = fetch_workspace_fresh(workspace_id).await?;
 
-        let existing: Option<WriteReceiptRow> = db::query!(
-            "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
-             FROM assistant_write_receipts
-             WHERE workspace_id = {workspace_id}
-               AND actor_id = {actor_id}
-               AND review_id = {review_id}
-               AND operation = 'journals.discard_draft'
-               AND nonce_hash = {nonce_hash}"
-        )
-        .select_one_as()
-        .await?;
-        if let Some(existing) = existing {
-            return Ok(DraftJournalReceiptDto {
-                kind: "draft_journal_receipt",
-                operation: existing.operation,
-                status: existing.status,
-                receipt_id: existing.receipt_id,
-                review_id: existing.review_id,
-                journal_id: existing.journal_id,
-                entry_number: existing.entry_number,
-                posted_impact: existing.posted_impact,
-                currency: ws_fresh.functional_currency,
-                replayed: true,
-                can_discard: false,
-                href: format!("/w/{}/transactions", workspace_slug),
-            });
-        }
+            let existing: Option<WriteReceiptRow> = db::query!(
+                "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
+                 FROM assistant_write_receipts
+                 WHERE workspace_id = {workspace_id}
+                   AND actor_id = {actor_id}
+                   AND review_id = {review_id}
+                   AND operation = 'journals.discard_draft'
+                   AND nonce_hash = {nonce_hash}"
+            )
+            .select_one_as()
+            .await?;
+            if let Some(existing) = existing {
+                return Ok(Ok(DraftJournalReceiptDto {
+                    kind: "draft_journal_receipt",
+                    operation: existing.operation,
+                    status: existing.status,
+                    receipt_id: existing.receipt_id,
+                    review_id: existing.review_id,
+                    journal_id: existing.journal_id,
+                    entry_number: existing.entry_number,
+                    posted_impact: existing.posted_impact,
+                    currency: ws_fresh.functional_currency,
+                    replayed: true,
+                    can_discard: false,
+                    href: format!("/w/{}/transactions", workspace_slug),
+                }));
+            }
 
         let pending: Option<PendingWriteReviewRow> = db::query!(
             "DELETE FROM assistant_write_reviews
@@ -1240,7 +1251,7 @@ pub async fn approve_discard_draft(
                     }),
                 )
                 .await?;
-                Ok(dto)
+                Ok(Ok(dto))
             }
             Ok(Err((outcome, msg))) => {
                 audit_write(
@@ -1252,7 +1263,7 @@ pub async fn approve_discard_draft(
                     json!({ "review_id": pending.review_id }),
                 )
                 .await?;
-                laravel::abort!(409, msg);
+                Ok(Err(msg))
             }
             Err(err) => {
                 audit_write(
@@ -1269,6 +1280,11 @@ pub async fn approve_discard_draft(
         }
     })
     .await?;
+
+    let receipt = match outcome {
+        Ok(dto) => dto,
+        Err(msg) => laravel::abort!(409, msg),
+    };
 
     assert_no_sensitive_keys(&serde_json::to_value(&receipt)?)?;
     Ok(receipt)
