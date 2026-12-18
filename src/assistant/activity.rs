@@ -33,6 +33,10 @@ const LARGEST_EXPENSE: &str = "ledger.largest_expense";
 const LARGEST_JOURNAL: &str = "ledger.largest_journal";
 const COMPARE: &str = "analysis.compare";
 const BREAKDOWN: &str = "analysis.breakdown";
+const EXC_STATEMENT_LINES: &str = "exceptions.statement_lines";
+const EXC_DUPLICATES: &str = "exceptions.duplicates";
+const EXC_STAGED_MISSING: &str = "exceptions.staged_missing";
+const EXC_STALE_PROPOSALS: &str = "exceptions.stale_proposals";
 const BREAKDOWN_TOP_N: usize = 5;
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
@@ -163,12 +167,18 @@ fn supported_read(op: &Operation) -> bool {
         LARGEST_EXPENSE | LARGEST_JOURNAL => OutputMode::RankingCard,
         COMPARE => OutputMode::ComparisonCard,
         BREAKDOWN => OutputMode::BreakdownCard,
+        EXC_STATEMENT_LINES | EXC_DUPLICATES | EXC_STAGED_MISSING | EXC_STALE_PROPOSALS => OutputMode::ExceptionsCard,
         _ => return false,
+    };
+    let evidence_ok = if expected_mode == OutputMode::ExceptionsCard {
+        op.output_policy.evidence.is_none()
+    } else {
+        op.output_policy.evidence == Some(OutputMode::JournalList)
     };
     op.metric_version == 1
         && op.effect == Effect::ReadOnly
         && op.output_policy.mode == expected_mode
-        && op.output_policy.evidence == Some(OutputMode::JournalList)
+        && evidence_ok
         && op.limits.max_days == Some(MAX_DAYS as u32)
         && (1..=10).contains(&op.limits.max_refs)
         && (1..=32768).contains(&op.limits.max_bytes)
@@ -1365,6 +1375,19 @@ async fn prepare(
     {
         laravel::abort!(422, "Unexpected activity field")
     }
+    if matches!(
+        op.id.as_str(),
+        EXC_STATEMENT_LINES | EXC_DUPLICATES | EXC_STAGED_MISSING | EXC_STALE_PROPOSALS
+    ) {
+        return Ok(Preflight::Ready(PreparedRead {
+            draft,
+            ranges: Vec::new(),
+            record: None,
+            status: "posted",
+            children: true,
+            target: None,
+        }));
+    }
     if matches!(op.id.as_str(), COMPARE | BREAKDOWN) {
         let Some(scope_value) = draft.fields.get("scope") else {
             if batch {
@@ -1523,6 +1546,32 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         .map(|r| Uuid::parse_str(&r.value).map_err(|_| laravel::Error::msg("Invalid resolved record")))
         .transpose()?;
     let as_of = laravel::now().timestamp().to_string();
+    if let Some(report) = Box::pin(crate::assistant::exceptions::run_operation_in_context(
+        &op.id,
+        owner.workspace,
+    ))
+    .await?
+    {
+        if report.total_count == 0 {
+            return Ok(json!({
+                "kind": "empty",
+                "operation": report.operation,
+                "title": report.title,
+                "total_count": 0,
+                "as_of": as_of,
+            }));
+        }
+        return Ok(json!({
+            "kind": "result",
+            "card": "exceptions",
+            "operation": report.operation,
+            "title": report.title,
+            "total_count": report.total_count,
+            "truncated": report.truncated,
+            "groups": report.groups,
+            "as_of": as_of,
+        }));
+    }
     let mut remaining = op.limits.max_refs;
     let mut metrics = Vec::new();
     let mut total_count = 0;
@@ -1957,7 +2006,17 @@ mod tests {
                 eligible_operation(op, role, true).is_some(),
                 matches!(
                     op.id.as_str(),
-                    ACCOUNT | CATEGORY | PROFIT_AND_LOSS | LARGEST_EXPENSE | LARGEST_JOURNAL | COMPARE | BREAKDOWN
+                    ACCOUNT
+                        | CATEGORY
+                        | PROFIT_AND_LOSS
+                        | LARGEST_EXPENSE
+                        | LARGEST_JOURNAL
+                        | COMPARE
+                        | BREAKDOWN
+                        | EXC_STATEMENT_LINES
+                        | EXC_DUPLICATES
+                        | EXC_STAGED_MISSING
+                        | EXC_STALE_PROPOSALS
                 )
             );
         }

@@ -48,6 +48,10 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
                 "reports.profit_and_loss",
                 "ledger.largest_expense",
                 "ledger.largest_journal",
+                "exceptions.statement_lines",
+                "exceptions.duplicates",
+                "exceptions.staged_missing",
+                "exceptions.stale_proposals",
                 "analysis.compare",
                 "analysis.breakdown",
             ]
@@ -166,6 +170,10 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
             "reports.profit_and_loss",
             "ledger.largest_expense",
             "ledger.largest_journal",
+            "exceptions.statement_lines",
+            "exceptions.duplicates",
+            "exceptions.staged_missing",
+            "exceptions.stale_proposals",
             "analysis.compare",
             "analysis.breakdown",
             null
@@ -684,6 +692,10 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "reports.profit_and_loss".to_string(),
                         "ledger.largest_expense".to_string(),
                         "ledger.largest_journal".to_string(),
+                        "exceptions.statement_lines".to_string(),
+                        "exceptions.duplicates".to_string(),
+                        "exceptions.staged_missing".to_string(),
+                        "exceptions.stale_proposals".to_string(),
                         "analysis.compare".to_string(),
                         "analysis.breakdown".to_string(),
                     ]
@@ -697,6 +709,10 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "reports.profit_and_loss",
                         "ledger.largest_expense",
                         "ledger.largest_journal",
+                        "exceptions.statement_lines",
+                        "exceptions.duplicates",
+                        "exceptions.staged_missing",
+                        "exceptions.stale_proposals",
                         "analysis.compare",
                         "analysis.breakdown",
                         null

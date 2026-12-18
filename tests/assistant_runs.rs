@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use app::assistant::runs;
 use app::jobs::ExecuteAssistantRunJob;
 use app::models::{User, Workspace, WorkspaceRole};
