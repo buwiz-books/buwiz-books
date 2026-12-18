@@ -1,7 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { ChevronLeft, PanelRight, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { useIsCompactNav } from '@/hooks/useBreakpoint';
+import { useMediaQueryLive } from '@/hooks/useBreakpoint';
 import { useEscapeKey, useFocusTrap, useScrollLock } from '@/hooks/useOverlayBehavior';
 
 export interface EntityDetailBack {
@@ -29,7 +29,8 @@ export function EntityDetailLayout({
     plain = false,
 }: EntityDetailLayoutProps) {
     const [sideOpen, setSideOpen] = useState(false);
-    const compact = useIsCompactNav();
+    // Match Tailwind v4's `lg:` (`64rem`) breakpoint so the fullscreen dialog aligns with `lg:hidden`/`lg:flex` at any browser default font size.
+    const compact = !useMediaQueryLive('(min-width: 64rem)', false);
     const fullscreen = !!side && compact && sideOpen;
     const sideId = useId();
     const sideRef = useRef<HTMLDivElement>(null);
