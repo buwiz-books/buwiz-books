@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use laravel::{
     config::app::Environment,
@@ -36,6 +36,8 @@ const BREAKDOWN: &str = "analysis.breakdown";
 const BREAKDOWN_TOP_N: usize = 5;
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
+const MAX_WORKFLOW_STEPS: usize = 4;
+const WORKFLOW_LATENCY_CAP_MS: u128 = 10_000;
 pub type Fields = BTreeMap<String, Value>;
 
 #[derive(Deserialize)]
@@ -44,6 +46,30 @@ struct Action {
     operation: String,
     metric_version: u32,
     fields: Fields,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum StepOutput {
+    Scope,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepBinding {
+    from_step: usize,
+    output: StepOutput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowStep {
+    operation: String,
+    metric_version: u32,
+    #[serde(default)]
+    fields: Fields,
+    #[serde(default)]
+    bind: BTreeMap<String, StepBinding>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +100,9 @@ enum Message {
     Operation(Action),
     Batch {
         actions: Vec<Action>,
+    },
+    Workflow {
+        steps: Vec<WorkflowStep>,
     },
     Resume {
         draft: Uuid,
@@ -619,6 +648,17 @@ async fn dispatch_using(
             )
             .await?
         }
+        Message::Workflow { steps } => {
+            execute_workflow(
+                registry,
+                owner,
+                &current.workspace.functional_currency,
+                calendar,
+                steps,
+                WORKFLOW_LATENCY_CAP_MS,
+            )
+            .await?
+        }
         Message::Resume { draft, fields } => {
             let resumed = if is_turn_cancelled(owner) {
                 None
@@ -731,6 +771,267 @@ async fn execute_drafts(
         Ok(json!({"kind":"batch","results":results}))
     })
     .await
+}
+
+fn validate_workflow_steps(steps: &[WorkflowStep]) -> laravel::Result<()> {
+    if !(2..=MAX_WORKFLOW_STEPS).contains(&steps.len()) {
+        laravel::abort!(422, "Workflow requires two to four steps")
+    }
+    for (idx, step) in steps.iter().enumerate() {
+        for (field, binding) in &step.bind {
+            if binding.from_step >= idx {
+                laravel::abort!(422, "Step binding must reference an earlier step")
+            }
+            if step.fields.contains_key(field) {
+                laravel::abort!(422, "Conflicting step field and binding")
+            }
+            if binding.output == StepOutput::Scope && field != "scope" {
+                laravel::abort!(422, "Scope output can only bind to a scope field")
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn execute_workflow(
+    registry: &Registry,
+    owner: Owner,
+    currency: &str,
+    calendar: Calendar,
+    steps: Vec<WorkflowStep>,
+    latency_cap_ms: u128,
+) -> laravel::Result<Value> {
+    validate_workflow_steps(&steps)?;
+    let currency = currency.to_owned();
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let started = Instant::now();
+    let cap = Duration::from_millis(latency_cap_ms.min(u64::MAX as u128) as u64);
+    let total = steps.len();
+    let mut step_scopes: Vec<Option<Uuid>> = vec![None; total];
+    let mut steps_out = Vec::with_capacity(total);
+    let mut workflow_status = "completed";
+
+    for (idx, step) in steps.iter().enumerate() {
+        if is_turn_cancelled(owner) {
+            for (j, rem) in steps.iter().enumerate().skip(idx) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "cancelled",
+                }));
+            }
+            workflow_status = "cancelled";
+            break;
+        }
+        let remaining = cap.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": step.operation,
+                "status": "failed",
+                "reason": "latency_cap",
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        }
+        let Some(op) = registry
+            .get(&step.operation)
+            .and_then(|op| eligible_operation(op, owner.role, pilot()))
+            .filter(|op| {
+                op.metric_version == step.metric_version
+                    && check_invocation_gate(op, owner.role) == InvocationGate::Allowed
+            })
+        else {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": step.operation,
+                "status": "failed",
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        };
+
+        let mut fields = step.fields.clone();
+        let mut binding_ok = true;
+        for (field, binding) in &step.bind {
+            match binding.output {
+                StepOutput::Scope => {
+                    if let Some(scope_id) = step_scopes[binding.from_step] {
+                        fields.insert(field.clone(), json!(scope_id));
+                    } else {
+                        binding_ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !binding_ok {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": op.id,
+                "status": "failed",
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        }
+
+        let step_start = Instant::now();
+        let draft = IntentDraft {
+            operation: op.id.clone(),
+            metric_version: step.metric_version,
+            fields,
+            record_version: None,
+        };
+        let op_clone = op.clone();
+        let currency_clone = currency.clone();
+        enum StepOutcome {
+            Done(Value),
+            Failed(Value),
+            Cancelled,
+        }
+        let step_fut = with_workspace_context(ws, Some(actor), owner.role, async move |context| {
+            let role: Option<String> =
+                db::query!("SELECT role FROM workspace_members WHERE workspace_id={ws} AND user_id={actor} FOR SHARE")
+                    .scalar()
+                    .await?;
+            if role.as_deref() != Some(owner.role.as_str()) {
+                return Ok(StepOutcome::Failed(json!({"kind": "denied"})));
+            }
+            let read = match prepare(context, owner, &op_clone, draft, calendar, false).await? {
+                Preflight::Ready(read) => read,
+                Preflight::Stop(stop) => return Ok(StepOutcome::Failed(bounded(stop, &op_clone))),
+            };
+            if is_turn_cancelled(owner) {
+                return Ok(StepOutcome::Cancelled);
+            }
+            let result = bounded(run(owner, &op_clone, read, &currency_clone).await?, &op_clone);
+            if matches!(result["kind"].as_str(), Some("result" | "empty")) {
+                Ok(StepOutcome::Done(result))
+            } else {
+                Ok(StepOutcome::Failed(result))
+            }
+        });
+
+        let remaining = cap.saturating_sub(started.elapsed());
+        let outcome = match tokio::time::timeout(remaining, step_fut).await {
+            Err(_) => {
+                steps_out.push(json!({
+                    "index": idx,
+                    "operation": op.id,
+                    "status": "failed",
+                    "reason": "latency_cap",
+                    "elapsed_ms": step_start.elapsed().as_millis(),
+                    "result": unavailable(),
+                }));
+                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                    steps_out.push(json!({
+                        "index": j,
+                        "operation": rem.operation,
+                        "status": "skipped",
+                    }));
+                }
+                workflow_status = "failed";
+                break;
+            }
+            Ok(res) => res?,
+        };
+
+        if started.elapsed() >= cap {
+            steps_out.push(json!({
+                "index": idx,
+                "operation": op.id,
+                "status": "failed",
+                "reason": "latency_cap",
+                "elapsed_ms": step_start.elapsed().as_millis(),
+                "result": unavailable(),
+            }));
+            for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                steps_out.push(json!({
+                    "index": j,
+                    "operation": rem.operation,
+                    "status": "skipped",
+                }));
+            }
+            workflow_status = "failed";
+            break;
+        }
+
+        match outcome {
+            StepOutcome::Done(result) => {
+                step_scopes[idx] = result
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s).ok());
+                steps_out.push(json!({
+                    "index": idx,
+                    "operation": op.id,
+                    "status": "done",
+                    "elapsed_ms": step_start.elapsed().as_millis(),
+                    "result": result,
+                }));
+            }
+            StepOutcome::Failed(result) => {
+                steps_out.push(json!({
+                    "index": idx,
+                    "operation": op.id,
+                    "status": "failed",
+                    "elapsed_ms": step_start.elapsed().as_millis(),
+                    "result": result,
+                }));
+                for (j, rem) in steps.iter().enumerate().skip(idx + 1) {
+                    steps_out.push(json!({
+                        "index": j,
+                        "operation": rem.operation,
+                        "status": "skipped",
+                    }));
+                }
+                workflow_status = "failed";
+                break;
+            }
+            StepOutcome::Cancelled => {
+                for (j, rem) in steps.iter().enumerate().skip(idx) {
+                    steps_out.push(json!({
+                        "index": j,
+                        "operation": rem.operation,
+                        "status": "cancelled",
+                    }));
+                }
+                workflow_status = "cancelled";
+                break;
+            }
+        }
+    }
+
+    Ok(json!({
+        "kind": "workflow",
+        "status": workflow_status,
+        "steps": steps_out,
+    }))
 }
 
 fn take_review(id: Uuid, owner: Owner) -> Option<IntentDraft> {
@@ -1501,5 +1802,97 @@ mod tests {
         op.enabled = true;
         op.effect = Effect::DraftWrite;
         assert!(eligible_operation(&op, role, true).is_none());
+    }
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn workflow_enforces_latency_cap_and_per_step_gate() -> laravel::Result<()> {
+        use crate::models::{Workspace, WorkspaceMember};
+
+        crate::seeders::seed_demo_workspaces().await?;
+        let workspace: Workspace = db::query!("SELECT * FROM workspaces WHERE slug='manila-trading'")
+            .select_one_as()
+            .await?
+            .unwrap();
+        let ws = workspace.id;
+        let member: WorkspaceMember =
+            db::query!("SELECT * FROM workspace_members WHERE workspace_id={ws} AND role='owner' LIMIT 1")
+                .select_one_as()
+                .await?
+                .unwrap();
+        let owner = Owner {
+            actor: member.user_id,
+            workspace: ws,
+            role: WorkspaceRole::Owner,
+            thread: str::uuid(),
+            turn: str::uuid(),
+        };
+        let calendar = Calendar::for_workspace(&workspace);
+        let period = json!({"mode":"ranges","ranges":[{"from":"2026-12-01","to":"2026-12-14"}]});
+        let step0: WorkflowStep = serde_json::from_value(json!({
+            "operation": ACCOUNT,
+            "metric_version": 1,
+            "fields": {"account": "10200", "period": period}
+        }))?;
+        let step1: WorkflowStep = serde_json::from_value(json!({
+            "operation": COMPARE,
+            "metric_version": 1,
+            "bind": {"scope": {"from_step": 0, "output": "scope"}}
+        }))?;
+
+        // Zero-millisecond latency cap stops before step 0 and skips remaining steps.
+        let capped = execute_workflow(
+            books_registry(),
+            owner,
+            &workspace.functional_currency,
+            calendar,
+            vec![step0, step1],
+            0,
+        )
+        .await?;
+        assert_eq!(capped["kind"], "workflow");
+        assert_eq!(capped["status"], "failed");
+        assert_eq!(capped["steps"][0]["status"], "failed");
+        assert_eq!(capped["steps"][0]["reason"], "latency_cap");
+        assert_eq!(capped["steps"][1]["status"], "skipped");
+
+        // Restricted (approval-required) operation fails its per-step gate and skips later steps.
+        let mut restricted = eligible_operation(books_registry().get(COMPARE).unwrap(), owner.role, true).unwrap();
+        restricted.risk = Risk::High;
+        restricted.approval = Approval::Required;
+        restricted.evidence.push(EvidenceKind::HumanReview);
+        let allowed_acct = eligible_operation(books_registry().get(ACCOUNT).unwrap(), owner.role, true).unwrap();
+        let allowed_bd = eligible_operation(books_registry().get(BREAKDOWN).unwrap(), owner.role, true).unwrap();
+        let custom_registry = Registry::new(vec![allowed_acct, restricted, allowed_bd]).unwrap();
+        let gated = execute_workflow(
+            &custom_registry,
+            owner,
+            &workspace.functional_currency,
+            calendar,
+            vec![
+                serde_json::from_value(json!({
+                    "operation": ACCOUNT,
+                    "metric_version": 1,
+                    "fields": {"account": "10200", "period": period}
+                }))?,
+                serde_json::from_value(json!({
+                    "operation": COMPARE,
+                    "metric_version": 1,
+                    "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                }))?,
+                serde_json::from_value(json!({
+                    "operation": BREAKDOWN,
+                    "metric_version": 1,
+                    "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                }))?,
+            ],
+            WORKFLOW_LATENCY_CAP_MS,
+        )
+        .await?;
+        assert_eq!(gated["status"], "failed");
+        assert_eq!(gated["steps"][0]["status"], "done");
+        assert_eq!(gated["steps"][1]["status"], "failed");
+        assert_eq!(gated["steps"][1]["result"]["kind"], "unavailable");
+        assert_eq!(gated["steps"][2]["status"], "skipped");
+        Ok(())
     }
 }

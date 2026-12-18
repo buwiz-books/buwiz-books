@@ -1011,3 +1011,217 @@ async fn category_breakdown_excludes_reversals_and_zero_net_transfers(app: Appli
     assert_eq!(bd["metrics"][0]["count"].as_u64().unwrap(), cat_count);
     Ok(())
 }
+
+#[laravel::test]
+async fn workflow_binds_step_outputs_and_stops_on_failure_or_cancel(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let thread = str::uuid();
+    let dec14 = json!({"mode": "ranges", "ranges": [{"from": "2026-12-01", "to": "2026-12-14"}]});
+
+    // 1. 3-step workflow: account_activity -> compare (from step 0) -> breakdown (from step 1)
+    let wf = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {
+                        "operation": "ledger.account_activity",
+                        "metric_version": 1,
+                        "fields": {"account": "10200", "period": dec14}
+                    },
+                    {
+                        "operation": "analysis.compare",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                    },
+                    {
+                        "operation": "analysis.breakdown",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 1, "output": "scope"}}
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(wf["kind"], "workflow");
+    assert_eq!(wf["status"], "completed");
+    assert_eq!(wf["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(wf["steps"][0]["status"], "done");
+    assert_eq!(
+        amount(&wf["steps"][0]["result"]["metrics"][0]["net"]),
+        Decimal::from(106_550)
+    );
+    assert_eq!(wf["steps"][1]["status"], "done");
+    assert_eq!(
+        amount(&wf["steps"][1]["result"]["metrics"][0]["delta"]),
+        Decimal::from(-68_970)
+    );
+    assert_eq!(wf["steps"][2]["status"], "done");
+    assert_eq!(
+        amount(&wf["steps"][2]["result"]["metrics"][0]["total"]),
+        Decimal::from(106_550)
+    );
+
+    // 2. Step count cap (<2 or >4) and invalid bindings fail with 422 before execution
+    app.post(PATH)
+        .acting_as(&user)
+        .json(json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}}
+                ]
+            }
+        }))
+        .await
+        .assert_status(422);
+
+    app.post(PATH)
+        .acting_as(&user)
+        .json(json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {
+                        "operation": "analysis.compare",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 1, "output": "scope"}}
+                    },
+                    {
+                        "operation": "reports.profit_and_loss",
+                        "metric_version": 1,
+                        "fields": {"period": dec14}
+                    }
+                ]
+            }
+        }))
+        .await
+        .assert_status(422);
+
+    // 3. Stop on failure: step 0 succeeds, step 1 fails gate, step 2 is skipped
+    let stopped = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {"operation": "reports.balance_sheet", "metric_version": 1, "fields": {}},
+                    {
+                        "operation": "analysis.compare",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(stopped["kind"], "workflow");
+    assert_eq!(stopped["status"], "failed");
+    assert_eq!(stopped["steps"][0]["status"], "done");
+    assert_eq!(stopped["steps"][1]["status"], "failed");
+    assert_eq!(stopped["steps"][1]["result"]["kind"], "unavailable");
+    assert_eq!(stopped["steps"][2]["status"], "skipped");
+    assert!(stopped["steps"][2].get("result").is_none());
+
+    // 3b. Unresolved account on a later step preserves earlier results and marks failed/skipped
+    let unresolved = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": str::uuid(),
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {
+                        "operation": "ledger.account_activity",
+                        "metric_version": 1,
+                        "fields": {"account": "Nonexistent Account 99999", "period": dec14}
+                    },
+                    {
+                        "operation": "analysis.compare",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(unresolved["kind"], "workflow");
+    assert_eq!(unresolved["status"], "failed");
+    assert_eq!(unresolved["steps"][0]["status"], "done");
+    assert_eq!(
+        amount(&unresolved["steps"][0]["result"]["metrics"][0]["net"]),
+        Decimal::from(98_500)
+    );
+    assert_eq!(unresolved["steps"][1]["status"], "failed");
+    assert_eq!(unresolved["steps"][1]["result"]["kind"], "choose");
+    assert_eq!(unresolved["steps"][2]["status"], "skipped");
+
+    // 4. Cancel on the turn stops remaining steps
+    let cancelled_turn = str::uuid();
+    let cancel_res = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": cancelled_turn,
+            "message": {"kind": "cancel"}
+        }),
+    )
+    .await;
+    assert_eq!(cancel_res["kind"], "cancelled");
+
+    let cancelled_wf = send(
+        &app,
+        &user,
+        json!({
+            "version": 2,
+            "thread": thread,
+            "turn": cancelled_turn,
+            "message": {
+                "kind": "workflow",
+                "steps": [
+                    {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec14}},
+                    {
+                        "operation": "analysis.compare",
+                        "metric_version": 1,
+                        "bind": {"scope": {"from_step": 0, "output": "scope"}}
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cancelled_wf["kind"], "workflow");
+    assert_eq!(cancelled_wf["status"], "cancelled");
+    assert_eq!(cancelled_wf["steps"][0]["status"], "cancelled");
+    assert_eq!(cancelled_wf["steps"][1]["status"], "cancelled");
+    Ok(())
+}

@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F7.4 (FE `Comparison`, `Breakdown`, `Ranking` catalog cards + `Compare` / `Break down` / `Include drafts` / `Open source` buttons; desktop & 390px browser-verified with screenshots + recording) implemented, reviewed, and verified on [PR #145][f7-4-pr] (`devin/1797434323-assistant-fe-cards`) stacked above [PR #144][f7-3-pr] (`devin/1797432638-assistant-compare-breakdown`), not main. **Next:** F8 (`F8.1` BE workflow surface / safe codemode: ≤4 typed steps, output→token binding, stop on failure, per-step gate; `F8.2` FE plan checklist + Cancel). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F8.1 (BE `workflow` surface / safe codemode: 2–4 typed steps, `from_step` → `scope` output binding, per-step gate & live role recheck, stop on failure, mid-turn cancel, enforced 10s latency cap) implemented, reviewed, and verified on [PR #146][f8-1-pr] (`devin/1797436512-assistant-workflow-be`) stacked above [PR #145][f7-4-pr] (`devin/1797434323-assistant-fe-cards`), not main. **Next:** F8.2 (FE Plan checklist with per-step status and Cancel + browser screenshots/recording), then F9 (threads and memory). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -274,6 +274,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f7-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/143
 [f7-3-pr]: https://github.com/buwiz-books/buwiz-books/pull/144
 [f7-4-pr]: https://github.com/buwiz-books/buwiz-books/pull/145
+[f8-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/146
 
 ### F6 · Operation gate (approval)
 
@@ -296,7 +297,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F8.1 | BE | `workflow` operations: ≤4 typed steps, outputs bind to later step tokens, stop on failure, each step gated | Step + latency caps | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F8.1 | BE | `workflow` operations: ≤4 typed steps, outputs bind to later step tokens, stop on failure, each step gated | Step + latency caps | [x] | [x] | [x] | [x] | [#146][f8-1-pr] |
 | F8.2 | FE | Plan checklist with per-step status and Cancel | Cancel stops remaining steps | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ### F9 · Threads and memory — D2, D3
@@ -342,6 +343,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F8.1 review fixes** ([PR #146][f8-1-pr]). Fixed both Devin Review bugs: (1) enforced the workflow latency deadline around `prepare` and `run` with `tokio::time::timeout` and post-step elapsed checks (`24c4197`); (2) passed `batch = false` to `prepare` inside `execute_workflow` so unresolved accounts on later steps return a step failure (`failed` + remaining `skipped`) while preserving earlier completed step results (`4f86217`). Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and assistant Rust tests.
+
+16 Dec 2026 · **F8.1 built** (`devin/1797436512-assistant-workflow-be` above [PR #145][f7-4-pr]). Added `Message::Workflow` in `src/assistant/activity.rs` supporting 2–4 typed steps with `from_step` → `scope` output binding, per-step operation gating + live workspace role recheck, stop-on-failure (skipping remaining steps), mid-turn `Message::Cancel` handling, and a 10s workflow latency cap (`WORKFLOW_LATENCY_CAP_MS`). Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and 75/75 assistant Rust tests including `workflow_enforces_latency_cap_and_per_step_gate` and `workflow_binds_step_outputs_and_stops_on_failure_or_cancel`.
 
 16 Dec 2026 · **F7.4 review fixes** ([PR #145][f7-4-pr]). Fixed all 5 Devin Review bugs: (1) `Include drafts` now runs a `[posted, draft]` F4 batch via `includeDraftsDraft` instead of dropping posted activity (`f0490f6`); (2) Guided Chat filters out view-scoped analysis operations (`analysis.compare`, `analysis.breakdown`) so they run only from verified cards (`082658b`); (3) `metric` schema deduplicates comparison journal refs per slice so adjacent-period comparisons sharing a journal validate cleanly (`36cb3b7`); (4) multi-period cards render per-period `Open source` links for every slice (`732a547`); (5) Ranking and P&L journal evidence links open `/transactions/{id}` directly so older winning journals are never missed by ledger pagination (`effe49a`). Re-verified `npm run types:check`, `npm run check`, `npm run test:frontend` (155/155), and `npm run build`.
 
