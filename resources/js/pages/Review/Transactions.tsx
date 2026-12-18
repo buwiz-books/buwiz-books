@@ -90,7 +90,11 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
     const [queueError, setQueueError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
-    const [selectedEnvelopeId, setSelectedEnvelopeId] = useState<string>('all');
+    const [selectedEnvelopeId, setSelectedEnvelopeId] = useState<string>(() => {
+        const queryIndex = page.url.indexOf('?');
+        if (queryIndex < 0) return 'all';
+        return new URLSearchParams(page.url.slice(queryIndex + 1)).get('envelope_id') || 'all';
+    });
     const [inspectedEnvelope, setInspectedEnvelope] = useState<IngestionEnvelope | null>(null);
     const [inspectedItem, setInspectedItem] = useState<IngestionItem | null>(null);
     const loadSequenceRef = useRef(0);

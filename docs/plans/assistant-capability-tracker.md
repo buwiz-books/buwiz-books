@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F11.1 (BE `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` with single-snapshot full server counts, `source_id` grouping, and read-only `GET /w/{slug}/assistant/exceptions` zero-model overview) built and verified locally on `devin/1797442677-assistant-exceptions-be` stacked above [PR #152][f10-2-pr] (`devin/1797441627-assistant-runs-fe`), not main. **Next:** F11.2 (FE catalog `Exceptions` card + Dashboard/Review strip `≤3` with Review link, zero model calls on load, grouped by `source_id`, desktop + 390px browser E2E with screenshots & recording). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F11.1 ([PR #153][f11-1-pr], `devin/1797442677-assistant-exceptions-be`, all 4 Devin Review findings resolved) and F11.2 (`devin/1797443403-assistant-exceptions-fe`, FE `Exceptions` catalog card + Dashboard `Needs review` strip `≤3` with Review link, zero model calls on load, desktop + 390px Chrome E2E verified with screenshots & recording) are built and stacked above [PR #152][f10-2-pr], not main. **Next:** F12 (Voice: F12.1 fallback/dictation hardening, F12.2 conversation mode with spoken-token F4 resolve and stop-wins barge-in, F12.3 auto read-aloud toggle + voice/rate picker). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -281,6 +281,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f9-4-pr]: https://github.com/buwiz-books/buwiz-books/pull/150
 [f10-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/151
 [f10-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/152
+[f11-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/153
 
 ### F6 · Operation gate (approval)
 
@@ -327,8 +328,8 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F11.1 | BE | Operations `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` | Full server counts | [x] | [ ] | [ ] | [x] | draft pending |
-| F11.2 | FE | Catalog `Exceptions` card + Dashboard/Review strip (≤3, Review link), no model call on load | Grouped by source ID | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F11.1 | BE | Operations `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` | Full server counts | [x] | [x] | [x] | [x] | [#153][f11-1-pr] |
+| F11.2 | FE | Catalog `Exceptions` card + Dashboard/Review strip (≤3, Review link), no model call on load | Grouped by source ID | [x] | [ ] | [ ] | [x] | draft pending |
 
 ### F12 · Voice
 
@@ -349,6 +350,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F11.2 built** (`devin/1797443403-assistant-exceptions-fe`, stacked above [PR #153][f11-1-pr]). Added strict Zod exception schemas & `fetchExceptionsOverview` in `resources/js/components/assistant/persistence.ts`, registered the `Exceptions` json-render catalog card (`ExceptionsCard` grouped by `source_id` with exact server `total_count`, truncation notice, and direct `Review →` links) in `resources/js/components/assistant/Cards.tsx`, added `ExceptionsStrip` (`selectTopExceptions` capping at ≤3 groups, zero model calls on load) mounted in `resources/js/pages/Dashboard/Index.tsx` (gated on `allowDraft`), and added unit tests in `persistence.test.ts`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (159/159), `npm run build`, and live Chrome desktop (1280×800) + 390×844 E2E on Manila Trading (`/w/manila-trading`: `GET /assistant/exceptions` 200, **5 open** in 1 source group `79c2ed27`, 0 `POST /assistant/messages` calls on load, Review navigated to `/reconciliations/79c2ed27...` 200 with BPI Corporate Checking 5 unmatched, 0px overflow on 390px) with screenshots and screen recording. PR/review/CI pending.
+
+16 Dec 2026 · **F11.1 review fixes** ([PR #153][f11-1-pr]). Fixed all 4 Devin Review findings: checked `(duplicate_metadata->>'duplicate_detected')::boolean` (`3f890b9`), excluded `sl.is_ignored` statement lines (`e7fc053`), ran exception operations in caller workspace context (`run_operation_in_context`, `b32297f`) so batch actions keep RLS GUCs, updated `review_path` to registered `/review` and `/review/transactions?envelope_id=<id>` routes (`4fe79f5`), and updated `tests/assistant_operations.rs` operation counts (`10547d7`). Re-verified `cargo fmt --check`, strict Clippy, `tests/assistant_operations.rs` (6/6), and `tests/assistant_exceptions.rs`.
 
 16 Dec 2026 · **F11.1 built** (`devin/1797442677-assistant-exceptions-be`, stacked above [PR #152][f10-2-pr]). Added `src/assistant/exceptions.rs` implementing read-only single-snapshot CTE queries (`exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals`) returning exact full server `total_count` alongside bounded items (`MAX_EXCEPTION_ITEMS = 25`) grouped by `source_id`, registered all 4 preview-only `OutputMode::ExceptionsCard` operations in `src/assistant/tmp.rs` and `src/assistant/activity.rs` (`Box::pin`), and added zero-model `GET /w/{slug}/assistant/exceptions` in `src/http/handlers/assistant_exceptions.rs`. Verified `cargo fmt --check`, strict Clippy (`--all-targets -- -D warnings`), 27/27 `--lib assistant` unit tests, and `tests/assistant_exceptions.rs` (28+ seeded open reconciliation lines → exact `total_count`, `truncated: true`, `source_id` grouping, completed reconciliation exclusion, stale proposal detection, activity dispatch, viewer 403). PR/review/CI pending.
 
