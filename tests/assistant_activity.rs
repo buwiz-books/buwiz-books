@@ -86,7 +86,7 @@ async fn a_bad_action_rejects_the_whole_batch_without_partial_results(app: Appli
     }
     for key in [
         "account activ",
-        "reports.profit_and_loss",
+        "ledger.largest_expense",
         "category activity or account activity",
     ] {
         let mut bad = req.clone();
@@ -161,7 +161,7 @@ async fn strict_activity_messages_never_fall_back_to_ai(app: Application) -> lar
     }
     req["message"]["fields"]["category"] = json!({"id":str::uuid()});
     assert_eq!(send(&app, &user, req.clone()).await["kind"], "denied");
-    for key in ["reports.profit_and_loss", "not.a_handler"] {
+    for key in ["ledger.largest_expense", "not.a_handler"] {
         req["message"]["operation"] = json!(key);
         assert_eq!(send(&app, &user, req.clone()).await["kind"], "unavailable");
     }
@@ -254,5 +254,154 @@ async fn activity_matches_december_ledger_and_category_without_an_ai_provider(ap
         .await;
     page.assert_status(200);
     assert_eq!(amount(&page.json()["summary"]["total_amount"]), amount(&summary["net"]));
+    Ok(())
+}
+
+#[laravel::test]
+async fn profit_and_loss_matches_december_1_to_14_report_and_bounds_evidence(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let dec_1_14 = json!({"mode":"ranges","ranges":[{"from":"2026-12-01","to":"2026-12-14"}]});
+
+    let result = send(
+        &app,
+        &user,
+        operation("reports.profit_and_loss", json!({"period": dec_1_14})),
+    )
+    .await;
+    assert_eq!(result["kind"], "result");
+    assert_eq!(result["operation"], "reports.profit_and_loss");
+    assert_eq!(result["currency"], "PHP");
+    assert!(result.get("record").is_none());
+    assert_eq!(result["filter"], json!({"status": "posted"}));
+
+    let metric = &result["metrics"][0];
+    assert_eq!(metric["from"], "2026-12-01");
+    assert_eq!(metric["to"], "2026-12-14");
+    assert_eq!(amount(&metric["revenue"]), Decimal::from(178500));
+    assert_eq!(amount(&metric["net"]), Decimal::from(98500));
+    let count = metric["count"].as_u64().unwrap() as usize;
+    let journals = metric["journals"].as_array().unwrap();
+    assert!(count > 0);
+    assert!(journals.len() <= 10);
+    assert_eq!(metric["omitted"].as_u64().unwrap() as usize, count - journals.len());
+
+    let page = app
+        .get("/w/manila-trading/reports/profit-and-loss?from=2026-12-01&to=2026-12-14")
+        .acting_as(&user)
+        .await;
+    page.assert_status(200);
+    let report: Value = page.json();
+    assert_eq!(amount(&metric["revenue"]), amount(&report["total_revenue"]));
+    assert_eq!(
+        amount(&metric["cost_of_revenue"]),
+        amount(&report["total_cost_of_revenue"])
+    );
+    assert_eq!(amount(&metric["gross_profit"]), amount(&report["gross_profit"]));
+    assert_eq!(amount(&metric["expenses"]), amount(&report["total_expenses"]));
+    assert_eq!(amount(&metric["operating_income"]), amount(&report["operating_income"]));
+    assert_eq!(amount(&metric["other_income"]), amount(&report["total_other_income"]));
+    assert_eq!(
+        amount(&metric["other_expenses"]),
+        amount(&report["total_other_expenses"])
+    );
+    assert_eq!(amount(&metric["net_other_income"]), amount(&report["net_other_income"]));
+    assert_eq!(amount(&metric["net"]), amount(&report["net_income"]));
+
+    // Aliases work and missing period asks only for period, then resumes once.
+    for alias in ["/earnings", "Profit & Loss", "net income", "total earnings"] {
+        let mut req = operation(alias, json!({}));
+        let choice = send(&app, &user, req.clone()).await;
+        assert_eq!(choice["kind"], "choose");
+        assert_eq!(choice["operation"], "reports.profit_and_loss");
+        assert_eq!(choice["missing"], json!(["period"]));
+        req["message"] = json!({"kind":"resume","draft":choice["draft"],"fields":{"period": dec_1_14}});
+        let resumed = send(&app, &user, req.clone()).await;
+        assert_eq!(resumed["kind"], "result");
+        assert_eq!(resumed["metrics"], result["metrics"]);
+        assert_eq!(send(&app, &user, req).await["kind"], "unavailable");
+    }
+
+    // Empty period returns kind="empty" with zero totals and no journals.
+    let empty = send(
+        &app,
+        &user,
+        operation(
+            "reports.profit_and_loss",
+            json!({"period":{"mode":"date","date":"2026-01-01"}}),
+        ),
+    )
+    .await;
+    assert_eq!(empty["kind"], "empty");
+    assert_eq!(empty["metrics"][0]["count"], 0);
+    assert_eq!(amount(&empty["metrics"][0]["revenue"]), Decimal::from(0));
+    assert_eq!(amount(&empty["metrics"][0]["net"]), Decimal::from(0));
+    assert_eq!(empty["metrics"][0]["journals"], json!([]));
+
+    // Unexpected fields are rejected with 422.
+    for (field, value) in [
+        ("account", json!("10200")),
+        ("category", json!("60400")),
+        ("status", json!("draft")),
+        ("include_children", json!(false)),
+    ] {
+        let mut fields = json!({"period": dec_1_14});
+        fields[field] = value;
+        app.post(PATH)
+            .acting_as(&user)
+            .json(operation("reports.profit_and_loss", fields))
+            .await
+            .assert_status(422);
+    }
+
+    // Multi-range period preserves shared max_refs evidence budget across ranges.
+    let split = send(
+        &app,
+        &user,
+        operation(
+            "reports.profit_and_loss",
+            json!({
+                "period": {
+                    "mode": "ranges",
+                    "ranges": [
+                        {"from": "2026-12-01", "to": "2026-12-14"},
+                        {"from": "2026-12-15", "to": "2026-12-31"}
+                    ]
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(split["kind"], "result");
+    let split_metrics = split["metrics"].as_array().unwrap();
+    assert_eq!(split_metrics.len(), 2);
+    assert_eq!(amount(&split_metrics[0]["net"]), Decimal::from(98500));
+    let total_refs: usize = split_metrics
+        .iter()
+        .map(|m| m["journals"].as_array().unwrap().len())
+        .sum();
+    assert!(total_refs <= 10);
+    for m in split_metrics {
+        let c = m["count"].as_u64().unwrap() as usize;
+        let j = m["journals"].as_array().unwrap().len();
+        assert_eq!(m["omitted"].as_u64().unwrap() as usize, c - j);
+    }
+
+    // Works inside a multi-action batch alongside account and category activity.
+    let mut batch = operation("reports.profit_and_loss", json!({}));
+    batch["message"] = json!({
+        "kind": "batch",
+        "actions": [
+            {"operation": "reports.profit_and_loss", "metric_version": 1, "fields": {"period": dec_1_14}},
+            {"operation": "ledger.account_activity", "metric_version": 1, "fields": {"account": "10200", "period": {"mode":"month","year":2026,"month":12}}}
+        ]
+    });
+    let batch_reply = send(&app, &user, batch).await;
+    assert_eq!(batch_reply["kind"], "batch");
+    assert_eq!(batch_reply["results"][0]["operation"], "reports.profit_and_loss");
+    assert_eq!(
+        amount(&batch_reply["results"][0]["metrics"][0]["net"]),
+        Decimal::from(98500)
+    );
+    assert_eq!(batch_reply["results"][1]["operation"], "ledger.account_activity");
     Ok(())
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use crate::accounting::ledger_read::JournalRef;
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
@@ -534,35 +535,7 @@ impl ReportService {
         out
     }
 
-    /// Profit & Loss (Income Statement) over posted journals in `[from, to]`.
-    pub async fn profit_and_loss(workspace_id: Uuid, from: Date, to: Date) -> laravel::Result<ProfitAndLossReport> {
-        if to < from {
-            return Err(laravel::Error::msg("Report end date must be on or after start date"));
-        }
-
-        let raw_rows: Vec<AccountAggRow> = db::query!(
-            "SELECT a.id AS account_id,
-                    a.account_number,
-                    a.name AS account_name,
-                    a.account_type,
-                    a.subtype,
-                    a.normal_balance,
-                    COALESCE(SUM(jl.debit), 0) AS total_debit,
-                    COALESCE(SUM(jl.credit), 0) AS total_credit
-             FROM accounts a
-             INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
-             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-             WHERE a.workspace_id = {workspace_id}
-               AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
-               AND a.account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense')
-             GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype, a.normal_balance
-             ORDER BY a.account_number ASC"
-        )
-        .select_as()
-        .await?;
-
+    fn build_profit_and_loss_report(from: Date, to: Date, raw_rows: Vec<AccountAggRow>) -> ProfitAndLossReport {
         let mut revenue = Vec::new();
         let mut cost_of_revenue = Vec::new();
         let mut expenses = Vec::new();
@@ -615,7 +588,7 @@ impl ReportService {
         let net_other_income = total_other_income.clone() - total_other_expenses.clone();
         let net_income = operating_income.clone() + net_other_income.clone();
 
-        Ok(ProfitAndLossReport {
+        ProfitAndLossReport {
             from,
             to,
             revenue,
@@ -632,7 +605,178 @@ impl ReportService {
             total_other_expenses,
             net_other_income,
             net_income,
-        })
+        }
+    }
+
+    /// Profit & Loss (Income Statement) over posted journals in `[from, to]`.
+    pub async fn profit_and_loss(workspace_id: Uuid, from: Date, to: Date) -> laravel::Result<ProfitAndLossReport> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+
+        let raw_rows: Vec<AccountAggRow> = db::query!(
+            "SELECT a.id AS account_id,
+                    a.account_number,
+                    a.name AS account_name,
+                    a.account_type,
+                    a.subtype,
+                    a.normal_balance,
+                    COALESCE(SUM(jl.debit), 0) AS total_debit,
+                    COALESCE(SUM(jl.credit), 0) AS total_credit
+             FROM accounts a
+             INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             WHERE a.workspace_id = {workspace_id}
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND a.account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense')
+             GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype, a.normal_balance
+             ORDER BY a.account_number ASC"
+        )
+        .select_as()
+        .await?;
+
+        Ok(Self::build_profit_and_loss_report(from, to, raw_rows))
+    }
+
+    /// Profit & Loss totals paired with bounded posted journal references from one atomic snapshot.
+    pub async fn profit_and_loss_with_refs(
+        workspace_id: Uuid,
+        from: Date,
+        to: Date,
+        limit: u32,
+    ) -> laravel::Result<(ProfitAndLossReport, usize, Vec<JournalRef>)> {
+        if to < from {
+            return Err(laravel::Error::msg("Report end date must be on or after start date"));
+        }
+
+        #[derive(db::FromRow)]
+        struct PnlWithRefsRow {
+            row_kind: String,
+            account_id: Option<Uuid>,
+            account_number: Option<String>,
+            account_name: Option<String>,
+            account_type: Option<String>,
+            subtype: Option<String>,
+            normal_balance: Option<String>,
+            total_debit: Decimal,
+            total_credit: Decimal,
+            journal_id: Option<Uuid>,
+            entry_number: Option<String>,
+            entry_date: Option<Date>,
+            journal_count: i64,
+        }
+
+        let query_limit = i64::from(limit.max(1));
+        let rows: Vec<PnlWithRefsRow> = db::query!(
+            "WITH base AS (
+                 SELECT a.id AS account_id,
+                        a.account_number,
+                        a.name AS account_name,
+                        a.account_type,
+                        a.subtype,
+                        a.normal_balance,
+                        jh.id AS journal_id,
+                        jh.entry_number,
+                        jh.entry_date,
+                        jl.debit,
+                        jl.credit
+                 FROM accounts a
+                 INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
+                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id AND jh.workspace_id = {workspace_id}
+                 WHERE a.workspace_id = {workspace_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date >= {from}
+                   AND jh.entry_date <= {to}
+                   AND a.account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense')
+             ),
+             acct_agg AS (
+                 SELECT account_id,
+                        account_number,
+                        account_name,
+                        account_type,
+                        subtype,
+                        normal_balance,
+                        COALESCE(SUM(debit), 0) AS total_debit,
+                        COALESCE(SUM(credit), 0) AS total_credit
+                 FROM base
+                 GROUP BY account_id, account_number, account_name, account_type, subtype, normal_balance
+             ),
+             distinct_journals AS (
+                 SELECT DISTINCT journal_id, entry_number, entry_date
+                 FROM base
+             ),
+             limited_journals AS (
+                 SELECT journal_id, entry_number, entry_date, COUNT(*) OVER () AS journal_count
+                 FROM distinct_journals
+                 ORDER BY entry_date DESC, journal_id DESC
+                 LIMIT {query_limit}
+             )
+             SELECT 'account' AS row_kind,
+                    account_id,
+                    account_number,
+                    account_name,
+                    account_type,
+                    subtype,
+                    normal_balance,
+                    total_debit,
+                    total_credit,
+                    NULL::uuid AS journal_id,
+                    NULL::text AS entry_number,
+                    NULL::date AS entry_date,
+                    0::bigint AS journal_count
+             FROM acct_agg
+             UNION ALL
+             SELECT 'journal' AS row_kind,
+                    NULL::uuid,
+                    NULL::text,
+                    NULL::text,
+                    NULL::text,
+                    NULL::text,
+                    NULL::text,
+                    0::numeric,
+                    0::numeric,
+                    journal_id,
+                    entry_number,
+                    entry_date,
+                    journal_count
+             FROM limited_journals
+             ORDER BY row_kind ASC, account_number ASC, entry_date DESC, journal_id DESC"
+        )
+        .select_as()
+        .await?;
+
+        let mut raw_rows = Vec::new();
+        let mut count = 0usize;
+        let mut journals = Vec::new();
+
+        for row in rows {
+            if row.row_kind == "account" {
+                raw_rows.push(AccountAggRow {
+                    account_id: row
+                        .account_id
+                        .ok_or_else(|| laravel::Error::msg("Missing account_id in P&L aggregate row"))?,
+                    account_number: row.account_number.unwrap_or_default(),
+                    account_name: row.account_name.unwrap_or_default(),
+                    account_type: row.account_type.unwrap_or_default(),
+                    subtype: row.subtype,
+                    normal_balance: row.normal_balance.unwrap_or_default(),
+                    total_debit: row.total_debit,
+                    total_credit: row.total_credit,
+                });
+            } else {
+                if count == 0 {
+                    count = row.journal_count as usize;
+                }
+                if let (Some(id), Some(number), Some(date)) = (row.journal_id, row.entry_number, row.entry_date) {
+                    journals.push(JournalRef { id, number, date });
+                }
+            }
+        }
+        journals.truncate(limit as usize);
+
+        Ok((Self::build_profit_and_loss_report(from, to, raw_rows), count, journals))
     }
 
     /// Point-in-time Balance Sheet as of `as_of`.

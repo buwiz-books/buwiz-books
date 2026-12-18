@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F6.3 implemented, reviewed and locally verified on [PR #141][f6-pr] (`devin/1797418458-assistant-approval-gate`) above [F5][f5-pr], not main. **Next implementation: F7.1 `reports.profit_and_loss`** (Dec 1–14 net ₱98,500, revenue ₱178,500). Check the latest stack and #141 CI/review first; fix any failures on their owning branch. The user authorized proceeding while CI finishes. Start a stacked draft above the latest applicable head. Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, live providers without authorization, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** F7.1 (`reports.profit_and_loss`) implemented, reviewed, and locally verified on [PR #142][f7-1-pr] (`devin/1797427728-assistant-profit-and-loss`) stacked above [PR #141][f6-pr] (`devin/1797418458-assistant-approval-gate`), not main. **Next after F7.1 review and CI settle:** F7.2 (`ledger.largest_expense`, `ledger.largest_journal` with ties; PO-000014/15 tie, JE-000001 = capital). Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -270,6 +270,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 [f5-pr]: https://github.com/buwiz-books/buwiz-books/pull/140
 [f6-pr]: https://github.com/buwiz-books/buwiz-books/pull/141
+[f7-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/142
 
 ### F6 · Operation gate (approval)
 
@@ -283,7 +284,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [x] | [x] | [x] | [x] | [#142][f7-1-pr] |
 | F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [ ] | [ ] | [ ] | [ ] | [ ] |
 | F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [ ] | [ ] | [ ] | [ ] | [ ] |
@@ -338,6 +339,10 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 | F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ## Continuation log
+
+16 Dec 2026 · **F7.1 review fixes** ([PR #142][f7-1-pr]). Fixed all 3 Devin Review findings: (1) made `ReportService::profit_and_loss_with_refs` a single atomic SQL CTE snapshot so totals and journal evidence cannot skew across concurrent commits; (2) relaxed `runnableOperations` and `operationChoice` in `resources/js/components/assistant/activity.ts` to filter to client-supported operations when the backend adds `reports.profit_and_loss`, keeping Account Activity / Category Activity runnable and `"total"` choices intact until F7.4. Re-verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, Rust assistant suites (41 passed), `npm run types:check`, `npm run check`, `npm run test:frontend` (152 passed), and `npm run build`.
+
+16 Dec 2026 · **F7.1 built** (`devin/1797427728-assistant-profit-and-loss`, stacked above [PR #141][f6-pr]). Added `ReportService::profit_and_loss_with_refs` and wired `reports.profit_and_loss` into the v2 assistant read dispatcher and local/test pilot projection (stays preview-only in production; read-only under `OperationPolicy::DraftJournals` with bounded journal evidence). Verified `cargo fmt --check`, strict `cargo clippy --all-targets -- -D warnings`, and the full Rust test suite (797 passed, 0 failed, 3 ignored), including Manila Trading Dec 1–14 parity with `/reports/profit-and-loss` (revenue ₱178,500, net ₱98,500, all 9 P&L subtotals, multi-range `max_refs` bounds, aliases, batch, empty period, and exact-question bypass with 0 provider calls). Also fixed PR #141's Devin Review finding (`is_write_request` modal verbs in timing clauses, `81472f5`). No live inference, financial writes, production activation, or concurrency/recovery semantic changes. Pending: stacked draft PR, Devin Review, CI, and any review fixes before F7.2.
 
 16 Dec 2026 · **F6.3 handover** ([810b318](https://github.com/buwiz-books/buwiz-books/commit/810b318fc14cb83b5c92dbd99f429d444238d492)). Formatting, strict Clippy, Rust (795 passed, 3 ignored), frontend types/check/build and 151 tests passed. Desktop and 390 CSS px with simulated v2 replies verified approval, denial and dismissal; expiry checked on mobile. Fixed the waiting indicator and date wrap, rechecked both layouts and mobile approval. Screens and recordings on #141. Real dispatcher tested separately with an inert restricted read. Frontend CI and Devin Review passed on the code revision; Rust CI was still pending at handover. Recheck the latest head including this tracker commit. No restricted actions enabled.
 
