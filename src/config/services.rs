@@ -12,4 +12,6 @@ pub struct Assistant {
     pub activity_pilot: bool,
     #[env("BOOKS_ASSISTANT_PLANNING", default = true)]
     pub planning_enabled: bool,
+    #[env("BOOKS_ASSISTANT_DRAFT_WRITES", default = false)]
+    pub draft_writes_enabled: bool,
 }

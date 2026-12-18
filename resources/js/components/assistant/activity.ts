@@ -1021,12 +1021,18 @@ export const draftJournalPreviewLineSchema = z.strictObject({
     href: z.string(),
 });
 
+export const draftWriteReviewSchema = z.strictObject({
+    review_id: z.string().uuid(),
+    nonce: z.string().min(1),
+    expires_at: z.string(),
+});
+
 export const draftJournalPreviewSchema = z.strictObject({
     kind: z.literal('draft_journal_preview'),
     operation: z.literal('journals.create_draft'),
-    mode: z.literal('preview_only'),
-    writes_enabled: z.literal(false),
-    execution_status: z.literal('disabled_pending_write_authorization'),
+    mode: z.enum(['preview_only', 'approval_gated_write']),
+    writes_enabled: z.boolean(),
+    execution_status: z.enum(['disabled_pending_write_authorization', 'approval_required']),
     posted_impact: z.literal('0.00'),
     currency: z.string(),
     entry_date: z.string(),
@@ -1041,9 +1047,45 @@ export const draftJournalPreviewSchema = z.strictObject({
         summary: z.string(),
     }),
     binding_hash: z.string(),
+    review: draftWriteReviewSchema.optional(),
 });
 
 export type DraftJournalPreview = z.infer<typeof draftJournalPreviewSchema>;
+
+export const draftJournalReceiptSchema = z.strictObject({
+    kind: z.literal('draft_journal_receipt'),
+    operation: z.enum(['journals.create_draft', 'journals.discard_draft']),
+    status: z.enum(['created_draft', 'discarded_draft']),
+    receipt_id: z.string().uuid(),
+    review_id: z.string().uuid(),
+    journal_id: z.string().uuid(),
+    entry_number: z.string(),
+    posted_impact: z.string(),
+    currency: z.string(),
+    replayed: z.boolean(),
+    can_discard: z.boolean(),
+    href: z.string(),
+});
+
+export type DraftJournalReceipt = z.infer<typeof draftJournalReceiptSchema>;
+
+export const draftJournalDiscardPreviewSchema = z.strictObject({
+    kind: z.literal('draft_journal_discard_preview'),
+    operation: z.literal('journals.discard_draft'),
+    writes_enabled: z.boolean(),
+    execution_status: z.enum(['disabled_pending_write_authorization', 'approval_required']),
+    receipt_id: z.string().uuid(),
+    journal_id: z.string().uuid(),
+    entry_number: z.string(),
+    entry_date: z.string(),
+    description: z.string(),
+    posted_impact: z.literal('0.00'),
+    currency: z.string(),
+    binding_hash: z.string(),
+    review: draftWriteReviewSchema.optional(),
+});
+
+export type DraftJournalDiscardPreview = z.infer<typeof draftJournalDiscardPreviewSchema>;
 
 export async function previewDraftJournal(
     slug: string,
@@ -1072,6 +1114,79 @@ export async function previewDraftJournal(
     const parsed = draftJournalPreviewSchema.safeParse(await response.json());
     if (!parsed.success) return { error: 'Books returned an unexpected draft preview response.' };
     return { preview: parsed.data };
+}
+
+export async function approveDraftJournalPreview(
+    slug: string,
+    reviewId: string,
+    nonce: string,
+    signal?: AbortSignal,
+): Promise<{ receipt?: DraftJournalReceipt; error?: string }> {
+    const response = await fetch(workspacePath(slug, `/assistant/draft-journal-preview/${reviewId}/approve`), {
+        method: 'POST',
+        signal,
+        headers: getJsonHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify({ nonce }),
+    });
+    if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        if (response.status === 403) return { error: text || 'Assistant draft writes are disabled or unauthorized.' };
+        if (response.status === 409)
+            return { error: text || 'Preview is stale or already consumed. Request a new preview.' };
+        return { error: text || 'Books could not create this draft journal.' };
+    }
+    const parsed = draftJournalReceiptSchema.safeParse(await response.json());
+    if (!parsed.success) return { error: 'Books returned an unexpected draft receipt response.' };
+    return { receipt: parsed.data };
+}
+
+export async function previewDiscardDraftJournal(
+    slug: string,
+    receiptId: string,
+    signal?: AbortSignal,
+): Promise<{ preview?: DraftJournalDiscardPreview; error?: string }> {
+    const response = await fetch(
+        workspacePath(slug, `/assistant/draft-journal-receipts/${receiptId}/discard-preview`),
+        {
+            method: 'POST',
+            signal,
+            headers: getJsonHeaders(),
+            cache: 'no-store',
+        },
+    );
+    if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        if (response.status === 409) return { error: text || 'Draft can no longer be discarded via assistant.' };
+        return { error: text || 'Books could not prepare a discard preview.' };
+    }
+    const parsed = draftJournalDiscardPreviewSchema.safeParse(await response.json());
+    if (!parsed.success) return { error: 'Books returned an unexpected discard preview response.' };
+    return { preview: parsed.data };
+}
+
+export async function approveDiscardDraftJournal(
+    slug: string,
+    reviewId: string,
+    nonce: string,
+    signal?: AbortSignal,
+): Promise<{ receipt?: DraftJournalReceipt; error?: string }> {
+    const response = await fetch(workspacePath(slug, `/assistant/draft-journal-discard/${reviewId}/approve`), {
+        method: 'POST',
+        signal,
+        headers: getJsonHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify({ nonce }),
+    });
+    if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        if (response.status === 403) return { error: text || 'Assistant draft writes are disabled or unauthorized.' };
+        if (response.status === 409) return { error: text || 'Discard review is stale or draft was modified.' };
+        return { error: text || 'Books could not discard this draft journal.' };
+    }
+    const parsed = draftJournalReceiptSchema.safeParse(await response.json());
+    if (!parsed.success) return { error: 'Books returned an unexpected discard receipt response.' };
+    return { receipt: parsed.data };
 }
 
 export function sourcePath(
