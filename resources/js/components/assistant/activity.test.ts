@@ -1,7 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
-import { checkedActivity, metric, sourcePath, type ActivityRequest } from './activity';
+import { cancelQuestion, checkedActivity, metric, questionView, sourcePath, type ActivityRequest } from './activity';
 import { parseReply } from './catalog';
-import { newThread, ask, enqueueActivity, enqueue, finish, history } from './threads';
+import {
+    newThread,
+    ask,
+    enqueueActivity,
+    enqueue,
+    finish,
+    history,
+    answerChoice,
+    stop,
+    readControl,
+    reopenRead,
+} from './threads';
 
 const id = crypto.randomUUID();
 const period = { from: '2026-12-01', to: '2026-12-31' };
@@ -59,6 +70,199 @@ const response = {
 };
 
 describe('Books activity', () => {
+    it('edits the same verified scope without executing, copying evidence or replacing a draft', () => {
+        const allowed = [result.operation];
+        const ordinary = enqueue({ ...newThread(1), draft: 'Account activity' }, new Map(), undefined, req);
+        const guided = enqueueActivity(
+            { ...newThread(1), guided: req.draft },
+            req.draft,
+            'Activity',
+            req.thread,
+            req.turn,
+        );
+        for (const t of [ordinary, guided]) {
+            const done = finish(t, t.queue[0], { readings: [metric.parse(result)] });
+            const message = done.messages[0];
+            expect(readControl(done, message, allowed)).toBe('Edit');
+            expect(reopenRead(done, message, [], 'next')).toBe(done);
+            expect(readControl({ ...done, draft: 'Unsent' }, message, allowed)).toBeUndefined();
+            expect(readControl({ ...done, images: ['photo'] }, message, allowed)).toBeUndefined();
+            const edited = reopenRead(done, message, allowed, 'next');
+            expect(edited.queue).toEqual([]);
+            expect(edited.draft).toBe('!');
+            expect(edited.guided?.actions[0].tags.map((t) => t.value)).toEqual([
+                { id },
+                { mode: 'ranges', ranges: [period] },
+                'posted',
+            ]);
+            expect(checkedActivity(response, { ...req, draft: edited.guided! })).toEqual(response);
+        }
+    });
+    it('retries transient reads on fresh turns, not denied or malformed replies or a consumed resume', async () => {
+        const allowed = [result.operation];
+        const t = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), { page: 'dashboard' }, req);
+        const post = vi.spyOn(globalThis, 'fetch');
+        try {
+            for (const [reply, expected] of [
+                [new Response(null, { status: 503 }), 'Retry'],
+                [Response.json({ ...response, result: { kind: 'unavailable' } }), 'Use guided chat'],
+                [Response.json({ ...response, result: { kind: 'denied' } }), undefined],
+                [Response.json({ answer: 'not verified' }), undefined],
+                [new Response(null, { status: 403 }), undefined],
+            ] as const) {
+                post.mockResolvedValueOnce(reply);
+                const done = finish(t, t.queue[0], await ask('demo', t, new AbortController().signal));
+                const message = done.messages[0];
+                expect(readControl(done, message, allowed)).toBe(expected);
+                expect(readControl(done, message, [])).toBeUndefined();
+                const next = reopenRead(done, message, allowed, 'next');
+                if (expected === 'Retry') {
+                    expect(next.queue[0]).toEqual({
+                        ...t.queue[0],
+                        request: { ...t.queue[0].request, turn: 'next' },
+                        revisions: undefined,
+                    });
+                    expect(reopenRead(next, message, allowed, 'duplicate')).toBe(next);
+                } else if (expected) expect(next.draft).toBe('!');
+                else expect(next).toBe(done);
+            }
+            const resumed = finish(t, t.queue[0], {
+                pending: {
+                    kind: 'choose',
+                    operation: 'ledger.account_activity',
+                    draft: crypto.randomUUID(),
+                    missing: ['account'],
+                    candidates: [],
+                },
+            });
+            const selected = answerChoice(resumed, resumed.queue[0], req.draft.actions[0].tags[0]);
+            const failed = finish(selected, selected.queue[0], { error: 'Offline', retryable: true });
+            expect(readControl(failed, failed.messages[0], allowed)).toBe('Use guided chat');
+            expect(reopenRead(failed, failed.messages[0], allowed, 'next').queue).toEqual([]);
+        } finally {
+            post.mockRestore();
+        }
+    });
+    it('carries only compatible applied fields into an operation selection', () => {
+        const filter = { account_id: id, date_from: period.from, date_to: period.to, statuses: ['posted'] };
+        const initial = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), { page: 'ledger', filter }, req);
+        filter.account_id = crypto.randomUUID();
+        const waiting = finish(initial, initial.queue[0], {
+            pending: {
+                kind: 'choose',
+                missing: ['operation'],
+                operations: ['ledger.account_activity', 'accounts.category_activity'],
+                candidates: [],
+            },
+        });
+        const select = (op: string) => answerChoice(waiting, waiting.queue[0], op).queue[0].request?.message;
+        const dates = { mode: 'ranges', ranges: [period] };
+        const compound = { ...waiting.queue[0], question: 'Savings account activity and Travel category activity' };
+        const confirmed = answerChoice({ ...waiting, queue: [compound] }, compound, result.operation);
+        expect(confirmed.queue[0].request?.message).toEqual({
+            kind: 'operation',
+            operation: result.operation,
+            metric_version: 1,
+            fields: {},
+        });
+        expect(select(result.operation)).toMatchObject({
+            fields: { account: { id }, period: dates, status: 'posted' },
+        });
+        expect(select('accounts.category_activity')).toEqual({
+            kind: 'operation',
+            operation: 'accounts.category_activity',
+            metric_version: 1,
+            fields: { period: dates },
+        });
+    });
+    it('never converts a broader Ledger view to posted-only activity', () => {
+        for (const statuses of [undefined, [], ['posted', 'draft'], ['draft']]) {
+            expect(questionView({ page: 'ledger', filter: { account_id: id, statuses } })).toBeNull();
+            expect(
+                questionView({ page: 'ledger', filter: { account_id: id, statuses } }, 'Category activity'),
+            ).toBeUndefined();
+        }
+    });
+    it('binds a typed question to the applied view, then resumes only the missing value on the same turn', async () => {
+        const signal = new AbortController().signal;
+        const draft = crypto.randomUUID();
+        const pending = { kind: 'choose', operation: result.operation, draft, missing: ['period'], candidates: [] };
+        const post = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(Response.json({ ...response, result: pending }))
+            .mockResolvedValueOnce(Response.json(response));
+        try {
+            const filter = { account_id: id, statuses: ['posted'] };
+            const initial = enqueue(
+                { ...newThread(1), draft: 'Account activity' },
+                new Map(),
+                { page: 'ledger', filter },
+                req,
+            );
+            filter.account_id = crypto.randomUUID();
+            const waiting = finish(initial, initial.queue[0], await ask('demo', initial, signal));
+            const turn = waiting.queue[0];
+            expect(turn.pending).toEqual(pending);
+            expect(answerChoice(waiting, turn, req.draft.actions[0].tags[0])).toBe(waiting);
+            const resumed = answerChoice(waiting, turn, req.draft.actions[0].tags[1]);
+            expect(answerChoice(resumed, turn, req.draft.actions[0].tags[1])).toBe(resumed);
+            const done = finish(resumed, resumed.queue[0], await ask('demo', resumed, signal));
+            expect(done.messages[0].readings).toEqual([result]);
+            expect(history(done)).toEqual([]);
+            const base = { thread: req.thread, turn: req.turn, version: 2 };
+            expect(post.mock.calls.map((c) => JSON.parse(c[1]?.body as string))).toEqual([
+                { ...base, message: { kind: 'question', question: 'Account activity', view: { account: id } } },
+                { ...base, message: { kind: 'resume', draft, fields: { period: req.draft.actions[0].tags[1].value } } },
+            ]);
+        } finally {
+            post.mockRestore();
+        }
+    });
+    it('sends choices as operations, not prose, and refuses stale, cancelled or unverified answers', async () => {
+        const signal = new AbortController().signal;
+        const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+        try {
+            const initial = enqueue({ ...newThread(1), draft: 'Activity' }, new Map(), undefined, req);
+            const waiting = finish(initial, initial.queue[0], {
+                pending: {
+                    kind: 'choose',
+                    missing: ['operation'],
+                    operations: ['ledger.account_activity'],
+                    candidates: [],
+                },
+            });
+            const active = answerChoice(waiting, waiting.queue[0], result.operation);
+            const turn = active.queue[0];
+            expect(turn.request?.message).toEqual({
+                kind: 'operation',
+                operation: result.operation,
+                metric_version: 1,
+                fields: {},
+            });
+            const draft = crypto.randomUUID();
+            cancelQuestion('demo', turn.request!, {
+                kind: 'choose',
+                operation: 'ledger.account_activity',
+                draft,
+                missing: ['account'],
+                candidates: [],
+            });
+            expect(JSON.parse(post.mock.calls[0][1]?.body as string).message).toEqual({ kind: 'dismiss', draft });
+            for (const reply of [
+                { ...response, turn: crypto.randomUUID() },
+                { ...response, thread: crypto.randomUUID() },
+                { answer: '123' },
+                { ...response, result: { kind: 'denied' } },
+            ]) {
+                post.mockResolvedValueOnce(Response.json(reply));
+                expect(await ask('demo', active, signal)).toHaveProperty('error');
+            }
+            const stopped = stop(active);
+            expect(finish(stopped, turn, { readings: [metric.parse(result)] })).toBe(stopped);
+        } finally {
+            post.mockRestore();
+        }
+    });
     it('binds typed results to the exact read and builds source links locally', () => {
         expect(checkedActivity(response, req)).toEqual(response);
         expect(checkedActivity({ ...response, thread: crypto.randomUUID() }, req)).toBeUndefined();

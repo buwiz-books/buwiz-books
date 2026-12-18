@@ -10,8 +10,8 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
     validate(target.kind, request)?;
     let native_schema = target.supports_json_schema && request.schema.is_some();
     match call(target, request, native_schema).await {
-        // Many compatible servers reject `json_schema`; retry once with the schema in the prompt.
-        Err(AiError::Unsupported) if native_schema => call(target, request, false).await,
+        // The bounded gateway reserves its own slot before switching to prompt schema.
+        Err(AiError::Unsupported) if native_schema && target.budget.is_none() => call(target, request, false).await,
         result => result,
     }
 }

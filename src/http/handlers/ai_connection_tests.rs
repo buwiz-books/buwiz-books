@@ -36,6 +36,7 @@ pub async fn store(
         model_id: "",
         supports_json_schema: connection.supports_json_schema,
         max_http_attempts: 3,
+        budget: None,
     };
     let result = providers::list_models(&target).await;
 

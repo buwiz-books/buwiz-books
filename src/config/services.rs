@@ -10,4 +10,6 @@ pub struct Sentry {
 pub struct Assistant {
     #[env("BOOKS_ACTIVITY_PILOT", default = false)]
     pub activity_pilot: bool,
+    #[env("BOOKS_ASSISTANT_PLANNING", default = true)]
+    pub planning_enabled: bool,
 }

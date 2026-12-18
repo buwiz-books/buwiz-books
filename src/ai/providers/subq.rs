@@ -8,6 +8,10 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
     if target.model_id.starts_with("subq-snap") {
         return Err(AiError::Unsupported);
     }
+    // Savant defaults to high reasoning, which can consume the bounded planner's deadline.
+    if target.budget.is_some() && target.model_id.starts_with("subq-savant") && request.reasoning_effort.is_none() {
+        return openai::complete(target, &request.clone().reasoning_effort("low")).await;
+    }
     openai::complete(target, request).await
 }
 

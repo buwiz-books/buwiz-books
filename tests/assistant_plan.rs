@@ -1,0 +1,1087 @@
+use app::assistant::activity::{Fields, IntentDraft};
+use app::assistant::periods::{Calendar, Period};
+use app::assistant::plan::{
+    MatchSource, ModelPlan, PlanHint, PlanKind, PlanValidationError, PlanningCatalog, RouteDecision, ScopeBinding,
+    ScopeChoice, TurnInput, UnavailableReason, ValidatedPlan, parse_period_hint, route_books_turn, route_turn,
+    validate_model_plan, validate_raw_plan_json,
+};
+use app::assistant::tmp::{Approval, Effect, EvidenceKind, Risk, books_registry};
+use app::models::WorkspaceRole;
+use laravel::str::Uuid;
+use laravel::time::civil::Date;
+use serde_json::json;
+
+#[test]
+fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog() {
+    // Production stays preview-only: empty eligible set -> no planning schema.
+    for role in [
+        WorkspaceRole::Owner,
+        WorkspaceRole::Admin,
+        WorkspaceRole::Accountant,
+        WorkspaceRole::Bookkeeper,
+        WorkspaceRole::Viewer,
+    ] {
+        let prod = PlanningCatalog::for_role(role, false);
+        assert!(prod.is_empty(), "production must stay preview-only for {role:?}");
+        assert!(prod.json_schema(&[]).is_none());
+    }
+
+    // Viewer is denied even when local pilot is enabled.
+    let viewer = PlanningCatalog::for_role(WorkspaceRole::Viewer, true);
+    assert!(viewer.is_empty());
+    assert!(viewer.json_schema(&[]).is_none());
+
+    // Local pilot projects only the two verified F3 activity reads for permitted roles.
+    for role in [
+        WorkspaceRole::Owner,
+        WorkspaceRole::Admin,
+        WorkspaceRole::Accountant,
+        WorkspaceRole::Bookkeeper,
+    ] {
+        let catalog = PlanningCatalog::for_role(role, true);
+        let ids: Vec<&str> = catalog.operations().iter().map(|op| op.id.as_str()).collect();
+        assert_eq!(ids, vec!["ledger.account_activity", "accounts.category_activity"]);
+        assert!(catalog.get("reports.profit_and_loss").is_none());
+        assert!(catalog.get("analysis.compare").is_none());
+        assert!(catalog.get("migration.blockers").is_none());
+    }
+}
+
+#[test]
+fn fixture_operations_enforce_read_only_low_risk_and_evidence_gates() {
+    let base = books_registry().get("ledger.account_activity").unwrap().clone();
+
+    let mut prod_ready = base.clone();
+    prod_ready.preview_only = false;
+    prod_ready.verified = true;
+    prod_ready.enabled = true;
+    prod_ready.evidence = vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview];
+
+    let mut missing_human_review = prod_ready.clone();
+    missing_human_review.evidence = vec![EvidenceKind::ParityTest];
+
+    let mut disabled = prod_ready.clone();
+    disabled.enabled = false;
+
+    let mut draft_write = prod_ready.clone();
+    draft_write.effect = Effect::DraftWrite;
+    draft_write.approval = Approval::Required;
+
+    let mut high_risk = prod_ready.clone();
+    high_risk.risk = Risk::High;
+    high_risk.approval = Approval::Required;
+
+    let mut unverified = prod_ready.clone();
+    unverified.verified = false;
+
+    // Only prod_ready survives in production mode.
+    let prod_catalog = PlanningCatalog::from_operations(
+        &[
+            prod_ready.clone(),
+            missing_human_review.clone(),
+            disabled.clone(),
+            draft_write.clone(),
+            high_risk.clone(),
+            unverified.clone(),
+        ],
+        WorkspaceRole::Owner,
+        false,
+    );
+    assert_eq!(prod_catalog.operations().len(), 1);
+    assert_eq!(prod_catalog.operations()[0].id, "ledger.account_activity");
+
+    // Disabled, write, high-risk, and unverified operations are excluded even in local pilot.
+    let excluded_catalog = PlanningCatalog::from_operations(
+        &[disabled, draft_write, high_risk, unverified],
+        WorkspaceRole::Owner,
+        true,
+    );
+    assert!(excluded_catalog.is_empty());
+    assert!(excluded_catalog.json_schema(&[]).is_none());
+}
+
+#[test]
+fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+
+    let without_scope = catalog.json_schema(&[]).expect("eligible catalog builds schema");
+    assert_eq!(without_scope["additionalProperties"], json!(false));
+    assert_eq!(without_scope["required"], json!(["kind", "operation", "hints"]));
+    assert_eq!(
+        without_scope["properties"]["kind"]["enum"],
+        json!(["propose", "clarify", "unsupported"])
+    );
+    assert_eq!(
+        without_scope["properties"]["operation"]["enum"],
+        json!(["ledger.account_activity", "accounts.category_activity", null])
+    );
+
+    let hint_item = &without_scope["properties"]["hints"]["items"];
+    assert_eq!(hint_item["additionalProperties"], json!(false));
+    assert_eq!(hint_item["required"], json!(["field", "source", "text"]));
+    assert_eq!(
+        hint_item["properties"]["field"]["enum"],
+        json!(["account", "category", "include_children", "period", "status"])
+    );
+    assert_eq!(hint_item["properties"]["source"]["enum"], json!(["question"]));
+
+    let scope = [
+        ScopeChoice::new("view_scope", "Current view"),
+        ScopeChoice::new("last_scope", "Previous result"),
+        ScopeChoice::new(" ", "Invalid"),
+    ];
+    let with_scope = catalog.json_schema(&scope).expect("eligible catalog builds schema");
+    assert_eq!(
+        with_scope["properties"]["hints"]["items"]["properties"]["source"]["enum"],
+        json!(["question", "view_scope", "last_scope"])
+    );
+
+    // Schema must never allow model-supplied totals, links, permissions, or approvals.
+    let serialized = with_scope.to_string();
+    for forbidden in [
+        "amount",
+        "total",
+        "url",
+        "link",
+        "permission",
+        "approved",
+        "sql",
+        "command",
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "planning schema must not expose '{forbidden}'"
+        );
+    }
+}
+
+#[test]
+fn explicit_and_exact_matches_bypass_inference_and_report_missing_context() {
+    let role = WorkspaceRole::Accountant;
+
+    // Explicit operation by ID, slash, and label with no context -> Direct with missing required fields.
+    for key in [
+        "ledger.account_activity",
+        "/activity",
+        "Account activity",
+        "!Account activity",
+    ] {
+        let decision = route_books_turn(
+            role,
+            true,
+            &TurnInput {
+                explicit_operation: Some(key),
+                ..Default::default()
+            },
+        );
+        assert!(!decision.requires_provider());
+        assert_eq!(
+            decision,
+            RouteDecision::Direct {
+                operation_id: "ledger.account_activity".to_string(),
+                metric_version: 1,
+                source: MatchSource::Explicit,
+                missing_fields: vec!["account".to_string(), "period".to_string()],
+            }
+        );
+    }
+
+    // Exact phrase match in ordinary chat bypasses inference.
+    for phrase in [
+        "Account Activity?",
+        "  total transactions  ",
+        "Category TOTAL!",
+        "/category",
+    ] {
+        let decision = route_books_turn(
+            role,
+            true,
+            &TurnInput {
+                question: phrase,
+                ..Default::default()
+            },
+        );
+        assert!(!decision.requires_provider());
+        assert!(matches!(decision, RouteDecision::Direct { .. }));
+    }
+
+    // Partial provided fields leave only the remaining missing field.
+    let provided = vec!["account".to_string()];
+    let partial = route_books_turn(
+        role,
+        true,
+        &TurnInput {
+            question: "account activity",
+            provided_fields: &provided,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        partial,
+        RouteDecision::Direct {
+            operation_id: "ledger.account_activity".to_string(),
+            metric_version: 1,
+            source: MatchSource::ExactPhrase,
+            missing_fields: vec!["period".to_string()],
+        }
+    );
+
+    // An opaque scope choice satisfies @view-defaulted fields without calling a provider.
+    let scope = [ScopeChoice::new("view:current", "Current Ledger view")];
+    let scoped = route_books_turn(
+        role,
+        true,
+        &TurnInput {
+            question: "category activity",
+            scope_choices: &scope,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        scoped,
+        RouteDecision::Direct {
+            operation_id: "accounts.category_activity".to_string(),
+            metric_version: 1,
+            source: MatchSource::ExactPhrase,
+            missing_fields: vec![],
+        }
+    );
+}
+
+#[test]
+fn ambiguous_queries_return_only_eligible_candidates_without_calling_provider() {
+    for query in ["activity", "total"] {
+        let decision = route_books_turn(
+            WorkspaceRole::Owner,
+            true,
+            &TurnInput {
+                question: query,
+                ..Default::default()
+            },
+        );
+        assert!(!decision.requires_provider());
+        assert_eq!(
+            decision,
+            RouteDecision::Ambiguous {
+                candidates: vec![
+                    "ledger.account_activity".to_string(),
+                    "accounts.category_activity".to_string(),
+                ],
+            }
+        );
+    }
+
+    // Two eligible operations sharing an exact intent phrase never silently pick one.
+    let mut op_a = books_registry().get("ledger.account_activity").unwrap().clone();
+    op_a.intent.push("monthly summary".to_string());
+    let mut op_b = books_registry().get("accounts.category_activity").unwrap().clone();
+    op_b.intent.push("monthly summary".to_string());
+
+    let decision = route_turn(
+        &[op_a, op_b],
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "monthly summary",
+            ..Default::default()
+        },
+    );
+    assert!(!decision.requires_provider());
+    assert_eq!(
+        decision,
+        RouteDecision::Ambiguous {
+            candidates: vec![
+                "ledger.account_activity".to_string(),
+                "accounts.category_activity".to_string(),
+            ],
+        }
+    );
+}
+
+#[test]
+fn multi_intent_turns_do_not_drop_an_operation_or_leak_denied_operations() {
+    for question in [
+        "How much in category activity for Utilities this month?",
+        "How much in Utilities and Communications category activity this month?",
+    ] {
+        let single_category = route_books_turn(
+            WorkspaceRole::Owner,
+            true,
+            &TurnInput {
+                question,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(single_category, RouteDecision::NeedsPlan { .. }));
+    }
+
+    let previews = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "Show profit and loss and compare periods",
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        previews,
+        RouteDecision::Unavailable {
+            reason: UnavailableReason::NoEligibleOperations
+        }
+    );
+
+    let both_eligible = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "Show account activity and category activity for December",
+            ..Default::default()
+        },
+    );
+    assert!(!both_eligible.requires_provider());
+    for question in [
+        "Show category activity for Utilities and how much in Savings?",
+        "How much in Savings and category activity for Utilities?",
+        "How much in Utilities and Communications category activity and how much in Savings?",
+        "How much in Savings and can you show category activity for Utilities?",
+        "Show category activity for Utilities and tell me how much in Savings?",
+        "How much in Savings and how much in category activity for Utilities?",
+        "How much in category activity for Utilities and how much in Savings?",
+    ] {
+        assert_eq!(
+            route_books_turn(
+                WorkspaceRole::Owner,
+                true,
+                &TurnInput {
+                    question,
+                    ..Default::default()
+                }
+            ),
+            both_eligible
+        );
+    }
+    assert_eq!(
+        both_eligible,
+        RouteDecision::MultiIntent {
+            candidates: vec![
+                "ledger.account_activity".to_string(),
+                "accounts.category_activity".to_string(),
+            ],
+        }
+    );
+
+    // One eligible + one preview-only operation: do not silently run just the first.
+    let mixed_eligibility = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: "Show account activity and profit and loss for December",
+            ..Default::default()
+        },
+    );
+    assert!(!mixed_eligibility.requires_provider());
+    assert_eq!(
+        mixed_eligibility,
+        RouteDecision::MultiIntent {
+            candidates: vec!["ledger.account_activity".to_string()],
+        }
+    );
+
+    // Bookkeeper lacks ManageMigration: never leak migration.blockers in candidates.
+    let mixed_permission = route_books_turn(
+        WorkspaceRole::Bookkeeper,
+        true,
+        &TurnInput {
+            question: "Show account activity and what blocks migration",
+            ..Default::default()
+        },
+    );
+    assert!(!mixed_permission.requires_provider());
+    assert_eq!(
+        mixed_permission,
+        RouteDecision::MultiIntent {
+            candidates: vec!["ledger.account_activity".to_string()],
+        }
+    );
+}
+
+#[test]
+fn excluded_preview_mutating_empty_and_attachment_turns_fail_closed_without_provider() {
+    let role = WorkspaceRole::Owner;
+
+    // Preview-only operations stay unavailable with 0 provider calls.
+    for (query, expected_id) in [
+        ("profit and loss", "reports.profit_and_loss"),
+        ("Compare periods for Q4", "analysis.compare"),
+        ("What was the largest expense in December?", "ledger.largest_expense"),
+        ("Show review exceptions", "exceptions.summary"),
+    ] {
+        let decision = route_books_turn(
+            role,
+            true,
+            &TurnInput {
+                question: query,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !decision.requires_provider(),
+            "excluded op '{query}' must not call provider"
+        );
+        assert_eq!(
+            decision,
+            RouteDecision::Unavailable {
+                reason: UnavailableReason::OperationNotEligible {
+                    operation_id: expected_id.to_string(),
+                },
+            }
+        );
+    }
+
+    // Mutating / elevated requests fail closed until F6 approval-gated writes.
+    for write_prompt in [
+        "Change this entry to utilities",
+        "Delete journal JE-000012",
+        "Post journal for December rent",
+        "Close period October 2026",
+    ] {
+        let decision = route_books_turn(
+            role,
+            true,
+            &TurnInput {
+                question: write_prompt,
+                ..Default::default()
+            },
+        );
+        assert!(!decision.requires_provider());
+        assert_eq!(
+            decision,
+            RouteDecision::Unavailable {
+                reason: UnavailableReason::UnsupportedMutation,
+            }
+        );
+    }
+
+    // Attachments must be separated from verified calculations.
+    let attached = route_books_turn(
+        role,
+        true,
+        &TurnInput {
+            question: "Show activity for Cash in Bank this month",
+            has_attachments: true,
+            ..Default::default()
+        },
+    );
+    assert!(!attached.requires_provider());
+    assert_eq!(attached, RouteDecision::SeparateAttachments);
+
+    // Empty question and unknown explicit operation fail closed.
+    assert_eq!(
+        route_books_turn(
+            role,
+            true,
+            &TurnInput {
+                question: "   ?!  ",
+                ..Default::default()
+            },
+        ),
+        RouteDecision::Unavailable {
+            reason: UnavailableReason::EmptyQuestion,
+        }
+    );
+    assert_eq!(
+        route_books_turn(
+            role,
+            true,
+            &TurnInput {
+                explicit_operation: Some("ledger.unknown_op"),
+                ..Default::default()
+            },
+        ),
+        RouteDecision::Unavailable {
+            reason: UnavailableReason::UnknownOperation,
+        }
+    );
+}
+
+#[test]
+fn denied_access_and_production_empty_set_never_call_provider() {
+    // Viewer is always denied across all entry paths.
+    for input in [
+        TurnInput {
+            question: "account activity",
+            ..Default::default()
+        },
+        TurnInput {
+            question: "How much moved through BDO checking this month?",
+            ..Default::default()
+        },
+        TurnInput {
+            explicit_operation: Some("ledger.account_activity"),
+            ..Default::default()
+        },
+        TurnInput {
+            question: "account activity",
+            has_attachments: true,
+            ..Default::default()
+        },
+    ] {
+        let decision = route_books_turn(WorkspaceRole::Viewer, true, &input);
+        assert!(!decision.requires_provider());
+        assert_eq!(decision, RouteDecision::Denied);
+    }
+
+    // Bookkeeper is denied ManageMigration operations.
+    for input in [
+        TurnInput {
+            explicit_operation: Some("migration.blockers"),
+            ..Default::default()
+        },
+        TurnInput {
+            question: "/migration",
+            ..Default::default()
+        },
+        TurnInput {
+            question: "Check migration readiness for our batch",
+            ..Default::default()
+        },
+    ] {
+        let decision = route_books_turn(WorkspaceRole::Bookkeeper, true, &input);
+        assert!(!decision.requires_provider());
+        assert_eq!(decision, RouteDecision::Denied);
+    }
+
+    // Production (local_pilot = false) has an empty eligible set -> no provider call.
+    let prod_question = route_books_turn(
+        WorkspaceRole::Owner,
+        false,
+        &TurnInput {
+            question: "How much moved through BDO checking in December?",
+            ..Default::default()
+        },
+    );
+    assert!(!prod_question.requires_provider());
+    assert_eq!(
+        prod_question,
+        RouteDecision::Unavailable {
+            reason: UnavailableReason::NoEligibleOperations,
+        }
+    );
+}
+
+#[test]
+fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_non_empty() {
+    let scope = [ScopeChoice::new("view:current", "Current Ledger view")];
+    for question in [
+        "Show activity for Cash in Bank this month",
+        "How much moved through BDO checking in December?",
+    ] {
+        let decision = route_books_turn(
+            WorkspaceRole::Accountant,
+            true,
+            &TurnInput {
+                question,
+                scope_choices: &scope,
+                ..Default::default()
+            },
+        );
+        assert!(decision.requires_provider());
+        match decision {
+            RouteDecision::NeedsPlan { operations, schema } => {
+                assert_eq!(
+                    operations,
+                    vec![
+                        "ledger.account_activity".to_string(),
+                        "accounts.category_activity".to_string(),
+                    ]
+                );
+                assert_eq!(schema["additionalProperties"], json!(false));
+                assert_eq!(
+                    schema["properties"]["operation"]["enum"],
+                    json!(["ledger.account_activity", "accounts.category_activity", null])
+                );
+            }
+            other => panic!("expected NeedsPlan, got {other:?}"),
+        }
+    }
+}
+
+fn fixed_calendar(year: i16, month: i8, day: i8, fiscal_start: i8) -> Calendar {
+    Calendar {
+        today: Date::new(year, month, day).expect("valid date"),
+        fiscal_start,
+    }
+}
+
+#[test]
+fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_periods_and_filters() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+
+    let raw = r#"{
+        "kind": "propose",
+        "operation": "ledger.account_activity",
+        "hints": [
+            {"field": "account", "source": "question", "text": "Cash in Bank"},
+            {"field": "period", "source": "question", "text": "this month"},
+            {"field": "status", "source": "question", "text": "DRAFT"}
+        ]
+    }"#;
+    let validated = validate_raw_plan_json(
+        raw,
+        "Show activity for Cash in Bank this month draft",
+        &catalog,
+        &[],
+        calendar,
+    )
+    .expect("valid proposal");
+
+    let mut expected_fields = Fields::new();
+    expected_fields.insert("account".into(), json!("Cash in Bank"));
+    expected_fields.insert("period".into(), json!({"mode": "this_month"}));
+    expected_fields.insert("status".into(), json!("draft"));
+    assert_eq!(
+        validated,
+        ValidatedPlan::Draft(IntentDraft::new("ledger.account_activity".into(), 1, expected_fields,))
+    );
+
+    let category_raw = r#"{
+        "kind": "propose",
+        "operation": "accounts.category_activity",
+        "hints": [
+            {"field": "category", "source": "question", "text": "Utilities"},
+            {"field": "period", "source": "question", "text": "last month"},
+            {"field": "include_children", "source": "question", "text": "without children"}
+        ]
+    }"#;
+    let validated_cat = validate_raw_plan_json(
+        category_raw,
+        "How much did we spend on Utilities last month without children?",
+        &catalog,
+        &[],
+        calendar,
+    )
+    .expect("valid category proposal");
+
+    let mut cat_fields = Fields::new();
+    cat_fields.insert("category".into(), json!("Utilities"));
+    cat_fields.insert("period".into(), json!({"mode": "month", "year": 2026, "month": 11}));
+    cat_fields.insert("include_children".into(), json!(false));
+    assert_eq!(
+        validated_cat,
+        ValidatedPlan::Draft(IntentDraft::new("accounts.category_activity".into(), 1, cat_fields,))
+    );
+
+    // Clarify and unsupported pass cleanly without producing a draft.
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"clarify","operation":null,"hints":[]}"#,
+            "Show activity",
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Ok(ValidatedPlan::Clarify)
+    );
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"unsupported","operation":null,"hints":[]}"#,
+            "Forecast cash flow",
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Ok(ValidatedPlan::Unsupported)
+    );
+}
+
+#[test]
+fn prior_record_keeps_its_filter_unless_the_question_overrides_it() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+    for (operation, record, filter, value, replacement) in [
+        ("ledger.account_activity", "account", "status", json!("draft"), "posted"),
+        (
+            "accounts.category_activity",
+            "category",
+            "include_children",
+            json!(false),
+            "true",
+        ),
+    ] {
+        let fields = Fields::from([
+            (record.into(), json!({"id":Uuid::nil()})),
+            (filter.into(), value.clone()),
+        ]);
+        let scopes = [ScopeBinding::new("last_scope", "Previous result", fields)];
+        let mut plan = ModelPlan {
+            kind: PlanKind::Propose,
+            operation: Some(operation.into()),
+            hints: vec![PlanHint {
+                field: record.into(),
+                source: "last_scope".into(),
+                text: "same".into(),
+            }],
+        };
+        let resolve = |plan: &ModelPlan| {
+            let ValidatedPlan::Draft(draft) =
+                validate_model_plan(plan, replacement, &catalog, &scopes, calendar).unwrap()
+            else {
+                panic!("expected draft")
+            };
+            draft.fields[filter].clone()
+        };
+        assert_eq!(resolve(&plan), value);
+        plan.hints.push(PlanHint {
+            field: filter.into(),
+            source: "last_scope".into(),
+            text: replacement.into(),
+        });
+        assert_eq!(resolve(&plan), value);
+        plan.hints[1].source = "question".into();
+        assert_eq!(
+            resolve(&plan),
+            if filter == "status" {
+                json!("posted")
+            } else {
+                json!(true)
+            }
+        );
+    }
+}
+
+#[test]
+fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_references() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+
+    let account_id = Uuid::nil();
+    let mut scope_fields = Fields::new();
+    scope_fields.insert("account".into(), json!({"id": account_id}));
+    let scopes = vec![ScopeBinding::new("view_scope", "Current view", scope_fields)];
+
+    // Valid scope reference uses server-verified field value (never trusting hint.text).
+    let plan = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![
+            PlanHint {
+                field: "account".into(),
+                source: "view_scope".into(),
+                text: "ignored-model-text".into(),
+            },
+            PlanHint {
+                field: "period".into(),
+                source: "question".into(),
+                text: "Dec 2026".into(),
+            },
+        ],
+    };
+    let validated = validate_model_plan(&plan, "Show this account for Dec 2026", &catalog, &scopes, calendar)
+        .expect("scope binding resolves account");
+    match validated {
+        ValidatedPlan::Draft(draft) => {
+            assert_eq!(draft.fields.get("account"), Some(&json!({"id": account_id})));
+            assert_eq!(
+                draft.fields.get("period"),
+                Some(&json!({"mode": "month", "year": 2026, "month": 12}))
+            );
+        }
+        other => panic!("expected Draft, got {other:?}"),
+    }
+
+    // Invented / out-of-scope source ID is rejected.
+    let bad_source = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "other_workspace_scope".into(),
+            text: "current".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&bad_source, "Show this account", &catalog, &scopes, calendar),
+        Err(PlanValidationError::InvalidSource("other_workspace_scope".into()))
+    );
+
+    // Scope reference for a field missing from the ScopeBinding is rejected.
+    let missing_scope_field = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "period".into(),
+            source: "view_scope".into(),
+            text: "current".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&missing_scope_field, "Show this period", &catalog, &scopes, calendar),
+        Err(PlanValidationError::ScopeFieldUnavailable {
+            field: "period".into(),
+            scope: "view_scope".into(),
+        })
+    );
+
+    // Scope reference for a field that does not accept @view (status) is rejected.
+    let mut scope_with_status = Fields::new();
+    scope_with_status.insert("status".into(), json!("draft"));
+    let scopes_status = vec![ScopeBinding::new("view_scope", "Current view", scope_with_status)];
+    let disallowed_scope_field = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "status".into(),
+            source: "view_scope".into(),
+            text: "draft".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(
+            &disallowed_scope_field,
+            "Show activity",
+            &catalog,
+            &scopes_status,
+            calendar
+        ),
+        Err(PlanValidationError::ScopeFieldUnavailable {
+            field: "status".into(),
+            scope: "view_scope".into(),
+        })
+    );
+}
+
+#[test]
+fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_supplied_ids() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+
+    // Invented source words not present in the question.
+    let invented = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "question".into(),
+            text: "Petty Cash".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&invented, "Show Cash in Bank this month", &catalog, &[], calendar),
+        Err(PlanValidationError::InventedQuestionText {
+            field: "account".into(),
+            text: "Petty Cash".into(),
+        })
+    );
+
+    // Word-boundary check prevents substring smuggling ("cash" inside "cashing").
+    let partial_word = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "question".into(),
+            text: "cash".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&partial_word, "Show cashing activity", &catalog, &[], calendar),
+        Err(PlanValidationError::InventedQuestionText {
+            field: "account".into(),
+            text: "cash".into(),
+        })
+    );
+
+    // Unknown field rejected.
+    let unknown_field = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "amount".into(),
+            source: "question".into(),
+            text: "100".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&unknown_field, "Show 100", &catalog, &[], calendar),
+        Err(PlanValidationError::UnknownField("amount".into()))
+    );
+
+    // Duplicate field rejected.
+    let duplicate = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![
+            PlanHint {
+                field: "account".into(),
+                source: "question".into(),
+                text: "Cash".into(),
+            },
+            PlanHint {
+                field: "account".into(),
+                source: "question".into(),
+                text: "Bank".into(),
+            },
+        ],
+    };
+    assert_eq!(
+        validate_model_plan(&duplicate, "Show Cash and Bank", &catalog, &[], calendar),
+        Err(PlanValidationError::DuplicateField("account".into()))
+    );
+
+    // Model-supplied raw UUID is rejected even if echoed from the prompt.
+    let uuid_str = "550e8400-e29b-41d4-a716-446655440000";
+    let model_id = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "account".into(),
+            source: "question".into(),
+            text: uuid_str.into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&model_id, &format!("Show account {uuid_str}"), &catalog, &[], calendar),
+        Err(PlanValidationError::ModelSuppliedId {
+            field: "account".into(),
+        })
+    );
+
+    // Preview-only / disallowed operation rejected.
+    let disallowed_op = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("reports.profit_and_loss".into()),
+        hints: vec![],
+    };
+    assert_eq!(
+        validate_model_plan(&disallowed_op, "Show profit and loss", &catalog, &[], calendar),
+        Err(PlanValidationError::OperationNotAllowed(
+            "reports.profit_and_loss".into()
+        ))
+    );
+
+    // Invalid enum / period values rejected.
+    let bad_enum = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "status".into(),
+            source: "question".into(),
+            text: "approved".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(&bad_enum, "Show approved activity", &catalog, &[], calendar),
+        Err(PlanValidationError::InvalidFieldValue { field: "status".into() })
+    );
+
+    let reversed_period = ModelPlan {
+        kind: PlanKind::Propose,
+        operation: Some("ledger.account_activity".into()),
+        hints: vec![PlanHint {
+            field: "period".into(),
+            source: "question".into(),
+            text: "2026-12-31 to 2026-12-01".into(),
+        }],
+    };
+    assert_eq!(
+        validate_model_plan(
+            &reversed_period,
+            "Show activity from 2026-12-31 to 2026-12-01",
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Err(PlanValidationError::InvalidFieldValue { field: "period".into() })
+    );
+}
+
+#[test]
+fn prose_fences_multiple_proposals_and_malformed_output_never_become_drafts() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 15, 1);
+    let question = "Show Cash in Bank for this month";
+
+    let valid = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[]}"#;
+    let cases = [
+        format!("Sure! {valid}"),
+        format!("```json\n{valid}\n```"),
+        format!("{valid}{valid}"),
+        format!("[{valid},{valid}]"),
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"total":"192900"}"#.to_string(),
+        "Cash in Bank had PHP 192,900.00 in debits.".to_string(),
+    ];
+    for raw in &cases {
+        assert_eq!(
+            validate_raw_plan_json(raw, question, &catalog, &[], calendar),
+            Err(PlanValidationError::MalformedOutput),
+            "malformed/prose output must fail closed: {raw}"
+        );
+    }
+
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"clarify","operation":"ledger.account_activity","hints":[]}"#,
+            question,
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Err(PlanValidationError::UnexpectedOperation)
+    );
+    assert_eq!(
+        validate_raw_plan_json(
+            r#"{"kind":"unsupported","operation":null,"hints":[{"field":"account","source":"question","text":"Cash"}]}"#,
+            question,
+            &catalog,
+            &[],
+            calendar,
+        ),
+        Err(PlanValidationError::UnexpectedHints)
+    );
+}
+
+#[test]
+fn period_hint_parser_handles_relative_iso_month_quarter_and_fiscal_boundaries() {
+    // Jan 15, 2026 with April fiscal start (fiscal year 2025, Q4 = Jan–Mar 2026, Q3 = Oct–Dec 2025).
+    let cal = fixed_calendar(2026, 1, 15, 4);
+
+    assert!(matches!(
+        parse_period_hint("this month", cal),
+        Some(Period::ThisMonth {})
+    ));
+    assert!(matches!(
+        parse_period_hint("last month", cal),
+        Some(Period::Month { year: 2025, month: 12 })
+    ));
+    assert!(matches!(
+        parse_period_hint("this quarter", cal),
+        Some(Period::ThisQuarter {})
+    ));
+    assert!(matches!(
+        parse_period_hint("last quarter", cal),
+        Some(Period::Quarter { year: 2025, quarter: 3 })
+    ));
+    assert!(matches!(
+        parse_period_hint("yesterday", cal),
+        Some(Period::Date { date }) if date == Date::new(2026, 1, 14).unwrap()
+    ));
+    assert!(matches!(
+        parse_period_hint("2026-12", cal),
+        Some(Period::Month { year: 2026, month: 12 })
+    ));
+    assert!(matches!(
+        parse_period_hint("Dec 2026", cal),
+        Some(Period::Month { year: 2026, month: 12 })
+    ));
+    assert!(matches!(
+        parse_period_hint("Q2 2026", cal),
+        Some(Period::Quarter { year: 2026, quarter: 2 })
+    ));
+    assert!(parse_period_hint("2026-12-01 to 2026-12-14", cal).is_some());
+
+    // Over-limit (> 366 days) and reversed ranges fail closed.
+    assert!(parse_period_hint("2025-01-01 to 2026-12-31", cal).is_none());
+    assert!(parse_period_hint("2026-12-14 to 2026-12-01", cal).is_none());
+    assert!(parse_period_hint("sometime last year maybe", cal).is_none());
+}

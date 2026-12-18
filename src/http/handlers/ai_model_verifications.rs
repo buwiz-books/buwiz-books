@@ -245,6 +245,7 @@ pub async fn store(
         model_id: &model.model_id,
         supports_json_schema: connection.supports_json_schema,
         max_http_attempts: 3,
+        budget: None,
     };
 
     let task = format!("verify_{capability}");

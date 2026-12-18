@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { workspacePath } from '@/types/books';
 import { getJsonHeaders } from '@/lib/csrf';
-import { maxActions, type GuidedAction, type GuidedDraft } from './tokens';
+import { appliedValues, maxActions, type AppliedView, type GuidedAction, type GuidedDraft, type Tag } from './tokens';
 import type { TmpOperation } from './operations';
 
 const account = 'ledger.account_activity';
@@ -84,18 +84,58 @@ export const metric = z
         );
     });
 export type Metric = z.infer<typeof metric>;
-const choice = z.strictObject({
+
+export function editRead(result: Metric): GuidedAction {
+    const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
+    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const ledger = result.operation === account;
+    return {
+        operation: result.operation,
+        tags: [
+            { name: ledger ? 'account' : 'category', label: result.record.label, value: { id: result.record.id } },
+            { name: 'period', label, value: { mode: 'ranges', ranges }, ranges },
+            ledger
+                ? { name: 'status', label: result.filter.status, value: result.filter.status }
+                : {
+                      name: 'include_children',
+                      label: result.filter.include_children ? 'Includes children' : 'This category only',
+                      value: result.filter.include_children,
+                  },
+        ],
+    };
+}
+const choice = z
+    .strictObject({
+        kind: z.literal('choose'),
+        operation,
+        draft: z.uuid(),
+        missing: z
+            .array(z.enum(['account', 'category', 'period']))
+            .min(1)
+            .max(2),
+        candidates: z
+            .array(z.strictObject({ value: z.uuid(), label: z.string(), detail: z.string(), version: z.string() }))
+            .max(20),
+    })
+    .refine(({ missing, operation: op, candidates }) => {
+        const key = op === account ? 'account' : 'category';
+        return (
+            new Set(missing).size === missing.length &&
+            missing.every((f) => f === key || f === 'period') &&
+            (!candidates.length || missing.includes(key))
+        );
+    });
+const operationChoice = z.strictObject({
     kind: z.literal('choose'),
-    operation,
-    draft: z.uuid(),
-    missing: z
-        .array(z.enum(['account', 'category', 'period']))
+    missing: z.tuple([z.literal('operation')]),
+    operations: z
+        .array(operation)
         .min(1)
-        .max(2),
-    candidates: z
-        .array(z.strictObject({ value: z.uuid(), label: z.string(), detail: z.string(), version: z.string() }))
-        .max(20),
+        .max(2)
+        .refine((ids) => new Set(ids).size === ids.length),
+    candidates: z.tuple([]),
 });
+export type PendingChoice = z.infer<typeof choice> | z.infer<typeof operationChoice>;
 const envelope = z.strictObject({
     version: z.literal(2),
     thread: z.uuid(),
@@ -109,6 +149,105 @@ const envelope = z.strictObject({
         z.strictObject({ kind: z.literal('batch'), results: z.array(metric).min(2).max(maxActions) }),
     ]),
 });
+
+export interface QuestionRequest {
+    thread: string;
+    turn: string;
+    message:
+        | { kind: 'question'; question: string; view?: ReturnType<typeof questionView>; scope?: string }
+        | { kind: 'operation'; operation: string; metric_version: 1; fields: Record<string, Tag['value']> }
+        | { kind: 'resume'; draft: string; fields: Record<string, Tag['value']> };
+    expected?: string;
+    selected?: Tag[];
+}
+
+export function choiceFields(operationId: string, view?: AppliedView) {
+    const values = appliedValues(view);
+    const keys = operationId === account ? ['account', 'status', 'period'] : ['category', 'include_children', 'period'];
+    return Object.fromEntries(keys.flatMap((key) => (values[key] === undefined ? [] : [[key, values[key]] as const])));
+}
+
+export function questionView(view?: AppliedView, question = '') {
+    const unrelated =
+        (view?.page === 'ledger' && /^category (?:activity|total)[?.!]*$/i.test(question)) ||
+        (view?.page === 'category' && /^(?:account activity|total transactions)[?.!]*$/i.test(question));
+    if (unrelated) {
+        const { period } = appliedValues(view);
+        return period ? { period } : undefined;
+    }
+    if (view?.page === 'ledger') {
+        const { statuses, account_id, date_from, date_to, ...other } = view.filter;
+        if (
+            !Array.isArray(statuses) ||
+            statuses.length !== 1 ||
+            statuses[0] !== 'posted' ||
+            Object.values(other).some((v) => (Array.isArray(v) ? v.length : v != null && v !== '')) ||
+            !!date_from !== !!date_to ||
+            (account_id && typeof account_id !== 'string')
+        )
+            return null;
+    }
+    if (view?.page === 'category' && !view.include_children) return null;
+    const { account, category, period } = appliedValues(view);
+    const id = (value: typeof account) => (typeof value === 'object' && 'id' in value ? value.id : undefined);
+    if (
+        !period &&
+        (view?.page === 'category' || view?.page === 'financials' || (view?.page === 'ledger' && view.filter.date_from))
+    )
+        return null;
+    if (!account && !category && !period) return;
+    return { account: id(account), category: id(category), period };
+}
+
+const questionEnvelope = envelope.extend({
+    result: z.union([metric, choice, operationChoice, z.strictObject({ kind: z.enum(['denied', 'unavailable']) })]),
+});
+
+function postQuestion(slug: string, { thread, turn }: QuestionRequest, message: unknown, signal?: AbortSignal) {
+    return fetch(workspacePath(slug, '/assistant/messages'), {
+        method: 'POST',
+        headers: getJsonHeaders(),
+        signal,
+        cache: 'no-store',
+        body: JSON.stringify({ version: 2, thread, turn, message }),
+    });
+}
+
+export function cancelQuestion(slug: string, request: QuestionRequest, pending?: PendingChoice) {
+    const message = pending && 'draft' in pending ? { kind: 'dismiss', draft: pending.draft } : { kind: 'cancel' };
+    void postQuestion(slug, request, message).catch(() => {});
+}
+
+export async function readQuestion(slug: string, request: QuestionRequest, signal: AbortSignal) {
+    if (request.message.kind === 'question' && request.message.view === null)
+        return { error: 'This view has filters Books can’t use.', fallback: true };
+    const response = await postQuestion(slug, request, request.message, signal);
+    if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
+    if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
+    const parsed = response.ok ? questionEnvelope.safeParse(await response.json()) : undefined;
+    const data =
+        parsed?.success && parsed.data.thread === request.thread && parsed.data.turn === request.turn
+            ? parsed.data
+            : undefined;
+    const result = data?.result;
+    if (response.status === 403 || result?.kind === 'denied')
+        return { error: 'You no longer have access to this activity.' };
+    if (result?.kind === 'unavailable') return { error: 'Books couldn’t verify this request.', fallback: true };
+    if (!result || (request.expected && (!('operation' in result) || result.operation !== request.expected)))
+        return { error: 'Books couldn’t verify this request.' };
+    if (result.kind === 'choose') return { pending: result };
+    if (!('metrics' in result)) return { error: 'Unexpected response from Books.' };
+    for (const tag of request.selected ?? []) {
+        if (
+            (typeof tag.value === 'object' && 'id' in tag.value && result.record.id !== tag.value.id) ||
+            (tag.ranges &&
+                (tag.ranges.length !== result.metrics.length ||
+                    tag.ranges.some((r, i) => r.from !== result.metrics[i].from || r.to !== result.metrics[i].to)))
+        )
+            return { error: 'The result doesn’t match your selection.' };
+    }
+    return { readings: [result], elapsed: data.elapsed_ms };
+}
 export interface ActivityRequest {
     thread: string;
     turn: string;
@@ -179,6 +318,7 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
             message: actions.length === 1 ? { kind: 'operation', ...actions[0] } : { kind: 'batch', actions },
         }),
     });
+    if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
     const data = response.ok ? checkedActivity(await response.json(), request) : undefined;
     if (response.status === 403 || data?.result.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };

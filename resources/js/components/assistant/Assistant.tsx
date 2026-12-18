@@ -52,18 +52,25 @@ import {
     type TmpOperation,
 } from './operations';
 import { Guided } from './Guided';
-import { runnableOperations } from './activity';
+import { cancelQuestion, runnableOperations } from './activity';
+import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
     ask,
     canSend,
+    chooseRead,
+    chooseSource,
     enqueue,
+    answerChoice,
     enqueueActivity,
     finish,
     isCommand,
     newThread,
     questionLimit,
+    readControl,
+    reopenRead,
     stop,
+    waitingForSource,
     type Thread,
 } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
@@ -77,11 +84,14 @@ type Update = (id: number, change: (thread: Thread) => Thread) => void;
 function Worker({ thread, slug, update }: { thread: Thread; slug: string; update: Update }) {
     const turn = thread.queue[0];
     const run = useEffectEvent(async (signal: AbortSignal) => {
-        const result = await ask(slug, thread, signal).catch(() => ({ error: 'Connection lost. Try again.' }));
+        const result = await ask(slug, thread, signal).catch((error) => ({
+            error: 'Connection lost. Try again.',
+            retryable: error instanceof TypeError && !!(turn.activity || turn.request),
+        }));
         if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
     });
     useEffect(() => {
-        if (!turn) return;
+        if (!turn || turn.pending || waitingForSource(turn)) return;
         const controller = new AbortController();
         void run(controller.signal);
         return () => controller.abort();
@@ -136,12 +146,18 @@ function Conversation({
     navigate,
     update,
     editor,
+    catalog,
+    composing,
+    focus,
 }: {
     thread: Thread;
     slug: string;
     navigate: () => void;
     update: Update;
     editor?: DraftEditor;
+    composing: boolean;
+    focus: () => void;
+    catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
@@ -156,90 +172,194 @@ function Conversation({
                     <p>Use @ to choose what to share. Books asks before changing a draft and can’t post entries.</p>
                 </div>
             )}
-            {thread.messages.map((message, index) => (
-                <div key={index}>
+            {thread.messages.map((message, index) => {
+                const control = !composing && readControl(thread, message, catalog.runnable);
+                return (
+                    <div key={index}>
+                        <div className="ba-question">
+                            {message.question}
+                            <small className="block">
+                                {[
+                                    ...message.context.map((c) => c.label),
+                                    ...(message.imageCount ? [`${message.imageCount} image(s)`] : []),
+                                ].join(' · ')}
+                            </small>
+                        </div>
+                        {message.source?.kind === 'attachment' && (
+                            <small className="ba-note">Attachment only · Not verified by Books</small>
+                        )}
+                        {(message.activity || message.request) && (
+                            <details className="ba-note">
+                                <summary className="cursor-pointer">
+                                    Books · {message.error ? 'Not completed' : 'Verified'}
+                                    {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
+                                </summary>
+                                {message.activity?.draft.actions.map((action, i) => (
+                                    <div key={i}>
+                                        {i + 1}.{' '}
+                                        {action.tags
+                                            .map((t) => `${t.name.replaceAll('_', ' ')}: ${t.label}`)
+                                            .join(' · ')}
+                                    </div>
+                                ))}
+                                {message.request &&
+                                    message.readings?.map((r) => (
+                                        <div key={r.scope}>
+                                            {r.record.label} · {r.metrics.map((m) => `${m.from} – ${m.to}`).join(', ')}
+                                        </div>
+                                    ))}
+                                {message.request && !message.readings && <span>No verified result.</span>}
+                            </details>
+                        )}
+                        {message.error ? (
+                            <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
+                        ) : message.readings ? (
+                            message.readings.map((result, i) => (
+                                <div key={result.scope} className="space-y-1">
+                                    {message.readings!.length > 1 && <small>Action {i + 1}</small>}
+                                    <BooksCard
+                                        card={{ type: 'Metric', result }}
+                                        source={{ slug, navigate }}
+                                        decide={() => {}}
+                                    />
+                                </div>
+                            ))
+                        ) : (
+                            <div className="space-y-2">
+                                {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
+                                {message.decision ? (
+                                    <p className="ba-note" role="status">
+                                        {message.decision}
+                                    </p>
+                                ) : (
+                                    message.card && (
+                                        <BooksCard
+                                            card={message.card}
+                                            snapshots={message.context}
+                                            approval={draftApproval(
+                                                message.card,
+                                                message.context,
+                                                message.revisions,
+                                                editor,
+                                            )}
+                                            decide={(result, answer) =>
+                                                update(thread.id, (t) => decide(t, index, result, answer))
+                                            }
+                                        />
+                                    )
+                                )}
+                                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                                    {message.model}
+                                    {message.text && <ReadAloud text={message.text} />}
+                                </div>
+                            </div>
+                        )}
+                        {control && (
+                            <button
+                                className="ba-expand"
+                                onClick={() => {
+                                    const turn = crypto.randomUUID();
+                                    update(thread.id, (t) => reopenRead(t, message, catalog.runnable, turn));
+                                    focus();
+                                }}
+                            >
+                                {control}
+                            </button>
+                        )}
+                    </div>
+                );
+            })}
+            {thread.queue.map((turn, index) => (
+                <div key={turn.request?.turn ?? index}>
                     <div className="ba-question">
-                        {message.question}
+                        {turn.question}
                         <small className="block">
-                            {[
-                                ...message.context.map((c) => c.label),
-                                ...(message.imageCount ? [`${message.imageCount} image(s)`] : []),
-                            ].join(' · ')}
+                            {index ? (
+                                'Queued'
+                            ) : turn.pending || waitingForSource(turn) ? (
+                                'Waiting for your choice'
+                            ) : turn.activity || turn.request ? (
+                                <>
+                                    Reading Books · <Elapsed />
+                                </>
+                            ) : (
+                                'Working…'
+                            )}
                         </small>
                     </div>
-                    {message.activity && (
-                        <details className="ba-note">
-                            <summary className="cursor-pointer">
-                                Books · {message.error ? 'Failed' : 'Done'}
-                                {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
-                            </summary>
-                            {message.activity.draft.actions.map((action, i) => (
-                                <div key={i}>
-                                    {i + 1}.{' '}
-                                    {action.tags.map((t) => `${t.name.replaceAll('_', ' ')}: ${t.label}`).join(' · ')}
-                                </div>
-                            ))}
-                        </details>
-                    )}
-                    {message.error ? (
-                        <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
-                    ) : message.readings ? (
-                        message.readings.map((result, i) => (
-                            <div key={result.scope} className="space-y-1">
-                                {message.readings!.length > 1 && <small>Action {i + 1}</small>}
-                                <BooksCard
-                                    card={{ type: 'Metric', result }}
-                                    source={{ slug, navigate }}
-                                    decide={() => {}}
-                                />
+                    {index === 0 && waitingForSource(turn) && (
+                        <section className="ba-guided ba-answer" aria-label="Choose a source">
+                            <div className="flex items-center justify-between">
+                                <strong>
+                                    {turn.source?.kind === 'books'
+                                        ? 'Which activity should Books check?'
+                                        : 'Which source should I use?'}
+                                </strong>
+                                <button
+                                    onClick={() => update(thread.id, (t) => finish(t, turn, { error: 'Dismissed' }))}
+                                >
+                                    Dismiss
+                                </button>
                             </div>
-                        ))
-                    ) : (
-                        <div className="space-y-2">
-                            {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
-                            {message.decision ? (
-                                <p className="ba-note" role="status">
-                                    {message.decision}
-                                </p>
-                            ) : (
-                                message.card && (
-                                    <BooksCard
-                                        card={message.card}
-                                        snapshots={message.context}
-                                        approval={draftApproval(
-                                            message.card,
-                                            message.context,
-                                            message.revisions,
-                                            editor,
-                                        )}
-                                        decide={(result, answer) =>
-                                            update(thread.id, (t) => decide(t, index, result, answer))
-                                        }
-                                    />
-                                )
+                            {turn.source?.kind === 'choose' && (
+                                <small>Need both? Ask about the attachment and Books separately.</small>
                             )}
-                            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                                {message.model}
-                                {message.text && <ReadAloud text={message.text} />}
-                            </div>
-                        </div>
+                            {turn.source?.kind === 'choose' && (
+                                <button
+                                    className="text-left"
+                                    onClick={() => update(thread.id, (t) => chooseSource(t, turn, 'attachment'))}
+                                >
+                                    <Paperclip size={16} aria-hidden />
+                                    <span>
+                                        Read attachment only
+                                        <small className="block">Send to AI without checking Books.</small>
+                                    </span>
+                                </button>
+                            )}
+                            {catalog.loading ? (
+                                <small role="status">Loading activities…</small>
+                            ) : !catalog.runnable.length ? (
+                                <small>Books activity isn’t available here.</small>
+                            ) : turn.source?.kind === 'choose' ? (
+                                <button
+                                    className="text-left"
+                                    onClick={() => update(thread.id, (t) => chooseSource(t, turn, 'books'))}
+                                >
+                                    <Layers size={16} aria-hidden />
+                                    <span>
+                                        Check Books
+                                        <small className="block">Choose activity and dates. No attachment sent.</small>
+                                    </span>
+                                </button>
+                            ) : (
+                                catalog.operations
+                                    .filter((op) => catalog.runnable.includes(op.id))
+                                    .map((op) => (
+                                        <button
+                                            key={op.id}
+                                            onClick={() =>
+                                                update(thread.id, (t) => chooseRead(t, turn, op.id, catalog.runnable))
+                                            }
+                                        >
+                                            {op.label}
+                                        </button>
+                                    ))
+                            )}
+                        </section>
                     )}
-                </div>
-            ))}
-            {thread.queue.map((turn, index) => (
-                <div key={index} className="ba-question">
-                    {turn.question}
-                    <small className="block">
-                        {index ? (
-                            'Queued'
-                        ) : turn.activity ? (
-                            <>
-                                Reading Books · <Elapsed />
-                            </>
-                        ) : (
-                            'Working…'
-                        )}
-                    </small>
+                    {turn.pending && turn.request && (
+                        <QuestionPicker
+                            key={'draft' in turn.pending ? turn.pending.draft : turn.request.turn}
+                            {...catalog}
+                            slug={slug}
+                            choice={turn.pending}
+                            answer={(value) => update(thread.id, (t) => answerChoice(t, turn, value))}
+                            dismiss={() => {
+                                if (turn.request) cancelQuestion(slug, turn.request, turn.pending);
+                                update(thread.id, (t) => finish(t, turn, { error: 'Dismissed' }));
+                            }}
+                        />
+                    )}
                 </div>
             ))}
         </div>
@@ -352,7 +472,14 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         activate(id);
     }
 
+    function stopThread(t: Thread) {
+        const active = t.queue[0];
+        if (active?.request) cancelQuestion(slug, active.request, active.pending);
+        update(t.id, stop);
+    }
     function removeThread(id: number) {
+        const removed = threads.find((t) => t.id === id);
+        if (removed) stopThread(removed);
         const others = threads.filter((t) => t.id !== id);
         if (!others.length) others.push(newThread(next.current++));
         setThreads(others);
@@ -389,7 +516,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             return;
         }
         if (!canSend(thread.draft) || uploading) return;
-        update(selected, (t) => enqueue(t, available, view));
+        const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
+        update(selected, (t) => enqueue(t, available, view, ids));
         if (!expanded) setReading('expanded');
         open(null);
         focus();
@@ -474,7 +602,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         setOperations([]);
         setRunnable([]);
         setCalendar(undefined);
-        if (panel !== 'commands' && !(visible && guided)) return;
+        if (!visible) return;
         setLoadingOperations(true);
         const controller = new AbortController();
         const catalog = (suffix: string) =>
@@ -483,7 +611,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 cache: 'no-store',
                 signal: controller.signal,
             }).then((response) => (response.ok ? response.json() : null));
-        Promise.all([catalog(''), guided ? catalog('?version=2').catch(() => null) : null])
+        Promise.all([catalog(''), catalog('?version=2').catch(() => null)])
             .then(([payload, release]) => {
                 if (!controller.signal.aborted) {
                     const clock = calendarSchema.safeParse(payload?.calendar);
@@ -502,7 +630,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 if (!controller.signal.aborted) setLoadingOperations(false);
             });
         return () => controller.abort();
-    }, [slug, role, panel, visible, guided]);
+    }, [slug, role, visible]);
 
     useEffect(() => {
         document.body.classList.toggle('ba-picking', picking);
@@ -560,17 +688,20 @@ export function Assistant({ sources, slug, role, slot }: Props) {
               ]
     ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
     const position = Math.min(cursor, Math.max(0, options.length - 1));
-    const status = busy ? (
-        <>
-            <LoaderCircle className="motion-safe:animate-spin" size={14} />
-            Working <Elapsed key={thread.messages.length} />
-            {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
-        </>
-    ) : thread.unread && !lastError ? (
-        'Reply ready'
-    ) : (
-        lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
-    );
+    const status =
+        thread.queue[0] && (thread.queue[0].pending || waitingForSource(thread.queue[0])) ? (
+            'Waiting for your choice'
+        ) : busy ? (
+            <>
+                <LoaderCircle className="motion-safe:animate-spin" size={14} />
+                Working <Elapsed key={thread.messages.length} />
+                {thread.queue.length > 1 && ` · ${thread.queue.length - 1} queued`}
+            </>
+        ) : thread.unread && !lastError ? (
+            'Reply ready'
+        ) : (
+            lastError || (running ? `${running} running` : ready ? `${ready} ready` : '')
+        );
 
     const content = (
         <section
@@ -598,7 +729,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 </Tool>
                 <div className="ml-auto" />
                 {busy && (
-                    <Tool name="Stop this thread and its queue" onClick={() => update(selected, stop)}>
+                    <Tool name="Stop this thread and its queue" onClick={() => stopThread(thread)}>
                         <Square fill="currentColor" />
                     </Tool>
                 )}
@@ -631,12 +762,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             </header>
             {expanded && (
                 <Conversation
+                    catalog={{ operations, runnable, calendar, loading: loadingOperations }}
                     key={thread.id}
                     thread={thread}
                     slug={slug}
                     navigate={close}
                     update={update}
                     editor={editor}
+                    composing={uploading || !!panel || picking}
+                    focus={focus}
                 />
             )}
             {panel && (
@@ -744,7 +878,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     </small>
                                 </button>
                                 {t.queue.length ? (
-                                    <Tool name={`Stop thread ${t.id}`} onClick={() => update(t.id, stop)}>
+                                    <Tool name={`Stop thread ${t.id}`} onClick={() => stopThread(t)}>
                                         <Square />
                                     </Tool>
                                 ) : (
