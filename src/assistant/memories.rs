@@ -5,14 +5,13 @@
 //! silently: creation requires an explicit two-step server-bound approval
 //! (`propose_memory` -> `approve_memory` with a one-time nonce and TTL).
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use laravel::db;
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::models::WorkspaceRole;
 use crate::tenancy::with_workspace_context;
@@ -22,8 +21,7 @@ const MAX_RESOLVED_PREFERENCES: i64 = 20;
 const MAX_KEY_CHARS: usize = 80;
 const MAX_VALUE_CHARS: usize = 500;
 const PROPOSAL_TTL_SECS: u64 = 300;
-const MAX_PENDING_PER_ACTOR: usize = 16;
-const MAX_PENDING_GLOBAL: usize = 4096;
+const MAX_PENDING_PER_ACTOR: i64 = 16;
 
 #[derive(Debug, Serialize, db::FromRow)]
 pub struct MemorySummary {
@@ -58,33 +56,15 @@ pub struct MemoryPreferencesSnapshot {
     pub preferences: Vec<PreferenceEntry>,
 }
 
-#[derive(Clone)]
-struct PendingProposal {
-    workspace: Uuid,
-    actor: i64,
-    nonce: String,
+#[derive(db::FromRow)]
+struct ConsumedProposal {
     key: String,
     value: String,
     kind: String,
-    expires_at: Instant,
 }
 
-fn proposals() -> &'static Mutex<HashMap<Uuid, PendingProposal>> {
-    static PROPOSALS: OnceLock<Mutex<HashMap<Uuid, PendingProposal>>> = OnceLock::new();
-    PROPOSALS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
 }
 
 fn normalize_key(raw: &str) -> laravel::Result<String> {
@@ -111,13 +91,15 @@ fn normalize_kind(raw: Option<&str>) -> laravel::Result<String> {
     }
 }
 
-/// Creates a short-lived pending memory proposal without writing to PostgreSQL.
+/// Creates a short-lived pending memory proposal in PostgreSQL under RLS without
+/// writing to `assistant_memories`.
 ///
 /// The memory is persisted only when the same actor explicitly approves the
-/// returned `(proposal_id, nonce)` before expiry.
-pub fn propose_memory(
+/// returned `(proposal_id, nonce)` before expiry, even across worker processes.
+pub async fn propose_memory(
     workspace: Uuid,
     actor: i64,
+    role: WorkspaceRole,
     key: &str,
     value: &str,
     kind: Option<&str>,
@@ -127,38 +109,46 @@ pub fn propose_memory(
     let kind = normalize_kind(kind)?;
     let proposal_id = str::uuid();
     let nonce = format!("{}{}", str::uuid().simple(), str::uuid().simple());
-    let now = Instant::now();
+    let nonce_hash = sha256_hex(&nonce);
+    let now = laravel::now().timestamp();
+    let expires_at = now + Duration::from_secs(PROPOSAL_TTL_SECS);
+    let keep = MAX_PENDING_PER_ACTOR - 1;
 
-    let mut guard = proposals().lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|_, p| p.expires_at > now);
-    let actor_count = guard
-        .values()
-        .filter(|p| p.workspace == workspace && p.actor == actor)
-        .count();
-    if actor_count >= MAX_PENDING_PER_ACTOR
-        && let Some(oldest) = guard
-            .iter()
-            .filter(|(_, p)| p.workspace == workspace && p.actor == actor)
-            .min_by_key(|(_, p)| p.expires_at)
-            .map(|(id, _)| *id)
-    {
-        guard.remove(&oldest);
-    }
-    if guard.len() >= MAX_PENDING_GLOBAL {
-        laravel::abort!(429, "Too many pending memory proposals; try again shortly");
-    }
-    guard.insert(
-        proposal_id,
-        PendingProposal {
-            workspace,
-            actor,
-            nonce: nonce.clone(),
-            key: key.clone(),
-            value: value.clone(),
-            kind: kind.clone(),
-            expires_at: now + Duration::from_secs(PROPOSAL_TTL_SECS),
-        },
-    );
+    let key_db = key.clone();
+    let value_db = value.clone();
+    let kind_db = kind.clone();
+    with_workspace_context(workspace, Some(actor), role, async move |_| {
+        db::query!(
+            "DELETE FROM assistant_memory_proposals
+             WHERE workspace_id = {workspace}
+               AND actor_id = {actor}
+               AND expires_at <= {now}"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "DELETE FROM assistant_memory_proposals
+             WHERE id IN (
+                 SELECT id FROM assistant_memory_proposals
+                 WHERE workspace_id = {workspace}
+                   AND actor_id = {actor}
+                 ORDER BY created_at DESC, id DESC
+                 OFFSET {keep}
+             )"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "INSERT INTO assistant_memory_proposals
+                (id, workspace_id, actor_id, nonce_hash, key, value, kind, expires_at)
+             VALUES
+                ({proposal_id}, {workspace}, {actor}, {nonce_hash}, {key_db}, {value_db}, {kind_db}, {expires_at})"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
 
     Ok(MemoryProposal {
         proposal_id,
@@ -171,23 +161,30 @@ pub fn propose_memory(
 }
 
 /// Dismisses a pending proposal owned by `(workspace, actor)`. Saves nothing.
-pub fn dismiss_memory_proposal(workspace: Uuid, actor: i64, proposal_id: Uuid) -> bool {
-    let now = Instant::now();
-    let mut guard = proposals().lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|_, p| p.expires_at > now);
-    let owns = guard
-        .get(&proposal_id)
-        .is_some_and(|p| p.workspace == workspace && p.actor == actor);
-    if owns {
-        guard.remove(&proposal_id);
-        true
-    } else {
-        false
-    }
+pub async fn dismiss_memory_proposal(
+    workspace: Uuid,
+    actor: i64,
+    role: WorkspaceRole,
+    proposal_id: Uuid,
+) -> laravel::Result<bool> {
+    let now = laravel::now().timestamp();
+    with_workspace_context(workspace, Some(actor), role, async move |_| {
+        let deleted = db::query!(
+            "DELETE FROM assistant_memory_proposals
+             WHERE id = {proposal_id}
+               AND workspace_id = {workspace}
+               AND actor_id = {actor}
+               AND expires_at > {now}"
+        )
+        .delete()
+        .await?;
+        Ok(deleted > 0)
+    })
+    .await
 }
 
-/// Consumes a one-time pending proposal bound to `(workspace, actor, nonce)`
-/// and persists the memory under RLS.
+/// Atomically consumes a one-time pending proposal bound to `(workspace, actor, nonce)`
+/// and persists the memory under RLS inside the same transaction.
 pub async fn approve_memory(
     workspace: Uuid,
     actor: i64,
@@ -195,26 +192,29 @@ pub async fn approve_memory(
     proposal_id: Uuid,
     nonce: &str,
 ) -> laravel::Result<MemorySummary> {
-    let pending = {
-        let now = Instant::now();
-        let mut guard = proposals().lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, p| p.expires_at > now);
-        let valid = guard
-            .get(&proposal_id)
-            .is_some_and(|p| p.workspace == workspace && p.actor == actor && constant_time_eq(&p.nonce, nonce));
-        if !valid {
-            laravel::abort!(403, "Memory approval is invalid or expired");
-        }
-        guard.remove(&proposal_id).unwrap()
-    };
-
-    let restore = pending.clone();
+    let nonce_hash = sha256_hex(nonce);
     let id = str::uuid();
-    let key = pending.key;
-    let value = pending.value;
-    let kind = pending.kind;
+    let now = laravel::now().timestamp();
 
     with_workspace_context(workspace, Some(actor), role, async move |_| {
+        let Some(pending) = db::query!(
+            "DELETE FROM assistant_memory_proposals
+             WHERE id = {proposal_id}
+               AND workspace_id = {workspace}
+               AND actor_id = {actor}
+               AND nonce_hash = {nonce_hash}
+               AND expires_at > {now}
+             RETURNING key, value, kind"
+        )
+        .select_one_as::<ConsumedProposal>()
+        .await?
+        else {
+            laravel::abort!(403, "Memory approval is invalid or expired");
+        };
+        let key = pending.key;
+        let value = pending.value;
+        let kind = pending.kind;
+
         let existing: Option<Uuid> = db::query!(
             "SELECT id FROM assistant_memories
              WHERE workspace_id = {workspace}
@@ -234,10 +234,6 @@ pub async fn approve_memory(
             .await?
             .unwrap_or(0);
             if count >= MAX_MEMORIES {
-                if restore.expires_at > Instant::now() {
-                    let mut guard = proposals().lock().unwrap_or_else(|e| e.into_inner());
-                    guard.insert(proposal_id, restore);
-                }
                 laravel::abort!(
                     422,
                     "Memory limit reached (50). Delete an existing memory before saving a new one."
