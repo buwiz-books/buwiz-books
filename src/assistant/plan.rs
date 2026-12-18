@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::activity::{Fields, IntentDraft, eligible_operation, eligible_operations};
+use super::codemode_query::{
+    AccountTypeFilter, CurrencyMode, Dataset, GroupDimension, Measure, OrderBy, QueryFilters, QueryPlan,
+    TransactionTypeFilter,
+};
 use super::periods::{Calendar, Period, Range};
 use super::tmp::{Effect, Operation, Parameter, TokenKind, books_registry};
 use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
@@ -26,10 +30,16 @@ pub const ASSISTANT_PLAN: AiTask = AiTask {
     name: "assistant_plan",
     capability: AiCapability::Text,
 };
+pub const ASSISTANT_QUERY_PLAN: AiTask = AiTask {
+    name: "assistant_query_plan",
+    capability: AiCapability::Text,
+};
 pub const PLAN_MAX_HTTP_ATTEMPTS: u32 = 2;
 pub const PLAN_DEADLINE: Duration = Duration::from_secs(10);
+pub const PLAN_REASONING_DEADLINE: Duration = Duration::from_secs(20);
 pub const PLAN_MAX_TOKENS: u32 = 256;
 pub const PLAN_SCHEMA_NAME: &str = "assistant_plan";
+pub const QUERY_PLAN_SCHEMA_NAME: &str = "assistant_query_plan";
 
 const MUTATION_PHRASES: &[&str] = &[
     "change this entry",
@@ -112,7 +122,12 @@ impl PlannedOperation {
             label: op.label.clone(),
             description: op.description.clone(),
             metric_version: op.metric_version,
-            fields: op.parameters.iter().map(PlannedField::from_parameter).collect(),
+            fields: op
+                .parameters
+                .iter()
+                .filter(|p| p.kind != TokenKind::String)
+                .map(PlannedField::from_parameter)
+                .collect(),
         }
     }
 }
@@ -155,6 +170,13 @@ impl PlanningCatalog {
     /// Narrow JSON Schema for `assistant_plan` structured output.
     /// Returns `None` when no operations are eligible so no provider call can be constructed.
     pub fn json_schema(&self, scope_choices: &[ScopeChoice]) -> Option<Value> {
+        self.json_schema_for_mode(scope_choices, true)
+    }
+
+    /// Narrow JSON Schema for `assistant_plan`, optionally omitting the inline
+    /// `query_plan` union object for mandatory-reasoning models (which think
+    /// significantly faster over two small flat schemas than one nested `anyOf`).
+    pub fn json_schema_for_mode(&self, scope_choices: &[ScopeChoice], inline_query_plan: bool) -> Option<Value> {
         if self.operations.is_empty() {
             return None;
         }
@@ -184,20 +206,26 @@ impl PlanningCatalog {
             }
         }
 
-        Some(json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["kind", "operation", "hints"],
-            "properties": {
-                "kind": {
+        let includes_codemode = inline_query_plan && self.operations.iter().any(|op| op.id == "codemode.query");
+        let mut required = vec![json!("kind"), json!("operation"), json!("hints")];
+        let mut properties = serde_json::Map::from_iter([
+            (
+                "kind".to_string(),
+                json!({
                     "type": "string",
                     "enum": ["propose", "clarify", "unsupported"]
-                },
-                "operation": {
+                }),
+            ),
+            (
+                "operation".to_string(),
+                json!({
                     "type": ["string", "null"],
                     "enum": operation_enum
-                },
-                "hints": {
+                }),
+            ),
+            (
+                "hints".to_string(),
+                json!({
                     "type": "array",
                     "maxItems": max_hints,
                     "items": {
@@ -220,8 +248,27 @@ impl PlanningCatalog {
                             }
                         }
                     }
-                }
-            }
+                }),
+            ),
+        ]);
+        if includes_codemode {
+            required.push(json!("query_plan"));
+            properties.insert(
+                "query_plan".to_string(),
+                json!({
+                    "anyOf": [
+                        model_query_plan_schema(),
+                        { "type": "null" }
+                    ]
+                }),
+            );
+        }
+
+        Some(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": required,
+            "properties": properties
         }))
     }
 }
@@ -303,6 +350,8 @@ pub struct ModelPlan {
     pub kind: PlanKind,
     pub operation: Option<String>,
     pub hints: Vec<PlanHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_plan: Option<ModelQueryPlan>,
 }
 
 #[derive(Debug)]
@@ -334,28 +383,56 @@ pub fn build_plan_request(
     catalog: &PlanningCatalog,
     scope_choices: &[ScopeChoice],
 ) -> Option<AiRequest> {
+    build_plan_request_for_mode(question, catalog, scope_choices, true)
+}
+
+fn build_plan_request_for_mode(
+    question: &str,
+    catalog: &PlanningCatalog,
+    scope_choices: &[ScopeChoice],
+    inline_query_plan: bool,
+) -> Option<AiRequest> {
     let trimmed = question.trim();
     if trimmed.is_empty() || catalog.is_empty() {
         return None;
     }
-    let schema = catalog.json_schema(scope_choices)?;
+    let schema = catalog.json_schema_for_mode(scope_choices, inline_query_plan)?;
     let payload = json!({
         "question": trimmed,
         "allowed_operations": catalog.operations(),
         "scope_choices": scope_choices,
     });
-    let system = concat!(
+    let includes_codemode = inline_query_plan && catalog.operations().iter().any(|op| op.id == "codemode.query");
+    let mut system = String::from(concat!(
         "You are Books' narrow intent planner. For one clear operation return kind \"propose\" ",
         "and its exact id from allowed_operations in operation. Omit hints for missing fields, ",
         "even required ones: Books asks for them later. Do not supply defaults. ",
+        "Prefer official Books operations (reports.profit_and_loss, ledger.account_activity, ",
+        "ledger.largest_expense, ledger.largest_journal, analysis.compare, analysis.breakdown, ",
+        "exceptions.*) whenever they answer the question; choose codemode.query only for ad-hoc ",
+        "posted-ledger groupings or measures not covered by an official operation. ",
         "If the operation itself is ambiguous use kind \"clarify\"; if unsupported use \"unsupported\". ",
         "In either case set operation to null and hints to []. ",
         "Never invent IDs, totals, dates, links, permissions, or approvals. ",
         "Use each selected operation field at most once. Set source to \"question\" with text copied ",
         "literally from the question (just the value, not the surrounding instructions), ",
         "or to an id from scope_choices. ",
-        "Reply with a single JSON object matching the schema and nothing else."
-    );
+    ));
+    if includes_codemode {
+        system.push_str(concat!(
+            "When operation is \"codemode.query\", populate query_plan with the typed posted_ledger_lines plan ",
+            "(never write SQL; never silently drop a filter — if the question asks for a filter query_plan ",
+            "cannot represent such as a specific account, dimension, location, counterparty, memo text, ",
+            "draft/unposted entries, or amount threshold, set query_plan.kind to \"unsupported\"; pass any ",
+            "date range or period in hints with field \"period\" and never mark query_plan unsupported for a ",
+            "date or period; default currency_mode to \"functional\" unless the question asks for original ",
+            "transaction currencies, and when currency_mode is \"original\", group_by MUST include \"currency\"; ",
+            "default exclude_reversals to true, order_by to \"measure_desc\", limit to 50, account_types to [], ",
+            "transaction_types to []). ",
+            "For all other operations, clarify, or unsupported, set query_plan to null. ",
+        ));
+    }
+    system.push_str("Reply with a single JSON object matching the schema and nothing else.");
     Some(
         AiRequest::new(system)
             .text(payload.to_string())
@@ -366,7 +443,8 @@ pub fn build_plan_request(
 }
 
 /// Runs one logical `assistant_plan` call through the existing AI gateway with
-/// the default 2-HTTP-attempt cap, 10-second wall-clock deadline, strict
+/// the default 2-HTTP-attempt cap, model-class-aware wall-clock deadline (10s for
+/// fast models, 20s when the chain includes a reasoning model), strict
 /// whole-response JSON parsing, and existing workspace quota reservations.
 pub async fn plan_question(
     workspace_id: Uuid,
@@ -383,8 +461,26 @@ pub async fn plan_question(
     if catalog.is_empty() {
         return Ok(Err(PlanCallError::NoEligibleOperations));
     }
-    let budget = RequestBudget::new(PLAN_MAX_HTTP_ATTEMPTS, PLAN_DEADLINE);
-    plan_catalog_with_budget(workspace_id, user_id, &catalog, question, scope_choices, &budget).await
+    let reasoning = Ai::for_workspace(workspace_id, user_id)
+        .has_reasoning_candidate(ASSISTANT_PLAN)
+        .await?;
+    let deadline = if reasoning {
+        PLAN_REASONING_DEADLINE
+    } else {
+        PLAN_DEADLINE
+    };
+    let budget = RequestBudget::new(PLAN_MAX_HTTP_ATTEMPTS, deadline);
+    plan_catalog_with_budget_and_options(
+        workspace_id,
+        user_id,
+        &catalog,
+        question,
+        scope_choices,
+        &budget,
+        deadline,
+        !reasoning,
+    )
+    .await
 }
 
 /// Runs one logical `assistant_plan` call against an explicit `PlanningCatalog`
@@ -397,12 +493,37 @@ pub async fn plan_catalog_with_budget(
     scope_choices: &[ScopeChoice],
     budget: &RequestBudget,
 ) -> laravel::Result<Result<PlanCallOutcome, PlanCallError>> {
+    plan_catalog_with_budget_and_options(
+        workspace_id,
+        user_id,
+        catalog,
+        question,
+        scope_choices,
+        budget,
+        PLAN_DEADLINE,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn plan_catalog_with_budget_and_options(
+    workspace_id: Uuid,
+    user_id: Option<i64>,
+    catalog: &PlanningCatalog,
+    question: &str,
+    scope_choices: &[ScopeChoice],
+    budget: &RequestBudget,
+    timeout: Duration,
+    inline_query_plan: bool,
+) -> laravel::Result<Result<PlanCallOutcome, PlanCallError>> {
     if !planning_enabled() {
         return Ok(Err(PlanCallError::Disabled));
     }
-    let Some(request) = build_plan_request(question, catalog, scope_choices) else {
+    let Some(request) = build_plan_request_for_mode(question, catalog, scope_choices, inline_query_plan) else {
         return Ok(Err(PlanCallError::NoEligibleOperations));
     };
+    let request = request.timeout(timeout);
     let result = Ai::for_workspace(workspace_id, user_id)
         .json_strict_bounded::<ModelPlan>(ASSISTANT_PLAN, &request, budget)
         .await?;
@@ -519,7 +640,7 @@ pub fn validate_model_plan(
             if plan.operation.is_some() {
                 return Err(PlanValidationError::UnexpectedOperation);
             }
-            if !plan.hints.is_empty() {
+            if !plan.hints.is_empty() || plan.query_plan.is_some() {
                 return Err(PlanValidationError::UnexpectedHints);
             }
             return Ok(ValidatedPlan::Clarify);
@@ -528,7 +649,7 @@ pub fn validate_model_plan(
             if plan.operation.is_some() {
                 return Err(PlanValidationError::UnexpectedOperation);
             }
-            if !plan.hints.is_empty() {
+            if !plan.hints.is_empty() || plan.query_plan.is_some() {
                 return Err(PlanValidationError::UnexpectedHints);
             }
             return Ok(ValidatedPlan::Unsupported);
@@ -591,6 +712,28 @@ pub fn validate_model_plan(
             }
             fields.insert(param.name.clone(), value.clone());
         }
+    }
+
+    if op.id == "codemode.query" {
+        if let Some(model_query_plan) = &plan.query_plan {
+            match model_query_plan.clone().into_validated_query_plan() {
+                Ok(Some(query_plan)) => {
+                    let value =
+                        serde_json::to_value(query_plan).map_err(|_| PlanValidationError::InvalidFieldValue {
+                            field: "plan".to_string(),
+                        })?;
+                    fields.insert("plan".to_string(), value);
+                }
+                Ok(None) => return Ok(ValidatedPlan::Unsupported),
+                Err(_) => {
+                    return Err(PlanValidationError::InvalidFieldValue {
+                        field: "plan".to_string(),
+                    });
+                }
+            }
+        }
+    } else if plan.query_plan.is_some() {
+        return Err(PlanValidationError::UnexpectedHints);
     }
 
     let mut draft = IntentDraft::new(op.id.clone(), op.metric_version, fields);
@@ -1198,4 +1341,359 @@ fn contains_mutation_phrase(normalized: &str) -> bool {
     MUTATION_PHRASES
         .iter()
         .any(|phrase| contains_word_phrase(normalized, phrase))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelQueryPlanKind {
+    Plan,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelQueryPlan {
+    pub kind: ModelQueryPlanKind,
+    pub measure: Measure,
+    pub group_by: Vec<GroupDimension>,
+    pub currency_mode: CurrencyMode,
+    pub exclude_reversals: bool,
+    pub order_by: OrderBy,
+    pub limit: u16,
+    pub account_types: Vec<AccountTypeFilter>,
+    pub transaction_types: Vec<TransactionTypeFilter>,
+}
+
+impl ModelQueryPlan {
+    pub fn into_validated_query_plan(self) -> laravel::Result<Option<QueryPlan>> {
+        if self.kind == ModelQueryPlanKind::Unsupported {
+            return Ok(None);
+        }
+        let plan = QueryPlan {
+            dataset: Dataset::PostedLedgerLines,
+            measure: self.measure,
+            group_by: self.group_by,
+            filters: QueryFilters {
+                account_types: self.account_types,
+                transaction_types: self.transaction_types,
+                exclude_reversals: self.exclude_reversals,
+                ..QueryFilters::default()
+            },
+            currency_mode: self.currency_mode,
+            order_by: self.order_by,
+            limit: self.limit,
+        };
+        plan.validate()?;
+        Ok(Some(plan))
+    }
+}
+
+fn model_query_plan_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "kind",
+            "measure",
+            "group_by",
+            "currency_mode",
+            "exclude_reversals",
+            "order_by",
+            "limit",
+            "account_types",
+            "transaction_types"
+        ],
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": ["plan", "unsupported"]
+            },
+            "measure": {
+                "type": "string",
+                "enum": ["net_activity", "total_debit", "total_credit", "line_count", "journal_count"]
+            },
+            "group_by": {
+                "type": "array",
+                "maxItems": 2,
+                "items": {
+                    "type": "string",
+                    "enum": ["account", "account_type", "dimension", "location", "month", "transaction_type", "currency"]
+                }
+            },
+            "currency_mode": {
+                "type": "string",
+                "enum": ["functional", "original"]
+            },
+            "exclude_reversals": {
+                "type": "boolean"
+            },
+            "order_by": {
+                "type": "string",
+                "enum": ["measure_desc", "measure_asc", "group_asc", "group_desc"]
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+            },
+            "account_types": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                    "type": "string",
+                    "enum": [
+                        "asset",
+                        "liability",
+                        "equity",
+                        "revenue",
+                        "expense",
+                        "cost_of_revenue",
+                        "other_income",
+                        "other_expense"
+                    ]
+                }
+            },
+            "transaction_types": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                    "type": "string",
+                    "enum": ["pay_in", "pay_out", "transfer", "journal"]
+                }
+            }
+        }
+    })
+}
+
+pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
+    let trimmed = question.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let schema = model_query_plan_schema();
+    let system = concat!(
+        "You translate a read-only accounting exploration question into a typed Books posted_ledger_lines query plan. ",
+        "Never write SQL, never invent IDs or totals, and NEVER silently drop a filter requested by the user. ",
+        "If the question asks for a filter or scope this schema cannot represent (such as a specific account, ",
+        "dimension, location, counterparty, memo text, draft/unposted entries, or amount threshold), return ",
+        "kind \"unsupported\" instead of omitting the filter. Otherwise return kind \"plan\". ",
+        "Date ranges and periods (e.g. December 2026, Q4 2026) are handled separately by Books; ",
+        "never return \"unsupported\" because of a date or period. ",
+        "Use transaction_types when the question restricts to pay_in, pay_out, transfer, or journal entries, ",
+        "and account_types when restricting by account type. ",
+        "Use currency_mode \"functional\" unless the question asks for original transaction currencies; ",
+        "when currency_mode is \"original\", group_by MUST include \"currency\". ",
+        "Default exclude_reversals to true, order_by to \"measure_desc\", limit to 50, account_types to [], and transaction_types to []. ",
+        "Reply with a single JSON object matching the schema and nothing else."
+    );
+    Some(
+        AiRequest::new(system)
+            .text(json!({ "question": trimmed }).to_string())
+            .schema(QUERY_PLAN_SCHEMA_NAME, schema)
+            .max_tokens(PLAN_MAX_TOKENS)
+            .timeout(PLAN_DEADLINE),
+    )
+}
+
+/// Runs one narrow structured-output call to synthesize a typed `QueryPlan` for
+/// `codemode.query`, then validates it with `QueryPlan::validate()`.
+pub async fn plan_codemode_query(
+    workspace_id: Uuid,
+    user_id: Option<i64>,
+    question: &str,
+) -> laravel::Result<Result<QueryPlan, PlanCallError>> {
+    if !planning_enabled() {
+        return Ok(Err(PlanCallError::Disabled));
+    }
+    let Some(request) = build_codemode_query_plan_request(question) else {
+        return Ok(Err(PlanCallError::NoEligibleOperations));
+    };
+    let ai = Ai::for_workspace(workspace_id, user_id);
+    let deadline = if ai.has_reasoning_candidate(ASSISTANT_QUERY_PLAN).await? {
+        PLAN_REASONING_DEADLINE
+    } else {
+        PLAN_DEADLINE
+    };
+    let request = request.timeout(deadline);
+    let budget = RequestBudget::new(PLAN_MAX_HTTP_ATTEMPTS, deadline);
+    let result = ai
+        .json_strict_bounded::<ModelQueryPlan>(ASSISTANT_QUERY_PLAN, &request, &budget)
+        .await?;
+    Ok(match result {
+        Ok(call) => match call.value.into_validated_query_plan() {
+            Ok(Some(plan)) => Ok(plan),
+            Ok(None) => Err(PlanCallError::NoEligibleOperations),
+            Err(_) => Err(PlanCallError::Provider(AiError::SchemaInvalid)),
+        },
+        Err(err) => Err(PlanCallError::Provider(err)),
+    })
+}
+
+#[cfg(test)]
+mod codemode_plan_tests {
+    use super::*;
+
+    #[test]
+    fn planning_catalog_omits_string_plan_field_from_codemode_query() {
+        let catalog = PlanningCatalog::for_role(WorkspaceRole::Owner, true);
+        let op = catalog
+            .operations()
+            .iter()
+            .find(|op| op.id == "codemode.query")
+            .expect("codemode.query should be in local pilot catalog");
+        assert!(op.fields.iter().any(|f| f.name == "period"));
+        assert!(
+            op.fields.iter().all(|f| f.name != "plan"),
+            "plan string field must be synthesized by plan_codemode_query, not literal question hints"
+        );
+    }
+
+    #[test]
+    fn model_query_plan_validates_filters_and_fails_closed_on_unsupported_or_invalid() {
+        let ok = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Plan,
+            measure: Measure::TotalDebit,
+            group_by: vec![GroupDimension::AccountType],
+            currency_mode: CurrencyMode::Functional,
+            exclude_reversals: true,
+            order_by: OrderBy::MeasureDesc,
+            limit: 50,
+            account_types: vec![],
+            transaction_types: vec![TransactionTypeFilter::PayOut],
+        }
+        .into_validated_query_plan()
+        .expect("valid plan")
+        .expect("supported plan");
+        assert_eq!(ok.filters.transaction_types, vec![TransactionTypeFilter::PayOut]);
+
+        let unsupported = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Unsupported,
+            measure: Measure::TotalDebit,
+            group_by: vec![GroupDimension::AccountType],
+            currency_mode: CurrencyMode::Functional,
+            exclude_reversals: true,
+            order_by: OrderBy::MeasureDesc,
+            limit: 50,
+            account_types: vec![],
+            transaction_types: vec![],
+        }
+        .into_validated_query_plan()
+        .expect("unsupported is not a schema error");
+        assert!(unsupported.is_none());
+
+        let bad = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Plan,
+            measure: Measure::NetActivity,
+            group_by: vec![GroupDimension::AccountType],
+            currency_mode: CurrencyMode::Original,
+            exclude_reversals: true,
+            order_by: OrderBy::MeasureDesc,
+            limit: 50,
+            account_types: vec![],
+            transaction_types: vec![],
+        }
+        .into_validated_query_plan();
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn single_pass_model_plan_validates_inline_query_plan_and_rejects_misuse() {
+        let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+        let calendar = Calendar {
+            today: Date::constant(2026, 12, 15),
+            fiscal_start: 1,
+        };
+        let valid_mqp = ModelQueryPlan {
+            kind: ModelQueryPlanKind::Plan,
+            measure: Measure::TotalDebit,
+            group_by: vec![GroupDimension::AccountType],
+            currency_mode: CurrencyMode::Functional,
+            exclude_reversals: true,
+            order_by: OrderBy::MeasureDesc,
+            limit: 50,
+            account_types: vec![],
+            transaction_types: vec![],
+        };
+
+        let inline_plan = ModelPlan {
+            kind: PlanKind::Propose,
+            operation: Some("codemode.query".into()),
+            hints: vec![PlanHint {
+                field: "period".into(),
+                source: "question".into(),
+                text: "Dec 2026".into(),
+            }],
+            query_plan: Some(valid_mqp.clone()),
+        };
+        let ValidatedPlan::Draft(draft) = validate_model_plan(
+            &inline_plan,
+            "Show total debits by account type for Dec 2026",
+            &catalog,
+            &[],
+            calendar,
+        )
+        .expect("single-pass codemode.query draft validates") else {
+            panic!("expected Draft");
+        };
+        assert!(draft.fields.contains_key("plan"));
+        assert!(draft.fields.contains_key("period"));
+
+        let unsupported_inline = ModelPlan {
+            kind: PlanKind::Propose,
+            operation: Some("codemode.query".into()),
+            hints: vec![],
+            query_plan: Some(ModelQueryPlan {
+                kind: ModelQueryPlanKind::Unsupported,
+                ..valid_mqp.clone()
+            }),
+        };
+        assert_eq!(
+            validate_model_plan(
+                &unsupported_inline,
+                "Show posted entries with memo containing rent",
+                &catalog,
+                &[],
+                calendar
+            ),
+            Ok(ValidatedPlan::Unsupported)
+        );
+
+        let misused_on_other_op = ModelPlan {
+            kind: PlanKind::Propose,
+            operation: Some("reports.profit_and_loss".into()),
+            hints: vec![],
+            query_plan: Some(valid_mqp),
+        };
+        assert_eq!(
+            validate_model_plan(&misused_on_other_op, "Show P&L", &catalog, &[], calendar),
+            Err(PlanValidationError::UnexpectedHints)
+        );
+    }
+
+    #[test]
+    fn model_query_plan_rejects_omitted_filter_arrays() {
+        let missing_tx = json!({
+            "kind": "plan",
+            "measure": "total_debit",
+            "group_by": ["account_type"],
+            "currency_mode": "functional",
+            "exclude_reversals": true,
+            "order_by": "measure_desc",
+            "limit": 50,
+            "account_types": []
+        });
+        assert!(serde_json::from_value::<ModelQueryPlan>(missing_tx).is_err());
+
+        let missing_acct = json!({
+            "kind": "plan",
+            "measure": "total_debit",
+            "group_by": ["account_type"],
+            "currency_mode": "functional",
+            "exclude_reversals": true,
+            "order_by": "measure_desc",
+            "limit": 50,
+            "transaction_types": []
+        });
+        assert!(serde_json::from_value::<ModelQueryPlan>(missing_acct).is_err());
+    }
 }

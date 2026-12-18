@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use super::approval::{ApprovalGate, Review};
 use super::periods::{Calendar, MAX_DAYS, Period, Range, prior_range};
 use super::plan::{
-    PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_question,
-    route_books_turn, validate_model_plan,
+    PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_codemode_query,
+    plan_question, route_books_turn, validate_model_plan,
 };
 use super::tmp::{
     Approval, Effect, EvidenceKind, InvocationGate, Operation, OutputMode, Registry, Risk, books_registry,
@@ -611,7 +611,19 @@ async fn plan_v2_question(
             };
             let catalog = PlanningCatalog::for_role(owner.role, local);
             match validate_model_plan(&outcome.plan, &question, &catalog, &scopes, calendar) {
-                Ok(ValidatedPlan::Draft(draft)) => Ok(QuestionPlanResult::Draft(draft)),
+                Ok(ValidatedPlan::Draft(mut draft)) => {
+                    if draft.operation == CODEMODE_QUERY && !draft.fields.contains_key("plan") {
+                        match plan_codemode_query(owner.workspace, Some(owner.actor), &question).await? {
+                            Ok(query_plan) => {
+                                draft
+                                    .fields
+                                    .insert("plan".to_string(), serde_json::to_value(query_plan)?);
+                            }
+                            Err(_) => return Ok(QuestionPlanResult::Stop(unavailable())),
+                        }
+                    }
+                    Ok(QuestionPlanResult::Draft(draft))
+                }
                 Ok(ValidatedPlan::Clarify) => Ok(QuestionPlanResult::Stop(choose_operation(&operations))),
                 Ok(ValidatedPlan::Unsupported) | Err(_) => Ok(QuestionPlanResult::Stop(unavailable())),
             }

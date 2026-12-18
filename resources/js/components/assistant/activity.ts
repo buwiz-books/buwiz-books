@@ -802,6 +802,7 @@ export function questionView(view?: AppliedView, question = '') {
 const questionEnvelope = envelope.extend({
     result: z.union([
         metric,
+        queryResultSchema,
         review,
         choice,
         operationChoice,
@@ -912,6 +913,7 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     if (request.expected && (!('operation' in result) || result.operation !== request.expected))
         return { error: 'Books couldn’t verify this request.' };
     if (result.kind === 'choose') return { pending: result };
+    if ('card' in result && result.card === 'query_result') return { queryResult: result, elapsed: data.elapsed_ms };
     if (result.kind !== 'approval_required' && !('metrics' in result))
         return { error: 'Unexpected response from Books.' };
     const ranges = result.kind === 'approval_required' ? result.ranges : result.metrics;
