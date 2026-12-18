@@ -73,10 +73,12 @@ pub async fn propose(auth: Auth<User>, request: Request) -> laravel::Result<Resp
     let proposal = memories::propose_memory(
         current.workspace.id,
         actor,
+        current.role,
         &body.key,
         &body.value,
         body.kind.as_deref(),
-    )?;
+    )
+    .await?;
     Ok(private_json(json!({ "proposal": proposal })))
 }
 
@@ -91,7 +93,8 @@ pub async fn approve(auth: Auth<User>, request: Request) -> laravel::Result<Resp
 pub async fn dismiss(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let (actor, current) = authorize(&auth, &request).await?;
     let body: DismissMemoryBody = parse_json(&request)?;
-    let dismissed = memories::dismiss_memory_proposal(current.workspace.id, actor, body.proposal_id);
+    let dismissed =
+        memories::dismiss_memory_proposal(current.workspace.id, actor, current.role, body.proposal_id).await?;
     Ok(private_json(json!({ "dismissed": dismissed })))
 }
 

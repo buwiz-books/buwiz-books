@@ -1,10 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{LazyLock, Mutex};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use laravel::{
     config::app::Environment,
-    db,
+    db::{self, Json as DbJson},
     str::{self, Uuid},
 };
 use serde::{Deserialize, Serialize};
@@ -234,7 +233,7 @@ impl Owner {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntentDraft {
     pub operation: String,
     pub metric_version: u32,
@@ -278,124 +277,243 @@ impl IntentDraft {
     }
 }
 
-struct Saved {
-    owner: Owner,
-    draft: IntentDraft,
-    expires: i64,
-    purpose: Purpose,
-}
-
 enum Purpose {
     Picker(Vec<String>),
     Scope,
     Review,
 }
 
-type TurnKey = (Uuid, i64, Uuid, Uuid);
+impl Purpose {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Picker(_) => "picker",
+            Self::Scope => "scope",
+            Self::Review => "review",
+        }
+    }
 
-// No amounts or provider messages. A restart or different worker fails closed.
-static REFERENCES: LazyLock<Mutex<HashMap<Uuid, Saved>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static CANCELLED_TURNS: LazyLock<Mutex<HashMap<TurnKey, i64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn turn_key(owner: Owner) -> TurnKey {
-    (owner.workspace, owner.actor, owner.thread, owner.turn)
-}
-
-fn mark_turn_cancelled(owner: Owner) {
-    let now = laravel::now().timestamp().as_second();
-    if let Ok(mut cancelled) = CANCELLED_TURNS.lock() {
-        cancelled.retain(|_, expires| *expires > now);
-        if cancelled.len() < 4096 {
-            cancelled.insert(turn_key(owner), now + TTL);
+    fn missing_fields(&self) -> Vec<String> {
+        match self {
+            Self::Picker(missing) => missing.clone(),
+            Self::Scope | Self::Review => Vec::new(),
         }
     }
 }
 
-fn is_turn_cancelled(owner: Owner) -> bool {
-    let now = laravel::now().timestamp().as_second();
-    CANCELLED_TURNS
-        .lock()
-        .ok()
-        .and_then(|cancelled| cancelled.get(&turn_key(owner)).copied())
-        .is_some_and(|expires| expires > now)
+const MAX_EPHEMERAL_REFS_PER_ACTOR: i64 = 128;
+
+#[derive(db::FromRow)]
+struct EphemeralRefRow {
+    missing_fields: DbJson<Vec<String>>,
+    draft: DbJson<IntentDraft>,
 }
 
-fn dismiss(id: Uuid, owner: Owner) -> bool {
-    let now = laravel::now().timestamp().as_second();
-    let Ok(mut refs) = REFERENCES.lock() else {
-        return false;
-    };
-    let Some(entry) = refs.get(&id) else {
-        return false;
-    };
-    if entry.expires <= now || entry.owner != owner || !matches!(entry.purpose, Purpose::Picker(_)) {
-        return false;
-    }
-    refs.remove(&id);
-    drop(refs);
-    mark_turn_cancelled(owner);
-    true
+async fn mark_turn_cancelled_in_context(owner: Owner) -> laravel::Result<()> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let turn = owner.turn;
+    let now = laravel::now().timestamp();
+    let expires_at = now + Duration::from_secs(TTL as u64);
+    db::query!(
+        "DELETE FROM assistant_cancelled_turns
+         WHERE workspace_id = {ws} AND actor_id = {actor} AND expires_at <= {now}"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "INSERT INTO assistant_cancelled_turns (workspace_id, actor_id, thread_id, turn_id, expires_at)
+         VALUES ({ws}, {actor}, {thread}, {turn}, {expires_at})
+         ON CONFLICT (workspace_id, actor_id, thread_id, turn_id)
+         DO UPDATE SET expires_at = EXCLUDED.expires_at"
+    )
+    .insert()
+    .await?;
+    Ok(())
 }
 
-fn peek_thread_scope_draft(id: Uuid, owner: Owner) -> Option<IntentDraft> {
-    let now = laravel::now().timestamp().as_second();
-    let refs = REFERENCES.lock().ok()?;
-    let entry = refs.get(&id)?;
-    if entry.expires <= now
-        || entry.owner.workspace != owner.workspace
-        || entry.owner.actor != owner.actor
-        || entry.owner.thread != owner.thread
-        || entry.owner.role != owner.role
-        || !matches!(entry.purpose, Purpose::Scope)
-    {
-        return None;
-    }
-    Some(entry.draft.clone())
+async fn mark_turn_cancelled(owner: Owner) -> laravel::Result<()> {
+    with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |_| {
+        mark_turn_cancelled_in_context(owner).await
+    })
+    .await
 }
 
-fn peek_thread_scope(id: Uuid, owner: Owner) -> Option<(Fields, Option<String>)> {
-    let draft = peek_thread_scope_draft(id, owner)?;
-    Some((draft.fields, draft.record_version))
+async fn is_turn_cancelled_in_context(owner: Owner) -> laravel::Result<bool> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let turn = owner.turn;
+    let now = laravel::now().timestamp();
+    let found: Option<i32> = db::query!(
+        "SELECT 1 FROM assistant_cancelled_turns
+         WHERE workspace_id = {ws}
+           AND actor_id = {actor}
+           AND thread_id = {thread}
+           AND turn_id = {turn}
+           AND expires_at > {now}"
+    )
+    .scalar()
+    .await?;
+    Ok(found.is_some())
 }
 
-fn save(owner: Owner, draft: IntentDraft, purpose: Purpose) -> Option<Uuid> {
-    let now = laravel::now().timestamp().as_second();
-    let mut refs = REFERENCES.lock().ok()?;
-    refs.retain(|_, entry| entry.expires > now);
-    if refs.len() >= 4096 {
-        return None;
-    }
+async fn is_turn_cancelled(owner: Owner) -> laravel::Result<bool> {
+    with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |_| {
+        is_turn_cancelled_in_context(owner).await
+    })
+    .await
+}
+
+async fn dismiss(id: Uuid, owner: Owner) -> laravel::Result<bool> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let turn = owner.turn;
+    let role = owner.role.as_str().to_owned();
+    let now = laravel::now().timestamp();
+    with_workspace_context(ws, Some(actor), owner.role, async move |_| {
+        let deleted = db::query!(
+            "DELETE FROM assistant_ephemeral_refs
+             WHERE id = {id}
+               AND workspace_id = {ws}
+               AND actor_id = {actor}
+               AND thread_id = {thread}
+               AND turn_id = {turn}
+               AND role = {role}
+               AND purpose = 'picker'
+               AND expires_at > {now}"
+        )
+        .delete()
+        .await?;
+        if deleted == 0 {
+            return Ok(false);
+        }
+        mark_turn_cancelled_in_context(owner).await?;
+        Ok(true)
+    })
+    .await
+}
+
+async fn peek_thread_scope_draft_in_context(id: Uuid, owner: Owner) -> laravel::Result<Option<IntentDraft>> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let role = owner.role.as_str().to_owned();
+    let now = laravel::now().timestamp();
+    let draft: Option<DbJson<IntentDraft>> = db::query!(
+        "SELECT draft FROM assistant_ephemeral_refs
+         WHERE id = {id}
+           AND workspace_id = {ws}
+           AND actor_id = {actor}
+           AND thread_id = {thread}
+           AND role = {role}
+           AND purpose = 'scope'
+           AND expires_at > {now}"
+    )
+    .scalar()
+    .await?;
+    Ok(draft.map(|d| d.0))
+}
+
+async fn peek_thread_scope(id: Uuid, owner: Owner) -> laravel::Result<Option<(Fields, Option<String>)>> {
+    let draft = with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |_| {
+        peek_thread_scope_draft_in_context(id, owner).await
+    })
+    .await?;
+    Ok(draft.map(|d| (d.fields, d.record_version)))
+}
+
+async fn save_in_context(owner: Owner, draft: IntentDraft, purpose: Purpose) -> laravel::Result<Option<Uuid>> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let turn = owner.turn;
+    let role = owner.role.as_str().to_owned();
+    let purpose_str = purpose.as_str().to_owned();
+    let missing_fields = DbJson(purpose.missing_fields());
+    let draft_json = DbJson(draft);
+    let now = laravel::now().timestamp();
+    let expires_at = now + Duration::from_secs(TTL as u64);
+    let keep = MAX_EPHEMERAL_REFS_PER_ACTOR - 1;
     let id = str::uuid();
-    refs.insert(
-        id,
-        Saved {
-            owner,
-            draft,
-            expires: now + TTL,
-            purpose,
-        },
-    );
-    Some(id)
+
+    db::query!(
+        "DELETE FROM assistant_ephemeral_refs
+         WHERE workspace_id = {ws} AND actor_id = {actor} AND expires_at <= {now}"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "DELETE FROM assistant_ephemeral_refs
+         WHERE id IN (
+             SELECT id FROM assistant_ephemeral_refs
+             WHERE workspace_id = {ws} AND actor_id = {actor}
+             ORDER BY created_at DESC, id DESC
+             OFFSET {keep}
+         )"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "INSERT INTO assistant_ephemeral_refs
+            (id, workspace_id, actor_id, thread_id, turn_id, role, purpose, missing_fields, draft, expires_at)
+         VALUES
+            ({id}, {ws}, {actor}, {thread}, {turn}, {role}, {purpose_str}, {missing_fields}, {draft_json}, {expires_at})"
+    )
+    .insert()
+    .await?;
+    Ok(Some(id))
 }
 
-fn consume(id: Uuid, owner: Owner, answers: Option<Fields>) -> Option<IntentDraft> {
-    let now = laravel::now().timestamp().as_second();
-    let mut refs = REFERENCES.lock().ok()?;
-    let entry = refs.get(&id)?;
-    if entry.expires <= now || entry.owner != owner {
-        return None;
-    }
-    match (&answers, &entry.purpose) {
-        (Some(fields), Purpose::Picker(missing))
-            if !fields.is_empty() && fields.keys().all(|k| missing.contains(k)) => {}
-        (None, Purpose::Scope) => {}
-        _ => return None,
-    }
-    let mut draft = refs.remove(&id)?.draft;
-    if let Some(fields) = answers {
-        draft.fields.extend(fields);
-    }
-    Some(draft)
+async fn save(owner: Owner, draft: IntentDraft, purpose: Purpose) -> laravel::Result<Option<Uuid>> {
+    with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |_| {
+        save_in_context(owner, draft, purpose).await
+    })
+    .await
+}
+
+async fn consume(id: Uuid, owner: Owner, answers: Option<Fields>) -> laravel::Result<Option<IntentDraft>> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let turn = owner.turn;
+    let role = owner.role.as_str().to_owned();
+    let now = laravel::now().timestamp();
+    let expected_purpose = if answers.is_some() { "picker" } else { "scope" };
+    with_workspace_context(ws, Some(actor), owner.role, async move |_| {
+        let Some(row) = db::query!(
+            "SELECT missing_fields, draft FROM assistant_ephemeral_refs
+             WHERE id = {id}
+               AND workspace_id = {ws}
+               AND actor_id = {actor}
+               AND thread_id = {thread}
+               AND turn_id = {turn}
+               AND role = {role}
+               AND purpose = {expected_purpose}
+               AND expires_at > {now}
+             FOR UPDATE"
+        )
+        .select_one_as::<EphemeralRefRow>()
+        .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(fields) = &answers
+            && (fields.is_empty() || !fields.keys().all(|k| row.missing_fields.0.contains(k)))
+        {
+            return Ok(None);
+        }
+        db::query!("DELETE FROM assistant_ephemeral_refs WHERE id = {id}")
+            .delete()
+            .await?;
+        let mut draft = row.draft.0;
+        if let Some(fields) = answers {
+            draft.fields.extend(fields);
+        }
+        Ok(Some(draft))
+    })
+    .await
 }
 
 fn non_financial_result_meta(item: &Value) -> Value {
@@ -483,12 +601,12 @@ async fn live_role_matches(owner: Owner) -> laravel::Result<bool> {
     .await
 }
 
-fn build_question_scopes(
+async fn build_question_scopes(
     owner: Owner,
     view: Option<ViewHint>,
     scope_id: Option<Uuid>,
     calendar: Calendar,
-) -> Result<Vec<ScopeBinding>, ()> {
+) -> laravel::Result<Result<Vec<ScopeBinding>, ()>> {
     let mut scopes = Vec::new();
     if let Some(view) = view {
         let mut fields = Fields::new();
@@ -500,7 +618,7 @@ fn build_question_scopes(
         }
         if let Some(period) = view.period {
             let Some(ranges) = period.resolve(calendar) else {
-                return Err(());
+                return Ok(Err(()));
             };
             fields.insert("period".into(), json!({"mode": "ranges", "ranges": ranges}));
         }
@@ -509,13 +627,13 @@ fn build_question_scopes(
         }
     }
     if let Some(scope_id) = scope_id {
-        let Some((mut fields, version)) = peek_thread_scope(scope_id, owner) else {
-            return Err(());
+        let Some((mut fields, version)) = peek_thread_scope(scope_id, owner).await? else {
+            return Ok(Err(()));
         };
         fields.insert("scope".into(), json!(scope_id));
         scopes.push(ScopeBinding::new("last_scope", "Previous result", fields).with_record_version(version));
     }
-    Ok(scopes)
+    Ok(Ok(scopes))
 }
 
 enum QuestionPlanResult {
@@ -536,10 +654,10 @@ async fn plan_v2_question(
     if !live_role_matches(owner).await? {
         return Ok(QuestionPlanResult::Stop(json!({"kind":"denied"})));
     }
-    if is_turn_cancelled(owner) {
+    if is_turn_cancelled(owner).await? {
         return Ok(QuestionPlanResult::Stop(unavailable()));
     }
-    let Ok(scopes) = build_question_scopes(owner, view, scope_id, calendar) else {
+    let Ok(scopes) = build_question_scopes(owner, view, scope_id, calendar).await? else {
         return Ok(QuestionPlanResult::Stop(unavailable()));
     };
     let scope_choices: Vec<ScopeChoice> = scopes.iter().map(ScopeBinding::choice).collect();
@@ -702,23 +820,23 @@ async fn dispatch_using(
         && registry.all().iter().any(|op| reviewable(op, owner.role))
         && let Some(id) = owner.gate(registry, Uuid::nil()).invalidate_turn().await?
     {
-        take_review(id, owner);
+        take_review(id, owner).await?;
     }
     let result = match request.message {
         Message::Approve { action_id, nonce } => {
-            approve(
+            Box::pin(approve(
                 owner,
                 registry,
                 action_id,
                 &nonce,
                 calendar,
                 &current.workspace.functional_currency,
-            )
+            ))
             .await?
         }
         Message::Revoke { action_id, nonce } => {
             if owner.gate(registry, action_id).revoke(&nonce).await? {
-                take_review(action_id, owner);
+                take_review(action_id, owner).await?;
                 json!({"kind":"revoked"})
             } else {
                 unavailable()
@@ -727,7 +845,7 @@ async fn dispatch_using(
         Message::Dismiss { draft } => {
             if !live_role_matches(owner).await? {
                 json!({"kind":"denied"})
-            } else if dismiss(draft, owner) {
+            } else if dismiss(draft, owner).await? {
                 json!({"kind":"dismissed"})
             } else {
                 unavailable()
@@ -737,35 +855,35 @@ async fn dispatch_using(
             if !live_role_matches(owner).await? {
                 json!({"kind":"denied"})
             } else {
-                mark_turn_cancelled(owner);
+                mark_turn_cancelled(owner).await?;
                 json!({"kind":"cancelled"})
             }
         }
         Message::Question { question, view, scope } => {
-            match plan_v2_question(owner, question, view, scope, calendar).await? {
+            match Box::pin(plan_v2_question(owner, question, view, scope, calendar)).await? {
                 QuestionPlanResult::Stop(stop) => stop,
                 QuestionPlanResult::Draft(draft) => {
-                    execute_drafts(
+                    Box::pin(execute_drafts(
                         registry,
                         owner,
                         &current.workspace.slug,
                         &current.workspace.functional_currency,
                         calendar,
                         vec![Some(draft)],
-                    )
+                    ))
                     .await?
                 }
             }
         }
         Message::Operation(action) => {
-            execute_drafts(
+            Box::pin(execute_drafts(
                 registry,
                 owner,
                 &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 vec![IntentDraft::from_action(action)],
-            )
+            ))
             .await?
         }
         Message::Batch { actions } => {
@@ -773,57 +891,57 @@ async fn dispatch_using(
                 laravel::abort!(422, "Choose two to four actions")
             }
             let drafts = actions.into_iter().map(IntentDraft::from_action).collect();
-            execute_drafts(
+            Box::pin(execute_drafts(
                 registry,
                 owner,
                 &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 drafts,
-            )
+            ))
             .await?
         }
         Message::Workflow { steps } => {
-            execute_workflow(
+            Box::pin(execute_workflow(
                 registry,
                 owner,
                 &current.workspace.functional_currency,
                 calendar,
                 steps,
                 WORKFLOW_LATENCY_CAP_MS,
-            )
+            ))
             .await?
         }
         Message::Resume { draft, fields } => {
-            let resumed = if is_turn_cancelled(owner) {
+            let resumed = if is_turn_cancelled(owner).await? {
                 None
             } else {
-                consume(draft, owner, Some(fields))
+                consume(draft, owner, Some(fields)).await?
             };
-            execute_drafts(
+            Box::pin(execute_drafts(
                 registry,
                 owner,
                 &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 vec![resumed],
-            )
+            ))
             .await?
         }
         Message::FollowUp { scope } => {
-            let resumed = if is_turn_cancelled(owner) {
+            let resumed = if is_turn_cancelled(owner).await? {
                 None
             } else {
-                consume(scope, owner, None)
+                consume(scope, owner, None).await?
             };
-            execute_drafts(
+            Box::pin(execute_drafts(
                 registry,
                 owner,
                 &current.workspace.slug,
                 &current.workspace.functional_currency,
                 calendar,
                 vec![resumed],
-            )
+            ))
             .await?
         }
     };
@@ -905,7 +1023,7 @@ async fn execute_codemode_query(
     if !live_role_matches(owner).await? {
         return Ok(json!({"kind":"denied"}));
     }
-    if is_turn_cancelled(owner) {
+    if is_turn_cancelled(owner).await? {
         return Ok(unavailable());
     }
     let Some(op) = registry
@@ -927,7 +1045,7 @@ async fn execute_codemode_query(
     }
     let Some(period_val) = draft.fields.get("period") else {
         let missing = vec!["period".to_owned()];
-        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())).await? else {
             return Ok(unavailable());
         };
         return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}));
@@ -943,7 +1061,7 @@ async fn execute_codemode_query(
     let range = ranges[0];
     let Some(plan_val) = draft.fields.get("plan") else {
         let missing = vec!["plan".to_owned()];
-        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())).await? else {
             return Ok(unavailable());
         };
         return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}));
@@ -969,7 +1087,7 @@ async fn execute_codemode_query(
     .await?;
 
     let total_lines = query_result["total_matching_lines"].as_i64().unwrap_or(0);
-    if let Some(scope) = save(owner, draft, Purpose::Scope) {
+    if let Some(scope) = save(owner, draft, Purpose::Scope).await? {
         query_result["scope"] = json!(scope);
     }
     query_result["card"] = json!("query_result");
@@ -1005,7 +1123,7 @@ async fn execute_drafts(
         if role.as_deref() != Some(owner.role.as_str()) {
             return Ok(json!({"kind":"denied"}));
         }
-        if is_turn_cancelled(owner) {
+        if is_turn_cancelled_in_context(owner).await? {
             return Ok(unavailable());
         }
         let batch = drafts.len() > 1;
@@ -1028,17 +1146,17 @@ async fn execute_drafts(
         }
         let mut results = Vec::with_capacity(ready.len());
         for (op, read) in ready {
-            if is_turn_cancelled(owner) {
+            if is_turn_cancelled_in_context(owner).await? {
                 return Ok(unavailable());
             }
             if check_invocation_gate(&op, owner.role) == InvocationGate::ApprovalRequired {
-                let Some(id) = save(owner, read.draft.clone(), Purpose::Review) else {
+                let Some(id) = save_in_context(owner, read.draft.clone(), Purpose::Review).await? else {
                     return Ok(unavailable());
                 };
                 let gate = owner.gate(registry, id);
                 let review = gate.request_in_context(&read.draft).await?;
                 if matches!(review, Review::Denied) {
-                    take_review(id, owner);
+                    take_review_in_context(id, owner).await?;
                     return Ok(json!(review));
                 }
                 let mut card = json!(review);
@@ -1103,7 +1221,7 @@ async fn execute_workflow(
     let mut workflow_status = "completed";
 
     for (idx, step) in steps.iter().enumerate() {
-        if is_turn_cancelled(owner) {
+        if is_turn_cancelled(owner).await? {
             for (j, rem) in steps.iter().enumerate().skip(idx) {
                 steps_out.push(json!({
                     "index": j,
@@ -1216,7 +1334,7 @@ async fn execute_workflow(
                 Preflight::Ready(read) => read,
                 Preflight::Stop(stop) => return Ok(StepOutcome::Failed(bounded(stop, &op_clone))),
             };
-            if is_turn_cancelled(owner) {
+            if is_turn_cancelled_in_context(owner).await? {
                 return Ok(StepOutcome::Cancelled);
             }
             let result = bounded(run(owner, &op_clone, read, &currency_clone).await?, &op_clone);
@@ -1324,16 +1442,35 @@ async fn execute_workflow(
     }))
 }
 
-fn take_review(id: Uuid, owner: Owner) -> Option<IntentDraft> {
-    let mut refs = REFERENCES.lock().ok()?;
-    let entry = refs.get(&id)?;
-    if entry.owner != owner
-        || !matches!(entry.purpose, Purpose::Review)
-        || entry.expires <= laravel::now().timestamp().as_second()
-    {
-        return None;
-    }
-    Some(refs.remove(&id)?.draft)
+async fn take_review_in_context(id: Uuid, owner: Owner) -> laravel::Result<Option<IntentDraft>> {
+    let ws = owner.workspace;
+    let actor = owner.actor;
+    let thread = owner.thread;
+    let turn = owner.turn;
+    let role = owner.role.as_str().to_owned();
+    let now = laravel::now().timestamp();
+    let draft: Option<DbJson<IntentDraft>> = db::query!(
+        "DELETE FROM assistant_ephemeral_refs
+         WHERE id = {id}
+           AND workspace_id = {ws}
+           AND actor_id = {actor}
+           AND thread_id = {thread}
+           AND turn_id = {turn}
+           AND role = {role}
+           AND purpose = 'review'
+           AND expires_at > {now}
+         RETURNING draft"
+    )
+    .scalar()
+    .await?;
+    Ok(draft.map(|d| d.0))
+}
+
+async fn take_review(id: Uuid, owner: Owner) -> laravel::Result<Option<IntentDraft>> {
+    with_workspace_context(owner.workspace, Some(owner.actor), owner.role, async move |_| {
+        take_review_in_context(id, owner).await
+    })
+    .await
 }
 
 async fn approve(
@@ -1349,13 +1486,13 @@ async fn approve(
         .approve_and_invoke(
             nonce,
             async |context, id| {
-                let Some(draft) = take_review(id, owner) else {
+                let Some(draft) = take_review_in_context(id, owner).await? else {
                     return Ok(None);
                 };
                 let Some(op) = registry.get(&draft.operation).filter(|op| reviewable(op, owner.role)) else {
                     return Ok(None);
                 };
-                if is_turn_cancelled(owner) {
+                if is_turn_cancelled_in_context(owner).await? {
                     return Ok(None);
                 }
                 if let Some(field) = match op.id.as_str() {
@@ -1381,7 +1518,7 @@ async fn approve(
                     }
                 }
                 match prepare(context, owner, op, draft, calendar, false).await? {
-                    Preflight::Ready(read) if !is_turn_cancelled(owner) => Ok(Some(read)),
+                    Preflight::Ready(read) if !is_turn_cancelled_in_context(owner).await? => Ok(Some(read)),
                     _ => Ok(None),
                 }
             },
@@ -1506,7 +1643,7 @@ async fn prepare(
                 laravel::abort!(422, "Resolve every action before running the message")
             }
             let missing = vec!["scope".to_owned()];
-            let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+            let Some(handle) = save_in_context(owner, draft, Purpose::Picker(missing.clone())).await? else {
                 return Ok(Preflight::Stop(unavailable()));
             };
             return Ok(Preflight::Stop(
@@ -1517,7 +1654,7 @@ async fn prepare(
             laravel::abort!(422, "Invalid scope")
         };
         draft.fields.insert("scope".into(), json!(scope_id));
-        let Some(target_draft) = peek_thread_scope_draft(scope_id, owner) else {
+        let Some(target_draft) = peek_thread_scope_draft_in_context(scope_id, owner).await? else {
             return Ok(Preflight::Stop(unavailable()));
         };
         if !matches!(target_draft.operation.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS) {
@@ -1621,7 +1758,7 @@ async fn prepare(
         if batch {
             laravel::abort!(422, "Resolve every action before running the message")
         }
-        let Some(handle) = save(owner, draft, Purpose::Picker(missing.clone())) else {
+        let Some(handle) = save_in_context(owner, draft, Purpose::Picker(missing.clone())).await? else {
             return Ok(Preflight::Stop(unavailable()));
         };
         return Ok(Preflight::Stop(
@@ -2008,7 +2145,7 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
         metric["journals"] = json!(journals);
         metrics.push(metric);
     }
-    let Some(scope) = save(owner, save_draft, Purpose::Scope) else {
+    let Some(scope) = save_in_context(owner, save_draft, Purpose::Scope).await? else {
         return Ok(unavailable());
     };
     let mut result = json!({"kind":if total_count==0 {"empty"} else {"result"},"operation":op.id,
