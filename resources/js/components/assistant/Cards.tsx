@@ -17,6 +17,7 @@ import { choice, financial, type Card } from './catalog';
 import { exceptionReportSchema, type ExceptionReport, type MemoryProposal } from './persistence';
 import { workspacePath } from '@/types/books';
 import {
+    draftJournalPreviewSchema,
     metric,
     metricTitle,
     queryResultSchema,
@@ -24,6 +25,7 @@ import {
     type BreakdownMetric,
     type CardAction,
     type ComparisonMetric,
+    type DraftJournalPreview,
     type Metric,
     type QueryResult,
     type RankingMetric,
@@ -73,6 +75,10 @@ const catalog = defineCatalog(schema, {
         QueryResult: {
             props: z.strictObject({ result: queryResultSchema }),
             description: 'Books exploratory read-only posted-ledger query result',
+        },
+        ApprovalPreview: {
+            props: z.strictObject({ preview: draftJournalPreviewSchema }),
+            description: 'Preview-only draft journal approval card with zero posted impact and writes disabled',
         },
         Financial: { props: financial, description: 'A snapshot selected by the user' },
         Choice: { props: choice, description: 'One or several answers and optional free text' },
@@ -995,6 +1001,88 @@ function QueryResultCard({ result }: { result: QueryResult }) {
     );
 }
 
+function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
+    const navigate = useContext(InteractionContext)?.source?.navigate;
+    return (
+        <section className="ba-card" aria-label={`Draft journal preview: ${preview.description}`}>
+            <div className="ba-card-head">
+                <ReceiptText className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
+                <span>Draft Journal Preview</span>
+                <span className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                    Preview only · Writes disabled
+                </span>
+            </div>
+            <p className="ba-note">
+                {preview.entry_date} · {preview.description} · Posted impact:{' '}
+                <strong>{formatMoney(preview.posted_impact, preview.currency)}</strong>
+            </p>
+            <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                        <tr className="border-b border-slate-200 text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                            <th className="py-1 pr-2 font-medium">Account</th>
+                            <th className="py-1 pr-2 text-right font-medium">Debit</th>
+                            <th className="py-1 text-right font-medium">Credit</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {preview.lines.map((line, idx) => (
+                            <tr
+                                key={`${line.account_id}-${idx}`}
+                                className="border-b border-slate-100 last:border-b-0 dark:border-slate-800"
+                            >
+                                <td className="py-1 pr-2">
+                                    <Link
+                                        href={line.href}
+                                        onClick={navigate}
+                                        className="font-medium text-[var(--color-app-header-teal)] hover:underline"
+                                    >
+                                        {line.account_number} · {line.account_name}
+                                    </Link>
+                                    {line.memo && (
+                                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                                            {line.memo}
+                                        </span>
+                                    )}
+                                </td>
+                                <td className="py-1 pr-2 text-right font-mono text-slate-900 dark:text-slate-100">
+                                    {line.debit !== '0.00' ? formatMoney(line.debit, preview.currency) : '—'}
+                                </td>
+                                <td className="py-1 text-right font-mono text-slate-900 dark:text-slate-100">
+                                    {line.credit !== '0.00' ? formatMoney(line.credit, preview.currency) : '—'}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                    <tfoot>
+                        <tr className="border-t border-slate-200 font-semibold dark:border-slate-700">
+                            <td className="py-1 pr-2">Balanced total</td>
+                            <td className="py-1 pr-2 text-right font-mono">
+                                {formatMoney(preview.total_debit, preview.currency)}
+                            </td>
+                            <td className="py-1 text-right font-mono">
+                                {formatMoney(preview.total_credit, preview.currency)}
+                            </td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+            <p className="ba-note">
+                Reversibility: {preview.reversibility.summary} · Binding{' '}
+                <code className="font-mono text-[11px]">{preview.binding_hash.slice(0, 12)}</code>
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button type="button" className="ba-card-btn" disabled>
+                    Approve &amp; create draft (writes disabled)
+                </button>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Separate write authorization is required before Books will persist drafts.
+                </span>
+            </div>
+        </section>
+    );
+}
+
 const { registry } = defineRegistry(catalog, {
     components: {
         Metric: ({ props }) => <MetricCard {...props} />,
@@ -1003,6 +1091,7 @@ const { registry } = defineRegistry(catalog, {
         Ranking: ({ props }) => <RankingCard {...props} />,
         Exceptions: ({ props }) => <ExceptionsCard {...props} />,
         QueryResult: ({ props }) => <QueryResultCard {...props} />,
+        ApprovalPreview: ({ props }) => <ApprovalPreviewCard {...props} />,
         Financial: ({ props }) => <Financial {...props} />,
         Choice: ({ props }) => <Choice {...props} />,
         Approval: ApprovalCard,
@@ -1017,7 +1106,8 @@ export type RenderableCard =
     | { type: 'Breakdown'; result: BreakdownMetric }
     | { type: 'Ranking'; result: RankingMetric }
     | { type: 'Exceptions'; report: ExceptionReport }
-    | { type: 'QueryResult'; result: QueryResult };
+    | { type: 'QueryResult'; result: QueryResult }
+    | { type: 'ApprovalPreview'; preview: DraftJournalPreview };
 
 export function BooksCard({ card, ...interaction }: Interaction & { card: RenderableCard }) {
     const { type, ...values } = card;

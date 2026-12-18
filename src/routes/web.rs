@@ -134,6 +134,10 @@ pub fn routes(route: &mut Router) {
                 "/assistant/exceptions",
                 crate::http::handlers::assistant_exceptions::index,
             );
+            route.post(
+                "/assistant/draft-journal-preview",
+                crate::http::handlers::assistant_draft_preview::store,
+            );
             route.get("/assistant/runs", crate::http::handlers::assistant_runs::index);
             route.post("/assistant/runs", crate::http::handlers::assistant_runs::store);
             route.get("/assistant/runs/{run_id}", crate::http::handlers::assistant_runs::show);

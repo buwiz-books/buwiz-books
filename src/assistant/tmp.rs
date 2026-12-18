@@ -1018,6 +1018,15 @@ fn build_books_registry() -> Registry {
             evidence: vec![],
         },
         disabled_write(
+            "journals.create_draft",
+            "/create_draft",
+            "Create draft journal",
+            "create draft journal",
+            journal.clone(),
+            OperationPolicy::DraftJournals,
+            Effect::DraftWrite,
+        ),
+        disabled_write(
             "journals.update_draft",
             "/update_draft",
             "Update draft journal",
@@ -1117,6 +1126,11 @@ mod tests {
     fn writes_are_reserved_not_previewable_or_promotable_by_metadata() {
         let registry = books_registry();
         for (id, effect, policy) in [
+            (
+                "journals.create_draft",
+                Effect::DraftWrite,
+                OperationPolicy::DraftJournals,
+            ),
             (
                 "journals.update_draft",
                 Effect::DraftWrite,

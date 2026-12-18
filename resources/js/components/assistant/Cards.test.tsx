@@ -579,4 +579,66 @@ describe('Human review', () => {
         expect(html).toContain('JE-000010');
         expect(html).toContain(`/w/manila-trading/transactions/${jId}`);
     });
+
+    it('renders M4 ApprovalPreview card with zero posted impact, balanced totals, and disabled write button', () => {
+        const html = renderToStaticMarkup(
+            <BooksCard
+                card={{
+                    type: 'ApprovalPreview',
+                    preview: {
+                        kind: 'draft_journal_preview',
+                        operation: 'journals.create_draft',
+                        mode: 'preview_only',
+                        writes_enabled: false,
+                        execution_status: 'disabled_pending_write_authorization',
+                        posted_impact: '0.00',
+                        currency: 'PHP',
+                        entry_date: '2026-12-20',
+                        description: 'Accrue December office utilities',
+                        balanced: true,
+                        total_debit: '1250.50',
+                        total_credit: '1250.50',
+                        lines: [
+                            {
+                                account_id: '00000000-0000-0000-0000-000000000001',
+                                account_number: '5100',
+                                account_name: 'Utilities Expense',
+                                account_type: 'expense',
+                                debit: '1250.50',
+                                credit: '0.00',
+                                memo: 'Utility expense',
+                                href: '/w/manila-trading/transactions?account_id=00000000-0000-0000-0000-000000000001',
+                            },
+                            {
+                                account_id: '00000000-0000-0000-0000-000000000002',
+                                account_number: '2100',
+                                account_name: 'Accrued Expenses',
+                                account_type: 'liability',
+                                debit: '0.00',
+                                credit: '1250.50',
+                                memo: null,
+                                href: '/w/manila-trading/transactions?account_id=00000000-0000-0000-0000-000000000002',
+                            },
+                        ],
+                        reversibility: {
+                            kind: 'discard_unchanged_draft',
+                            requires_fresh_approval: true,
+                            summary:
+                                'Draft journals have zero posted impact and can be discarded before posting with fresh approval.',
+                        },
+                        binding_hash: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+                    },
+                }}
+                decide={vi.fn()}
+            />,
+        );
+        expect(html).toContain('Preview only · Writes disabled');
+        expect(html).toContain('Posted impact:');
+        expect(html).toContain('0.00');
+        expect(html).toContain('5100 · Utilities Expense');
+        expect(html).toContain('2100 · Accrued Expenses');
+        expect(html).toContain('Approve &amp; create draft (writes disabled)');
+        expect(html).toContain('disabled=""');
+        expect(html).toContain('abcdef123456');
+    });
 });

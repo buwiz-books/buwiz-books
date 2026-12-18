@@ -1008,6 +1008,70 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
     return { readings: [data.result], elapsed: data.elapsed_ms };
 }
 
+export const draftJournalPreviewLineSchema = z.strictObject({
+    account_id: z.string(),
+    account_number: z.string(),
+    account_name: z.string(),
+    account_type: z.string(),
+    debit: z.string(),
+    credit: z.string(),
+    memo: z.string().nullable(),
+    href: z.string(),
+});
+
+export const draftJournalPreviewSchema = z.strictObject({
+    kind: z.literal('draft_journal_preview'),
+    operation: z.literal('journals.create_draft'),
+    mode: z.literal('preview_only'),
+    writes_enabled: z.literal(false),
+    execution_status: z.literal('disabled_pending_write_authorization'),
+    posted_impact: z.literal('0.00'),
+    currency: z.string(),
+    entry_date: z.string(),
+    description: z.string(),
+    balanced: z.literal(true),
+    total_debit: z.string(),
+    total_credit: z.string(),
+    lines: z.array(draftJournalPreviewLineSchema).min(2),
+    reversibility: z.strictObject({
+        kind: z.literal('discard_unchanged_draft'),
+        requires_fresh_approval: z.literal(true),
+        summary: z.string(),
+    }),
+    binding_hash: z.string(),
+});
+
+export type DraftJournalPreview = z.infer<typeof draftJournalPreviewSchema>;
+
+export async function previewDraftJournal(
+    slug: string,
+    payload: {
+        entry_date: string;
+        description: string;
+        lines: Array<{ account_id: string; debit: string; credit: string; memo?: string }>;
+    },
+    signal?: AbortSignal,
+): Promise<{ preview?: DraftJournalPreview; error?: string }> {
+    const response = await fetch(workspacePath(slug, '/assistant/draft-journal-preview'), {
+        method: 'POST',
+        signal,
+        headers: getJsonHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+        if (response.status === 403) return { error: 'You are not permitted to preview draft journals.' };
+        if (response.status === 422) {
+            const text = await response.text().catch(() => '');
+            return { error: text || 'Draft journal preview failed validation.' };
+        }
+        return { error: 'Books could not validate this draft journal preview.' };
+    }
+    const parsed = draftJournalPreviewSchema.safeParse(await response.json());
+    if (!parsed.success) return { error: 'Books returned an unexpected draft preview response.' };
+    return { preview: parsed.data };
+}
+
 export function sourcePath(
     slug: string,
     result: Metric,
