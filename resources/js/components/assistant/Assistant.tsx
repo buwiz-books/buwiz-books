@@ -13,6 +13,7 @@ import {
     ArrowUp,
     AtSign,
     AudioLines,
+    Bookmark,
     Check,
     ChevronDown,
     ChevronsUpDown,
@@ -24,6 +25,7 @@ import {
     Minimize2,
     MousePointer2,
     Paperclip,
+    Pencil,
     Plus,
     Search,
     Sparkles,
@@ -33,7 +35,23 @@ import {
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
 import { workspacePath, type WorkspaceRole } from '@/types/books';
-import { BooksCard, ReviewCard, WorkflowChecklist } from './Cards';
+import { BooksCard, RememberCard, ReviewCard, WorkflowChecklist } from './Cards';
+import {
+    approveMemory,
+    deleteMemory,
+    deleteSavedThread,
+    dismissMemoryProposal,
+    hydrateSavedThread,
+    listMemories,
+    listSavedThreads,
+    proposeMemory,
+    renameSavedThread,
+    showSavedThread,
+    updateMemory,
+    type MemoryProposal,
+    type SavedMemory,
+    type SavedThreadSummary,
+} from './persistence';
 import { draftApproval } from './catalog';
 import {
     changed,
@@ -89,7 +107,7 @@ import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
 import './assistant.css';
 
-type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'dictate' | 'live' | null;
+type Panel = 'approval' | 'commands' | 'context' | 'inspect' | 'threads' | 'memory' | 'dictate' | 'live' | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
 function waitingForApproval(thread: Thread) {
@@ -161,7 +179,7 @@ function Tool({
 }
 
 function title(t: Thread) {
-    return t.messages[0]?.question ?? t.queue[0]?.question ?? `New thread`;
+    return t.customTitle ?? t.messages[0]?.question ?? t.queue[0]?.question ?? `New thread`;
 }
 
 function Conversation({
@@ -507,6 +525,18 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [picking, setPicking] = useState(false);
     const [error, setError] = useState('');
     const [uploading, setUploading] = useState(false);
+    const [savedThreads, setSavedThreads] = useState<SavedThreadSummary[]>([]);
+    const [renamingId, setRenamingId] = useState<string | null>(null);
+    const [renameDraft, setRenameDraft] = useState('');
+    const [memories, setMemories] = useState<SavedMemory[]>([]);
+    const [pendingMemory, setPendingMemory] = useState<MemoryProposal | null>(null);
+    const [memoryKey, setMemoryKey] = useState('');
+    const [memoryValue, setMemoryValue] = useState('');
+    const [memoryKind, setMemoryKind] = useState<'preference' | 'note'>('preference');
+    const [memoryBusy, setMemoryBusy] = useState(false);
+    const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+    const [editingMemoryValue, setEditingMemoryValue] = useState('');
+    const lastSlug = useRef(slug);
     const input = useRef<HTMLTextAreaElement>(null);
     const file = useRef<HTMLInputElement>(null);
     const search = useRef<HTMLInputElement>(null);
@@ -527,6 +557,46 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     useLayoutEffect(() => {
         if (!expanded) input.current?.scrollTo(0, 0);
     }, [expanded, selected]);
+
+    const refreshSavedThreads = useCallback(async () => {
+        try {
+            setSavedThreads(await listSavedThreads(slug));
+        } catch {
+            // Keep local thread list usable if server history is temporarily unavailable.
+        }
+    }, [slug]);
+
+    const refreshMemories = useCallback(async () => {
+        try {
+            const data = await listMemories(slug);
+            setMemories(data.memories);
+        } catch {
+            // Non-blocking: panel still renders any current state.
+        }
+    }, [slug]);
+
+    // Isolate thread and memory state across workspace switches.
+    useEffect(() => {
+        if (lastSlug.current !== slug) {
+            lastSlug.current = slug;
+            const fresh = newThread(next.current++);
+            setThreads([fresh]);
+            select(fresh.id);
+            setSavedThreads([]);
+            setMemories([]);
+            setPendingMemory(null);
+            setRenamingId(null);
+            setEditingMemoryId(null);
+            setPanel(null);
+        }
+        void refreshSavedThreads();
+        void refreshMemories();
+    }, [slug, refreshSavedThreads, refreshMemories]);
+
+    useEffect(() => {
+        if (panel === 'threads') void refreshSavedThreads();
+        if (panel === 'memory') void refreshMemories();
+    }, [panel, refreshSavedThreads, refreshMemories]);
 
     function open(value: Panel) {
         if (value !== 'approval') setPending(undefined);
@@ -581,10 +651,138 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     function removeThread(id: number) {
         const removed = threads.find((t) => t.id === id);
         if (removed) stopThread(removed);
+        if (removed?.reference) {
+            const refId = removed.reference;
+            void deleteSavedThread(slug, refId)
+                .then(() => setSavedThreads((all) => all.filter((s) => s.id !== refId)))
+                .catch(() => {});
+        }
         const others = threads.filter((t) => t.id !== id);
         if (!others.length) others.push(newThread(next.current++));
         setThreads(others);
         if (id === selected) activate(others[0].id);
+    }
+
+    async function openSavedThread(serverId: string) {
+        const existing = threads.find((t) => t.reference === serverId);
+        if (existing) {
+            activate(existing.id);
+            return;
+        }
+        try {
+            const detail = await showSavedThread(slug, serverId);
+            const id = next.current++;
+            const hydrated = hydrateSavedThread(id, detail);
+            setThreads((all) => [...all, hydrated]);
+            setReading('expanded');
+            activate(id);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not load saved thread.');
+        }
+    }
+
+    async function saveThreadRename(serverId: string) {
+        const trimmed = renameDraft.trim();
+        if (!trimmed) return;
+        try {
+            const updated = await renameSavedThread(slug, serverId, trimmed);
+            setSavedThreads((all) => all.map((s) => (s.id === serverId ? updated : s)));
+            setThreads((all) => all.map((t) => (t.reference === serverId ? { ...t, customTitle: updated.title } : t)));
+            setRenamingId(null);
+            setRenameDraft('');
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not rename thread.');
+        }
+    }
+
+    async function removeSavedThread(serverId: string) {
+        try {
+            await deleteSavedThread(slug, serverId);
+            setSavedThreads((all) => all.filter((s) => s.id !== serverId));
+            const local = threads.find((t) => t.reference === serverId);
+            if (local) {
+                const others = threads.filter((t) => t.id !== local.id);
+                if (!others.length) others.push(newThread(next.current++));
+                setThreads(others);
+                if (local.id === selected) select(others[0].id);
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not delete thread.');
+        }
+    }
+
+    async function submitMemoryProposal() {
+        const key = memoryKey.trim();
+        const value = memoryValue.trim();
+        if (!key || !value) return;
+        setMemoryBusy(true);
+        setError('');
+        try {
+            const proposal = await proposeMemory(slug, key, value, memoryKind);
+            setPendingMemory(proposal);
+            setMemoryKey('');
+            setMemoryValue('');
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not propose memory.');
+        } finally {
+            setMemoryBusy(false);
+        }
+    }
+
+    async function confirmMemoryProposal() {
+        if (!pendingMemory) return;
+        setMemoryBusy(true);
+        setError('');
+        try {
+            const saved = await approveMemory(slug, pendingMemory.proposal_id, pendingMemory.nonce);
+            setMemories((all) => [saved, ...all.filter((m) => m.id !== saved.id)]);
+            setPendingMemory(null);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not save memory.');
+        } finally {
+            setMemoryBusy(false);
+        }
+    }
+
+    async function cancelMemoryProposal() {
+        if (!pendingMemory) return;
+        const id = pendingMemory.proposal_id;
+        setPendingMemory(null);
+        try {
+            await dismissMemoryProposal(slug, id);
+        } catch {
+            // Best-effort server discard; nothing was persisted.
+        }
+    }
+
+    async function saveMemoryEdit(memoryId: string) {
+        const trimmed = editingMemoryValue.trim();
+        if (!trimmed) return;
+        setMemoryBusy(true);
+        setError('');
+        try {
+            const updated = await updateMemory(slug, memoryId, trimmed);
+            setMemories((all) => all.map((m) => (m.id === memoryId ? updated : m)));
+            setEditingMemoryId(null);
+            setEditingMemoryValue('');
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not update memory.');
+        } finally {
+            setMemoryBusy(false);
+        }
+    }
+
+    async function removeMemory(memoryId: string) {
+        setMemoryBusy(true);
+        setError('');
+        try {
+            await deleteMemory(slug, memoryId);
+            setMemories((all) => all.filter((m) => m.id !== memoryId));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not delete memory.');
+        } finally {
+            setMemoryBusy(false);
+        }
     }
 
     function attach(item: ContextItem) {
@@ -769,6 +967,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                   { label: 'Attach context', hint: '@', run: () => open('context') },
                   { label: 'New thread', hint: 'Assistant', run: addThread },
                   { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },
+                  { label: 'Memory & preferences', hint: 'Assistant', run: () => open('memory') },
                   { label: 'Dictate a message', hint: 'Voice', run: () => open('dictate') },
                   { label: 'Live voice', hint: 'Voice', run: () => open('live') },
                   ...operations.map((op) => ({
@@ -828,6 +1027,13 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 </button>
                 <Tool name="New thread" onClick={addThread}>
                     <Plus />
+                </Tool>
+                <Tool
+                    name="Memory"
+                    onClick={() => open(panel === 'memory' ? null : 'memory')}
+                    className={panel === 'memory' ? 'ba-on' : ''}
+                >
+                    <Bookmark />
                 </Tool>
                 <div className="ml-auto" />
                 {busy && (
@@ -963,35 +1169,244 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                             </div>
                         </>
                     )}
-                    {panel === 'threads' &&
-                        threads.map((t) => (
-                            <div key={t.id} className="flex items-center">
-                                <button className="ba-row min-w-0 flex-1" onClick={() => activate(t.id)}>
-                                    {selected === t.id && <Check size={14} />}
-                                    <span className="truncate">{title(t)}</span>
-                                    <small className="ml-auto shrink-0">
-                                        {waitingForApproval(t)
-                                            ? 'Waiting for approval'
-                                            : t.queue.length
-                                              ? 'Working'
-                                              : t.messages.at(-1)?.error
-                                                ? 'Stopped or failed'
-                                                : t.unread
-                                                  ? 'Reply ready'
-                                                  : `#${t.id}`}
-                                    </small>
-                                </button>
-                                {t.queue.length ? (
-                                    <Tool name={`Stop thread ${t.id}`} onClick={() => stopThread(t)}>
-                                        <Square />
-                                    </Tool>
-                                ) : (
-                                    <Tool name={`Delete thread ${t.id}`} onClick={() => removeThread(t.id)}>
-                                        <Trash2 />
-                                    </Tool>
-                                )}
+                    {panel === 'threads' && (
+                        <div className="ba-panel-stack">
+                            {threads.map((t) => (
+                                <div key={t.id} className="flex items-center">
+                                    <button className="ba-row min-w-0 flex-1" onClick={() => activate(t.id)}>
+                                        {selected === t.id && <Check size={14} />}
+                                        <span className="truncate">{title(t)}</span>
+                                        <small className="ml-auto shrink-0">
+                                            {waitingForApproval(t)
+                                                ? 'Waiting for approval'
+                                                : t.queue.length
+                                                  ? 'Working'
+                                                  : t.messages.at(-1)?.error
+                                                    ? 'Stopped or failed'
+                                                    : t.unread
+                                                      ? 'Reply ready'
+                                                      : `#${t.id}`}
+                                        </small>
+                                    </button>
+                                    {t.reference && (
+                                        <Tool
+                                            name={`Rename thread ${title(t)}`}
+                                            onClick={() => {
+                                                setRenamingId(t.reference ?? null);
+                                                setRenameDraft(title(t));
+                                            }}
+                                        >
+                                            <Pencil />
+                                        </Tool>
+                                    )}
+                                    {t.queue.length ? (
+                                        <Tool name={`Stop thread ${t.id}`} onClick={() => stopThread(t)}>
+                                            <Square />
+                                        </Tool>
+                                    ) : (
+                                        <Tool name={`Delete thread ${t.id}`} onClick={() => removeThread(t.id)}>
+                                            <Trash2 />
+                                        </Tool>
+                                    )}
+                                </div>
+                            ))}
+                            {savedThreads.length > 0 && (
+                                <div className="ba-saved-section" aria-label="Saved threads">
+                                    <small className="ba-section-label">Saved threads</small>
+                                    {savedThreads.map((st) => (
+                                        <div key={st.id} className="flex items-center gap-1">
+                                            {renamingId === st.id ? (
+                                                <form
+                                                    className="flex min-w-0 flex-1 items-center gap-1 px-1.5 py-1"
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        void saveThreadRename(st.id);
+                                                    }}
+                                                >
+                                                    <input
+                                                        className="ba-inline-input min-w-0 flex-1"
+                                                        aria-label="Thread title"
+                                                        value={renameDraft}
+                                                        maxLength={120}
+                                                        onChange={(e) => setRenameDraft(e.target.value)}
+                                                        autoFocus
+                                                    />
+                                                    <button type="submit" className="ba-card-btn">
+                                                        Save
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="ba-card-btn"
+                                                        onClick={() => setRenamingId(null)}
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                </form>
+                                            ) : (
+                                                <>
+                                                    <button
+                                                        className="ba-row min-w-0 flex-1"
+                                                        onClick={() => void openSavedThread(st.id)}
+                                                    >
+                                                        {thread.reference === st.id && <Check size={14} />}
+                                                        <span className="truncate">{st.title}</span>
+                                                        <small className="ml-auto shrink-0">Saved</small>
+                                                    </button>
+                                                    <Tool
+                                                        name={`Rename ${st.title}`}
+                                                        onClick={() => {
+                                                            setRenamingId(st.id);
+                                                            setRenameDraft(st.title);
+                                                        }}
+                                                    >
+                                                        <Pencil />
+                                                    </Tool>
+                                                    <Tool
+                                                        name={`Delete ${st.title}`}
+                                                        onClick={() => void removeSavedThread(st.id)}
+                                                    >
+                                                        <Trash2 />
+                                                    </Tool>
+                                                </>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                    {panel === 'memory' && (
+                        <div className="ba-memory-panel space-y-3 p-2" aria-label="Memory panel">
+                            <div className="flex items-center justify-between gap-2">
+                                <strong>Memory &amp; preferences</strong>
+                                <Tool name="Close memory" onClick={() => open(null)}>
+                                    <X />
+                                </Tool>
                             </div>
-                        ))}
+                            {pendingMemory && (
+                                <RememberCard
+                                    proposal={pendingMemory}
+                                    saving={memoryBusy}
+                                    onApprove={() => void confirmMemoryProposal()}
+                                    onDismiss={() => void cancelMemoryProposal()}
+                                />
+                            )}
+                            <form
+                                className="ba-memory-form"
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void submitMemoryProposal();
+                                }}
+                            >
+                                <div className="flex flex-wrap gap-1.5">
+                                    <input
+                                        className="ba-inline-input min-w-0 flex-1"
+                                        placeholder="Preference key (e.g. reporting_period)"
+                                        aria-label="Memory key"
+                                        value={memoryKey}
+                                        maxLength={80}
+                                        onChange={(e) => setMemoryKey(e.target.value)}
+                                    />
+                                    <select
+                                        className="ba-inline-input"
+                                        aria-label="Memory kind"
+                                        value={memoryKind}
+                                        onChange={(e) =>
+                                            setMemoryKind(e.target.value === 'note' ? 'note' : 'preference')
+                                        }
+                                    >
+                                        <option value="preference">Preference</option>
+                                        <option value="note">Note</option>
+                                    </select>
+                                </div>
+                                <div className="flex gap-1.5">
+                                    <input
+                                        className="ba-inline-input min-w-0 flex-1"
+                                        placeholder="Value (requires your approval to save)"
+                                        aria-label="Memory value"
+                                        value={memoryValue}
+                                        maxLength={500}
+                                        onChange={(e) => setMemoryValue(e.target.value)}
+                                    />
+                                    <button
+                                        type="submit"
+                                        className="ba-primary shrink-0"
+                                        disabled={memoryBusy || !memoryKey.trim() || !memoryValue.trim()}
+                                    >
+                                        Propose
+                                    </button>
+                                </div>
+                            </form>
+                            {memories.length === 0 ? (
+                                <p className="text-xs opacity-70">
+                                    No saved memories yet. Nothing is learned silently — propose a preference and
+                                    approve it above.
+                                </p>
+                            ) : (
+                                <ul className="ba-memory-list space-y-1.5">
+                                    {memories.map((mem) => (
+                                        <li key={mem.id} className="ba-memory-item">
+                                            {editingMemoryId === mem.id ? (
+                                                <form
+                                                    className="flex min-w-0 flex-1 items-center gap-1"
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        void saveMemoryEdit(mem.id);
+                                                    }}
+                                                >
+                                                    <input
+                                                        className="ba-inline-input min-w-0 flex-1"
+                                                        aria-label={`Edit ${mem.key}`}
+                                                        value={editingMemoryValue}
+                                                        maxLength={500}
+                                                        onChange={(e) => setEditingMemoryValue(e.target.value)}
+                                                        autoFocus
+                                                    />
+                                                    <button type="submit" className="ba-card-btn" disabled={memoryBusy}>
+                                                        Save
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="ba-card-btn"
+                                                        onClick={() => setEditingMemoryId(null)}
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                </form>
+                                            ) : (
+                                                <>
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="flex items-center gap-1.5">
+                                                            <code className="truncate text-xs font-medium">
+                                                                {mem.key}
+                                                            </code>
+                                                            <span className="ba-pill">{mem.kind}</span>
+                                                        </div>
+                                                        <p className="truncate text-xs opacity-80">{mem.value}</p>
+                                                    </div>
+                                                    <Tool
+                                                        name={`Edit ${mem.key}`}
+                                                        onClick={() => {
+                                                            setEditingMemoryId(mem.id);
+                                                            setEditingMemoryValue(mem.value);
+                                                        }}
+                                                    >
+                                                        <Pencil />
+                                                    </Tool>
+                                                    <Tool
+                                                        name={`Delete ${mem.key}`}
+                                                        onClick={() => void removeMemory(mem.id)}
+                                                    >
+                                                        <Trash2 />
+                                                    </Tool>
+                                                </>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+                    )}
                     {panel === 'inspect' && picked && (
                         <div className="space-y-2 p-2">
                             <div className="flex items-center justify-between gap-2">

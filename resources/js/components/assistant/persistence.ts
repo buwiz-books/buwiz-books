@@ -1,0 +1,186 @@
+import { z } from 'zod';
+import { getJsonHeaders } from '@/lib/csrf';
+import { workspacePath } from '@/types/books';
+import type { Thread } from './threads';
+
+const savedThreadSummarySchema = z.object({
+    id: z.string().min(1),
+    title: z.string(),
+    created_at: z.string(),
+    updated_at: z.string(),
+    expires_at: z.string(),
+});
+
+const savedTurnSummarySchema = z.object({
+    id: z.string().min(1),
+    invocation_id: z.string().nullable().optional(),
+    question: z.string(),
+    operation: z.string().nullable().optional(),
+    result_kind: z.string().nullable().optional(),
+    tokens: z.record(z.string(), z.unknown()).default({}),
+    scope_ref: z.string().nullable().optional(),
+    scope_expires_at: z.string().nullable().optional(),
+    scope_expired: z.boolean().default(false),
+    elapsed_ms: z.number().nullable().optional(),
+    created_at: z.string(),
+});
+
+const savedThreadDetailSchema = z.object({
+    thread: savedThreadSummarySchema,
+    turns: z.array(savedTurnSummarySchema),
+});
+
+const savedMemorySchema = z.object({
+    id: z.string().min(1),
+    key: z.string(),
+    value: z.string(),
+    kind: z.string(),
+    created_at: z.string(),
+    updated_at: z.string(),
+});
+
+const memoryProposalSchema = z.object({
+    proposal_id: z.string().min(1),
+    nonce: z.string().min(1),
+    key: z.string(),
+    value: z.string(),
+    kind: z.string(),
+    expires_in_secs: z.number(),
+});
+
+const memoryPreferencesSchema = z.object({
+    resolver: z.string(),
+    authoritative: z.boolean(),
+    preferences: z.array(z.object({ key: z.string(), value: z.string() })),
+});
+
+export type SavedThreadSummary = z.infer<typeof savedThreadSummarySchema>;
+export type SavedTurnSummary = z.infer<typeof savedTurnSummarySchema>;
+export type SavedThreadDetail = z.infer<typeof savedThreadDetailSchema>;
+export type SavedMemory = z.infer<typeof savedMemorySchema>;
+export type MemoryProposal = z.infer<typeof memoryProposalSchema>;
+export type MemoryPreferencesSnapshot = z.infer<typeof memoryPreferencesSchema>;
+
+async function requestJson(url: string, init?: RequestInit): Promise<unknown> {
+    const response = await fetch(url, {
+        ...init,
+        headers: getJsonHeaders(),
+        credentials: 'same-origin',
+    });
+    if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        const msg =
+            body && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
+                ? body.message
+                : `Request failed (${response.status})`;
+        throw new Error(msg);
+    }
+    return response.json();
+}
+
+export async function listSavedThreads(slug: string): Promise<SavedThreadSummary[]> {
+    const data = await requestJson(workspacePath(slug, '/assistant/threads'));
+    return z.object({ threads: z.array(savedThreadSummarySchema) }).parse(data).threads;
+}
+
+export async function showSavedThread(slug: string, threadId: string): Promise<SavedThreadDetail> {
+    const data = await requestJson(workspacePath(slug, `/assistant/threads/${encodeURIComponent(threadId)}`));
+    return savedThreadDetailSchema.parse(data);
+}
+
+export async function renameSavedThread(slug: string, threadId: string, title: string): Promise<SavedThreadSummary> {
+    const data = await requestJson(workspacePath(slug, `/assistant/threads/${encodeURIComponent(threadId)}`), {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+    });
+    return z.object({ thread: savedThreadSummarySchema }).parse(data).thread;
+}
+
+export async function deleteSavedThread(slug: string, threadId: string): Promise<boolean> {
+    const data = await requestJson(workspacePath(slug, `/assistant/threads/${encodeURIComponent(threadId)}`), {
+        method: 'DELETE',
+    });
+    return z.object({ deleted: z.boolean() }).parse(data).deleted;
+}
+
+export function hydrateSavedThread(localId: number, detail: SavedThreadDetail): Thread {
+    return {
+        id: localId,
+        reference: detail.thread.id,
+        customTitle: detail.thread.title,
+        draft: '',
+        items: [],
+        images: [],
+        queue: [],
+        unread: false,
+        messages: detail.turns.map((turn) => {
+            const label = turn.operation ? `\`${turn.operation}\`` : 'Saved turn';
+            const note = turn.scope_expired
+                ? `${label} — scope expired. Ask again or re-run via Guided Chat to refresh verified Books figures.`
+                : `${label} — saved metadata only (verified Books answer bodies are never cached).`;
+            return {
+                question: turn.question,
+                context: [],
+                imageCount: 0,
+                text: note,
+                elapsed: turn.elapsed_ms ?? undefined,
+            };
+        }),
+    };
+}
+
+export async function listMemories(
+    slug: string,
+): Promise<{ memories: SavedMemory[]; preferences: MemoryPreferencesSnapshot }> {
+    const data = await requestJson(workspacePath(slug, '/assistant/memories'));
+    return z
+        .object({
+            memories: z.array(savedMemorySchema),
+            preferences: memoryPreferencesSchema,
+        })
+        .parse(data);
+}
+
+export async function proposeMemory(
+    slug: string,
+    key: string,
+    value: string,
+    kind: 'preference' | 'note' = 'preference',
+): Promise<MemoryProposal> {
+    const data = await requestJson(workspacePath(slug, '/assistant/memories/propose'), {
+        method: 'POST',
+        body: JSON.stringify({ key, value, kind }),
+    });
+    return z.object({ proposal: memoryProposalSchema }).parse(data).proposal;
+}
+
+export async function approveMemory(slug: string, proposalId: string, nonce: string): Promise<SavedMemory> {
+    const data = await requestJson(workspacePath(slug, '/assistant/memories/approve'), {
+        method: 'POST',
+        body: JSON.stringify({ proposal_id: proposalId, nonce }),
+    });
+    return z.object({ memory: savedMemorySchema }).parse(data).memory;
+}
+
+export async function dismissMemoryProposal(slug: string, proposalId: string): Promise<boolean> {
+    const data = await requestJson(workspacePath(slug, '/assistant/memories/dismiss'), {
+        method: 'POST',
+        body: JSON.stringify({ proposal_id: proposalId }),
+    });
+    return z.object({ dismissed: z.boolean() }).parse(data).dismissed;
+}
+
+export async function updateMemory(slug: string, memoryId: string, value: string): Promise<SavedMemory> {
+    const data = await requestJson(workspacePath(slug, `/assistant/memories/${encodeURIComponent(memoryId)}`), {
+        method: 'PATCH',
+        body: JSON.stringify({ value }),
+    });
+    return z.object({ memory: savedMemorySchema }).parse(data).memory;
+}
+
+export async function deleteMemory(slug: string, memoryId: string): Promise<boolean> {
+    const data = await requestJson(workspacePath(slug, `/assistant/memories/${encodeURIComponent(memoryId)}`), {
+        method: 'DELETE',
+    });
+    return z.object({ deleted: z.boolean() }).parse(data).deleted;
+}
