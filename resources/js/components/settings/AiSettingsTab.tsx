@@ -17,6 +17,7 @@ import {
     type AiModelItem,
     type AiProviderKind,
     type AiSettingsPayload,
+    type AiTaskSpec,
 } from '@/types/ai';
 
 const INPUT =
@@ -323,6 +324,13 @@ export function AiSettingsTab({ slug }: { slug: string }) {
     const saveDefault = async (capability: AiCapability, modelIds: string[]) => {
         const payload = await run(`default-${capability}`, () =>
             aiRequest<AiSettingsPayload>('PUT', url(`/defaults/${capability}`), { model_ids: modelIds }),
+        );
+        if (payload) apply(payload);
+    };
+
+    const saveTaskOverride = async (task: string, modelIds: string[]) => {
+        const payload = await run(`task-${task}`, () =>
+            aiRequest<AiSettingsPayload>('PUT', url(`/tasks/${task}`), { model_ids: modelIds }),
         );
         if (payload) apply(payload);
     };
@@ -686,6 +694,17 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 </div>
             </Card>
 
+            <TaskRoutingOverridesCard
+                tasks={settings.tasks ?? []}
+                taskOverrides={settings.task_overrides ?? {}}
+                defaults={settings.defaults}
+                models={settings.models}
+                modelsById={modelsById}
+                modelLabel={modelLabel}
+                busy={busy}
+                onSave={(task, modelIds) => void saveTaskOverride(task, modelIds)}
+            />
+
             <Card
                 title="Monthly limits"
                 description="Optional. AI calls stop for the rest of the month once a limit is hit."
@@ -1014,5 +1033,160 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 }}
             />
         </section>
+    );
+}
+
+export function TaskRoutingOverridesCard({
+    tasks,
+    taskOverrides,
+    defaults,
+    models,
+    modelsById,
+    modelLabel,
+    busy,
+    onSave,
+}: {
+    tasks: AiTaskSpec[];
+    taskOverrides: Record<string, string[]>;
+    defaults: Record<AiCapability, string[]>;
+    models: AiModelItem[];
+    modelsById: Map<string, AiModelItem>;
+    modelLabel: (model: AiModelItem) => string;
+    busy: string | null;
+    onSave: (task: string, modelIds: string[]) => void;
+}) {
+    if (tasks.length === 0) return null;
+
+    return (
+        <Card
+            title="Task routing overrides"
+            description="Optional. Route specific tasks (such as fast non-reasoning planning vs. heavier analysis) to their own model chain. Leave empty to inherit the capability default."
+        >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {tasks.map((task) => {
+                    const chain = taskOverrides[task.name] ?? [];
+                    const inheritedChain = defaults[task.capability] ?? [];
+                    const inheritedPrimary = inheritedChain.length > 0 ? modelsById.get(inheritedChain[0]) : null;
+                    const eligible = models.filter(
+                        (model) =>
+                            model.enabled && model.capabilities.includes(task.capability) && !chain.includes(model.id),
+                    );
+                    const move = (index: number, delta: number) => {
+                        const next = [...chain];
+                        const [item] = next.splice(index, 1);
+                        next.splice(index + delta, 0, item);
+                        onSave(task.name, next);
+                    };
+                    return (
+                        <div key={task.name} className="grid gap-3 px-6 py-4 sm:grid-cols-[240px_1fr]">
+                            <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-sm font-semibold text-slate-900 dark:text-white">{task.label}</p>
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                        {AI_CAPABILITY_META[task.capability].label}
+                                    </span>
+                                </div>
+                                <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">{task.name}</p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">{task.hint}</p>
+                            </div>
+                            <div className="space-y-2">
+                                {chain.length === 0 ? (
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                        Using {AI_CAPABILITY_META[task.capability].label} default
+                                        {inheritedPrimary
+                                            ? ` (${modelLabel(inheritedPrimary)}${inheritedChain.length > 1 ? ` +${inheritedChain.length - 1}` : ''})`
+                                            : ' (off)'}
+                                        .
+                                    </p>
+                                ) : (
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-medium text-teal-700 dark:text-teal-300">
+                                            Custom override active
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="text-xs font-medium text-slate-500 underline-offset-2 hover:text-slate-800 hover:underline disabled:opacity-50 dark:text-slate-400 dark:hover:text-slate-200"
+                                            disabled={busy !== null}
+                                            onClick={() => onSave(task.name, [])}
+                                        >
+                                            Reset to default
+                                        </button>
+                                    </div>
+                                )}
+                                {chain.map((id, index) => {
+                                    const model = modelsById.get(id);
+                                    if (!model) return null;
+                                    return (
+                                        <div
+                                            key={id}
+                                            className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-sm dark:border-slate-700"
+                                        >
+                                            <span className="w-5 text-xs text-slate-400">{index + 1}.</span>
+                                            <span className="flex-1 truncate text-slate-800 dark:text-slate-100">
+                                                {modelLabel(model)}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                className={ICON_BUTTON}
+                                                aria-label={`Move ${task.label} model up`}
+                                                disabled={index === 0 || busy !== null}
+                                                onClick={() => move(index, -1)}
+                                            >
+                                                <ChevronUp className="h-3.5 w-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={ICON_BUTTON}
+                                                aria-label={`Move ${task.label} model down`}
+                                                disabled={index === chain.length - 1 || busy !== null}
+                                                onClick={() => move(index, 1)}
+                                            >
+                                                <ChevronDown className="h-3.5 w-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={ICON_BUTTON}
+                                                aria-label={`Remove model from ${task.label}`}
+                                                disabled={busy !== null}
+                                                onClick={() =>
+                                                    onSave(
+                                                        task.name,
+                                                        chain.filter((other) => other !== id),
+                                                    )
+                                                }
+                                            >
+                                                <X className="h-3.5 w-3.5" />
+                                            </button>
+                                        </div>
+                                    );
+                                })}
+                                <select
+                                    className={INPUT}
+                                    value=""
+                                    aria-label={`Override ${task.label} model`}
+                                    disabled={eligible.length === 0 || busy !== null}
+                                    onChange={(event) =>
+                                        event.target.value && onSave(task.name, [...chain, event.target.value])
+                                    }
+                                >
+                                    <option value="">
+                                        {eligible.length === 0
+                                            ? `No other enabled ${AI_CAPABILITY_META[task.capability].label.toLowerCase()} model`
+                                            : chain.length === 0
+                                              ? 'Override with a model…'
+                                              : 'Add a fallback…'}
+                                    </option>
+                                    {eligible.map((model) => (
+                                        <option key={model.id} value={model.id}>
+                                            {modelLabel(model)}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+        </Card>
     );
 }

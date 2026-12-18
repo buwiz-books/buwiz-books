@@ -21,7 +21,7 @@ use crate::accounting::{
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::assert_operational_write_allowed;
-use crate::models::{AiCapabilities, User, WorkspacePolicy, WorkspaceRole};
+use crate::models::{User, WorkspacePolicy, WorkspaceRole};
 use crate::statement_reading::extraction::StatementExtraction;
 use crate::statement_reading::pdf::{prepare_pdf, read_text_layer_for_manual_metadata};
 use crate::statement_reading::{StatementReading, normalize_image};
@@ -2172,8 +2172,10 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
     };
 
     if !commit {
-        let pdf_vision_available =
-            content_type == "application/pdf" && AiCapabilities::for_workspace(ws_id).await?.vision;
+        let pdf_vision_available = content_type == "application/pdf"
+            && crate::ai::Ai::for_workspace(ws_id, None)
+                .has_candidate(crate::statement_reading::STATEMENT_EXTRACTION)
+                .await?;
         let prepared_pdf = if pdf_vision_available {
             Some(map_domain_err(prepare_pdf(&bytes).await)?)
         } else {

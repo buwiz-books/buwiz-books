@@ -31,6 +31,64 @@ pub struct AiTask {
     pub capability: AiCapability,
 }
 
+/// Metadata for an AI task that workspace admins can route to a specific model chain.
+#[derive(Clone, Copy, Debug)]
+pub struct AiTaskSpec {
+    pub name: &'static str,
+    pub capability: AiCapability,
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+pub const ROUTABLE_TASKS: &[AiTaskSpec] = &[
+    AiTaskSpec {
+        name: "assistant_plan",
+        capability: AiCapability::Text,
+        label: "Assistant routing & planning",
+        hint: "Fast non-reasoning model recommended for Books AI intent routing and single-pass planning.",
+    },
+    AiTaskSpec {
+        name: "assistant_query_plan",
+        capability: AiCapability::Text,
+        label: "Assistant ledger query planning",
+        hint: "Builds typed read-only ledger queries (codemode.query) when planning runs in two steps.",
+    },
+    AiTaskSpec {
+        name: "workspace_assistant",
+        capability: AiCapability::Text,
+        label: "Assistant chat",
+        hint: "General Books assistant replies and explanations.",
+    },
+    AiTaskSpec {
+        name: "rule_scan",
+        capability: AiCapability::Text,
+        label: "Business rule scan notes",
+        hint: "Explains suggested accounting rule matches during scans.",
+    },
+    AiTaskSpec {
+        name: "statement_extraction",
+        capability: AiCapability::Vision,
+        label: "Statement OCR & extraction",
+        hint: "Reads uploaded bank statement scans and PDFs.",
+    },
+    AiTaskSpec {
+        name: "bank_import_classification",
+        capability: AiCapability::Decision,
+        label: "Bank import classification",
+        hint: "Fast category decisions for imported bank lines.",
+    },
+    AiTaskSpec {
+        name: "bank_import_classification_structured",
+        capability: AiCapability::Text,
+        label: "Bank import structured fallback",
+        hint: "Structured text fallback when no decision model is configured.",
+    },
+];
+
+pub fn find_routable_task(name: &str) -> Option<&'static AiTaskSpec> {
+    ROUTABLE_TASKS.iter().find(|spec| spec.name == name)
+}
+
 #[derive(Debug)]
 pub struct AiOutcome<T> {
     pub value: T,
@@ -101,6 +159,12 @@ pub struct Ai {
 impl Ai {
     pub fn for_workspace(workspace_id: Uuid, user_id: Option<i64>) -> Self {
         Self { workspace_id, user_id }
+    }
+
+    /// Returns true when `task` resolves to at least one usable model candidate via either its
+    /// task-specific override or its capability default.
+    pub async fn has_candidate(&self, task: AiTask) -> laravel::Result<bool> {
+        Ok(!self.chain(task, &[task.capability]).await?.is_empty())
     }
 
     /// Returns true when the resolved candidate chain for `task` contains any
@@ -481,8 +545,8 @@ impl Ai {
         Ok(providers::decide(&target, request).await)
     }
 
-    /// The task override's models if one exists, else the capability default's, in order, keeping
-    /// only enabled models on live connections that declare the capability.
+    /// The task override's usable models if one exists and yields at least one usable candidate
+    /// for `capabilities`, else the capability default's usable models, in order.
     async fn chain(&self, task: AiTask, capabilities: &[AiCapability]) -> laravel::Result<Vec<CandidateRow>> {
         let Some(capability) = capabilities.first().copied() else {
             return Ok(Vec::new());
@@ -490,8 +554,8 @@ impl Ai {
         let workspace_id = self.workspace_id;
         let task_name = task.name.to_string();
         let capability_name = capability.as_str().to_string();
-        let model_ids: Vec<Uuid> = with_admin_context(async move || {
-            let row: Option<ChainRow> = db::query!(
+        let chains: Vec<Vec<Uuid>> = with_admin_context(async move || {
+            let rows: Vec<ChainRow> = db::query!(
                 "SELECT model_ids FROM (
                      SELECT model_ids, 0 AS rank FROM ai_task_overrides
                      WHERE workspace_id = {workspace_id} AND task = {task_name}
@@ -500,46 +564,50 @@ impl Ai {
                      SELECT model_ids, 1 AS rank FROM ai_capability_defaults
                      WHERE workspace_id = {workspace_id} AND capability = {capability_name}
                  ) chains
-                 ORDER BY rank
-                 LIMIT 1"
-            )
-            .select_one_as()
-            .await?;
-            Ok(row.map(|row| row.model_ids.0).unwrap_or_default())
-        })
-        .await?;
-        if model_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let ids_json = serde_json::to_string(&model_ids).map_err(|e| laravel::Error::msg(e.to_string()))?;
-        let rows: Vec<CandidateRow> = with_admin_context(async move || {
-            db::query!(
-                "SELECT m.id AS model_row_id, m.model_id, m.display_name AS model_name, m.capabilities,
-                        m.enabled, c.id AS connection_id, c.label AS connection_label, c.kind, c.base_url,
-                        c.api_key_encrypted, c.supports_json_schema, c.revoked_at
-                 FROM ai_models m
-                 INNER JOIN ai_connections c
-                     ON c.workspace_id = m.workspace_id AND c.id = m.connection_id
-                 WHERE m.workspace_id = {workspace_id}
-                   AND {ids_json}::jsonb @> jsonb_build_array(m.id::text)"
+                 ORDER BY rank"
             )
             .select_as()
-            .await
+            .await?;
+            Ok(rows.into_iter().map(|row| row.model_ids.0).collect())
         })
         .await?;
 
-        let mut ordered: Vec<CandidateRow> = Vec::new();
-        let mut rows = rows;
-        for id in model_ids {
-            if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
-                let row = rows.swap_remove(index);
-                if row.usable_for(capabilities) {
-                    ordered.push(row);
+        for model_ids in chains {
+            if model_ids.is_empty() {
+                continue;
+            }
+            let ids_json = serde_json::to_string(&model_ids).map_err(|e| laravel::Error::msg(e.to_string()))?;
+            let rows: Vec<CandidateRow> = with_admin_context(async move || {
+                db::query!(
+                    "SELECT m.id AS model_row_id, m.model_id, m.display_name AS model_name, m.capabilities,
+                            m.enabled, c.id AS connection_id, c.label AS connection_label, c.kind, c.base_url,
+                            c.api_key_encrypted, c.supports_json_schema, c.revoked_at
+                     FROM ai_models m
+                     INNER JOIN ai_connections c
+                         ON c.workspace_id = m.workspace_id AND c.id = m.connection_id
+                     WHERE m.workspace_id = {workspace_id}
+                       AND {ids_json}::jsonb @> jsonb_build_array(m.id::text)"
+                )
+                .select_as()
+                .await
+            })
+            .await?;
+
+            let mut ordered: Vec<CandidateRow> = Vec::new();
+            let mut rows = rows;
+            for id in model_ids {
+                if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
+                    let row = rows.swap_remove(index);
+                    if row.usable_for(capabilities) {
+                        ordered.push(row);
+                    }
                 }
             }
+            if !ordered.is_empty() {
+                return Ok(ordered);
+            }
         }
-        Ok(ordered)
+        Ok(Vec::new())
     }
 
     async fn reserve(

@@ -4,11 +4,11 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
-    ai_settings, auth, business_rules, ingestion, invitations, ledger_batch, ledger_transfer, migration_bank_staging,
-    migration_batches, migration_cutover, migration_imports, migration_journal_history, migration_mappings,
-    migration_parallel_run, migration_reference_data, migration_remediation, migration_verification, periods,
-    proposals, reconciliations, reference, reports, rule_feedback, statement_extractions, transactions, webhooks,
-    welcome, workspaces,
+    ai_settings, ai_task_overrides, auth, business_rules, ingestion, invitations, ledger_batch, ledger_transfer,
+    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_journal_history,
+    migration_mappings, migration_parallel_run, migration_reference_data, migration_remediation,
+    migration_verification, periods, proposals, reconciliations, reference, reports, rule_feedback,
+    statement_extractions, transactions, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{enforce_json_content_contract, normalize_machine_action_json, resolve_workspace};
 
@@ -172,6 +172,7 @@ pub fn routes(route: &mut Router) {
             route.delete("/ai/models/{id}", ai_models::destroy);
             route.post("/ai/models/{id}/verifications", ai_model_verifications::store);
             route.put("/ai/defaults/{capability}", ai_defaults::update);
+            route.put("/ai/tasks/{task}", ai_task_overrides::update);
             route.get("/members", workspaces::members_index);
             route.patch("/members/{member_id}", workspaces::members_update_role);
             route.delete("/members/{member_id}", workspaces::members_destroy);
