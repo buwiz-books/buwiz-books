@@ -94,6 +94,7 @@ import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
     ask,
+    assistantBadgeSummary,
     canSend,
     cancelWorkflowTurn,
     chooseRead,
@@ -561,6 +562,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const shortcut = sources.find((s) => s.shortcut)?.shortcut;
     const [island, setIsland] = useState(false);
     const launcher = useRef<HTMLButtonElement>(null);
+    const previousFocus = useRef<HTMLElement | null>(null);
     const [palette, setPalette] = useState(false);
     const [reading, setReading] = useState<'mini' | 'expanded' | 'full'>('mini');
     const [panel, setPanel] = useState<Panel>(null);
@@ -779,6 +781,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }
     const totalRunning = running + bgRunning;
     const totalReady = ready + bgReady;
+    const navbarBadge = assistantBadgeSummary(totalRunning, totalReady);
     const busy = thread.queue.length > 0;
     const stale = thread.items.find((item) => changed(item, available.get(item.id)));
     const picked = thread.items.find((item) => item.id === inspected);
@@ -863,16 +866,35 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         setPicking(false);
     }
 
+    function captureFocus() {
+        const active = document.activeElement;
+        if (box.current?.contains(active)) return;
+        if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+            previousFocus.current = active;
+        } else {
+            previousFocus.current = null;
+        }
+    }
+
     function close() {
+        const wasVisible = island || palette;
         dialog.current?.close();
-        if (island) launcher.current?.focus();
         setIsland(false);
         setPalette(false);
         setReading('mini');
         open(null);
+        if (wasVisible) {
+            requestAnimationFrame(() => {
+                const target = previousFocus.current;
+                previousFocus.current = null;
+                if (target && target.isConnected) target.focus();
+                else launcher.current?.focus();
+            });
+        }
     }
 
     function commands() {
+        captureFocus();
         setPalette(true);
         setReading('mini');
         open('commands');
@@ -2388,6 +2410,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         type="button"
                         className="inline-flex min-h-7 cursor-pointer items-center gap-1 text-xs font-semibold text-violet-700 hover:underline dark:text-violet-300"
                         onClick={() => {
+                            captureFocus();
                             const guided = { actions: [shortcut.action], active: 0, review: true };
                             const id = next.current++;
                             setThreads((all) => [...all, { ...newThread(id), draft: '!', guided }]);
@@ -2411,20 +2434,24 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         className="relative flex size-11 cursor-pointer items-center justify-center rounded-lg text-violet-700 transition-colors hover:bg-violet-50 focus-visible:outline-2 focus-visible:outline-violet-600 aria-expanded:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-950 dark:aria-expanded:bg-violet-900"
                         onClick={() => {
                             if (visible) return close();
+                            captureFocus();
                             setIsland(true);
                             if (thread.messages.length || busy) setReading('expanded');
                             focus();
                         }}
                     >
                         <Sparkles aria-hidden size={20} />
-                        {(totalRunning > 0 || totalReady > 0) && (
+                        {navbarBadge && (
                             <span
                                 role="status"
-                                className="absolute top-1 right-1 size-2 rounded-full bg-teal-600 dark:bg-teal-400"
+                                className={`absolute top-0.5 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold text-white tabular-nums ${
+                                    navbarBadge.state === 'running'
+                                        ? 'animate-pulse bg-violet-600 dark:bg-violet-500'
+                                        : 'bg-teal-600 dark:bg-teal-500'
+                                }`}
                             >
-                                <span className="sr-only">
-                                    {totalRunning ? `${totalRunning} running` : `${totalReady} ready`}
-                                </span>
+                                <span aria-hidden>{navbarBadge.count}</span>
+                                <span className="sr-only">{navbarBadge.label}</span>
                             </span>
                         )}
                     </button>,

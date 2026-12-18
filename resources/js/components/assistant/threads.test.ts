@@ -1,6 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { changed, type ContextItem } from './api';
-import { ask, canSend, chooseRead, chooseSource, enqueue, finish, history, newThread, stop } from './threads';
+import {
+    ask,
+    assistantBadgeSummary,
+    canSend,
+    chooseRead,
+    chooseSource,
+    enqueue,
+    finish,
+    history,
+    newThread,
+    stop,
+} from './threads';
 import { ledgerItem } from '@/components/transactions/assistant';
 import type { LedgerRowData } from '@/types/books';
 
@@ -361,5 +372,14 @@ describe('Thread ownership', () => {
             t = finish(t, t.queue[0], { answer: i === 5 ? '界'.repeat(6000) : 'A', model: 'model' });
         }
         expect(history(t)).toEqual([1, 2, 3, 4].map((i) => ({ question: `Q${i}`, context: [], answer: 'A' })));
+    });
+
+    it('summarizes navbar running/ready counts without revealing answer text', () => {
+        expect(assistantBadgeSummary(0, 0)).toBeNull();
+        expect(assistantBadgeSummary(-1, 0)).toBeNull();
+        expect(assistantBadgeSummary(1, 0)).toEqual({ count: '1', state: 'running', label: '1 running' });
+        expect(assistantBadgeSummary(0, 2)).toEqual({ count: '2', state: 'ready', label: '2 ready' });
+        expect(assistantBadgeSummary(2, 3)).toEqual({ count: '2', state: 'running', label: '2 running, 3 ready' });
+        expect(assistantBadgeSummary(12, 0)).toEqual({ count: '9+', state: 'running', label: '12 running' });
     });
 });
