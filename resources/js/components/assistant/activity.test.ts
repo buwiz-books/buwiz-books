@@ -736,4 +736,78 @@ describe('Books activity', () => {
             }),
         ).not.toThrow();
     });
+
+    it('accepts free-form codemode.query query_result responses in readQuestion', async () => {
+        const t = enqueue(
+            { ...newThread(1), draft: 'Show total debits by account type for December 2026' },
+            new Map(),
+            undefined,
+            req,
+        );
+        const post = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            Response.json({
+                version: 2,
+                thread: t.queue[0].request!.thread,
+                turn: t.queue[0].request!.turn,
+                invocation: crypto.randomUUID(),
+                elapsed_ms: 42,
+                result: {
+                    kind: 'result',
+                    card: 'query_result',
+                    operation: 'codemode.query',
+                    exploratory: true,
+                    dataset: 'posted_ledger_lines',
+                    measure: 'total_debit',
+                    measure_label: 'Total debit',
+                    group_by: ['account_type'],
+                    currency_mode: 'functional',
+                    functional_currency: 'PHP',
+                    period_label: 'December 2026',
+                    from: '2026-12-01',
+                    to: '2026-12-31',
+                    status_scope: 'posted',
+                    exclude_reversals: true,
+                    as_of: '2026-12-18T00:00:00Z',
+                    duration_ms: 19,
+                    returned_rows: 1,
+                    rows: [
+                        {
+                            group_keys: ['asset'],
+                            group_labels: ['Asset'],
+                            measure_value: '178500.00',
+                            total_debit: '178500.00',
+                            total_credit: '0.00',
+                            net_activity: '178500.00',
+                            line_count: 5,
+                            journal_count: 3,
+                        },
+                    ],
+                    rows_truncated: false,
+                    bytes_truncated: false,
+                    total_matching_lines: 5,
+                    total_matching_journals: 3,
+                    scope_net_activity: '0.00',
+                    scope_total_debit: '178500.00',
+                    scope_total_credit: '178500.00',
+                    source_refs: [
+                        {
+                            id: crypto.randomUUID(),
+                            entry_number: 'JE-000010',
+                            entry_date: '2026-12-05',
+                            href: `/w/manila-trading/transactions/${crypto.randomUUID()}`,
+                        },
+                    ],
+                },
+            }),
+        );
+        try {
+            const reply = await ask('manila-trading', t, new AbortController().signal);
+            expect(reply.error).toBeUndefined();
+            expect(reply.queryResult?.card).toBe('query_result');
+            expect(reply.queryResult?.rows[0]?.measure_value).toBe('178500.00');
+            expect(reply.elapsed).toBe(42);
+        } finally {
+            post.mockRestore();
+        }
+    });
 });

@@ -187,15 +187,7 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     assert_eq!(hint_item["required"], json!(["field", "source", "text"]));
     assert_eq!(
         hint_item["properties"]["field"]["enum"],
-        json!([
-            "account",
-            "category",
-            "include_children",
-            "period",
-            "plan",
-            "scope",
-            "status"
-        ])
+        json!(["account", "category", "include_children", "period", "scope", "status"])
     );
     assert_eq!(hint_item["properties"]["source"]["enum"], json!(["question"]));
 
