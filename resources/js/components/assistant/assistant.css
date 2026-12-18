@@ -804,6 +804,40 @@
     opacity: 0.65;
 }
 
+.ba-task-item {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--background);
+}
+
+.ba-task-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    text-transform: capitalize;
+    background: color-mix(in oklch, var(--foreground) 8%, transparent);
+}
+
+.ba-task-completed {
+    color: var(--color-teal-700, #0f766e);
+    background: color-mix(in oklch, #0f766e 12%, transparent);
+}
+
+.ba-task-running,
+.ba-task-queued {
+    color: var(--color-violet-700, #6d28d9);
+    background: color-mix(in oklch, #6d28d9 12%, transparent);
+}
+
+.ba-task-failed {
+    color: var(--color-red-700, #b91c1c);
+    background: color-mix(in oklch, #b91c1c 12%, transparent);
+}
+
 @media (max-width: 540px) {
     .ba-history {
         padding: 8px;

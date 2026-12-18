@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { hydrateSavedThread } from './persistence';
+import { hydrateSavedThread, listBackgroundRuns } from './persistence';
 import { RememberCard } from './Cards';
 
 describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
@@ -61,5 +61,54 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
         expect(html).toContain('Save memory');
         expect(html).toContain('Dismiss');
         expect(html).toContain('never override verified Books numbers');
+    });
+
+    it('parses background runs with linked child_thread_id and step status', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    runs: [
+                        {
+                            id: '55555555-5555-4555-8555-555555555555',
+                            parent_thread_id: '11111111-1111-4111-8111-111111111111',
+                            parent_turn_id: null,
+                            child_thread_id: '66666666-6666-4666-8666-666666666666',
+                            kind: 'month_end_check',
+                            title: 'Month-end check (2026-12)',
+                            status: 'completed',
+                            params: { year: 2026, month: 12 },
+                            steps: [
+                                {
+                                    index: 0,
+                                    label: 'Profit & Loss summary',
+                                    operation: 'reports.profit_and_loss',
+                                    status: 'done',
+                                    elapsed_ms: 12,
+                                },
+                            ],
+                            error: null,
+                            attempt_count: 1,
+                            max_attempts: 3,
+                            cancel_requested_at: null,
+                            started_at: '2026-12-16T00:00:00Z',
+                            finished_at: '2026-12-16T00:00:01Z',
+                            created_at: '2026-12-16T00:00:00Z',
+                            updated_at: '2026-12-16T00:00:01Z',
+                        },
+                    ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        );
+        try {
+            const runs = await listBackgroundRuns('manila-trading');
+            expect(runs).toHaveLength(1);
+            expect(runs[0].status).toBe('completed');
+            expect(runs[0].child_thread_id).toBe('66666666-6666-4666-8666-666666666666');
+            expect(runs[0].parent_thread_id).toBe('11111111-1111-4111-8111-111111111111');
+            expect(runs[0].steps[0].status).toBe('done');
+        } finally {
+            fetchSpy.mockRestore();
+        }
     });
 });
