@@ -2104,6 +2104,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                         placeholder="Search active accounts by name or code…"
                                         value={draftAccountQuery}
                                         onChange={(e) => setDraftAccountQuery(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') e.preventDefault();
+                                        }}
                                     />
                                 </label>
                                 <div className="grid grid-cols-2 gap-1.5">
