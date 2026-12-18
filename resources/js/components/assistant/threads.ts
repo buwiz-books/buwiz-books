@@ -5,8 +5,12 @@ import { changed, snapshot, type ContextItem, type Snapshot } from './api';
 
 export const questionLimit = 4000;
 
+export function isCommand(draft: string) {
+    return draft.trimStart().startsWith('/');
+}
+
 export function canSend(draft: string) {
-    return draft.length <= questionLimit && draft.trim().length > 0;
+    return draft.length <= questionLimit && draft.trim().length > 0 && !isCommand(draft);
 }
 
 interface Turn {
@@ -70,7 +74,8 @@ export function decide(thread: Thread, index: number, decision: string, answer?:
     if (!message?.card || message.decision) return thread;
     const messages = thread.messages.map((m, i) => (i === index ? { ...m, decision } : m));
     if (!answer || message.card.type !== 'Choice') return { ...thread, messages };
-    const turn = { question: `${message.card.question} ${answer}`, context: [], images: [] };
+    const raw = `${message.card.question} ${answer}`;
+    const turn = { question: isCommand(raw) ? `Choice: ${raw}` : raw, context: [], images: [] };
     return { ...thread, messages, queue: [...thread.queue, turn] };
 }
 
@@ -99,6 +104,7 @@ export function history(thread: Thread) {
 
 export async function ask(slug: string, thread: Thread, signal: AbortSignal): Promise<Reply> {
     const { question, context, images } = thread.queue[0];
+    if (isCommand(question)) return { error: 'Slash commands cannot be sent to AI chat.' };
     const response = await fetch(workspacePath(slug, '/assistant/messages'), {
         method: 'POST',
         signal,

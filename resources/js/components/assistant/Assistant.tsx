@@ -32,6 +32,7 @@ import {
     X,
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
+import { workspacePath, type WorkspaceRole } from '@/types/books';
 import { BooksCard } from './Cards';
 import { draftApproval } from './catalog';
 import {
@@ -42,7 +43,19 @@ import {
     type AssistantSource,
     type ContextItem,
 } from './api';
-import { decide, ask, canSend, enqueue, finish, newThread, questionLimit, stop, type Thread } from './threads';
+import { formatOperationHint, operationDraft, parseOperations, type TmpOperation } from './operations';
+import {
+    decide,
+    ask,
+    canSend,
+    enqueue,
+    finish,
+    isCommand,
+    newThread,
+    questionLimit,
+    stop,
+    type Thread,
+} from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
 import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
@@ -191,10 +204,11 @@ function Conversation({
 interface Props {
     sources: AssistantSource[];
     slug: string;
+    role: WorkspaceRole;
     slot: HTMLDivElement | null;
 }
 
-export function Assistant({ sources, slug, slot }: Props) {
+export function Assistant({ sources, slug, role, slot }: Props) {
     const { collapsed } = useSidebar();
     const available = useMemo(() => {
         const items = new Map<string, ContextItem>();
@@ -215,6 +229,7 @@ export function Assistant({ sources, slug, slot }: Props) {
     );
     const editor = sources.find((s) => s.editor)?.editor;
     const [pending, setPending] = useState<AssistantCommand>();
+    const [operations, setOperations] = useState<TmpOperation[]>([]);
     const [island, setIsland] = useState(false);
     const launcher = useRef<HTMLButtonElement>(null);
     const [palette, setPalette] = useState(false);
@@ -316,6 +331,7 @@ export function Assistant({ sources, slug, slot }: Props) {
     }
 
     function send() {
+        if (isCommand(thread.draft)) return;
         if (stale) {
             inspect(stale.id);
             open('inspect');
@@ -402,6 +418,25 @@ export function Assistant({ sources, slug, slot }: Props) {
             window.removeEventListener('click', click, true);
         };
     }, []);
+    useLayoutEffect(() => {
+        setOperations([]);
+        if (panel !== 'commands') return;
+        const controller = new AbortController();
+        fetch(workspacePath(slug, '/assistant/operations'), {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+            signal: controller.signal,
+        })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((payload) => {
+                if (!controller.signal.aborted) setOperations(parseOperations(payload));
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) setOperations([]);
+            });
+        return () => controller.abort();
+    }, [slug, role, panel]);
+
     useEffect(() => {
         document.body.classList.toggle('ba-picking', picking);
         return () => document.body.classList.remove('ba-picking');
@@ -440,6 +475,20 @@ export function Assistant({ sources, slug, slot }: Props) {
                   { label: 'Switch thread', hint: 'Assistant', run: () => open('threads') },
                   { label: 'Dictate a message', hint: 'Voice', run: () => open('dictate') },
                   { label: 'Live voice', hint: 'Voice', run: () => open('live') },
+                  ...operations.map((op) => ({
+                      label: op.label,
+                      hint: formatOperationHint(op),
+                      run: () => {
+                          setPalette(false);
+                          setIsland(true);
+                          open(null);
+                          update(selected, (current) => ({
+                              ...current,
+                              draft: operationDraft(op, current.draft, operations),
+                          }));
+                          focus();
+                      },
+                  })),
               ]
     ).filter((option) => `${option.label} ${option.hint}`.toLowerCase().includes(filter.toLowerCase()));
     const position = Math.min(cursor, Math.max(0, options.length - 1));
@@ -599,7 +648,11 @@ export function Assistant({ sources, slug, slot }: Props) {
                                         onClick={option.run}
                                     >
                                         <span className="truncate">{option.label}</span>
-                                        <small className="ml-auto max-w-[50%] truncate">{option.hint}</small>
+                                        <small
+                                            className={`ml-auto max-w-[50%] ${panel === 'context' ? 'truncate' : 'text-right'}`}
+                                        >
+                                            {option.hint}
+                                        </small>
                                     </button>
                                 ))}
                                 {!options.length && <p className="p-2">No matches</p>}
@@ -798,6 +851,7 @@ export function Assistant({ sources, slug, slot }: Props) {
             <footer className="flex items-center justify-between gap-2" role="status">
                 <span className="flex flex-wrap items-center gap-1">
                     {error ||
+                        (isCommand(thread.draft) && 'Preview only. Remove the slash command to ask AI.') ||
                         (thread.draft.length > questionLimit
                             ? 'Shorten your question to 4,000 characters.'
                             : uploading
