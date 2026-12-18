@@ -1360,9 +1360,7 @@ pub struct ModelQueryPlan {
     pub exclude_reversals: bool,
     pub order_by: OrderBy,
     pub limit: u16,
-    #[serde(default)]
     pub account_types: Vec<AccountTypeFilter>,
-    #[serde(default)]
     pub transaction_types: Vec<TransactionTypeFilter>,
 }
 
@@ -1670,5 +1668,32 @@ mod codemode_plan_tests {
             validate_model_plan(&misused_on_other_op, "Show P&L", &catalog, &[], calendar),
             Err(PlanValidationError::UnexpectedHints)
         );
+    }
+
+    #[test]
+    fn model_query_plan_rejects_omitted_filter_arrays() {
+        let missing_tx = json!({
+            "kind": "plan",
+            "measure": "total_debit",
+            "group_by": ["account_type"],
+            "currency_mode": "functional",
+            "exclude_reversals": true,
+            "order_by": "measure_desc",
+            "limit": 50,
+            "account_types": []
+        });
+        assert!(serde_json::from_value::<ModelQueryPlan>(missing_tx).is_err());
+
+        let missing_acct = json!({
+            "kind": "plan",
+            "measure": "total_debit",
+            "group_by": ["account_type"],
+            "currency_mode": "functional",
+            "exclude_reversals": true,
+            "order_by": "measure_desc",
+            "limit": 50,
+            "transaction_types": []
+        });
+        assert!(serde_json::from_value::<ModelQueryPlan>(missing_acct).is_err());
     }
 }
