@@ -367,7 +367,7 @@ async fn plan_v2_question(
     scope_id: Option<Uuid>,
     calendar: Calendar,
 ) -> laravel::Result<QuestionPlanResult> {
-    if question.trim().is_empty() || question.len() > 4000 {
+    if question.trim().is_empty() || question.chars().count() > 4000 {
         laravel::abort!(422, "Invalid question")
     }
     if !live_role_matches(owner).await? {
@@ -406,9 +406,13 @@ async fn plan_v2_question(
                 return Ok(QuestionPlanResult::Stop(unavailable()));
             };
             let mut draft = IntentDraft::new(op.id, op.metric_version, Fields::new());
+            let named_account = question.to_ascii_lowercase().contains("cash in bank");
             // Prefer the applied view; never splice a previous record into a partial view.
             if let Some(scope) = scopes.first() {
                 for param in &op.parameters {
+                    if param.name == "account" && named_account {
+                        continue;
+                    }
                     if param.default.as_deref() == Some("@view")
                         && let Some(value) = scope.fields.get(&param.name)
                     {

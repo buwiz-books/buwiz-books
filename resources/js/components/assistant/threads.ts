@@ -99,7 +99,7 @@ function plainConversation(question: string) {
     const scoped = /\b(?:activity|balance|transactions?|totals?)\s+(?:for|in|of|from|on|during|as of|this|last)\b/i;
     return (
         (help.test(single) || (definition.test(single) && !scoped.test(single))) &&
-        /^[\p{L}\p{N} '-]+[?.!]*$/u.test(single) &&
+        /^[\p{L}\p{N} '&-]+[?.!]*$/u.test(single) &&
         !/\b(?:and|then|also|how much|calculate|sum|my|our|this month|last month|can you|could you|please show)\b/i.test(
             question,
         )

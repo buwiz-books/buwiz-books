@@ -1067,7 +1067,7 @@ fn normalize_phrase(text: &str) -> String {
             prev_space = true;
         }
     }
-    out.trim().to_string()
+    out.trim().trim_end_matches('.').to_string()
 }
 
 fn exact_operation_match(op: &Operation, normalized: &str) -> bool {
