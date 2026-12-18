@@ -1088,7 +1088,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
                 receipt &&
                 window.location.pathname === workspacePath(slug, `/transactions/${receipt.journal_id}`)
             ) {
-                router.visit(workspacePath(slug, '/transactions'));
+                router.visit(workspacePath(slug, '/transactions'), { replace: true });
             }
         }
     }
