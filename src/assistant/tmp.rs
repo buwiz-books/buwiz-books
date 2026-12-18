@@ -980,6 +980,43 @@ fn build_books_registry() -> Registry {
             enabled: false,
             evidence: vec![],
         },
+        Operation {
+            id: "codemode.query".to_string(),
+            label: "Exploratory ledger query".to_string(),
+            slash: "/query".to_string(),
+            description: "Run a bounded, read-only typed query plan over posted ledger lines grouped by account, type, dimension, location, month, transaction type, or currency."
+                .to_string(),
+            surface: Surface::Sql,
+            intent: vec![
+                "group posted expenses by department and month".to_string(),
+                "exploratory ledger query".to_string(),
+            ],
+            parameters: vec![
+                param(
+                    "period",
+                    "Date range (max 366 days)",
+                    TokenKind::Period,
+                    true,
+                    Some(KnownResolver::BooksPeriods),
+                    Some("@view"),
+                ),
+                param("plan", "Typed JSON query plan", TokenKind::String, true, None, None),
+            ],
+            policy: OperationPolicy::DraftJournals,
+            effect: Effect::ReadOnly,
+            risk: Risk::Low,
+            approval: Approval::NotRequired,
+            limits: PILOT_LIMITS,
+            output_policy: OutputPolicyConfig {
+                mode: OutputMode::JsonProjection,
+                evidence: None,
+            },
+            metric_version: 1,
+            preview_only: true,
+            verified: false,
+            enabled: false,
+            evidence: vec![],
+        },
         disabled_write(
             "journals.update_draft",
             "/update_draft",
@@ -1066,7 +1103,7 @@ mod tests {
     #[test]
     fn static_previews_are_never_invokable_even_with_approval() {
         let registry = books_registry();
-        assert_eq!(registry.previews_for_role(WorkspaceRole::Owner).count(), 13);
+        assert_eq!(registry.previews_for_role(WorkspaceRole::Owner).count(), 14);
         assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
         for op in registry.previews_for_role(WorkspaceRole::Owner) {
             assert!(op.preview_only && !op.verified && !op.enabled && op.evidence.is_empty());

@@ -129,14 +129,6 @@ where
     let mut tx = db::begin().await?;
     let outcome = tx
         .scope(async move |tx| {
-            db::query!(tx, "SET LOCAL transaction_read_only = on")
-                .statement()
-                .await?;
-            db::query!(tx, "SELECT set_config('statement_timeout', {timeout_str}, true)")
-                .statement()
-                .await?;
-            db::query!(tx, "SET LOCAL lock_timeout = '500ms'").statement().await?;
-            db::query!(tx, "SET LOCAL work_mem = '8MB'").statement().await?;
             db::query!(tx, "SELECT set_config('app.current_workspace_id', {ws_id_str}, true)")
                 .statement()
                 .await?;
@@ -146,6 +138,23 @@ where
             db::query!(tx, "SELECT set_config('app.current_user_role', {role_str}, true)")
                 .statement()
                 .await?;
+            let live_role: Option<String> = db::query!(
+                tx,
+                "SELECT role FROM public.workspace_members WHERE workspace_id = {workspace_id} AND user_id = {user_id} FOR SHARE"
+            )
+            .scalar()
+            .await?;
+            if live_role.as_deref() != Some(role.as_str()) {
+                laravel::abort!(403, "Workspace membership is no longer valid for this role");
+            }
+            db::query!(tx, "SET LOCAL transaction_read_only = on")
+                .statement()
+                .await?;
+            db::query!(tx, "SELECT set_config('statement_timeout', {timeout_str}, true)")
+                .statement()
+                .await?;
+            db::query!(tx, "SET LOCAL lock_timeout = '500ms'").statement().await?;
+            db::query!(tx, "SET LOCAL work_mem = '8MB'").statement().await?;
             db::query!(tx, "SET LOCAL search_path = assistant_ro")
                 .statement()
                 .await?;
