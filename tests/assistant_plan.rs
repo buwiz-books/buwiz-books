@@ -158,7 +158,10 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
 
     let without_scope = catalog.json_schema(&[]).expect("eligible catalog builds schema");
     assert_eq!(without_scope["additionalProperties"], json!(false));
-    assert_eq!(without_scope["required"], json!(["kind", "operation", "hints"]));
+    assert_eq!(
+        without_scope["required"],
+        json!(["kind", "operation", "hints", "query_plan"])
+    );
     assert_eq!(
         without_scope["properties"]["kind"]["enum"],
         json!(["propose", "clarify", "unsupported"])
@@ -203,7 +206,12 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     );
 
     // Schema must never allow model-supplied totals, links, permissions, or approvals.
-    let serialized = with_scope.to_string();
+    // (`query_plan.measure` carries enum labels like `total_debit`/`total_credit`, never numeric totals.)
+    let mut non_codemode_schema = with_scope.clone();
+    if let Some(props) = non_codemode_schema["properties"].as_object_mut() {
+        props.remove("query_plan");
+    }
+    let serialized = non_codemode_schema.to_string();
     for forbidden in [
         "amount",
         "total",
@@ -217,6 +225,13 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
         assert!(
             !serialized.contains(forbidden),
             "planning schema must not expose '{forbidden}'"
+        );
+    }
+    let qp_serialized = with_scope["properties"]["query_plan"].to_string();
+    for forbidden in ["amount", "url", "link", "permission", "approved", "sql", "command"] {
+        assert!(
+            !qp_serialized.contains(forbidden),
+            "query_plan schema must not expose '{forbidden}'"
         );
     }
 }
@@ -844,6 +859,7 @@ fn prior_record_keeps_its_filter_unless_the_question_overrides_it() {
                 source: "last_scope".into(),
                 text: "same".into(),
             }],
+            query_plan: None,
         };
         let resolve = |plan: &ModelPlan| {
             let ValidatedPlan::Draft(draft) =
@@ -898,6 +914,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
                 text: "Dec 2026".into(),
             },
         ],
+        query_plan: None,
     };
     let validated = validate_model_plan(&plan, "Show this account for Dec 2026", &catalog, &scopes, calendar)
         .expect("scope binding resolves account");
@@ -921,6 +938,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
             source: "other_workspace_scope".into(),
             text: "current".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&bad_source, "Show this account", &catalog, &scopes, calendar),
@@ -936,6 +954,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
             source: "view_scope".into(),
             text: "current".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&missing_scope_field, "Show this period", &catalog, &scopes, calendar),
@@ -957,6 +976,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
             source: "view_scope".into(),
             text: "draft".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(
@@ -987,6 +1007,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "Petty Cash".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&invented, "Show Cash in Bank this month", &catalog, &[], calendar),
@@ -1005,6 +1026,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "cash".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&partial_word, "Show cashing activity", &catalog, &[], calendar),
@@ -1023,6 +1045,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "100".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&unknown_field, "Show 100", &catalog, &[], calendar),
@@ -1045,6 +1068,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
                 text: "Bank".into(),
             },
         ],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&duplicate, "Show Cash and Bank", &catalog, &[], calendar),
@@ -1061,6 +1085,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: uuid_str.into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&model_id, &format!("Show account {uuid_str}"), &catalog, &[], calendar),
@@ -1074,6 +1099,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
         kind: PlanKind::Propose,
         operation: Some("exceptions.summary".into()),
         hints: vec![],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&disallowed_op, "Show review exceptions", &catalog, &[], calendar),
@@ -1089,6 +1115,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "approved".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&bad_enum, "Show approved activity", &catalog, &[], calendar),
@@ -1103,6 +1130,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "2026-12-31 to 2026-12-01".into(),
         }],
+        query_plan: None,
     };
     assert_eq!(
         validate_model_plan(

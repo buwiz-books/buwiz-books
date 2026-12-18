@@ -209,11 +209,7 @@ fn part_body(part: &Part, kind: AiProviderKind) -> Value {
 }
 
 fn is_openai_reasoning_model(model_id: &str) -> bool {
-    let id = model_id.to_ascii_lowercase();
-    ["o1", "o3", "o4", "gpt-5"].iter().any(|family| {
-        id.strip_prefix(family)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('.'))
-    }) && !id.starts_with("gpt-5-chat")
+    super::is_reasoning_model(AiProviderKind::OpenAi, model_id)
 }
 
 pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderModel>, AiError> {

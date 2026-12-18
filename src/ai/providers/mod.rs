@@ -128,7 +128,50 @@ pub struct ProviderModel {
     pub capability_hints: Vec<AiCapability>,
 }
 
+/// Minimum completion token budget for mandatory-reasoning models that charge
+/// internal thinking tokens against `max_tokens` / `max_completion_tokens`.
+pub const REASONING_MIN_MAX_TOKENS: u32 = 2048;
+
+/// Returns true for models that always perform internal chain-of-thought reasoning
+/// (such as SubQ Savant and OpenAI o1/o3/o4/gpt-5 reasoning families) and count
+/// reasoning tokens against the completion token cap.
+pub fn is_reasoning_model(kind: AiProviderKind, model_id: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    match kind {
+        AiProviderKind::SubQ => id.starts_with("subq-savant"),
+        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => {
+            ["o1", "o3", "o4", "gpt-5"].iter().any(|family| {
+                id.strip_prefix(family)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('.'))
+            }) && !id.starts_with("gpt-5-chat")
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn prepare_reasoning_request(target: &ProviderTarget<'_>, request: &AiRequest) -> Option<AiRequest> {
+    if !is_reasoning_model(target.kind, target.model_id) || target.budget.is_none() {
+        return None;
+    }
+    let mut adjusted = request.clone();
+    let mut changed = false;
+    // Reasoning models default to higher thinking budgets, which can exhaust bounded deadlines.
+    if adjusted.reasoning_effort.is_none() {
+        adjusted = adjusted.reasoning_effort("low");
+        changed = true;
+    }
+    // Mandatory-reasoning models charge thinking tokens against max_tokens / max_completion_tokens;
+    // small bounded planner caps like 256 truncate structured JSON before completion.
+    if adjusted.max_tokens < REASONING_MIN_MAX_TOKENS {
+        adjusted = adjusted.max_tokens(REASONING_MIN_MAX_TOKENS);
+        changed = true;
+    }
+    changed.then_some(adjusted)
+}
+
 pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Result<ProviderReply, AiError> {
+    let adjusted = prepare_reasoning_request(target, request);
+    let request = adjusted.as_ref().unwrap_or(request);
     match target.kind {
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => openai::complete(target, request).await,
         AiProviderKind::Anthropic => anthropic::complete(target, request).await,

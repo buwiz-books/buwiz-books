@@ -103,6 +103,16 @@ impl Ai {
         Self { workspace_id, user_id }
     }
 
+    /// Returns true when the resolved candidate chain for `task` contains any
+    /// mandatory-reasoning model (e.g. SubQ Savant, OpenAI o1/o3/o4/gpt-5).
+    pub async fn has_reasoning_candidate(&self, task: AiTask) -> laravel::Result<bool> {
+        let candidates = self.chain(task, &[task.capability]).await?;
+        Ok(candidates.iter().any(|candidate| {
+            AiProviderKind::parse(&candidate.kind)
+                .is_some_and(|kind| providers::is_reasoning_model(kind, &candidate.model_id))
+        }))
+    }
+
     /// Runs a structured request and parses the reply into `T`, repairing an invalid reply once
     /// per model before falling back to the next model in the chain.
     pub async fn json<T: DeserializeOwned>(
