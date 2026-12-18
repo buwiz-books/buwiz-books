@@ -1350,6 +1350,8 @@ pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
         "If the question asks for a filter or scope this schema cannot represent (such as a specific account, ",
         "dimension, location, counterparty, memo text, draft/unposted entries, or amount threshold), return ",
         "kind \"unsupported\" instead of omitting the filter. Otherwise return kind \"plan\". ",
+        "Date ranges and periods (e.g. December 2026, Q4 2026) are handled separately by Books; ",
+        "never return \"unsupported\" because of a date or period. ",
         "Use transaction_types when the question restricts to pay_in, pay_out, transfer, or journal entries, ",
         "and account_types when restricting by account type. ",
         "Use currency_mode \"functional\" unless the question asks for original transaction currencies; ",
