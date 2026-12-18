@@ -37,7 +37,7 @@ import {
     X,
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
-import { workspacePath, type WorkspaceRole } from '@/types/books';
+import { canDraftJournals, workspacePath, type WorkspaceRole } from '@/types/books';
 import { BooksCard, RememberCard, ReviewCard, WorkflowChecklist } from './Cards';
 import {
     approveMemory,
@@ -608,6 +608,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             runnable.includes(op),
         );
     const codemodeQueryAvailable = !loadingOperations && runnable.includes('codemode.query');
+    const draftJournalAvailable = canDraftJournals(role);
     const [queryMeasure, setQueryMeasure] = useState<QueryPlanMeasure>('total_debit');
     const [queryGroupBy, setQueryGroupBy] = useState<QueryPlanDimension>('account_type');
     const [queryFrom, setQueryFrom] = useState('2026-12-01');
@@ -1385,7 +1386,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         <Table2 />
                     </Tool>
                 )}
-                {codemodeQueryAvailable && (
+                {draftJournalAvailable && (
                     <Tool
                         name="Draft journal"
                         onClick={() => open(panel === 'draft' ? null : 'draft')}
@@ -2011,7 +2012,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                             </form>
                         </div>
                     )}
-                    {panel === 'draft' && codemodeQueryAvailable && (
+                    {panel === 'draft' && draftJournalAvailable && (
                         <div className="space-y-2 p-2 text-xs">
                             <div className="flex items-center justify-between gap-2">
                                 <span className="font-semibold">Draft journal preview</span>
