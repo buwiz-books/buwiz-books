@@ -280,7 +280,7 @@ async fn savant_plans_partial_inputs_with_low_effort_and_the_same_schema_budget(
     http.assert_sent(|request: &Request| {
         let body = request.data();
         body["reasoning_effort"] == "low"
-            && body["max_tokens"] == 256
+            && body["max_tokens"] == 1024
             && body["response_format"]["json_schema"]["strict"] == true
             && body.get("temperature").is_none()
             && body.get("tools").is_none()
