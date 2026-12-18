@@ -1006,15 +1006,34 @@ function QueryResultCard({ result }: { result: QueryResult }) {
     );
 }
 
+interface DraftCardState {
+    receipt: DraftJournalReceipt | null;
+    discardPreview: DraftJournalDiscardPreview | null;
+    discardReceipt: DraftJournalReceipt | null;
+}
+
+const draftCardStates = new Map<string, DraftCardState>();
+
 function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
     const source = useContext(InteractionContext)?.source;
     const navigate = source?.navigate;
     const slug = source?.slug;
+    const stateKey = `${slug ?? ''}:${preview.review?.review_id ?? preview.binding_hash}`;
+    const saved = draftCardStates.get(stateKey);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [receipt, setReceipt] = useState<DraftJournalReceipt | null>(null);
-    const [discardPreview, setDiscardPreview] = useState<DraftJournalDiscardPreview | null>(null);
-    const [discardReceipt, setDiscardReceipt] = useState<DraftJournalReceipt | null>(null);
+    const [receipt, setReceipt] = useState<DraftJournalReceipt | null>(saved?.receipt ?? null);
+    const [discardPreview, setDiscardPreview] = useState<DraftJournalDiscardPreview | null>(
+        saved?.discardPreview ?? null,
+    );
+    const [discardReceipt, setDiscardReceipt] = useState<DraftJournalReceipt | null>(saved?.discardReceipt ?? null);
+
+    function persistState(next: DraftCardState) {
+        draftCardStates.set(stateKey, next);
+        setReceipt(next.receipt);
+        setDiscardPreview(next.discardPreview);
+        setDiscardReceipt(next.discardReceipt);
+    }
 
     const canApproveCreate = Boolean(preview.writes_enabled && preview.review && slug && !receipt);
 
@@ -1028,7 +1047,9 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
             setError(result.error);
             return;
         }
-        if (result.receipt) setReceipt(result.receipt);
+        if (result.receipt) {
+            persistState({ receipt: result.receipt, discardPreview: null, discardReceipt: null });
+        }
     }
 
     async function handleRequestDiscardPreview() {
@@ -1041,7 +1062,9 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
             setError(result.error);
             return;
         }
-        if (result.preview) setDiscardPreview(result.preview);
+        if (result.preview) {
+            persistState({ receipt, discardPreview: result.preview, discardReceipt });
+        }
     }
 
     async function handleConfirmDiscard() {
@@ -1059,8 +1082,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
             return;
         }
         if (result.receipt) {
-            setDiscardReceipt(result.receipt);
-            setDiscardPreview(null);
+            persistState({ receipt, discardPreview: null, discardReceipt: result.receipt });
         }
     }
 
@@ -1179,7 +1201,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
                                 type="button"
                                 className="ba-card-btn"
                                 disabled={busy}
-                                onClick={() => setDiscardPreview(null)}
+                                onClick={() => persistState({ receipt, discardPreview: null, discardReceipt })}
                             >
                                 Keep draft
                             </button>
