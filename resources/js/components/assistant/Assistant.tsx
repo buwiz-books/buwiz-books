@@ -865,8 +865,15 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     function captureFocus() {
         const active = document.activeElement;
-        if (active instanceof HTMLElement && !box.current?.contains(active)) {
+        if (
+            active instanceof HTMLElement &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !box.current?.contains(active)
+        ) {
             previousFocus.current = active;
+        } else {
+            previousFocus.current = null;
         }
     }
 

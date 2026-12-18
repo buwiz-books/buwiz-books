@@ -191,7 +191,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 |---|---|---|---|---|---|---|---|---|
 | F0.1 | FE | Merge [PR #128](https://github.com/buwiz-books/buwiz-books/pull/128) | No `Pin` in `main` build | [x] | [x] | [x] | [x] | [x] merged |
 | F0.2 | BE | Merge [PR #127](https://github.com/buwiz-books/buwiz-books/pull/127) (new commits by fullstackcrabs to review) | Blueprint fallback removable | [x] | [ ] | [x] | [x] | [ ] |
-| F0.3 | FE | P0.2 navbar badge for running/ready; Escape returns focus | Badge reveals no answer text | [x] | [x] | [x] | [x] | F0.3 PR |
+| F0.3 | FE | P0.2 navbar badge for running/ready; Escape returns focus | Badge reveals no answer text | [x] | [x] | [x] | [x] | PR #164 |
 | F0.4 | FE | P0.3/P0.4 Ledger footer clearance; 320–1440px, dark, long names | Footer always readable/clickable | [ ] | [ ] | [ ] | [ ] | [ ] |
 
 ### F1 · TMP registry core
