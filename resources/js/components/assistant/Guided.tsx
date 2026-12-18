@@ -195,7 +195,9 @@ export function Guided({ slug, input, calendar, operations, view, draft, initial
     const choose = useEffectEvent(() => {
         if (pending && !loadingOptions) {
             setPending(false);
-            options[position]?.select();
+            if (!lookup || options.length === 1) {
+                options[position]?.select();
+            }
         }
     });
     useEffect(() => {

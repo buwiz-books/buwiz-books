@@ -47,6 +47,15 @@ export function PeriodPicker({ calendar, limits, initial, query, index, reset, p
     const [date, setDate] = useState(initial?.mode === 'date' ? initial.date : '');
     const [ranges, setRanges] = useState(initial?.mode === 'ranges' ? initial.ranges : [blank()]);
     const choices = periodChoices(year, mode, query);
+    const initialOffset =
+        !query && initial && initial.mode === mode && 'year' in initial && initial.year === year
+            ? initial.mode === 'month'
+                ? initial.month - 1
+                : initial.mode === 'quarter'
+                  ? initial.quarter - 1
+                  : 0
+            : 0;
+    const selectedIndex = choices.length ? (index + initialOffset) % choices.length : 0;
     const error = rangeError(ranges, limits);
     function changeYear(next: number) {
         if (next < 1000 || next > 9998) return;
@@ -100,7 +109,7 @@ export function PeriodPicker({ calendar, limits, initial, query, index, reset, p
                             key={label}
                             role="option"
                             id={`ba-period-${i}`}
-                            aria-selected={i === index % choices.length}
+                            aria-selected={i === selectedIndex}
                             data-picker-choice
                             onClick={() => pick(value)}
                         >

@@ -814,7 +814,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             {guided ? (
                 !panel && (
                     <Guided
-                        key={`${slug}:${role}:${thread.id}:${JSON.stringify(view)}`}
+                        key={`${slug}:${role}:${thread.id}`}
                         slug={slug}
                         input={input}
                         calendar={calendar}
