@@ -606,12 +606,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [queryBusy, setQueryBusy] = useState(false);
 
     async function submitExploratoryQuery() {
-        if (queryBusy || !codemodeQueryAvailable) return;
+        if (queryBusy || thread.queue.length > 0 || !codemodeQueryAvailable) return;
         setQueryBusy(true);
         const threadRef = thread.reference ?? crypto.randomUUID();
-        if (!thread.reference) {
-            update(selected, (t) => (t.reference ? t : { ...t, reference: threadRef }));
-        }
         const turnId = crypto.randomUUID();
         const label = `Exploratory query · ${queryMeasure.replace('_', ' ')} by ${queryGroupBy.replace('_', ' ')} (${queryFrom} to ${queryTo})`;
         const controller = new AbortController();
@@ -993,7 +990,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     function sendSpoken(words: string): boolean {
         stopAllSpeech();
         const cleaned = words.trim();
-        if (!cleaned || isCommand(cleaned) || uploading) return false;
+        if (!cleaned || isCommand(cleaned) || uploading || queryBusy) return false;
         if (stale) {
             update(selected, (t) => ({ ...t, draft: t.draft.trim() ? t.draft : cleaned }));
             inspect(stale.id);
@@ -1018,7 +1015,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             open('inspect');
             return;
         }
-        if (!canSend(thread.draft) || uploading) return;
+        if (!canSend(thread.draft) || uploading || queryBusy) return;
         const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
         update(selected, (t) => enqueue(t, available, view, ids));
         if (!expanded) setReading('expanded');
@@ -1908,7 +1905,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                 <button
                                     type="submit"
                                     className="ba-action ba-action-primary w-full"
-                                    disabled={queryBusy}
+                                    disabled={queryBusy || busy}
                                 >
                                     {queryBusy ? 'Running query…' : 'Run exploratory query'}
                                 </button>
