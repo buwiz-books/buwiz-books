@@ -617,7 +617,11 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [queryBusy, setQueryBusy] = useState(false);
 
     const [draftAccountsSlug, setDraftAccountsSlug] = useState<string | null>(null);
+    const [draftAccountQuery, setDraftAccountQuery] = useState('');
     const [draftAccounts, setDraftAccounts] = useState<Array<{ value: string; label: string; detail: string }>>([]);
+    const [draftKnownAccounts, setDraftKnownAccounts] = useState<
+        Record<string, { value: string; label: string; detail: string }>
+    >({});
     const [draftDate, setDraftDate] = useState('2026-12-20');
     const [draftDescription, setDraftDescription] = useState('Accrue December office utilities');
     const [draftDebitAccount, setDraftDebitAccount] = useState('');
@@ -627,8 +631,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     useEffect(() => {
         if (panel !== 'draft') return;
-        if (draftAccountsSlug === slug && draftAccounts.length > 0) return;
         const controller = new AbortController();
+        const slugChanged = draftAccountsSlug !== slug;
+        const query = slugChanged ? '' : draftAccountQuery.trim();
+        if (slugChanged) setDraftAccountQuery('');
         void candidates(
             {
                 slug,
@@ -641,19 +647,49 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     required: true,
                 },
             },
-            '',
+            query,
             controller.signal,
         )
             .then((items) => {
                 if (controller.signal.aborted) return;
+                const active = items.filter((item) => !item.detail.split(' · ').includes('Inactive'));
                 setDraftAccountsSlug(slug);
-                setDraftAccounts(items);
-                setDraftDebitAccount(items[0]?.value ?? '');
-                setDraftCreditAccount(items[1]?.value ?? '');
+                setDraftAccounts(active);
+                setDraftKnownAccounts((prev) => {
+                    const next = slugChanged ? {} : { ...prev };
+                    for (const item of active) next[item.value] = item;
+                    return next;
+                });
+                if (slugChanged) {
+                    setDraftDebitAccount(active[0]?.value ?? '');
+                    setDraftCreditAccount(active[1]?.value ?? '');
+                } else {
+                    setDraftDebitAccount((prev) => prev || (active[0]?.value ?? ''));
+                    setDraftCreditAccount((prev) => prev || (active[1]?.value ?? ''));
+                }
             })
             .catch(() => {});
         return () => controller.abort();
-    }, [panel, slug, draftAccountsSlug, draftAccounts.length]);
+    }, [panel, slug, draftAccountsSlug, draftAccountQuery]);
+
+    const draftAccountOptions = useMemo(() => {
+        const seen = new Set<string>();
+        const list: Array<{ value: string; label: string; detail: string }> = [];
+        for (const id of [draftDebitAccount, draftCreditAccount]) {
+            const known = id ? draftKnownAccounts[id] : undefined;
+            if (known && !seen.has(known.value)) {
+                seen.add(known.value);
+                list.push(known);
+            }
+        }
+        for (const item of draftAccounts) {
+            if (!seen.has(item.value)) {
+                seen.add(item.value);
+                list.push(item);
+            }
+        }
+        return list;
+    }, [draftAccounts, draftKnownAccounts, draftDebitAccount, draftCreditAccount]);
 
     async function submitDraftJournalPreview() {
         if (draftBusy || thread.queue.length > 0 || !draftDebitAccount || !draftCreditAccount) return;
@@ -2059,6 +2095,17 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                         onChange={(e) => setDraftDescription(e.target.value)}
                                     />
                                 </label>
+                                <label className="flex flex-col gap-0.5">
+                                    <span className="text-[11px] opacity-75">Filter active accounts</span>
+                                    <input
+                                        type="search"
+                                        className="ba-inline-input"
+                                        aria-label="Filter draft accounts"
+                                        placeholder="Search active accounts by name or code…"
+                                        value={draftAccountQuery}
+                                        onChange={(e) => setDraftAccountQuery(e.target.value)}
+                                    />
+                                </label>
                                 <div className="grid grid-cols-2 gap-1.5">
                                     <label className="flex flex-col gap-0.5">
                                         <span className="text-[11px] opacity-75">Debit account</span>
@@ -2068,7 +2115,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             value={draftDebitAccount}
                                             onChange={(e) => setDraftDebitAccount(e.target.value)}
                                         >
-                                            {draftAccounts.map((a) => (
+                                            {draftAccountOptions.map((a) => (
                                                 <option key={a.value} value={a.value}>
                                                     {a.label}
                                                 </option>
@@ -2083,7 +2130,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             value={draftCreditAccount}
                                             onChange={(e) => setDraftCreditAccount(e.target.value)}
                                         >
-                                            {draftAccounts.map((a) => (
+                                            {draftAccountOptions.map((a) => (
                                                 <option key={a.value} value={a.value}>
                                                     {a.label}
                                                 </option>
