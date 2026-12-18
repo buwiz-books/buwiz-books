@@ -1985,6 +1985,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         runnable={runnable}
                         attached={!!(thread.items.length || thread.images.length || uploading)}
                         run={(draft, label) => {
+                            if (queryBusy) return;
                             const reference = thread.reference ?? crypto.randomUUID();
                             const turn = crypto.randomUUID();
                             update(selected, (t) => enqueueActivity(t, draft, label, reference, turn));
