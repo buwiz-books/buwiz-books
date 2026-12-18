@@ -39,7 +39,7 @@ import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavio
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
-import { ledgerItem } from '@/components/transactions/assistant';
+import { ledgerItem, ledgerTotal } from '@/components/transactions/assistant';
 import { getJsonHeaders } from '@/lib/csrf';
 import { parseContentDispositionFilename, triggerBlobDownload } from '@/lib/csv';
 import { formatMoney } from '@/lib/money';
@@ -716,10 +716,17 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         Record<string, InlineRowEdit & { rowId: string; line_account_id?: string }>
     >({});
     const [isApplyingBatch, setIsApplyingBatch] = useState(false);
+    const [totalSlot, setTotalSlot] = useState<HTMLDivElement | null>(null);
+    const shortcut = useMemo(() => {
+        if (!totalSlot || pageMode !== 'view' || !props.applied_filter || !selectedAccount) return;
+        const total = ledgerTotal(props.applied_filter, buildQueryParams(), selectedAccount);
+        return total && { ...total, slot: totalSlot };
+    }, [totalSlot, pageMode, props.applied_filter, selectedAccount, buildQueryParams]);
     useAssistantSource(
         useMemo<AssistantSource>(
             () => ({
                 scope: 'page',
+                shortcut,
                 view:
                     pageMode === 'view' && props.applied_filter
                         ? { page: 'ledger', filter: props.applied_filter }
@@ -741,7 +748,16 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                 ),
                             ),
             }),
-            [pageMode, props.applied_filter, selectedAccountId, selectedAccount, serverRows, mergedGroups, currency],
+            [
+                pageMode,
+                props.applied_filter,
+                selectedAccountId,
+                selectedAccount,
+                serverRows,
+                mergedGroups,
+                currency,
+                shortcut,
+            ],
         ),
     );
     const [isDeletingBatch, setIsDeletingBatch] = useState(false);
@@ -1743,6 +1759,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
                         {selectedAccount && (
                             <AccountSummaryCard
+                                totalSlot={setTotalSlot}
                                 accountName={selectedAccount.name}
                                 accountNumber={selectedAccount.account_number}
                                 accountType={selectedAccount.account_type}

@@ -1,0 +1,337 @@
+# Books assistant · TMP-aligned capability audit and serial build tracker
+
+**Revision 3.2 · 15 Dec 2026 · Implementation tracker.** Extends the [AI-native plan](https://github.com/buwiz-books/buwiz-books/blob/devin/1797238586-ai-native-plan/docs/plans/ai-native-plan.md) (Rev 2, P1–P3 in particular) and adopts the **Tool Mapping Protocol** from [buwiz-bot/tmp](https://github.com/buwiz-bot/tmp) (Draft 0.4). This revision plans the harness, not permission to implement it or enable writes.
+
+Rules carried over: **Books calculates and enforces; AI interprets and explains. A suggestion never grants permission.** From TMP: **if an operation or token cannot be resolved, fail closed. "Not mapped" beats a confident guess.**
+
+**Decision:** Make [F5](#f5--minimal-books-ai-harness-rev-2-p23) a small intent adapter, not a second agent system. **F2** owns input resolution, **F3** owns execution and evidence, **F4** supplies guided input, **F5** supplies ordinary language, and **F6** owns server approval. Both paths meet before resolution. See [the probe and worked cases](#36--minimal-harness-design).
+
+## Resume here
+
+**Last checkpoint:** [F4 guided chat][f4-pr] implements one to four independent local pilot reads. The next planned task is [F5.1](#f5--minimal-books-ai-harness-rev-2-p23): project eligible operations and test routing without calling a provider. Check the [continuation log](#continuation-log) and the active PR's latest commits and CI before resuming. Do not treat a draft PR as merged or a pilot as released.
+
+**Source of truth:** Update this tracker on the active Books feature branch, not just in a chat attachment. For each change, commit and push a checkpoint to that PR branch. Record what changed, what was verified, and what remains in the continuation log. Leave pending checks unchecked. When starting the next feature, carry this file forward from the latest branch in the series.
+
+## 1. Implementation baseline at F1
+
+Checked [Books main](https://github.com/buwiz-books/buwiz-books/tree/3ad74e781bbcb701dee495c2c3de4a1c11993e2c), [F1 branch](https://github.com/buwiz-books/buwiz-books/tree/0d80139c74f7a0c02405e64aa01ebc254f7f3533), [plan](https://github.com/buwiz-books/buwiz-books/blob/f97a25a0b68f6ac818c857458f1a51c4f68d3d3b/docs/plans/ai-native-plan.md) and [TMP](https://github.com/buwiz-bot/tmp/tree/6bac8661980f118fa8ad18a1657feba33690424e). The launcher, Markdown, local cards and voice work landed in [PR #128](https://github.com/buwiz-books/buwiz-books/pull/128). [PR #134](https://github.com/buwiz-books/buwiz-books/pull/134) addresses Ledger clearance. [PR #132](https://github.com/buwiz-books/buwiz-books/pull/132) is a draft, not on main: eight role-filtered previews, **zero executable operations**. The interactive composer is a prototype, not evidence of provider, policy or ledger integration.
+
+## 2. Capability audit at F1
+
+✅ done · 🟡 partial · ❌ missing
+
+| Capability | Backend at baseline | Frontend at baseline | Status |
+|---|---|---|---|
+| Threads / new session | Stateless handler | In-memory threads + per-thread queue; lost on reload | 🟡 |
+| Tool / function calls | Gateway has `Ai::json`, `AiTool`, `Ai::complete`; assistant uses `Ai::text` with no tools. No verified operation handlers yet. | Preview only on F1; no run steps | 🟡 |
+| Token → context resolution | None. Only user-picked snapshots (`@` browses items registered on Transactions pages) | `@` picker, Transactions only | 🟡 |
+| Guided chat | None | Palette of client commands only | ❌ |
+| Codemode / multi-step | None | None | ❌ |
+| Memory | None (telemetry only) | Replays last 4 answers (Rev 2 P3.3 regression) | ❌ |
+| Subthreads / subagents / background | Jobs exist, none for assistant | None | ❌ |
+| Verified financial answers | None | `Financial` card echoes an attached snapshot | ❌ |
+| Markdown + internal links | Prompt-guided | Safe renderer, page-level allowlist, no record positions | 🟡 (#128) |
+| Generative UI | Prompt allows one `books` card | json-render 0.24 catalog: `Financial`, `Choice`, `Approval` | 🟡 (#128) |
+| Permission approval | Role gate only | Client-only one-time approval | 🟡 (#128) |
+| Choice + custom answer | — | Single/multi/custom/dismiss | ✅ (#128) |
+| Voice / live / read-aloud | — | Dictation, continuous live dictation, per-reply read-aloud; no conversation loop; real mic unverified | 🟡 (#128) |
+
+## 3. TMP inside Books
+
+### 3.1 Concept mapping
+
+| TMP term | Books meaning | Example |
+|---|---|---|
+| Operation | A named, typed Books read (later: staged action) | `ledger.account_activity` |
+| Surface | Where it executes | `sql` (fixed template under RLS), `service` (existing Rust report/ledger service), `workflow` (ordered operations), `ui` (local navigation/focus) |
+| Parameter | Typed input with a **token kind** | `$account:1010`, `$period:2026-12` |
+| Resolver | Turns a token into candidates and a verified context object | `books:accounts`, `books:periods` |
+| Effect / risk / approval | Gate before invoke | `read_only/low/not_required`; `draft_write/high/required` |
+| Output policy | Shapes the result for UI and model | `metric_card`, `ranking`, `journal_list`, `json_projection` |
+| Evidence | Why the operation map is trusted | parity test vs page service, human review |
+| Run envelope | Result + provenance | operation ID, resolved tokens, summary, omitted counts, invocation ID |
+| `last-resolve` | Follow-up scope | short-lived server scope token per thread (fixes P3.3) |
+
+### 3.2 Tokens (one grammar for user and agent)
+
+`!` starts guided actions; `/` is for skills or existing command aliases, `@` for context and `#` for accessible threads/channels. `$name:value` represents a field **within one action**. Store typed parts keyed by action instance, not parsed display strings. Show removable labels, never raw secrets. These examples are illustrative, not instructions to construct a request from text.
+
+| Token | Resolver | Data source | Provenance |
+|---|---|---|---|
+| `@view` | `view:current` | Applied page state (account, period, filters, active tab) | verified after server re-read |
+| `$account:1010` / `$category:utilities` | `books:accounts`, `books:categories` | SQL template under `with_workspace_context` | verified |
+| `$period:2026-12`, `$period:this-quarter` | `books:periods` | Workspace timezone + `fiscal_year_start_month` | verified |
+| `$journal:JE-000014` | `books:journals` | SQL template | verified |
+| `$party:…`, `$department:…`, `$location:…` | `books:reference` | SQL template | verified |
+| `$report:profit-loss` | `books:reports` | `Reports::*` services | verified |
+| `$reconciliation:…`, `$proposal:…`, `$rule:…` | `books:reconciliations`, `books:proposals`, `books:rules` | Existing read projections | verified |
+| `@file:…` | `attachment:files` | Existing PNG/JPEG path; other formats require separate support | **unverified** |
+| `@text:…` / `@row:…` | `attachment:snapshots` | Pasted text or page snapshot (today's attachments) | **unverified** |
+| `@memory:…` | `memory:preferences` | User-approved preferences | user-stated |
+
+Every resolver implements two calls:
+- `candidates(prefix, ctx) → [{value, label, detail}]` for completion and choice cards.
+- `resolve(value, ctx) → {kind, id, label, data, provenance, version}`, or `not_mapped` / `ambiguous(candidates)` / `denied`.
+
+The same calls serve the **guided chat UI** and the **agent**. Only Books sees internal IDs and runs the resolvers. Model suggestions are not resolved values.
+
+### 3.3 Proposed operation after parity checks (illustrative, not the F1 wire format)
+
+```json
+{
+  "id": "ledger.account_activity",
+  "surface": "service",
+  "intent": ["total transactions", "activity", "how much in", "cash in bank"],
+  "parameters": [
+    {"name": "account", "kind": "account", "required": true, "resolver": "books:accounts", "default": "@view"},
+    {"name": "period", "kind": "period", "required": true, "resolver": "books:periods", "default": "@view"},
+    {"name": "status", "kind": "enum", "values": ["posted", "draft"], "default": "posted"}
+  ],
+  "policy": "WorkspacePolicy::draft_journals",
+  "effect": "read_only", "risk": "low", "approval": "not_required",
+  "limits": {"max_days": 366, "max_refs": 10, "max_bytes": 32768},
+  "output_policy": {"mode": "metric_card", "evidence": "journal_list"},
+  "metric_version": 1,
+  "preview_only": false, "enabled": true, "verified": true,
+  "evidence": ["parity:ledger_page", "human_review"]
+}
+```
+
+### 3.4 One flow, two drivers
+
+```text
+! guided / Total / typed choice ────────────────────┐
+Ordinary question → exact match or one AI proposal ─┴→ IntentDraft
+    → Books: permitted operation → resolve typed fields → validate scope
+        missing or ambiguous → inline field → resume draft, not the model
+        unavailable or denied → stop
+        restricted → stop until enabled and explicitly approved
+        ordinary read → reauthorize → fixed handler → evidence → result card
+```
+
+Keep list, complete, resolve and invoke as **Books functions**, not four model tools. No model-visible execution handle, unconstrained loop, second registry, provider SDK or separate service. Native function calling is a possible alternative transport later, not a requirement for F5.
+
+### 3.5 What is **not** ported from `tmp-agent`
+
+`/execute` (shell), `/db/query` (free SQL), `/read_file` and `/write_file` (filesystem) and untyped prompt subagents conflict with Rev 2 and Books tenancy. Books gets the protocol and registry, not those endpoints. The `tmp-core` resolver also runs shell commands and has no license file, so Books implements the protocol natively with JSON-compatible records and shared conformance fixtures rather than depending on the crate.
+
+### 3.6 · Minimal harness design
+
+**Probe: what to keep and what to change**
+
+| Observed boundary | Implementation decision |
+|---|---|
+| [Chat handler](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/http/handlers/assistant.rs#L32-L92) strictly parses legacy snapshots/history/images and calls `Ai::text`. | Preserve that route and contract. Put a strict versioned branch before constructing the legacy prompt. F5 is a small Rust module under `src/assistant`, not logic in the HTTP handler. |
+| [Gateway](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/mod.rs#L97-L200) already handles structured replies, repair, fallback and invocation accounting. [Rules scans](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/business_rules/scans.rs#L88-L110) check typed replies against source data. | Follow that pattern with `Ai::json`, `AiCapability::Text`, a dedicated task name and a registry-derived schema. [Generic parsing](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/mod.rs#L444-L453) accepts JSON inside prose. Enforce strict whole-response parsing for planning only, not a global behavior change. |
+| [F1 registry](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/assistant/tmp.rs#L323-L345) separates previews from permitted operations. [Client v1](https://github.com/buwiz-books/buwiz-books/blob/0d80139/resources/js/components/assistant/operations.ts) requires preview flags. | Keep v1 closed. Project a separate, versioned runnable catalog from the same registry, filtered by active role, policy, handler availability and evidence. Never promote a preview by changing client flags. |
+| [Threads](https://github.com/buwiz-books/buwiz-books/blob/0d80139/resources/js/components/assistant/threads.ts#L74-L112) turn Choice answers into new questions and replay recent replies. | TMP clarification must instead submit a typed selection against the original turn. Keep the old Choice path for ordinary conversation. Exclude verified answers, pending drafts and evidence from provider history **before** the first read ships. |
+| [TMP resolve result](https://github.com/buwiz-bot/tmp/blob/6bac866/tmp-core/src/resolve.rs#L7-L36) distinguishes parameter sources and gate metadata. | Keep that separation, not the executable command string. Only Books constructs the gate, computes amounts and supplies links or card types. |
+
+**One proposed turn contract**
+
+Use a single `plan(question, allowed_operations, scope_choices)` function with no permissions or domain service handles. The caller owns state: `draft → needs_input → ready → result`, or a terminal stop. Skip `needs_input` if complete. Do not hold a worker open between messages.
+
+1. **Entry.** Reuse `POST /w/{slug}/assistant/messages`. Legacy bodies stay unchanged. For v2, ordinary typed messages enter `question` without a mode toggle; explicit actions use `operation`; `resume` supplies a pending handle plus typed answers; `follow_up` uses a verified scope reference. Keep explicit snapshot/vision chat separate. Mixed requests ask the user to separate the attachment from a verified calculation. Reject unknown combinations. Capture applied view and thread at enqueue, not after navigation.
+2. **Route locally first.** An explicit action, an exact unambiguous phrase or a scoped continuation needs no model. Suggestions from a fuzzy match require confirmation. For unresolved intent only, send the current question, a short list of allowed operation descriptions/field names and opaque scope choices. No history, account lists, raw filters, attachments, balances or credentials. If there are no eligible operations, do not call the planner. For clearly conversational questions retain plain chat; never downgrade an unresolved financial request to a guessed answer.
+3. **Plan once.** Accept exactly one of `propose`, `clarify` or `unsupported`. A proposal carries one allowed operation key and parameter hints referencing literal words from the question or server-issued scope choices. Validate field membership, uniqueness, source spans and types. No model-generated IDs, computed dates, amounts, permissions, links or executable payloads. Example below. Malformed output, multiple operations or an unsupported request → a Books chooser or unavailable state, not free-form financial prose.
+4. **Resolve in Books.** Both paths build the same `IntentDraft`. Use explicit user input first, then relevant confirmed view or last verified scope as appropriate. Ask on conflicting scopes, missing fields or ambiguous names; never choose a fuzzy match silently. A view is a hint until re-read. Validate required fields, cardinality, date bounds and allowed filters. Never silently drop a filter. A guided field remains editable even when the page suggests a value.
+5. **Pause without a model loop.** `choose` contains the missing field specifications and permitted candidates from F2, plus an opaque, short-lived server-verifiable draft reference. Bind it to actor, workspace, thread, turn, operation/version, normalized inputs, view version and expiry. No open database transaction while waiting. On resume, reauthorize, verify the handle and re-resolve custom answers. Reject stale, mismatched or replayed submissions; dismiss cancels. No second inference, no automatic memory and no need for durable threads in F5.
+6. **Execute or stop.** One F3 dispatcher rechecks policy, live membership, scope, handler, evidence, limits and F1 gate in workspace context. `denied` never becomes a request for approval. Ordinary reads need no approval. Fail closed for elevated/high-risk or mutating operations until F6 and explicit feature authorization; approval cannot enable a disabled action. Return server-built results and citations, not a second narration call. Emit only safe correlation IDs, policy outcome, durations, counts, versions and provider attempt IDs.
+
+Example of the **entire allowed model contribution** for “Show activity for Cash in Bank this month” if exact routing fails:
+
+```json
+{
+  "kind": "propose",
+  "operation": "ledger.account_activity",
+  "hints": [
+    {"field": "account", "source": "question", "text": "Cash in Bank"},
+    {"field": "period", "source": "question", "text": "this month"}
+  ]
+}
+```
+
+Books resolves the account under workspace permissions, turns “this month” into the actual dates using the workspace clock and applies the declared status default. If two accounts match, show only that picker. **The model never sees the candidate records.**
+
+**Cost and reliability.** Proposed pilot: at most one logical plan, two provider HTTP attempts total and a 10-second planning deadline, including retries, schema fallback and repair. Enforce the shared cap in the gateway/transport, not just the caller: the current gateway can retry per candidate and the [compatible adapter](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/providers/openai.rs#L10-L17) can retry without native schema. Reuse [existing reservations](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/usage.rs), rate limits and authorized model chains. No DB transaction during inference. Disable planning independently of direct reads. Provider outage, timeout, cancellation or quota must not trigger a different financial answer or late execution.
+
+**Parity cases to run before enabling F5**
+
+| User action | Expected Books behavior | Logical AI plans |
+|---|---|---|
+| `! Category activity` → `$utilities` → `$period` | Guided inputs only. Missing required fields block Run. | 0 |
+| Ordinary request with the same explicit scope | Same normalized arguments, handler, result, evidence and permissions as guided; assert both paths with a fixed clock. | 0 if exact, otherwise 1 |
+| Ambiguous account; user chooses a match | Only authorized options; apply to the original pending turn. Dismissal runs nothing. | 0 additional |
+| “Compare previous period” | Until F7, unavailable, not invented. Once enabled, resolve `analysis.compare` against the verified scope, or ask for just the missing scope via the same picker. | 0–1 |
+| User asks for two operations | Do not drop one or infer an execution order. Ask which to start; multiple explicit guided actions keep separate fields and gates. Dependent chains wait for F8. | At most 1 |
+| “Change this entry” or elevated command | No effect in the pilot. Later, only an authorized, enabled operation may present a server-bound review. | No model approval |
+| Unknown operation, preview, expired scope, role change, provider disabled | No unauthorized call, no leakage; distinguish empty, denied, unavailable and needs-input. Direct permitted reads still work without AI. | 0 when already known |
+
+## 4. Decisions (defaults proposed)
+
+| # | Decision | Default |
+|---|---|---|
+| D0 | Implement TMP natively in Books vs depend on `tmp-core` | Native module `src/assistant/tmp/`, JSON-compatible records, shared fixtures |
+| D1 | Codemode | TMP `workflow` surface: ≤4 typed operations, no code execution |
+| D2 | Server thread persistence | Questions, tokens and run envelopes (no financial result bodies), RLS, 30-day retention |
+| D3 | Memory | `@memory` tokens created only via approval |
+| D4 | Subagents | Background runs on the existing `ai` queue that open as child threads |
+| D5 | Writes (P6) | Operations with `effect != read_only` stay disabled until P6 authorization; gate is built now |
+| D6 | Minimal harness | One structured intent, no model tool loop. Revisit native tools only if F13 shows a concrete gain on the same fixtures, with equivalent authorization and attempt limits. |
+
+## 5. Serial build tracker
+
+One feature at a time, **BE then FE**, one PR per feature (stacked if the previous is unmerged). Columns move left→right: **Done · Reviewed · Fixed · Validated · PR**. FE validation = tests + browser screenshot + recording. BE validation = full relevant `cargo test`.
+
+### F0 · Land existing work (Rev 2 P0)
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F0.1 | FE | Merge [PR #128](https://github.com/buwiz-books/buwiz-books/pull/128) | No `Pin` in `main` build | [x] | [x] | [x] | [x] | [x] merged |
+| F0.2 | BE | Merge [PR #127](https://github.com/buwiz-books/buwiz-books/pull/127) (new commits by fullstackcrabs to review) | Blueprint fallback removable | [x] | [ ] | [x] | [x] | [ ] |
+| F0.3 | FE | P0.2 navbar badge for running/ready; Escape returns focus | Badge reveals no answer text | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F0.4 | FE | P0.3/P0.4 Ledger footer clearance; 320–1440px, dark, long names | Footer always readable/clickable | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F1 · TMP registry core
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F1.1 | BE | `src/assistant/tmp.rs`: static registry, typed policies, parameters, limits, evidence, preview validation | Draft ops never invokable | [x] | [x] | [x] | [x] | [#132](https://github.com/buwiz-books/buwiz-books/pull/132) draft |
+| F1.2 | BE | Registry invariant tests; actual resolver failure paths belong to F2 | Preview and effective approval rules tested | [x] | [x] | [x] | [x] | [#132](https://github.com/buwiz-books/buwiz-books/pull/132) draft |
+| F1.3 | BE | `GET /w/{slug}/assistant/operations` v1 previews filtered by policy | Viewer/outsider see none | [x] | [x] | [x] | [x] | [#132](https://github.com/buwiz-books/buwiz-books/pull/132) draft |
+| F1.4 | FE | `operations.ts` preview schema and role-aware palette | Preview drafts cannot send to AI | [x] | [x] | [x] | [x] | [#132](https://github.com/buwiz-books/buwiz-books/pull/132) draft |
+
+### F2 · Token resolvers (context from DB, services, files, text)
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F2.1 | BE | Resolver trait (`candidates`, `resolve`) + `books:accounts`, `books:categories` (ID, number, exact name; ambiguity → candidates with code + parent) | No fuzzy auto-pick; foreign IDs `denied` | [x] | [x] | [x] | [x] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.2 | BE | `books:periods` normalizes month, fiscal quarter, day or list of inclusive date pairs; `view:current` verifies applied scope | Workspace clock, fiscal boundary, leap day, relative “this month” through today. Reject incomplete, reversed, duplicate or over-limit ranges. Never double-count or silently merge. | [x] | [x] | [x] | [x] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.3 | BE | `books:journals`, `books:reference`, `books:reports` | RLS + policy per resolver | [x] | [x] | [x] | [x] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.4 | BE | `attachment:files`, `attachment:snapshots` wrap existing image/snapshot limits, tagged `unverified` | Never mixed into verified totals | [x] | [x] | [x] | [x] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.5 | BE | `POST /assistant/tokens` (complete) and `POST /assistant/tokens/resolve` sub-resources; strict bodies | V2 role matrix passes | [x] | [x] | [x] | [x] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.6 | BE | Extend field metadata with allowed control, min/max, repeatability, supported period modes and range limits. Use the same contract for both drivers. | Single-period handlers reject lists explicitly. Cap aggregate days and range count per operation. | [x] | [x] | [x] | [x] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.7 | FE | Shared picker and removable tags for `$` values; `@` stays context. Period starts in the current workspace year; edit restores selection. | One picker at a time. Month, quarter, date and editable range list. Add/remove pairs; Apply blocked on error. Keyboard, touch and screen reader. | [x] | [x] | [x] | [ ] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+| F2.8 | FE | Capture applied `AssistantSource.view` at enqueue on Ledger, Accounts, Category detail, Financials and Dashboard | No unsaved or pending filters; suppress stale responses | [x] | [x] | [x] | [ ] | [#135](https://github.com/buwiz-books/buwiz-books/pull/135) draft |
+
+**F2 evidence · 15 Dec 2026:** 737 Rust and 127 frontend tests passed locally. [Desktop and 390 px recording](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=a7fa2e00-4397-480a-8928-ea6c5acd281b): physical keyboard from an empty composer, direct `$util`, isolated Period and Include children pickers, Apply, Cancel and reopen. While selecting a value, hide action tags, other fields, `$ Values` and Review. Cancel discards only the current edit. Ledger applied scope checked in Chrome; other page integrations still need full browser coverage, plus physical touch and screen-reader checks. No model calls or financial writes.
+
+### F3 · First operations + run envelope
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F3.1 | BE | `ledger.account_activity` on `ledger_read` predicates, distinct journal counts | Cash in Bank Dec: 5 journals, ₱192,900/₱86,350, net ₱106,550 | [x] | [x] | [x] | [x] | [#136][f3-pr] draft |
+| F3.2 | BE | `accounts.category_activity` on `CategoryActivity::summary` | Utilities ₱15,000 vs bank ₱16,800 | [x] | [x] | [x] | [x] | [#136][f3-pr] draft |
+| F3.3 | BE | One internal dispatcher for both paths. Advertise runnable operations separately from v1 previews only after parity tests and human review. Gate and reauthorize each invocation, shape evidence and as-of time. | Unknown, preview, missing handler, unverified, disabled, restricted and unauthorized operations cannot run. No separate model-facing run endpoint. | [x] | [ ] | [x] | [x] | [#136][f3-pr] draft |
+| F3.4 | BE | Strict v2 messages: `operation`, `question`, `resume`, `follow_up`; result kinds `result`, `choose`, `empty`, `unavailable`, `denied`. Issue actor-bound short-lived draft/scope refs per §3.6. | Legacy request unchanged. Unsupported modes fail closed. No history or evidence in the planner payload. Safe duplicate resume and expiry tests. | [x] | [x] | [x] | [x] | [#136][f3-pr] draft |
+| F3.4a | FE | Validate v2 envelopes and separate verified turns from legacy `history()` before enabling direct reads | Switching back to chat cannot replay amounts, evidence, draft handles or typed answers | [x] | [x] | [x] | [x] | [#136][f3-pr] draft |
+| F3.5 | FE | Run step row: operation, resolved tokens, running/done/failed, elapsed; expand for params | Works with AI disabled | [x] | [x] | [x] | [x] | [#136][f3-pr] draft |
+| F3.6 | FE | Catalog `Metric` card from envelope; drill-down links from typed targets with filters + row anchor; inline journal list fallback | Model cannot set a figure or URL | [x] | [x] | [x] | [x] | [#136][f3-pr] draft |
+
+[f3-pr]: https://github.com/buwiz-books/buwiz-books/pull/136
+
+**F3 pilot evidence · 15 Dec 2026:** 743 Rust and 130 frontend tests passed locally. [Chrome reads and source links](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=f9406533-2e21-4c9e-b091-8ab35c9a1acf) and [390 px fix and retest](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=214e5d46-6f33-466c-84a6-869550bec611). Permission denial verified by HTTP, not a viewer browser session. A split-line fixture verified 12 journals counted, 10 cited, 2 omitted. No model calls or demo financial writes.
+
+**Pending release review:** human sign-off on both operations before production enablement. `BOOKS_ACTIVITY_PILOT` is local-only. Five-minute draft/scope references are single-use and process-local; another worker or restart requires a fresh read. Decide shared storage before multi-worker rollout.
+
+**Release boundary:** F3 can ship direct reads only after the F2 policy tests and F3 history isolation pass. Keep `question` disabled until F5. The shared draft is a typed data contract in F3; F4 adds the direct builder and F5 adds the language adapter.
+
+### F4 · Guided chat
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F4.1 | BE | Build a shared `IntentDraft` from explicit operations or exact matches. Use ranking for suggestions only. Validate each independent action in one message. | No inference; no fuzzy auto-pick. Reject incomplete batches before running any action. | [x] | [x] | [x] | [x] | [#137][f4-pr] draft |
+| F4.2 | FE | `!` → action → `$` field or value; keep focus, highlight best match, Enter to choose. Suggest view values without silently consuming fields. | No Tab; list above fixed composer, horizontal overflow, no repeat of full fields, required/optional labels and red invalid counts. | [x] | [x] | [x] | [x] | [#137][f4-pr] draft |
+| F4.2a | FE | Reuse F2 controls per action, including repeated actions in one draft. Block submission on missing or invalid fields. | Fixed count `1/4`, uncapped count only. Editing one action leaves the others intact. | [x] | [x] | [x] | [x] | [#137][f4-pr] draft |
+| F4.3 | FE | Preview line (`Cash in Bank · Dec 2026 · Posted`) with Run / Edit; tap **Total** on Ledger opens the same guided run | Zero provider calls | [x] | [x] | [x] | [x] | [#137][f4-pr] draft |
+
+[f4-pr]: https://github.com/buwiz-books/buwiz-books/pull/137
+
+**F4 pilot evidence · 15 Dec 2026:** 745 Rust tests passed (3 ignored), 133 frontend tests passed. [Desktop and 390 px Chrome](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=93232912-03ac-4899-b3dc-49992788c105) verified independent editing, repeated actions, incomplete-action blocking, ordered December results, Ledger totals and suggestions. [Slow catalog retest](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=3492d30d-ff8b-451a-8f8f-ffae3c33f0ab) verified the loading indicator. No AI calls or financial writes in the demo.
+
+**Scope:** One to four independent reads. `!` again or **+ Action** adds a read. Every action must pass validation before Books calculates any totals. Preview-only actions block execution of the whole message. Ledger offers **Posted total** or **Draft total** only for supported applied filters. The F3 production gate still applies. Screen reader and physical touch checks remain open.
+
+### F5 · Minimal Books AI harness (Rev 2 P2.3)
+
+**Start after F2–F4**, with one verified account read and one verified category read. No dependency on native tools, F9 persistence or a second runtime. F6 is a hard prerequisite for any approval-gated execution. Rows replace the earlier F5 loop; they are not additional parallel work.
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F5.1 | BE | Project eligible F3 operations into a narrow planning schema. Add pure routing tests for exact, ambiguous, unsupported, attachment and multi-intent turns. | No second catalog. Empty eligible set → no provider. Explicit and exact reads bypass inference. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.2 | BE | Add `assistant_plan` via the existing gateway with a planner-only strict parser and shared attempt/deadline budget. Integrate existing quota reservations. | Count retries, repairs and fallback HTTP sends. No mixed tools/schema, new credentials or open DB transaction. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.3 | BE | Convert one validated proposal to the same F4 draft. Reject invented source words, unknown fields, multiple proposals and out-of-scope references. | Prose or malformed output never becomes a verified answer. Books resolves actual dates, entities and filters. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.4 | BE | Connect v2 questions to F2 resolve and F3 dispatch. Resume only missing inputs using the bound draft. Recheck policy and cancellation before execution. | No inference on resume. Dismiss, stale view, role change, replay, preview and elevated operation tests. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.5 | BE | Compare the guided and planned paths on identical fixtures; add fake provider, timeout, no-provider, forced-denial and tenant-isolation tests. | Match operation, normalized scope, amounts and evidence, excluding run-specific IDs. No provider sees a verified answer. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.6 | FE | Route ordinary typed questions without requiring `!`; render F2 picker inline for `choose`, scoped to original thread and turn. | Only missing fields requested. Custom values re-resolve; dismissal cancels; choice never becomes a new prose prompt. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.7 | FE | Reuse F3 steps, cards and evidence. Show resolved scope, Edit, retry or guided fallback only when allowed. | Same card for both paths. No fabricated totals, no automatic navigation, no approval from a model card. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F5.8 | FE | Record desktop and narrow-screen parity runs with demo data: guided, no-model, Claude and SubQ Savant. | Capture provider attempts and input/output token counts, missing-input flow, stop and stale-response behavior. No writes. | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F6 · Operation gate (approval)
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F6.1 | BE | Add `approval_required` for eligible restricted actions. Bind approval per actor, workspace, action, payload hash, version, nonce and expiry. Consume once, reauthorize on invoke and audit. | Never accept `user_approved` from model/client. Editing invalidates consent; stale, replayed, expired, revoked and denied actions cannot run. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F6.2 | BE | Register `effect != read_only` operations as disabled until P6 authorization (D5); local `ui` draft-field op keeps client scope | Cannot be enabled by prompt | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F6.3 | FE | Approval card v2: operation, before/after, required permission, expiry; Approve/Deny; outcome; replaces client-only approval for server ops | Dismiss ≠ consent | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F7 · More operations (Rev 2 P2.2, P3.2)
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F7.1 | BE | `reports.profit_and_loss` | Dec 1–14 net ₱98,500, revenue ₱178,500 | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F7.2 | BE | `ledger.largest_expense`, `ledger.largest_journal` with ties | PO-000014/15 tie; JE-000001 = capital | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F7.3 | BE | `analysis.compare`, `analysis.breakdown` on scope token | “Why lower?” −₱68,970 | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F7.4 | FE | Catalog `Comparison`, `Breakdown`, `Ranking`; action buttons Compare / Break down / Open source / Include drafts | Buttons, not Markdown | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F8 · Workflow surface (safe codemode) — D1
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F8.1 | BE | `workflow` operations: ≤4 typed steps, outputs bind to later step tokens, stop on failure, each step gated | Step + latency caps | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F8.2 | FE | Plan checklist with per-step status and Cancel | Cancel stops remaining steps | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F9 · Threads and memory — D2, D3
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F9.1 | BE | Migrations `assistant_threads`, `assistant_turns` (question, tokens, run envelope refs), RLS, retention sweep; thread resource handlers | Cross-user/workspace reads fail | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F9.2 | BE | Extend F3 scope references to saved threads without retaining verified answer bodies | Expired scope requires refresh, never answer replay | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F9.3 | BE | `assistant_memories` + `memory:preferences` resolver; create only via approval | Never learned silently | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F9.4 | FE | Server thread list; resume after reload; rename/delete | Workspace switch isolates | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F9.5 | FE | “Remember this?” card + Memory panel (view/edit/delete) | Dismiss saves nothing | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F10 · Background runs and child threads — D4
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F10.1 | BE | Async run mode on `ai` queue for long workflows (first: P5.3 month-end check); status, cancel, Reverb event | Retry/cancel/recovery tests; system-model note | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F10.2 | FE | Tasks panel; result opens as child thread linked to parent turn; sparkle badge | Survives navigation | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F11 · Exceptions (Rev 2 P5.1–P5.2)
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F11.1 | BE | Operations `exceptions.statement_lines`, `exceptions.duplicates`, `exceptions.staged_missing`, `exceptions.stale_proposals` | Full server counts | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F11.2 | FE | Catalog `Exceptions` card + Dashboard/Review strip (≤3, Review link), no model call on load | Grouped by source ID | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F12 · Voice
+
+| ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|---|
+| F12.1 | FE | Real-mic dictation on Chrome desktop, Android Chrome, iOS Safari; unsupported fallback | Real-device recording | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F12.2 | FE | Conversation mode: auto-send after pause, spoken short answer, barge-in stop; spoken tokens go through F4 resolve | Stop always wins | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F12.3 | FE | Auto read-aloud toggle + voice/rate picker | Reads first line only | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+### F13 · Rollout and measurement
+
+| ID | Side | Task | Done | Rev | Fix | Val | PR |
+|---|---|---|---|---|---|---|---|
+| F13.1 | BE | Verify domain policies and read parity for Rev 2 pages 01–07, then 08–16, one page at a time. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F13.2 | BE | Compare guided, local routing and structured planning on the same questions: scope accuracy, false runs, clarification rate, latency, actual HTTP attempts and tokens. Require zero unauthorized or ungrounded executions before rollout. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F13.3 | BE | Run applicable V1–V7 provider, tenancy and failure tests with SubQ Savant, Claude and no-model mode. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F13.4 | FE | Verify approved surfaces and evidence links one page at a time; exclusion tests 17–23. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+## Continuation log
+
+15 Dec 2026 · The [F4 pilot][f4-pr] runs multiple independent [F3 reads][f3-pr] per guided message. [Implementation checkpoint](https://github.com/buwiz-books/buwiz-books/commit/31ff75b45e18ee264533d0a60360fa2ce0239d18) passed local Rust and frontend checks and desktop and narrow Chrome verification. See F4 for recordings. Next implementation: F5 minimal Books AI harness. Do not enable comparisons, writes or general workflows from sample UI behavior.

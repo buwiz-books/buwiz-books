@@ -21,7 +21,16 @@ use crate::tenancy::{CurrentWorkspace, WorkspaceContext, with_workspace_context}
 const ACCOUNT: &str = "ledger.account_activity";
 const CATEGORY: &str = "accounts.category_activity";
 const TTL: i64 = 300;
+const MAX_ACTIONS: usize = 4;
 type Fields = BTreeMap<String, Value>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Action {
+    operation: String,
+    metric_version: u32,
+    fields: Fields,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,21 +44,11 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
-    Operation {
-        operation: String,
-        metric_version: u32,
-        fields: Fields,
-    },
-    Resume {
-        draft: Uuid,
-        fields: Fields,
-    },
-    FollowUp {
-        scope: Uuid,
-    },
-    Question {
-        question: String,
-    },
+    Operation(Action),
+    Batch { actions: Vec<Action> },
+    Resume { draft: Uuid, fields: Fields },
+    FollowUp { scope: Uuid },
+    Question { question: String },
 }
 
 fn pilot() -> bool {
@@ -103,16 +102,43 @@ struct Owner {
     role: WorkspaceRole,
 }
 
-struct Draft {
+struct IntentDraft {
     operation: String,
     metric_version: u32,
     fields: Fields,
     record_version: Option<String>,
 }
 
+impl IntentDraft {
+    fn from_action(action: Action) -> Option<Self> {
+        let registry = books_registry();
+        let key = action.operation.trim();
+        let operation = if let Some(op) = registry.get(key) {
+            op
+        } else {
+            let mut matches = registry.all().iter().filter(|op| {
+                op.label.eq_ignore_ascii_case(key)
+                    || op.slash.eq_ignore_ascii_case(key)
+                    || op.intent.iter().any(|phrase| phrase.eq_ignore_ascii_case(key))
+            });
+            let only = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            only
+        };
+        Some(Self {
+            operation: operation.id.clone(),
+            metric_version: action.metric_version,
+            fields: action.fields,
+            record_version: None,
+        })
+    }
+}
+
 struct Saved {
     owner: Owner,
-    draft: Draft,
+    draft: IntentDraft,
     expires: i64,
     missing: Vec<String>,
 }
@@ -120,7 +146,7 @@ struct Saved {
 // No amounts or provider messages. A restart or different worker fails closed.
 static REFERENCES: LazyLock<Mutex<HashMap<Uuid, Saved>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn save(owner: Owner, draft: Draft, missing: Vec<String>) -> Option<Uuid> {
+fn save(owner: Owner, draft: IntentDraft, missing: Vec<String>) -> Option<Uuid> {
     let now = laravel::now().timestamp().as_second();
     let mut refs = REFERENCES.lock().ok()?;
     refs.retain(|_, entry| entry.expires > now);
@@ -140,7 +166,7 @@ fn save(owner: Owner, draft: Draft, missing: Vec<String>) -> Option<Uuid> {
     Some(id)
 }
 
-fn consume(id: Uuid, owner: Owner, answers: Option<Fields>) -> Option<Draft> {
+fn consume(id: Uuid, owner: Owner, answers: Option<Fields>) -> Option<IntentDraft> {
     let now = laravel::now().timestamp().as_second();
     let mut refs = REFERENCES.lock().ok()?;
     let entry = refs.get(&id)?;
@@ -184,50 +210,52 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
         if role.as_deref() != Some(owner.role.as_str()) {
             return Ok(json!({"kind":"denied"}));
         }
-        let draft = match request.message {
-            Message::Operation {
-                operation,
-                metric_version,
-                fields,
-            } => Some(Draft {
-                operation,
-                metric_version,
-                fields,
-                record_version: None,
-            }),
-            Message::Resume { draft, fields } => consume(draft, owner, Some(fields)),
-            Message::FollowUp { scope } => consume(scope, owner, None),
+        let drafts = match request.message {
+            Message::Operation(action) => vec![IntentDraft::from_action(action)],
+            Message::Batch { actions } => {
+                if !(2..=MAX_ACTIONS).contains(&actions.len()) {
+                    laravel::abort!(422, "Choose two to four actions")
+                }
+                actions.into_iter().map(IntentDraft::from_action).collect()
+            }
+            Message::Resume { draft, fields } => vec![consume(draft, owner, Some(fields))],
+            Message::FollowUp { scope } => vec![consume(scope, owner, None)],
             Message::Question { question } => {
                 if question.trim().is_empty() || question.len() > 4000 {
                     laravel::abort!(422, "Invalid question")
                 }
-                None
+                return Ok(unavailable());
             }
         };
-        let Some(draft) = draft else { return Ok(unavailable()) };
-        let Some(op) = books_registry()
-            .get(&draft.operation)
-            .and_then(|op| eligible(op, owner.role, pilot()))
-        else {
-            return Ok(unavailable());
-        };
-        if op.metric_version != draft.metric_version {
-            return Ok(unavailable());
-        }
         let calendar = Calendar::for_workspace(&current.workspace);
-        let result = run(
-            context,
-            owner,
-            &op,
-            draft,
-            calendar,
-            &current.workspace.functional_currency,
-        )
-        .await?;
-        if result.to_string().len() > op.limits.max_bytes {
-            return Ok(unavailable());
+        let batch = drafts.len() > 1;
+        let mut ready = Vec::with_capacity(drafts.len());
+        for draft in drafts {
+            let Some(draft) = draft else { return Ok(unavailable()) };
+            let Some(op) = books_registry()
+                .get(&draft.operation)
+                .and_then(|op| eligible(op, owner.role, pilot()))
+            else {
+                return Ok(unavailable());
+            };
+            if op.metric_version != draft.metric_version {
+                return Ok(unavailable());
+            }
+            match prepare(context.clone(), owner, &op, draft, calendar, batch).await? {
+                Preflight::Ready(read) => ready.push((op, read)),
+                Preflight::Stop(result) => return Ok(bounded(result, &op)),
+            }
         }
-        Ok(result)
+        let mut results = Vec::with_capacity(ready.len());
+        for (op, read) in ready {
+            let result = run(owner, &op, read, &current.workspace.functional_currency).await?;
+            let result = bounded(result, &op);
+            if !batch || result["kind"] == "unavailable" {
+                return Ok(result);
+            }
+            results.push(result);
+        }
+        Ok(json!({"kind":"batch","results":results}))
     })
     .await?;
     Ok(
@@ -236,14 +264,35 @@ pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -
     )
 }
 
-async fn run(
+fn bounded(result: Value, op: &Operation) -> Value {
+    if result.to_string().len() > op.limits.max_bytes {
+        unavailable()
+    } else {
+        result
+    }
+}
+
+struct PreparedRead {
+    draft: IntentDraft,
+    ranges: Vec<Range>,
+    record: Candidate,
+    status: &'static str,
+    children: bool,
+}
+
+enum Preflight {
+    Ready(PreparedRead),
+    Stop(Value),
+}
+
+async fn prepare(
     context: WorkspaceContext,
     owner: Owner,
     op: &Operation,
-    mut draft: Draft,
+    mut draft: IntentDraft,
     calendar: Calendar,
-    currency: &str,
-) -> laravel::Result<Value> {
+    batch: bool,
+) -> laravel::Result<Preflight> {
     let account = op.id == ACCOUNT;
     let field = if account { "account" } else { "category" };
     if json!(draft.fields).to_string().len() > 4096
@@ -306,7 +355,7 @@ async fn run(
             Resolution::Resolved { data, .. } => {
                 let candidate: Candidate = serde_json::from_value(data)?;
                 if draft.record_version.as_ref().is_some_and(|v| *v != candidate.version) {
-                    return Ok(unavailable());
+                    return Ok(Preflight::Stop(unavailable()));
                 }
                 draft.record_version = Some(candidate.version.clone());
                 draft.fields.insert(field.into(), json!({"id":candidate.value}));
@@ -314,19 +363,44 @@ async fn run(
             }
             Resolution::Ambiguous { candidates: choices } => candidates = choices,
             Resolution::NotMapped => {}
-            _ => return Ok(json!({"kind":"denied"})),
+            _ => return Ok(Preflight::Stop(json!({"kind":"denied"}))),
         }
     }
     if record.is_none() {
         missing.push(field.into());
     }
     if !missing.is_empty() {
+        if batch {
+            laravel::abort!(422, "Resolve every action before running the message")
+        }
         let Some(handle) = save(owner, draft, missing.clone()) else {
-            return Ok(unavailable());
+            return Ok(Preflight::Stop(unavailable()));
         };
-        return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":candidates,"draft":handle}));
+        return Ok(Preflight::Stop(
+            json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":candidates,"draft":handle}),
+        ));
     }
-    let Some(record) = record else { return Ok(unavailable()) };
+    let Some(record) = record else {
+        return Ok(Preflight::Stop(unavailable()));
+    };
+    Ok(Preflight::Ready(PreparedRead {
+        draft,
+        ranges,
+        record,
+        status,
+        children,
+    }))
+}
+
+async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -> laravel::Result<Value> {
+    let PreparedRead {
+        draft,
+        ranges,
+        record,
+        status,
+        children,
+    } = read;
+    let account = op.id == ACCOUNT;
     let id = Uuid::parse_str(&record.value).map_err(|_| laravel::Error::msg("Invalid resolved record"))?;
     let filter = if account {
         json!({"status":status})
