@@ -74,7 +74,8 @@ export function decide(thread: Thread, index: number, decision: string, answer?:
     if (!message?.card || message.decision) return thread;
     const messages = thread.messages.map((m, i) => (i === index ? { ...m, decision } : m));
     if (!answer || message.card.type !== 'Choice') return { ...thread, messages };
-    const turn = { question: `${message.card.question} ${answer}`, context: [], images: [] };
+    const raw = `${message.card.question} ${answer}`;
+    const turn = { question: isCommand(raw) ? `Choice: ${raw}` : raw, context: [], images: [] };
     return { ...thread, messages, queue: [...thread.queue, turn] };
 }
 
