@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { ArrowUpRight, Check, Copy, FileText, Loader2, MessageSquare, Send, Trash2, UserPlus } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Loader2, Send, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import { getCsrfHeaders } from '@/lib/csrf';
@@ -11,7 +11,13 @@ import {
     workspacePath,
 } from '@/types/books';
 
-type SidebarTab = 'details' | 'comments' | 'people';
+const tabs = [
+    { key: 'details', label: 'Details' },
+    { key: 'comments', label: 'Comments' },
+    { key: 'share', label: 'Share' },
+] as const;
+
+type SidebarTab = (typeof tabs)[number]['key'];
 
 interface CategoryDetailSidebarProps {
     slug: string;
@@ -40,7 +46,6 @@ export function CategoryDetailSidebar({
 }: CategoryDetailSidebarProps) {
     const { showToast } = useToast();
     const [activeTab, setActiveTab] = useState<SidebarTab>('details');
-    const [shareInput, setShareInput] = useState('');
     const [copied, setCopied] = useState(false);
 
     // Comment composer state
@@ -64,8 +69,11 @@ export function CategoryDetailSidebar({
                 ta.style.opacity = '0';
                 document.body.appendChild(ta);
                 ta.select();
-                document.execCommand('copy');
-                document.body.removeChild(ta);
+                try {
+                    if (!document.execCommand('copy')) throw new Error('Copy failed');
+                } finally {
+                    ta.remove();
+                }
             }
             setCopied(true);
             showToast('Category link copied', { icon: 'success' });
@@ -130,43 +138,31 @@ export function CategoryDetailSidebar({
         }
     };
 
-    const tabs: Array<{ key: SidebarTab; label: string; icon: React.ReactNode }> = [
-        { key: 'details', label: 'Details', icon: <FileText className="h-4 w-4" /> },
-        { key: 'comments', label: 'Comments', icon: <MessageSquare className="h-4 w-4" /> },
-        { key: 'people', label: 'People', icon: <UserPlus className="h-4 w-4" /> },
-    ];
-
     const isActive = category.is_active !== false && category.status !== 'deactivated';
 
     return (
-        <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl bg-white shadow-[0_4px_24px_rgba(0,0,0,0.08)] dark:bg-[#1e293b]">
-            {/* Tab bar — Indigo gradient */}
-            <div className="flex shrink-0 justify-evenly gap-2 bg-gradient-to-r from-[#4338ca] to-[#6366f1] px-4 py-3 dark:from-[#312e81] dark:to-[#4f46e5]">
-                {tabs.map(({ key, label, icon }) => (
+        <div className="flex h-full w-full flex-col overflow-hidden bg-white lg:rounded-2xl lg:shadow-[0_4px_24px_rgba(0,0,0,0.08)] dark:bg-[#1e293b]">
+            <div className="flex shrink-0 gap-1 bg-gradient-to-r from-[#4338ca] to-[#4f46e5] p-2 dark:from-[#312e81] dark:to-[#4f46e5]">
+                {tabs.map(({ key, label }) => (
                     <button
                         key={key}
                         type="button"
-                        aria-label={label}
-                        title={label}
+                        aria-pressed={activeTab === key}
                         data-sidebar-tab={key}
                         onClick={() => setActiveTab(key)}
-                        className={`relative flex h-11 w-20 cursor-pointer items-center justify-center rounded-full transition-colors ${
-                            activeTab === key
-                                ? 'bg-white/20 text-white'
-                                : 'text-white/55 hover:bg-white/10 hover:text-white'
+                        className={`flex h-11 grow cursor-pointer items-center justify-center gap-1 rounded-lg px-1 text-sm font-medium transition-colors ${
+                            activeTab === key ? 'bg-white text-indigo-800' : 'text-white hover:bg-white/10'
                         }`}
                     >
-                        {icon}
+                        {label}
                         {key === 'comments' && comments.length > 0 && (
-                            <span className="absolute top-1.5 right-3 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-indigo-700">
-                                {comments.length}
-                            </span>
+                            <span className="text-xs tabular-nums">({comments.length})</span>
                         )}
                     </button>
                 ))}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-5 wrap-anywhere">
                 {activeTab === 'details' && (
                     <div className="flex flex-col items-center pt-3">
                         <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-indigo-100 text-2xl font-bold text-indigo-600 dark:bg-indigo-950/70 dark:text-indigo-300">
@@ -206,14 +202,16 @@ export function CategoryDetailSidebar({
                                     {category.account_number || '—'}
                                 </div>
                             </div>
-                            <div>
-                                <label className="mb-1 block text-xs font-medium text-[#64748b] dark:text-slate-400">
-                                    Description
-                                </label>
-                                <div className="text-sm leading-relaxed text-[#1e293b] dark:text-slate-300">
-                                    {category.description || 'No description provided.'}
+                            {category.description?.trim() && (
+                                <div>
+                                    <div className="mb-1 text-xs font-medium text-[#64748b] dark:text-slate-400">
+                                        Description
+                                    </div>
+                                    <div className="text-sm leading-relaxed text-[#1e293b] dark:text-slate-300">
+                                        {category.description}
+                                    </div>
                                 </div>
-                            </div>
+                            )}
                             <div>
                                 <label className="mb-1 block text-xs font-medium text-[#64748b] dark:text-slate-400">
                                     Status
@@ -298,6 +296,7 @@ export function CategoryDetailSidebar({
                                 className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-700/60"
                             >
                                 <textarea
+                                    aria-label="Category comment"
                                     rows={2}
                                     value={commentBody}
                                     onChange={(e) => setCommentBody(e.target.value)}
@@ -328,32 +327,26 @@ export function CategoryDetailSidebar({
                     </div>
                 )}
 
-                {activeTab === 'people' && (
+                {activeTab === 'share' && (
                     <div className="space-y-4">
-                        <input
-                            type="text"
-                            value={shareInput}
-                            onChange={(e) => setShareInput(e.target.value)}
-                            placeholder="Share with…"
-                            className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                        />
                         <div>
-                            <label className="mb-1.5 block text-xs font-medium text-[#64748b] dark:text-slate-400">
-                                Share link
-                            </label>
+                            <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
+                                Only workspace members can open this category.
+                            </p>
                             <div className="flex items-center gap-2">
                                 <input
+                                    aria-label="Category link"
                                     type="text"
                                     readOnly
                                     value={shareUrl}
                                     data-category-share-url
-                                    className="flex-1 truncate rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-2.5 py-1.5 text-xs text-[#64748b] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                    className="min-w-0 flex-1 truncate rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-2.5 py-1.5 text-xs text-[#64748b] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
                                 />
                                 <button
                                     type="button"
                                     onClick={() => void handleCopy()}
                                     data-copy-share-link
-                                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                                    className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                                 >
                                     {copied ? (
                                         <>
@@ -363,7 +356,7 @@ export function CategoryDetailSidebar({
                                     ) : (
                                         <>
                                             <Copy className="h-3.5 w-3.5" />
-                                            Copy
+                                            Copy link
                                         </>
                                     )}
                                 </button>

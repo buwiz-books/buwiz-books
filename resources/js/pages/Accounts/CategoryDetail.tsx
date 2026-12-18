@@ -376,29 +376,15 @@ export default function CategoryDetailPage({
                                 />
                             </div>
 
-                            <span
-                                data-testid="category-scope-label"
-                                className="rounded-full bg-white/10 px-2 py-1 text-[10px] font-medium whitespace-nowrap text-white/85"
+                            {/* Expansion needs more than the 735px card, 24px gap and 360px sidebar. */}
+                            <button
+                                type="button"
+                                aria-label={isMaximized ? 'Restore width' : 'Maximize width'}
+                                onClick={() => setIsMaximized((p) => !p)}
+                                className="relative z-10 ml-auto hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white @min-[1120px]/detail:flex"
                             >
-                                {include_children ? 'Including children' : 'Excluding children'}
-                            </span>
-
-                            <div className="flex-1" />
-
-                            <div className="relative z-10 flex shrink-0 items-center gap-2">
-                                <button
-                                    type="button"
-                                    aria-label={isMaximized ? 'Restore width' : 'Maximize width'}
-                                    onClick={() => setIsMaximized((p) => !p)}
-                                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/10 hover:text-white"
-                                >
-                                    {isMaximized ? (
-                                        <Minimize2 className="h-4 w-4" />
-                                    ) : (
-                                        <Maximize2 className="h-4 w-4" />
-                                    )}
-                                </button>
-                            </div>
+                                {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                            </button>
                         </div>
                     </div>
 
@@ -421,7 +407,10 @@ export default function CategoryDetailPage({
                                 <h2 className="text-base font-semibold text-[#1e293b] dark:text-white">
                                     {category.name}
                                 </h2>
-                                <p className="text-xs text-[#94a3b8]">{yearDisplay}</p>
+                                <p className="text-xs text-slate-600 dark:text-slate-400">
+                                    {yearDisplay}
+                                    {!include_children && childTree.length > 0 && ' · This category only'}
+                                </p>
                             </div>
                             <span className="tabular-figures text-xl font-bold text-[#1e293b] dark:text-white">
                                 {formatMoney(totalAmount, currency)}
