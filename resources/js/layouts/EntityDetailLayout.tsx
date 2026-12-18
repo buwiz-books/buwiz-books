@@ -1,7 +1,8 @@
 import { Link } from '@inertiajs/react';
-import { ChevronLeft, PanelRight } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
-import { Modal } from '@/components/ui/Modal';
+import { ChevronLeft, PanelRight, X } from 'lucide-react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { useMediaQueryLive } from '@/hooks/useBreakpoint';
+import { useEscapeKey, useFocusTrap, useScrollLock } from '@/hooks/useOverlayBehavior';
 
 export interface EntityDetailBack {
     label: string;
@@ -28,6 +29,19 @@ export function EntityDetailLayout({
     plain = false,
 }: EntityDetailLayoutProps) {
     const [sideOpen, setSideOpen] = useState(false);
+    // Match Tailwind v4's `lg:` (`64rem`) breakpoint so the fullscreen dialog aligns with `lg:hidden`/`lg:flex` at any browser default font size.
+    const compact = !useMediaQueryLive('(min-width: 64rem)', false);
+    const fullscreen = !!side && compact && sideOpen;
+    const sideId = useId();
+    const sideRef = useRef<HTMLDivElement>(null);
+    const closeSide = () => setSideOpen(false);
+    useScrollLock(fullscreen);
+    useFocusTrap(fullscreen, sideRef);
+    useEscapeKey(fullscreen, closeSide);
+
+    useEffect(() => {
+        if (!compact) setSideOpen(false);
+    }, [compact]);
 
     return (
         <div className="app-page-bg flex h-full flex-col overflow-hidden">
@@ -45,7 +59,8 @@ export function EntityDetailLayout({
                             type="button"
                             aria-label={sideTitle}
                             aria-haspopup="dialog"
-                            aria-expanded={sideOpen}
+                            aria-controls={sideId}
+                            aria-expanded={fullscreen}
                             onClick={() => setSideOpen(true)}
                             className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
                         >
@@ -56,7 +71,7 @@ export function EntityDetailLayout({
             </div>
 
             {/* Body: one column below lg, two at and above */}
-            <div className="flex min-h-0 w-full flex-1 items-stretch justify-center gap-6 overflow-hidden px-3 pb-4 sm:px-6 sm:pb-6">
+            <div className="@container/detail flex min-h-0 w-full flex-1 items-stretch justify-center gap-6 overflow-hidden px-3 pb-4 sm:px-6 sm:pb-6">
                 <div
                     className={
                         plain
@@ -69,14 +84,34 @@ export function EntityDetailLayout({
                     {children}
                 </div>
 
-                {side && <div className="hidden w-[360px] min-w-[360px] max-w-[360px] shrink-0 lg:flex">{side}</div>}
+                {side && (
+                    <div
+                        id={sideId}
+                        ref={sideRef}
+                        role={fullscreen ? 'dialog' : 'complementary'}
+                        aria-modal={fullscreen || undefined}
+                        aria-label={sideTitle}
+                        className={`flex-col ${
+                            fullscreen
+                                ? 'pt-safe pr-safe pb-safe pl-safe fixed inset-0 z-[100] flex bg-white dark:bg-slate-800'
+                                : 'hidden w-[360px] shrink-0 lg:flex'
+                        }`}
+                    >
+                        <header className="flex shrink-0 items-center justify-between gap-2 px-4 py-1.5 lg:hidden">
+                            <h2 className="truncate font-semibold text-slate-900 dark:text-white">{sideTitle}</h2>
+                            <button
+                                type="button"
+                                aria-label="Close"
+                                onClick={closeSide}
+                                className="-mr-2 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                            >
+                                <X size={18} />
+                            </button>
+                        </header>
+                        <div className="min-h-0 flex-1">{side}</div>
+                    </div>
+                )}
             </div>
-
-            {side && (
-                <Modal open={sideOpen} onClose={() => setSideOpen(false)} title={sideTitle} size="sm">
-                    <div className="h-[62dvh] min-h-[320px]">{side}</div>
-                </Modal>
-            )}
         </div>
     );
 }

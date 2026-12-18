@@ -1,6 +1,12 @@
 .ba-island {
     position: fixed;
     inset: auto 0 max(14px, env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    background: transparent;
+    overflow: visible;
     z-index: 29;
     pointer-events: none;
     padding-inline: 8px;
@@ -427,6 +433,9 @@
     width: fit-content;
     max-width: 85%;
     white-space: pre-wrap;
+}
+.ba-picking .ba-island .ba-box > :not(.ba-row) {
+    display: none;
 }
 .ba-picking [data-assistant] {
     outline: 1px dashed #9069fd;

@@ -1,0 +1,49 @@
+# https://docs.devin.ai/onboard-devin/environment-yaml
+# One-time setup (e.g., install system tools, global CLIs).
+initialize:
+    - uses: github.com/CognitionAI/actions/setup-nvidia-driver@main
+      with:
+          version: '580'
+    - name: books setup
+      run: |
+          set -e
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+          echo "PATH=$(dirname "$(which node)"):$PATH" >> "$ENVRC"
+          if [ -x scripts/setup.sh ]; then
+            scripts/setup.sh
+          else
+            git fetch origin d8ad7eac32981559b9e9be6175fb9b21f57c1460
+            created_scripts_dir=0
+            if [ ! -d scripts ]; then
+              mkdir -p scripts
+              created_scripts_dir=1
+            fi
+            setup=$(mktemp scripts/.setup-XXXXXX)
+            trap 'rm -f "$setup"; [ "$created_scripts_dir" -eq 1 ] && rmdir scripts 2>/dev/null || true' EXIT
+            git show d8ad7eac32981559b9e9be6175fb9b21f57c1460:scripts/setup.sh > "$setup"
+            bash "$setup"
+          fi
+# Install project dependencies (runs during builds, surfaced to agent at session start).
+maintenance: |
+    export NVM_DIR="$HOME/.nvm"
+    [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+    npm install --no-audit --no-fund
+knowledge:
+    - name: startup
+      contents: |
+          sudo service postgresql start; npm run dev (app :8000, vite :5173); cargo run -- reverb:start (:8080). Login demo@books.local / password.
+    - name: lint
+      contents: |
+          cargo fmt --check && cargo clippy --all-targets -- -D warnings; npm run types:check && npm run check
+    - name: test
+      contents: |
+          DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' .env | tr -d '"')" RUST_TEST_THREADS=3 cargo test; npm run test:frontend
+    - name: parallel-preview
+      contents: |
+          Alongside an active preview, use the demo database from .env, not the exported test URL. With 8001 free: env -u DATABASE_URL APP_URL=http://localhost:8001 SERVER_PORT=8001 cargo run --bin books
+          For frontend-only worktrees, link the local demo .env (never stage it), build assets with npm run build in that worktree and run the matching Rust binary from there on an unused port.
+          For branches supporting the activity pilot, use port 8004 when free, with APP_ENV=local and BOOKS_ACTIVITY_PILOT=true only on the separate preview process. Leave the pilot off for ordinary testing.
+    - name: build
+      contents: |
+          npm run build

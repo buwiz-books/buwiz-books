@@ -716,6 +716,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         Record<string, InlineRowEdit & { rowId: string; line_account_id?: string }>
     >({});
     const [isApplyingBatch, setIsApplyingBatch] = useState(false);
+    const ledgerRows = useRef<HTMLDivElement>(null);
     const [totalSlot, setTotalSlot] = useState<HTMLDivElement | null>(null);
     const shortcut = useMemo(() => {
         if (!totalSlot || pageMode !== 'view' || !props.applied_filter || !selectedAccount) return;
@@ -726,6 +727,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         useMemo<AssistantSource>(
             () => ({
                 scope: 'page',
+                scrollRegion: ledgerRows,
                 shortcut,
                 view:
                     pageMode === 'view' && props.applied_filter
@@ -1561,7 +1563,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 )}
 
                 {/* 3-Panel Body: COA Sidebar + Ledger Main Panel */}
-                <div className="relative flex min-h-0 flex-1 overflow-hidden">
+                <div className="relative flex min-h-0 flex-1 overflow-hidden pb-[var(--assistant-space,0px)]">
                     {panelOpen && (
                         <div id="ledger-accounts-panel" className="hidden w-60 shrink-0 md:block">
                             <AccountSidebar
@@ -1627,7 +1629,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         </div>
                     )}
 
-                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-[min(var(--assistant-space,0px),10rem)]">
+                    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                         <LedgerSearchBar
                             transactionCount={totalTransactionCount}
                             searchQuery={searchQuery}
@@ -1647,7 +1649,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                             showBalance={selectedAccountId !== null}
                         />
 
-                        <div className="min-h-0 flex-1 overflow-y-auto pb-[max(0px,calc(var(--assistant-space,0px)_-_10rem))]">
+                        <div ref={ledgerRows} className="min-h-0 flex-1 overflow-y-auto">
                             {selectedAccountId === null ? (
                                 <AccountGroupedList
                                     groups={mergedGroups}
