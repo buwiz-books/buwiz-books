@@ -108,6 +108,13 @@ import {
     type Thread,
 } from './threads';
 import { prepareImage, ReadAloud, Voice } from './Media';
+import {
+    loadVoicePreferences,
+    saveVoicePreferences,
+    speakFirstLine,
+    stopAllSpeech,
+    type VoicePreferences,
+} from './speech';
 import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
 import './assistant.css';
@@ -206,6 +213,7 @@ function Conversation({
     catalog,
     composing,
     focus,
+    voicePrefs,
 }: {
     thread: Thread;
     slug: string;
@@ -215,6 +223,7 @@ function Conversation({
     composing: boolean;
     focus: () => void;
     catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
+    voicePrefs: VoicePreferences;
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     const [cancellingTurn, setCancellingTurn] = useState<string | null>(null);
@@ -325,7 +334,7 @@ function Conversation({
                                 )}
                                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                                     {message.model}
-                                    {message.text && <ReadAloud text={message.text} />}
+                                    {message.text && <ReadAloud text={message.text} voicePrefs={voicePrefs} />}
                                 </div>
                             </div>
                         )}
@@ -693,6 +702,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }
 
     function stopThread(t: Thread) {
+        stopAllSpeech();
         const active = t.queue[0];
         if (active?.workflow) {
             if (active.workflow.started) cancelWorkflow(slug, active.workflow);
@@ -907,7 +917,36 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         open(null);
     }
 
+    const [voicePrefs, setVoicePrefs] = useState<VoicePreferences>(() => loadVoicePreferences());
+    const lastSpokenRef = useRef<string>('');
+
+    function updateVoicePrefs(nextPrefs: VoicePreferences) {
+        setVoicePrefs(nextPrefs);
+        saveVoicePreferences(nextPrefs);
+    }
+
+    function sendSpoken(words: string): boolean {
+        stopAllSpeech();
+        const cleaned = words.trim();
+        if (!cleaned || isCommand(cleaned) || uploading) return false;
+        if (stale) {
+            update(selected, (t) => ({ ...t, draft: t.draft.trim() ? t.draft : cleaned }));
+            inspect(stale.id);
+            open('inspect');
+            return false;
+        }
+        if (!canSend(cleaned)) return false;
+        const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
+        update(selected, (t) => {
+            const next = enqueue({ ...t, draft: cleaned }, available, view, ids);
+            return { ...next, draft: t.draft };
+        });
+        if (!expanded) setReading('expanded');
+        return true;
+    }
+
     function send() {
+        stopAllSpeech();
         if (isCommand(thread.draft)) return;
         if (stale) {
             inspect(stale.id);
@@ -938,6 +977,49 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             setUploading(false);
         }
     }
+
+    useEffect(() => {
+        if (!visible) stopAllSpeech();
+    }, [visible]);
+
+    useEffect(() => {
+        if (!visible || (!voicePrefs.autoReadAloud && panel !== 'live')) return;
+        const last = thread.messages[thread.messages.length - 1];
+        if (!last || last.error || thread.queue.length > 0) return;
+        const reading = last.readings?.[0];
+        const firstMetric = reading?.metrics[0];
+        let readingSummary = '';
+        if (reading) {
+            const title = metricTitle(reading);
+            if (firstMetric && 'net' in firstMetric && firstMetric.net) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.net}`;
+            } else if (firstMetric && 'delta' in firstMetric && firstMetric.delta) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.delta}`;
+            } else if (firstMetric && 'total' in firstMetric && firstMetric.total) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.total}`;
+            } else if (firstMetric && 'amount' in firstMetric && firstMetric.amount) {
+                readingSummary = `${title}: ${reading.currency} ${firstMetric.amount}`;
+            } else if (
+                firstMetric &&
+                'items' in firstMetric &&
+                Array.isArray(firstMetric.items) &&
+                firstMetric.items[0]
+            ) {
+                const top = firstMetric.items[0] as { label?: string; amount?: string };
+                readingSummary =
+                    top.label && top.amount ? `${title}: ${top.label} (${reading.currency} ${top.amount})` : title;
+            } else {
+                readingSummary = title;
+            }
+        }
+        const spokenSource = last.text?.trim() || readingSummary;
+        if (!spokenSource) return;
+        const key = `${thread.id}:${thread.messages.length}:${spokenSource}`;
+        if (lastSpokenRef.current === key) return;
+        lastSpokenRef.current = key;
+        const handle = speakFirstLine(spokenSource, voicePrefs);
+        return () => handle.stop();
+    }, [visible, voicePrefs, panel, thread.id, thread.messages, thread.queue.length]);
 
     useEffect(() => {
         if (visible && expanded && thread.unread) update(selected, (t) => ({ ...t, unread: false }));
@@ -1180,6 +1262,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     catalog={{ operations, runnable, calendar, loading: loadingOperations }}
                     key={thread.id}
                     thread={thread}
+                    voicePrefs={voicePrefs}
                     slug={slug}
                     navigate={close}
                     update={update}
@@ -1673,6 +1756,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         <Voice
                             key={panel}
                             live={panel === 'live'}
+                            voicePrefs={voicePrefs}
+                            onVoicePrefsChange={updateVoicePrefs}
+                            autoSend={sendSpoken}
                             close={() => open(null)}
                             accept={(words) => {
                                 update(selected, (t) => ({ ...t, draft: `${t.draft} ${words}`.trim() }));
