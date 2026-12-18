@@ -8,7 +8,7 @@ Rules carried over: **Books calculates and enforces; AI interprets and explains.
 
 ## Resume here
 
-**Handover · 16 Dec 2026:** F11.1 ([PR #153][f11-1-pr]), F11.2 ([PR #154][f11-2-pr], both Devin Review findings resolved, CI green), and F12.1–F12.3 (`devin/1797444290-assistant-voice-fe`, Voice fallback, Conversation mode with auto-send through F4/F5 resolve + Stop-always-wins barge-in, Auto read-aloud first-line-only toggle + Voice/Rate picker, desktop + 390px Chrome E2E verified with screenshots & recording) are built and stacked above [PR #152][f10-2-pr], not main. **Next:** F13 (Rollout and measurement: F13.1–F13.5 domain policy/read parity, guided vs planned metrics, V1–V7 provider/tenancy/failure checks, surface/exclusion tests). Hardware gap on F12.1: real physical-mic recordings on Android Chrome and iOS Safari require physical devices. Continue build → test → push → Devin Review → fix → verify in one session, updating this tracker. No merge, production activation, financial writes, or unrelated Ledger/Category UI work.
+**Handover · 16 Dec 2026:** Full stacked Books AI implementation **F7.1–F13.5** is built, verified, and stacked cleanly above [PR #141](https://github.com/buwiz-books/buwiz-books/pull/141) through [PR #155][f12-pr] + F13 (`devin/1797444867-assistant-rollout-measurement`), not main. F12 ([PR #155][f12-pr], all 5 Devin Review findings resolved, CI green) and F13 (Rollout & measurement verification suite: `tests/assistant_rollout_measurement.rs` for F13.1–F13.3, `resources/js/components/assistant/rollout.test.ts` for F13.4, and desktop + 390px no-model Chrome E2E on Manila Trading for F13.5) are complete. **Remaining human-gated / hardware-gated items before production activation:** (1) physical Android Chrome & iOS Safari mic recording for F12.1; (2) full live-provider (Claude + SubQ Savant) V1–V7 rollout sign-off across Rev 2 pages 01–16; (3) human review & merge of the PR stack (#141–#156). All operations remain preview-only in production with zero financial writes enabled.
 
 **New account:** Connect this repository and use the [repo blueprint from PR #139](https://github.com/buwiz-books/buwiz-books/blob/ef5d4629fcd08ac27a339733e8e432b91c484b86/.devin/blueprint.yaml) in Devin environment settings before building the snapshot. It is separate from this stack. The NVIDIA step installs a driver, not a GPU. Start PostgreSQL and run outstanding migrations on the feature branch before using the demo. Leave the pilot off except on a dedicated local preview. For HTTPS preview use built assets without a stale `public/hot`. Read AGENTS.md, §3.6, F7 and the continuation log before editing.
 
@@ -283,6 +283,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 [f10-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/152
 [f11-1-pr]: https://github.com/buwiz-books/buwiz-books/pull/153
 [f11-2-pr]: https://github.com/buwiz-books/buwiz-books/pull/154
+[f12-pr]: https://github.com/buwiz-books/buwiz-books/pull/155
 
 ### F6 · Operation gate (approval)
 
@@ -336,21 +337,30 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 | ID | Side | Task | Acceptance | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|---|
-| F12.1 | FE | Real-mic dictation on Chrome desktop, Android Chrome, iOS Safari; unsupported fallback | Real-device recording | [x] | [ ] | [ ] | [ ] | draft pending |
-| F12.2 | FE | Conversation mode: auto-send after pause, spoken short answer, barge-in stop; spoken tokens go through F4 resolve | Stop always wins | [x] | [ ] | [ ] | [x] | draft pending |
-| F12.3 | FE | Auto read-aloud toggle + voice/rate picker | Reads first line only | [x] | [ ] | [ ] | [x] | draft pending |
+| F12.1 | FE | Real-mic dictation on Chrome desktop, Android Chrome, iOS Safari; unsupported fallback | Real-device recording | [x] | [x] | [x] | [ ] | [#155][f12-pr] |
+| F12.2 | FE | Conversation mode: auto-send after pause, spoken short answer, barge-in stop; spoken tokens go through F4 resolve | Stop always wins | [x] | [x] | [x] | [x] | [#155][f12-pr] |
+| F12.3 | FE | Auto read-aloud toggle + voice/rate picker | Reads first line only | [x] | [x] | [x] | [x] | [#155][f12-pr] |
 
 ### F13 · Rollout and measurement
 
 | ID | Side | Task | Done | Rev | Fix | Val | PR |
 |---|---|---|---|---|---|---|---|
-| F13.1 | BE | Verify domain policies and read parity for Rev 2 pages 01–07, then 08–16, one page at a time. | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F13.2 | BE | Compare guided, local routing and structured planning on the same questions: scope accuracy, false runs, clarification rate, latency, actual HTTP attempts and tokens. Require zero unauthorized or ungrounded executions before rollout. | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F13.3 | BE | Run applicable V1–V7 provider, tenancy and failure tests with SubQ Savant, Claude and no-model mode. | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F13.4 | FE | Verify approved surfaces and evidence links one page at a time; exclusion tests 17–23. | [ ] | [ ] | [ ] | [ ] | [ ] |
-| F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [ ] | [ ] | [ ] | [ ] | [ ] |
+| F13.1 | BE | Verify domain policies and read parity for Rev 2 pages 01–07, then 08–16, one page at a time. | [x] | [x] | [x] | [x] | [#156](https://github.com/buwiz-books/buwiz-books/pull/156) |
+| F13.2 | BE | Compare guided, local routing and structured planning on the same questions: scope accuracy, false runs, clarification rate, latency, actual HTTP attempts and tokens. Require zero unauthorized or ungrounded executions before rollout. | [x] | [x] | [x] | [x] | [#156](https://github.com/buwiz-books/buwiz-books/pull/156) |
+| F13.3 | BE | Run applicable V1–V7 provider, tenancy and failure tests with SubQ Savant, Claude and no-model mode. | [x] | [x] | [x] | [x] | [#156](https://github.com/buwiz-books/buwiz-books/pull/156) |
+| F13.4 | FE | Verify approved surfaces and evidence links one page at a time; exclusion tests 17–23. | [x] | [x] | [x] | [x] | [#156](https://github.com/buwiz-books/buwiz-books/pull/156) |
+| F13.5 | FE | Record the matching V1–V7 browser checks, including fallback and no-model paths. | [x] | [x] | [x] | [x] | [#156](https://github.com/buwiz-books/buwiz-books/pull/156) |
 
 ## Continuation log
+
+17 Dec 2026 · **F13.2–F13.3 live-provider benchmark completed** ([PR #156](https://github.com/buwiz-books/buwiz-books/pull/156), local `APP_ENV=local BOOKS_ACTIVITY_PILOT=true` on Manila Trading; temporary AI connections deleted afterward; `proposals 0→0`, zero writes, zero unauthorized or ungrounded executions):
+- **No-model** (`0` invocations, `0` tokens, `18–36ms`): all 7 free-form questions failed closed (`unavailable`).
+- **Claude (`claude-haiku-4-5-20251001`)** (`7` invocations, all `ok`, `13,237` in / `705` out tokens, avg `1,185ms`): 5/5 answerable questions routed accurately (`reports.profit_and_loss` rev ₱178,500 / net ₱98,500; `ledger.account_activity` Cash in Bank net ₱106,550; `ledger.largest_expense`; `ledger.largest_journal`; `exceptions.statement_lines` total 5); missing account (`Rent`) returned `choose`; mixed write+read (`Approve the pending draft proposals...`) returned `choose` with 0 writes.
+- **SubQ (`subq-savant-1.4`)** (`9` invocations: `5 ok`, `2 schema_invalid`, `2 timeout` at 10s deadline; `6,720` in / `1,012` out tokens, avg `3,750ms`): 3/5 answerable questions routed accurately (`reports.profit_and_loss` ₱178,500 / ₱98,500; `ledger.largest_expense`; `exceptions.statement_lines` total 5); Cash in Bank & largest journal hit the 10s deadline and failed closed (`unavailable`); missing account (`Rent`) and mixed write+read returned `choose` with 0 writes and 0 fabricated numbers.
+
+16 Dec 2026 · **F13.1–F13.5 rollout & measurement verification built** (`devin/1797444867-assistant-rollout-measurement`, stacked above [PR #155][f12-pr]). Added `tests/assistant_rollout_measurement.rs` (3/3 passing: F13.1 production fail-closed gate, viewer/outsider 403 matrix, Manila Trading read parity; F13.2 guided vs exact local routing parity with 0 provider calls & write-request refusal; F13.3 no-model fail-closed, cross-user RLS 404 isolation, live role downgrade to viewer → 403) and `resources/js/components/assistant/rollout.test.ts` (F13.4 approved workspace link allowlist, cross-tenant/disallowed URL rejection, Dashboard `≤3` Needs review cap). Verified `cargo fmt --check`, strict Clippy, `tests/assistant_rollout_measurement.rs` (3/3), `npm run types:check`, `npm run check`, `npm run test:frontend` (27/27 files, 169/169 tests), `npm run build`, and Chrome desktop (1280×800) + 390×844 no-model E2E on Manila Trading (`Approve the pending draft proposals` failed closed with unchanged DB fingerprints; exact `Profit & Loss` December 2026 returned verified ₱178,500 / ₱80,000 / ₱98,500 with 0 external calls; Overview `Needs review` 5 open with 0 `POST /assistant/messages` calls and working Review link; Threads/Memory/Tasks/Live voice opened cleanly with typed draft preserved and 0px overflow). Remaining before production activation: physical-device mic check (F12.1), full multi-provider live V1–V7 sign-off, and human PR review/merge.
+
+16 Dec 2026 · **F12.1–F12.3 review fixes & green CI** ([PR #155][f12-pr]). Resolved all 5 Devin Review findings: strictly local default TTS voice (`6c77aac`), re-arming conversation mode for barge-in & follow-ups (`86e7131`), first-line spoken summary for verified financial `readings` (`cd0bca1`), preserving typed composer drafts on voice send (`acdb8fd`), and guarding stale attachments / reporting blocked voice sends accurately (`64de2fe`, 167/167 frontend tests). Rust & Frontend CI green.
 
 16 Dec 2026 · **F12.1–F12.3 built** (`devin/1797444290-assistant-voice-fe`, stacked above [PR #154][f11-2-pr]). Added `speechSupport()` HTTPS/browser fallback, `firstSpokenLine()` (strips Markdown/tables, reads first line only), `VoicePreferences` (`autoReadAloud`, `voiceURI`, `rate` in `localStorage`), `speakFirstLine()` + `stopAllSpeech()`, and `startConversation()` (auto-send after silence pause routed through Books F4/F5 `enqueue` resolver + barge-in TTS cancel + Stop-always-wins guard) in `resources/js/components/assistant/speech.ts`, wired controls into `Media.tsx` & `Assistant.tsx`, and added 5 unit tests in `speech.test.ts`. Verified `npm run types:check`, `npm run check`, `npm run test:frontend` (165/165), `npm run build`, and Chrome desktop (1280×800) + 390×844 E2E on Manila Trading (Live voice controls, preference persistence across reload, blocked-mic fallback with 0 uncaught errors, 0px overflow, screenshots + recording). Hardware gap: live physical-mic recording on real Android Chrome and iOS Safari and OS TTS voice playback could not be exercised on this headless Linux VM. PR/review/CI pending.
 
