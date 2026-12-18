@@ -28,7 +28,7 @@ use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
 use crate::jobs::{ExtractStatementJob, NormalizeStatementExtractionJob};
-use crate::models::{AiCapabilities, AiCapability, WorkspaceRole};
+use crate::models::{AiCapability, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 pub const STATEMENT_EXTRACTION: AiTask = AiTask {
@@ -272,7 +272,11 @@ impl StatementReading {
         file_data: Option<Vec<u8>>,
         force_re_read: bool,
     ) -> laravel::Result<Option<StatementExtractionStart>> {
-        if pages.is_empty() || !AiCapabilities::for_workspace(workspace_id).await?.vision {
+        if pages.is_empty()
+            || !Ai::for_workspace(workspace_id, None)
+                .has_candidate(STATEMENT_EXTRACTION)
+                .await?
+        {
             return Ok(None);
         }
         let file_sha256 = if let Some(bytes) = file_data.as_ref() {

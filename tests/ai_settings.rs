@@ -740,7 +740,7 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
         }))
         .await;
     fast_resp.assert_status(201);
-    let fast_id = fast_resp.json()["models"][0]["id"].as_str().unwrap().to_string();
+    let fast_id = fast_resp.json()["model_id"].as_str().unwrap().to_string();
 
     let reasoning_resp = app
         .post("/w/ai-tasks/ai/models")
@@ -753,7 +753,7 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
         }))
         .await;
     reasoning_resp.assert_status(201);
-    let reasoning_id = reasoning_resp.json()["models"][1]["id"].as_str().unwrap().to_string();
+    let reasoning_id = reasoning_resp.json()["model_id"].as_str().unwrap().to_string();
 
     // GET /ai includes routable tasks and empty task_overrides.
     let initial: Value = app.get("/w/ai-tasks/ai").acting_as(&owner).await.json();
@@ -819,6 +819,81 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
             .has_reasoning_candidate(ASSISTANT_PLAN)
             .await?,
         "clearing task override must fall back to capability default"
+    );
+
+    // Stale override (e.g. override model disabled) falls back to capability default instead of blocking routing.
+    app.put("/w/ai-tasks/ai/tasks/assistant_plan")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [fast_id] }))
+        .await
+        .assert_status(200);
+    app.patch(format!("/w/ai-tasks/ai/models/{fast_id}"))
+        .acting_as(&owner)
+        .json(json!({ "capabilities": ["text"], "enabled": false }))
+        .await
+        .assert_status(200);
+    assert!(
+        Ai::for_workspace(ws_id, None)
+            .has_reasoning_candidate(ASSISTANT_PLAN)
+            .await?,
+        "disabled override model must fall back to capability default"
+    );
+    app.patch(format!("/w/ai-tasks/ai/models/{fast_id}"))
+        .acting_as(&owner)
+        .json(json!({ "capabilities": ["text"], "enabled": true }))
+        .await
+        .assert_status(200);
+
+    // Statement extraction override enables OCR without a workspace-wide Vision default,
+    // and a text-only workspace_assistant override still falls back to Vision defaults for image prompts.
+    let vision_resp = app
+        .post("/w/ai-tasks/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": connection_id,
+            "model_id": "gpt-4o",
+            "display_name": "Vision Model",
+            "capabilities": ["vision"],
+            "enabled": true
+        }))
+        .await;
+    vision_resp.assert_status(201);
+    let vision_id = vision_resp.json()["model_id"].as_str().unwrap().to_string();
+
+    assert!(
+        !Ai::for_workspace(ws_id, None)
+            .has_candidate(app::statement_reading::STATEMENT_EXTRACTION)
+            .await?
+    );
+    app.put("/w/ai-tasks/ai/tasks/statement_extraction")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [vision_id] }))
+        .await
+        .assert_status(200);
+    assert!(
+        Ai::for_workspace(ws_id, None)
+            .has_candidate(app::statement_reading::STATEMENT_EXTRACTION)
+            .await?,
+        "statement_extraction override must enable OCR even without a Vision default"
+    );
+
+    app.put("/w/ai-tasks/ai/defaults/vision")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [vision_id] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-tasks/ai/tasks/workspace_assistant")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [fast_id] }))
+        .await
+        .assert_status(200);
+    let assistant_vision = app::ai::AiTask {
+        name: "workspace_assistant",
+        capability: app::models::AiCapability::Vision,
+    };
+    assert!(
+        Ai::for_workspace(ws_id, None).has_candidate(assistant_vision).await?,
+        "text-only workspace_assistant override must fall back to Vision default for image prompts"
     );
 
     Ok(())
