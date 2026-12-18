@@ -10,6 +10,9 @@ fn schedule(schedule: &mut Schedule) {
         .call(crate::statement_reading::StatementReading::purge_expired)
         .hourly();
     schedule
+        .call(crate::assistant::threads::sweep_expired_threads_task)
+        .hourly();
+    schedule
         .call(crate::jobs::sweep_stale_apply_proposals_task)
         .every_minute();
     schedule

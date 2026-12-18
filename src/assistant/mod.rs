@@ -3,6 +3,7 @@ mod approval;
 pub mod attachments;
 pub mod periods;
 pub mod plan;
+pub mod threads;
 pub mod tmp;
 pub mod tokens;
 
