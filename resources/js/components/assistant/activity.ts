@@ -256,7 +256,164 @@ export function cardForMetric(
     return { type: 'Metric', result };
 }
 
-export type CardAction = 'compare' | 'breakdown' | 'include_drafts';
+export type CardAction = 'compare' | 'breakdown' | 'include_drafts' | 'plan';
+
+export type WorkflowStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled' | 'skipped';
+
+export interface WorkflowStepSpec {
+    operation: string;
+    label: string;
+    detail?: string;
+    metric_version: 1;
+    fields?: Record<string, unknown>;
+    bind?: Record<string, { from_step: number; output: 'scope' }>;
+}
+
+export interface WorkflowRequest {
+    thread: string;
+    turn: string;
+    steps: WorkflowStepSpec[];
+    started: boolean;
+}
+
+export interface WorkflowStepSummary {
+    index: number;
+    operation: string;
+    label: string;
+    detail?: string;
+    status: WorkflowStepStatus;
+    reason?: string;
+    elapsed_ms?: number;
+}
+
+export interface WorkflowSummary {
+    status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+    steps: WorkflowStepSummary[];
+}
+
+const workflowStepResult = z.object({
+    index: z.number().int().min(0).max(3),
+    operation: z.string().min(1),
+    status: z.enum(['done', 'failed', 'cancelled', 'skipped']),
+    reason: z.string().optional(),
+    elapsed_ms: z.number().int().nonnegative().optional(),
+    result: z.unknown().optional(),
+});
+
+export const workflowResult = z.object({
+    kind: z.literal('workflow'),
+    status: z.enum(['completed', 'failed', 'cancelled']),
+    steps: z.array(workflowStepResult).min(2).max(4),
+});
+
+const workflowEnvelope = z.object({
+    version: z.literal(2),
+    thread: z.string().uuid(),
+    turn: z.string().uuid(),
+    invocation: z.string().uuid(),
+    elapsed_ms: z.number().int().nonnegative(),
+    result: workflowResult,
+});
+
+export function workflowPlanRequest(result: Metric, thread: string, turn: string): WorkflowRequest | undefined {
+    if (
+        result.metrics.length !== 1 ||
+        (result.operation !== account && result.operation !== category && result.operation !== profitAndLoss)
+    ) {
+        return;
+    }
+    return {
+        thread,
+        turn,
+        started: false,
+        steps: [
+            {
+                operation: compare,
+                label: 'Compare periods',
+                detail: 'vs prior period',
+                metric_version: 1,
+                fields: { scope: result.scope },
+            },
+            {
+                operation: breakdown,
+                label: 'Break down scope',
+                detail: 'uses step 1 scope',
+                metric_version: 1,
+                bind: { scope: { from_step: 0, output: 'scope' } },
+            },
+        ],
+    };
+}
+
+export async function runWorkflow(
+    slug: string,
+    request: WorkflowRequest,
+    signal: AbortSignal,
+): Promise<{ workflow?: WorkflowSummary; readings?: Metric[]; elapsed?: number; error?: string }> {
+    const response = await fetch(workspacePath(slug, '/assistant/messages'), {
+        method: 'POST',
+        signal,
+        headers: getJsonHeaders(),
+        body: JSON.stringify({
+            version: 2,
+            thread: request.thread,
+            turn: request.turn,
+            message: {
+                kind: 'workflow',
+                steps: request.steps.map((s) => ({
+                    operation: s.operation,
+                    metric_version: s.metric_version,
+                    ...(s.fields ? { fields: s.fields } : {}),
+                    ...(s.bind ? { bind: s.bind } : {}),
+                })),
+            },
+        }),
+    });
+    if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
+    if (response.status === 403) return { error: 'You don’t have access to run this workflow.' };
+    if (!response.ok) return { error: 'Books couldn’t run this workflow. Check the steps and try again.' };
+    const parsed = workflowEnvelope.safeParse(await response.json());
+    if (!parsed.success || parsed.data.thread !== request.thread || parsed.data.turn !== request.turn) {
+        return { error: 'Books returned an unreadable workflow response.' };
+    }
+    const wf = parsed.data.result;
+    const readings: Metric[] = [];
+    const steps: WorkflowStepSummary[] = wf.steps.map((step) => {
+        const spec = request.steps[step.index];
+        if (step.status === 'done' && step.result) {
+            const parsedMetric = metric.safeParse(step.result);
+            if (parsedMetric.success) readings.push(parsedMetric.data);
+        }
+        return {
+            index: step.index,
+            operation: step.operation,
+            label: spec?.label ?? step.operation,
+            detail: spec?.detail,
+            status: step.status,
+            reason: step.reason,
+            elapsed_ms: step.elapsed_ms,
+        };
+    });
+    return {
+        workflow: { status: wf.status, steps },
+        readings: readings.length ? readings : undefined,
+        elapsed: parsed.data.elapsed_ms,
+    };
+}
+
+export function cancelWorkflow(slug: string, request: Pick<WorkflowRequest, 'thread' | 'turn'>) {
+    void fetch(workspacePath(slug, '/assistant/messages'), {
+        method: 'POST',
+        keepalive: true,
+        headers: getJsonHeaders(),
+        body: JSON.stringify({
+            version: 2,
+            thread: request.thread,
+            turn: request.turn,
+            message: { kind: 'cancel' },
+        }),
+    }).catch(() => {});
+}
 
 export function includeDraftsDraft(result: Metric): GuidedDraft | undefined {
     const targetOp =

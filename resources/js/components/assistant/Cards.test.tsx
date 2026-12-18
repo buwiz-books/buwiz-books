@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { BooksCard, ReviewCard } from './Cards';
-import { cardActionRequest, cardForMetric, metric } from './activity';
-import { decide, enqueue, enqueueCardAction, finish, newThread } from './threads';
+import { BooksCard, ReviewCard, WorkflowChecklist } from './Cards';
+import { cardActionRequest, cardForMetric, metric, workflowPlanRequest, workflowResult } from './activity';
+import { cancelWorkflowTurn, decide, enqueue, enqueueCardAction, finish, newThread, startWorkflow } from './threads';
 import { draftApproval, parseReply } from './catalog';
 
 const snapshots = [{ label: 'Cash', kind: 'Ledger row', data: { debit: '1.23000000', currency: 'PHP' } }];
@@ -351,6 +351,93 @@ describe('Books catalog', () => {
         expect(
             queued.queue[0].activity?.draft.actions.map((a) => a.tags.find((t) => t.name === 'status')?.value),
         ).toEqual(['posted', 'draft']);
+
+        // F8.2: Run plan button & workflow plan checklist with per-step status and Cancel
+        const plan = workflowPlanRequest(accountMetric, crypto.randomUUID(), crypto.randomUUID());
+        expect(plan?.steps.map((s) => s.operation)).toEqual(['analysis.compare', 'analysis.breakdown']);
+        expect(plan?.steps[1].bind).toEqual({ scope: { from_step: 0, output: 'scope' } });
+
+        const plannedThread = enqueueCardAction(newThread(2), accountMetric, 'plan');
+        expect(plannedThread.queue).toHaveLength(1);
+        expect(plannedThread.queue[0].workflow?.started).toBe(false);
+
+        const startedThread = startWorkflow(plannedThread, plannedThread.queue[0]);
+        expect(startedThread.queue[0].workflow?.started).toBe(true);
+
+        const cancelledThread = cancelWorkflowTurn(startedThread, startedThread.queue[0]);
+        expect(cancelledThread.queue).toHaveLength(0);
+        expect(cancelledThread.messages[0].workflow?.status).toBe('cancelled');
+        expect(cancelledThread.messages[0].workflow?.steps.map((s) => s.status)).toEqual(['cancelled', 'cancelled']);
+
+        const pendingHtml = renderToStaticMarkup(
+            <WorkflowChecklist
+                workflow={{
+                    status: 'pending',
+                    steps: [
+                        { index: 0, operation: 'analysis.compare', label: 'Compare periods', status: 'pending' },
+                        {
+                            index: 1,
+                            operation: 'analysis.breakdown',
+                            label: 'Break down scope',
+                            detail: 'uses step 1 scope',
+                            status: 'pending',
+                        },
+                    ],
+                }}
+                onStart={vi.fn()}
+                onCancel={vi.fn()}
+            />,
+        );
+        expect(pendingHtml).toContain('Plan · 2 steps');
+        expect(pendingHtml).toContain('Pending');
+        expect(pendingHtml).toContain('>Run plan</button>');
+        expect(pendingHtml).toContain('>Cancel</button>');
+
+        const stoppedHtml = renderToStaticMarkup(
+            <WorkflowChecklist
+                workflow={{
+                    status: 'failed',
+                    steps: [
+                        {
+                            index: 0,
+                            operation: 'analysis.compare',
+                            label: 'Compare periods',
+                            status: 'done',
+                            elapsed_ms: 14,
+                        },
+                        {
+                            index: 1,
+                            operation: 'analysis.breakdown',
+                            label: 'Break down scope',
+                            status: 'skipped',
+                        },
+                    ],
+                }}
+            />,
+        );
+        expect(stoppedHtml).toContain('Stopped');
+        expect(stoppedHtml).toContain('14 ms');
+        expect(stoppedHtml).toContain('Done');
+        expect(stoppedHtml).toContain('Skipped');
+        expect(stoppedHtml).not.toContain('>Cancel</button>');
+
+        expect(
+            workflowResult.safeParse({
+                kind: 'workflow',
+                status: 'completed',
+                steps: [
+                    { index: 0, operation: 'analysis.compare', status: 'done', elapsed_ms: 12 },
+                    { index: 1, operation: 'analysis.breakdown', status: 'done', elapsed_ms: 9 },
+                ],
+            }).success,
+        ).toBe(true);
+        expect(
+            workflowResult.safeParse({
+                kind: 'workflow',
+                status: 'completed',
+                steps: [{ index: 0, operation: 'analysis.compare', status: 'done' }],
+            }).success,
+        ).toBe(false);
     });
 });
 

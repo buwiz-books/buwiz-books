@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
 import { workspacePath, type WorkspaceRole } from '@/types/books';
-import { BooksCard, ReviewCard } from './Cards';
+import { BooksCard, ReviewCard, WorkflowChecklist } from './Cards';
 import { draftApproval } from './catalog';
 import {
     changed,
@@ -52,12 +52,20 @@ import {
     type TmpOperation,
 } from './operations';
 import { Guided } from './Guided';
-import { cancelQuestion, cardForMetric, expiredReview, metricTitle, runnableOperations } from './activity';
+import {
+    cancelQuestion,
+    cancelWorkflow,
+    cardForMetric,
+    expiredReview,
+    metricTitle,
+    runnableOperations,
+} from './activity';
 import { QuestionPicker } from './QuestionPicker';
 import {
     decide,
     ask,
     canSend,
+    cancelWorkflowTurn,
     chooseRead,
     chooseSource,
     enqueue,
@@ -71,6 +79,7 @@ import {
     readControl,
     reopenRead,
     respond,
+    startWorkflow,
     stop,
     waitingForSource,
     type Thread,
@@ -98,7 +107,7 @@ function Worker({ thread, slug, update }: { thread: Thread; slug: string; update
         if (!signal.aborted) update(thread.id, (t) => finish(t, turn, result));
     });
     useEffect(() => {
-        if (!turn || turn.pending || waitingForSource(turn)) return;
+        if (!turn || turn.pending || waitingForSource(turn) || (turn.workflow && !turn.workflow.started)) return;
         if (turn.review && !turn.response) {
             const remaining = Date.parse(turn.review.expires_at) - Date.now();
             const timer = setTimeout(
@@ -175,6 +184,7 @@ function Conversation({
     catalog: { operations: TmpOperation[]; runnable: string[]; calendar?: Calendar; loading: boolean };
 }) {
     const scroll = useRef<HTMLDivElement>(null);
+    const [cancellingTurn, setCancellingTurn] = useState<string | null>(null);
     useLayoutEffect(() => {
         const log = scroll.current;
         if (!log) return;
@@ -237,6 +247,7 @@ function Conversation({
                                 {message.request && !message.readings && <span>No verified result.</span>}
                             </details>
                         )}
+                        {message.workflow && <WorkflowChecklist workflow={message.workflow} />}
                         {message.error ? (
                             <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
                         ) : message.readings ? (
@@ -255,7 +266,7 @@ function Conversation({
                                     />
                                 </div>
                             ))
-                        ) : (
+                        ) : message.workflow ? null : (
                             <div className="space-y-2">
                                 {message.text && <Markdown text={message.text} slug={slug} navigate={navigate} />}
                                 {message.decision ? (
@@ -313,6 +324,14 @@ function Conversation({
                                 ) : (
                                     'Waiting for approval'
                                 )
+                            ) : turn.workflow ? (
+                                turn.workflow.started ? (
+                                    <>
+                                        Running plan · <Elapsed />
+                                    </>
+                                ) : (
+                                    'Plan ready'
+                                )
                             ) : turn.pending || waitingForSource(turn) ? (
                                 'Waiting for your choice'
                             ) : turn.activity || turn.request ? (
@@ -324,6 +343,34 @@ function Conversation({
                             )}
                         </small>
                     </div>
+                    {index === 0 && turn.workflow && (
+                        <WorkflowChecklist
+                            workflow={{
+                                status: turn.workflow.started ? 'running' : 'pending',
+                                steps: turn.workflow.steps.map((step, i) => ({
+                                    index: i,
+                                    operation: step.operation,
+                                    label: step.label,
+                                    detail: step.detail,
+                                    status: turn.workflow?.started ? 'running' : 'pending',
+                                })),
+                            }}
+                            cancelling={cancellingTurn === turn.workflow.turn}
+                            onStart={
+                                !turn.workflow.started
+                                    ? () => update(thread.id, (t) => startWorkflow(t, turn))
+                                    : undefined
+                            }
+                            onCancel={() => {
+                                if (turn.workflow?.started) {
+                                    setCancellingTurn(turn.workflow.turn);
+                                    cancelWorkflow(slug, turn.workflow);
+                                } else {
+                                    update(thread.id, (t) => cancelWorkflowTurn(t, turn));
+                                }
+                            }}
+                        />
+                    )}
                     {index === 0 && waitingForSource(turn) && (
                         <section className="ba-guided ba-answer" aria-label="Choose a source">
                             <div className="flex items-center justify-between">
@@ -522,6 +569,11 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     function stopThread(t: Thread) {
         const active = t.queue[0];
+        if (active?.workflow) {
+            if (active.workflow.started) cancelWorkflow(slug, active.workflow);
+            update(t.id, (curr) => ({ ...cancelWorkflowTurn(curr, active), queue: [] }));
+            return;
+        }
         const request = active?.request ?? active?.activity;
         if (request) cancelQuestion(slug, request, active.pending);
         update(t.id, stop);

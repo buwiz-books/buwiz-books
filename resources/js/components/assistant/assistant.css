@@ -575,6 +575,49 @@
     opacity: 0.5;
     cursor: not-allowed;
 }
+.ba-workflow-steps {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.ba-workflow-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    background: var(--soft);
+}
+.ba-workflow-step small {
+    color: var(--muted);
+}
+.ba-wf-status {
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: none;
+}
+.ba-wf-done,
+.ba-wf-completed {
+    color: #0f766e;
+    border-color: color-mix(in srgb, #0f766e 35%, var(--rule));
+}
+.ba-wf-failed {
+    color: #b45309;
+    border-color: color-mix(in srgb, #b45309 35%, var(--rule));
+}
+.ba-wf-cancelled,
+.ba-wf-skipped {
+    color: var(--muted);
+}
+.ba-wf-running {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--rule));
+}
 [data-journal-ref]:focus {
     outline: 2px solid var(--color-app-header-teal);
     outline-offset: -2px;
