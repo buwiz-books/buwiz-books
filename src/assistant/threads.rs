@@ -348,7 +348,25 @@ pub async fn sweep_all_expired_threads() -> laravel::Result<u64> {
     .await
 }
 
+pub async fn sweep_all_expired_ephemeral() -> laravel::Result<u64> {
+    let now = laravel::now().timestamp();
+    with_admin_context(async move || {
+        let refs = db::query!("DELETE FROM assistant_ephemeral_refs WHERE expires_at <= {now}")
+            .delete()
+            .await?;
+        let cancelled = db::query!("DELETE FROM assistant_cancelled_turns WHERE expires_at <= {now}")
+            .delete()
+            .await?;
+        let proposals = db::query!("DELETE FROM assistant_memory_proposals WHERE expires_at <= {now}")
+            .delete()
+            .await?;
+        Ok(refs + cancelled + proposals)
+    })
+    .await
+}
+
 pub async fn sweep_expired_threads_task() -> laravel::Result<()> {
     let _ = sweep_all_expired_threads().await?;
+    let _ = sweep_all_expired_ephemeral().await?;
     Ok(())
 }

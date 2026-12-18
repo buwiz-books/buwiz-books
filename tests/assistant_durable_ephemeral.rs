@@ -234,5 +234,17 @@ async fn durable_memory_proposals_hash_nonce_enforce_rls_and_expire(app: Applica
         .await
         .assert_status(403);
 
+    // Scheduled retention sweep purges abandoned expired proposals even if the actor never returns.
+    let swept = app::assistant::threads::sweep_all_expired_ephemeral().await?;
+    assert!(swept >= 1, "expired abandoned proposals must be purged by sweep");
+    let remaining: i64 = with_workspace_context(workspace.id, Some(owner_id), WorkspaceRole::Owner, async move |_| {
+        db::query!("SELECT COUNT(*) FROM assistant_memory_proposals WHERE id = {proposal_id}")
+            .scalar()
+            .await
+            .map(|v| v.unwrap_or(0))
+    })
+    .await?;
+    assert_eq!(remaining, 0);
+
     Ok(())
 }
