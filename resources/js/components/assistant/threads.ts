@@ -29,6 +29,27 @@ import {
 
 export const questionLimit = 4000;
 
+export interface AssistantBadge {
+    count: string;
+    state: 'running' | 'ready';
+    label: string;
+}
+
+export function assistantBadgeSummary(running: number, ready: number): AssistantBadge | null {
+    const r = Math.max(0, Math.floor(running));
+    const d = Math.max(0, Math.floor(ready));
+    if (r === 0 && d === 0) return null;
+    const parts: string[] = [];
+    if (r > 0) parts.push(`${r} running`);
+    if (d > 0) parts.push(`${d} ready`);
+    const primary = r > 0 ? r : d;
+    return {
+        count: primary > 9 ? '9+' : String(primary),
+        state: r > 0 ? 'running' : 'ready',
+        label: parts.join(', '),
+    };
+}
+
 export function isCommand(draft: string) {
     return /^[!/]/.test(draft.trimStart());
 }

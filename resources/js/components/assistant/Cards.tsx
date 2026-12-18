@@ -39,7 +39,7 @@ import {
     type WorkflowStepStatus,
     type WorkflowSummary,
 } from './activity';
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { formatMoney } from '@/lib/money';
 import type { Snapshot } from './api';
 
@@ -1083,6 +1083,13 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
         }
         if (result.receipt) {
             persistState({ receipt, discardPreview: null, discardReceipt: result.receipt });
+            if (
+                typeof window !== 'undefined' &&
+                receipt &&
+                window.location.pathname === workspacePath(slug, `/transactions/${receipt.journal_id}`)
+            ) {
+                router.visit(workspacePath(slug, '/transactions'));
+            }
         }
     }
 
