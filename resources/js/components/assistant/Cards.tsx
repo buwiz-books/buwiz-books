@@ -195,7 +195,21 @@ function MetricCard({ result }: { result: Metric }) {
                         </Link>
                     </div>
                     {m.count === 0 ? (
-                        <p className="ba-note">No matching journals.</p>
+                        <>
+                            <p className="ba-note">No matching journals.</p>
+                            {'opening' in m && (
+                                <dl>
+                                    <div>
+                                        <dt>Posted opening</dt>
+                                        <dd>{value(m.opening)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Posted closing</dt>
+                                        <dd>{value(m.closing)}</dd>
+                                    </div>
+                                </dl>
+                            )}
+                        </>
                     ) : (
                         <>
                             <p className="my-1 text-lg font-semibold tabular-nums">
