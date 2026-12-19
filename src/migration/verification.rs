@@ -8901,7 +8901,9 @@ async fn compare_reconciliation_summary_controls(
 
         // First resolve via approved migration_target_links for source account objects
         // (supports reuse_existing mappings where Books account_number/name differs from QBO).
-        let mut mapped_target_ids: BTreeSet<Uuid> = BTreeSet::new();
+        // Prefer exact source account_number matches before falling back to name matches.
+        let mut mapped_by_number: BTreeSet<Uuid> = BTreeSet::new();
+        let mut mapped_by_name: BTreeSet<Uuid> = BTreeSet::new();
         for src_acct in &source_account_rows {
             let Some(&target_account_id) = linked_account_by_identity.get(&src_acct.object_identity_id) else {
                 continue;
@@ -8915,10 +8917,17 @@ async fn compare_reconciliation_summary_controls(
             let name_matches = account_name
                 .zip(src_name)
                 .is_some_and(|(expected, actual)| expected.eq_ignore_ascii_case(actual));
-            if number_matches || (account_number.is_none() && name_matches) || (src_number.is_none() && name_matches) {
-                mapped_target_ids.insert(target_account_id);
+            if number_matches {
+                mapped_by_number.insert(target_account_id);
+            } else if name_matches {
+                mapped_by_name.insert(target_account_id);
             }
         }
+        let mapped_target_ids = if !mapped_by_number.is_empty() {
+            mapped_by_number
+        } else {
+            mapped_by_name
+        };
         let matched_accounts: Vec<&ReconciliationAccountRow> = if !mapped_target_ids.is_empty() {
             accounts
                 .iter()
