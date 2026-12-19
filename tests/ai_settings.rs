@@ -904,7 +904,7 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
     app: Application,
 ) -> laravel::Result<()> {
     let owner = make_user("Owner", "owner@ai-conn-prune.test").await?;
-    create_workspace(&app, &owner, "ai-conn-prune").await;
+    let ws_id = create_workspace(&app, &owner, "ai-conn-prune").await;
     let conn_a = add_openai(&app, &owner, "ai-conn-prune").await;
 
     let conn_b_resp = app
@@ -975,17 +975,30 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
     let body = del_resp.json();
 
     assert_eq!(body["defaults"]["text"], json!([model_b]));
-    assert!(
-        body["defaults"]["vision"].is_null() || body["defaults"]["vision"] == json!([]),
-        "empty vision default row should be deleted: {:?}",
-        body["defaults"]
-    );
+    assert_eq!(body["defaults"]["vision"], json!([]));
     assert_eq!(body["task_overrides"]["workspace_assistant"], json!([model_b]));
-    assert!(
-        body["task_overrides"]["statement_extraction"].is_null()
-            || body["task_overrides"]["statement_extraction"] == json!([]),
-        "empty statement_extraction override row should be deleted: {:?}",
-        body["task_overrides"]
+    assert_eq!(body["task_overrides"]["statement_extraction"], json!([]));
+
+    // The payload hides models that no longer exist, so only the stored chains show the pruning.
+    let stored: Vec<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT 'default ' || capability || ' ' || model_ids::text FROM ai_capability_defaults
+             WHERE workspace_id = {ws_id}
+             UNION ALL
+             SELECT 'task ' || task || ' ' || model_ids::text FROM ai_task_overrides
+             WHERE workspace_id = {ws_id}
+             ORDER BY 1"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(
+        stored,
+        [
+            format!("default text [\"{model_b}\"]"),
+            format!("task workspace_assistant [\"{model_b}\"]"),
+        ]
     );
 
     Ok(())

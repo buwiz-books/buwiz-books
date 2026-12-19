@@ -195,21 +195,16 @@ pub async fn destroy(
 
     let payload = admin
         .run(async move || {
-            #[derive(db::FromRow)]
-            struct ModelIdRow {
-                id: Uuid,
-            }
-
             find_connection(ws_id, id).await?;
-            let cascaded_models: Vec<ModelIdRow> =
+            let cascaded_models: Vec<Uuid> =
                 db::query!("SELECT id FROM ai_models WHERE workspace_id = {ws_id} AND connection_id = {id}")
                     .select_as()
                     .await?;
             db::query!("DELETE FROM ai_connections WHERE workspace_id = {ws_id} AND id = {id}")
                 .delete()
                 .await?;
-            for row in cascaded_models {
-                prune_from_chains(ws_id, row.id, None).await?;
+            for model_id in cascaded_models {
+                prune_from_chains(ws_id, model_id, None).await?;
             }
             settings_payload(ws_id).await
         })
