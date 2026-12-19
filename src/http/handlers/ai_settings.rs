@@ -44,12 +44,31 @@ impl AiAdmin {
         Ok(())
     }
 
-    pub async fn run<T, F, Fut>(self, f: F) -> laravel::Result<T>
+    /// Runs a read in the workspace's transaction; it does not queue behind writes.
+    pub async fn read<T, F, Fut>(self, f: F) -> laravel::Result<T>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = laravel::Result<T>>,
     {
         with_workspace_context(self.ws_id, Some(self.user_id), self.role, async move |_ctx| f().await).await
+    }
+
+    /// Runs a write in the workspace's transaction, one AI settings write per workspace at a time.
+    /// A chain save checks its models and then writes, and a model or connection change prunes
+    /// chains after it lands; interleaved, the save would keep a model that had just been pruned.
+    pub async fn run<T, F, Fut>(self, f: F) -> laravel::Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = laravel::Result<T>>,
+    {
+        let lock_key = format!("ai-settings:{}", self.ws_id);
+        self.read(async move || {
+            db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+                .statement()
+                .await?;
+            f().await
+        })
+        .await
     }
 }
 
@@ -176,7 +195,7 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
 
 pub async fn show(auth: Auth<User>, request: Request) -> laravel::Result<Json<Value>> {
     let admin = AiAdmin::from_request(&auth, &request).await?;
-    let payload = admin.run(async move || settings_payload(admin.ws_id).await).await?;
+    let payload = admin.read(async move || settings_payload(admin.ws_id).await).await?;
     Ok(Json(payload))
 }
 

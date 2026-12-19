@@ -898,3 +898,117 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
 
     Ok(())
 }
+
+#[laravel::test]
+async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overrides(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-conn-prune.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-conn-prune").await;
+    let conn_a = add_openai(&app, &owner, "ai-conn-prune").await;
+
+    let conn_b_resp = app
+        .post("/w/ai-conn-prune/ai/connections")
+        .acting_as(&owner)
+        .json(json!({
+            "kind": "anthropic",
+            "label": "Anthropic Backup",
+            "api_key": "sk-ant-test-key-backup-9999",
+        }))
+        .await;
+    conn_b_resp.assert_status(201);
+    let conn_b = conn_b_resp.json()["connection_id"].as_str().unwrap().to_string();
+
+    let model_a_resp = app
+        .post("/w/ai-conn-prune/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": conn_a,
+            "model_id": "gpt-4.1-mini",
+            "capabilities": ["text", "vision"],
+        }))
+        .await;
+    model_a_resp.assert_status(201);
+    let model_a = model_a_resp.json()["model_id"].as_str().unwrap().to_string();
+
+    let vision_a_resp = app
+        .post("/w/ai-conn-prune/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": conn_a,
+            "model_id": "gpt-4.1",
+            "capabilities": ["vision"],
+        }))
+        .await;
+    vision_a_resp.assert_status(201);
+    let vision_a = vision_a_resp.json()["model_id"].as_str().unwrap().to_string();
+
+    let model_b_resp = app
+        .post("/w/ai-conn-prune/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": conn_b,
+            "model_id": "claude-sonnet-4-6",
+            "capabilities": ["text"],
+        }))
+        .await;
+    model_b_resp.assert_status(201);
+    let model_b = model_b_resp.json()["model_id"].as_str().unwrap().to_string();
+
+    app.put("/w/ai-conn-prune/ai/defaults/text")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a, model_b] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-conn-prune/ai/defaults/vision")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a, vision_a] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-conn-prune/ai/tasks/workspace_assistant")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a, model_b] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-conn-prune/ai/tasks/statement_extraction")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a] }))
+        .await
+        .assert_status(200);
+
+    let del_resp = app
+        .delete(format!("/w/ai-conn-prune/ai/connections/{conn_a}"))
+        .acting_as(&owner)
+        .await;
+    del_resp.assert_status(200);
+    let body = del_resp.json();
+
+    assert_eq!(body["defaults"]["text"], json!([model_b]));
+    assert_eq!(body["defaults"]["vision"], json!([]));
+    assert_eq!(body["task_overrides"]["workspace_assistant"], json!([model_b]));
+    assert_eq!(body["task_overrides"]["statement_extraction"], json!([]));
+
+    // The payload hides models that no longer exist, so only the stored chains show the pruning.
+    let stored: Vec<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT 'default ' || capability || ' ' || model_ids::text FROM ai_capability_defaults
+             WHERE workspace_id = {ws_id}
+             UNION ALL
+             SELECT 'task ' || task || ' ' || model_ids::text FROM ai_task_overrides
+             WHERE workspace_id = {ws_id}
+             ORDER BY 1"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(
+        stored,
+        [
+            format!("default text [\"{model_b}\"]"),
+            format!("task workspace_assistant [\"{model_b}\"]"),
+        ]
+    );
+
+    Ok(())
+}

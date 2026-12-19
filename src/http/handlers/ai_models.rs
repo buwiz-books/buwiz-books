@@ -168,7 +168,11 @@ pub async fn update(
             )
             .update()
             .await?;
-            prune_from_chains(ws_id, id, enabled.then_some(&capabilities)).await?;
+            if enabled {
+                prune_from_chains(ws_id, Prune::Undeclared(id, &capabilities)).await?;
+            } else {
+                prune_from_chains(ws_id, Prune::Gone(&[id])).await?;
+            }
             settings_payload(ws_id).await
         })
         .await?;
@@ -189,24 +193,39 @@ pub async fn destroy(
             db::query!("DELETE FROM ai_models WHERE workspace_id = {ws_id} AND id = {id}")
                 .delete()
                 .await?;
-            prune_from_chains(ws_id, id, None).await?;
+            prune_from_chains(ws_id, Prune::Gone(&[id])).await?;
             settings_payload(ws_id).await
         })
         .await?;
     Ok(Json(payload))
 }
 
-/// Drops a model from every chain it can no longer serve, so saved chains only hold eligible models.
-/// `capabilities` is the model's remaining declarations, or `None` when it is disabled or deleted.
-async fn prune_from_chains(ws_id: Uuid, id: Uuid, capabilities: Option<&DbJson<Vec<String>>>) -> laravel::Result<()> {
-    let id_text = id.to_string();
-    let keep_all = capabilities.is_none();
-    let declared = capabilities.cloned().unwrap_or(DbJson(Vec::new()));
+/// Which chains models leave.
+pub(crate) enum Prune<'a> {
+    /// One enabled model, with what it still declares: it leaves the defaults of the other capabilities.
+    /// Task overrides keep it, since chain readers skip a model that lacks the task's capability.
+    Undeclared(Uuid, &'a DbJson<Vec<String>>),
+    /// Disabled or deleted models: they leave every chain.
+    Gone(&'a [Uuid]),
+}
+
+/// Drops models from the chains they can no longer serve, so saved chains only hold eligible models.
+pub(crate) async fn prune_from_chains(ws_id: Uuid, prune: Prune<'_>) -> laravel::Result<()> {
+    let (ids, declared) = match prune {
+        Prune::Undeclared(id, declared) => (vec![id], Some(declared)),
+        Prune::Gone(ids) => (ids.to_vec(), None),
+    };
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    let keep_all = declared.is_none();
+    let declared = declared.cloned().unwrap_or(DbJson(Vec::new()));
     db::query!(
         "UPDATE ai_capability_defaults
-         SET model_ids = model_ids - {id_text}::text, updated_at = now()
+         SET model_ids = model_ids - ARRAY[{...ids}]::text[], updated_at = now()
          WHERE workspace_id = {ws_id}
-           AND model_ids @> jsonb_build_array({id_text}::text)
+           AND model_ids <> model_ids - ARRAY[{...ids}]::text[]
            AND ({keep_all} OR NOT ({declared}::jsonb @> jsonb_build_array(capability)))"
     )
     .update()
@@ -217,8 +236,8 @@ async fn prune_from_chains(ws_id: Uuid, id: Uuid, capabilities: Option<&DbJson<V
     if keep_all {
         db::query!(
             "UPDATE ai_task_overrides
-             SET model_ids = model_ids - {id_text}::text, updated_at = now()
-             WHERE workspace_id = {ws_id} AND model_ids @> jsonb_build_array({id_text}::text)"
+             SET model_ids = model_ids - ARRAY[{...ids}]::text[], updated_at = now()
+             WHERE workspace_id = {ws_id} AND model_ids <> model_ids - ARRAY[{...ids}]::text[]"
         )
         .update()
         .await?;

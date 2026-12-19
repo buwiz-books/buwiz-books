@@ -216,7 +216,7 @@ pub async fn store(
     };
     let ws_id = admin.ws_id;
     let (model, connection) = admin
-        .run(async move || {
+        .read(async move || {
             let model = find_model(ws_id, id).await?;
             let connection = find_connection(ws_id, model.connection_id).await?;
             Ok((model, connection))
