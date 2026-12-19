@@ -13,8 +13,8 @@ use zip::ZipArchive;
 use crate::accounting::{parse_import_date, parse_import_decimal};
 use crate::migration::dependency_input_sha256;
 
-pub const QBO_FILE_PARSER_VERSION: &str = "books.qbo-file-parser.v2";
-pub const QBO_FILE_NORMALIZER_VERSION: &str = "books.qbo-file-normalizer.v2";
+pub const QBO_FILE_PARSER_VERSION: &str = "books.qbo-file-parser.v1";
+pub const QBO_FILE_NORMALIZER_VERSION: &str = "books.qbo-file-normalizer.v1";
 pub(crate) const QBO_MEMBER_SCHEMA_VERSION: &str = "books.qbo-member-schema.v1";
 pub const MAX_QBO_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_ARCHIVE_MEMBERS: usize = 64;
