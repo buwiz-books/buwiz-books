@@ -3566,18 +3566,15 @@ async fn evaluate_q4_proof_inner(
                  AND comparisons.comparison_period_start >= {activation_local_date}::date) AS started_during_shadow_epoch,
                 (comparisons.comparison_period_end < {today_local_date}::date) AS period_elapsed,
                 (comparisons.created_at >= ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})) AS recorded_after_period_end,
-                (delta_batch.created_at >= ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})
-                 AND NOT EXISTS (
-                     SELECT 1
-                     FROM migration_source_artifacts artifacts
-                     WHERE artifacts.workspace_id = delta_batch.workspace_id
-                       AND artifacts.batch_id = delta_batch.id
-                       AND artifacts.created_at < ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})
-                 )) AS export_uploaded_after_period_end
+                (qb_artifact.created_at >= ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})
+                 AND delta_batch.created_at >= ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})) AS export_uploaded_after_period_end
          FROM migration_parallel_run_comparisons comparisons
+         JOIN migration_source_artifacts qb_artifact
+           ON qb_artifact.workspace_id = comparisons.workspace_id
+          AND qb_artifact.id = comparisons.quickbooks_snapshot_artifact_id
          JOIN migration_batches delta_batch
-           ON delta_batch.workspace_id = comparisons.workspace_id
-          AND delta_batch.id = comparisons.delta_batch_id
+           ON delta_batch.workspace_id = qb_artifact.workspace_id
+          AND delta_batch.id = qb_artifact.batch_id
          WHERE comparisons.workspace_id = {workspace_id}
            AND comparisons.root_batch_id = {root_batch_id}
            AND comparisons.comparison_epoch = {epoch}
