@@ -46,7 +46,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -300,16 +300,20 @@ async fn approve_common_mappings(workspace_id: Uuid, user: &User) -> laravel::Re
     for account_number in ["10100", "40100"] {
         for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", account_number).await? {
             let (_, _, proposed_target) = mapping_details(workspace_id, mapping).await?;
-            signoff(
-                workspace_id,
-                user,
-                mapping,
-                "reuse_existing",
-                Some("account".to_string()),
-                proposed_target,
-                None,
-            )
-            .await?;
+            if let Some(target_id) = proposed_target {
+                signoff(
+                    workspace_id,
+                    user,
+                    mapping,
+                    "reuse_existing",
+                    Some("account".to_string()),
+                    Some(target_id),
+                    None,
+                )
+                .await?;
+            } else {
+                signoff(workspace_id, user, mapping, "create_new", None, None, None).await?;
+            }
         }
     }
     for vendor_mapping in mapping_ids_for_dependency(workspace_id, "party", "name", "supplier co").await? {
@@ -1302,16 +1306,20 @@ fn foreign_rounding_fixture_zip(journal_csv: Option<&str>) -> Vec<u8> {
 async fn approve_cash_in_bank_mapping(workspace_id: Uuid, user: &User) -> laravel::Result<()> {
     for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", "10200").await? {
         let (_, _, proposed_target) = mapping_details(workspace_id, mapping).await?;
-        signoff(
-            workspace_id,
-            user,
-            mapping,
-            "reuse_existing",
-            Some("account".to_string()),
-            proposed_target,
-            None,
-        )
-        .await?;
+        if let Some(target_id) = proposed_target {
+            signoff(
+                workspace_id,
+                user,
+                mapping,
+                "reuse_existing",
+                Some("account".to_string()),
+                Some(target_id),
+                None,
+            )
+            .await?;
+        } else {
+            signoff(workspace_id, user, mapping, "create_new", None, None, None).await?;
+        }
     }
     Ok(())
 }
@@ -1384,7 +1392,20 @@ async fn foreign_opening_amounts_for_mode(
 }
 
 async fn manual_foreign_opening_amounts(app: &Application) -> laravel::Result<ForeignLineAmounts> {
-    let (workspace_id, user) = workspace(app, "manual-opening-fx-compare").await;
+    let user = create_user("manual-opening-fx-compare@example.com").await;
+    let response = app
+        .post("/workspaces")
+        .acting_as(&user)
+        .json(json!({
+            "name": "manual-opening-fx-compare",
+            "slug": "manual-opening-fx-compare",
+            "functional_currency": "PHP",
+            "timezone": "Asia/Manila",
+            "coa_preset": "philippines_smb",
+        }))
+        .await;
+    response.assert_status(201);
+    let workspace_id: Uuid = response.json()["workspace"]["id"].as_str().unwrap().parse().unwrap();
     let actor_user_id = user.id as i64;
     let accounts: Vec<OperationalWriteAccountRow> = db::query!(
         "SELECT id, account_number FROM accounts
@@ -1707,31 +1728,72 @@ async fn journal_history_commit_makes_parallel_migration_trial_roots_mutually_ex
         "full_history",
     )
     .await?;
-    for batch_id in [first_batch, second_batch] {
-        generate(workspace_id, batch_id, user.id as i64).await?;
-    }
+    generate(workspace_id, first_batch, user.id as i64).await?;
     for account_number in ["10100", "40100"] {
         for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", account_number).await? {
             let (_, _, proposed_target) = mapping_details(workspace_id, mapping).await?;
+            if let Some(target_id) = proposed_target {
+                signoff(
+                    workspace_id,
+                    &user,
+                    mapping,
+                    "reuse_existing",
+                    Some("account".to_string()),
+                    Some(target_id),
+                    None,
+                )
+                .await?;
+            } else {
+                signoff(workspace_id, &user, mapping, "create_new", None, None, None).await?;
+            }
+        }
+    }
+    for mapping in mapping_ids_for_subject_key(workspace_id, "currency", "currency:PHP").await? {
+        signoff(workspace_id, &user, mapping, "create_new", None, None, None).await?;
+    }
+    advance_to_committing(workspace_id, first_batch).await?;
+    apply_reference_data(workspace_id, first_batch, &user).await?;
+
+    generate(workspace_id, second_batch, user.id as i64).await?;
+    for account_number in ["10100", "40100"] {
+        let existing_account: Uuid = db::query!(
+            "SELECT id FROM accounts WHERE workspace_id = {workspace_id} AND account_number = {account_number}"
+        )
+        .scalar()
+        .await?
+        .expect("first batch account");
+        let second_mappings: Vec<(Uuid,)> = db::query!(
+            "SELECT id FROM migration_mappings
+             WHERE workspace_id = {workspace_id} AND root_batch_id = {second_batch}
+               AND subject_type = 'account' AND dependency_input_json ->> 'account_number' = {account_number}"
+        )
+        .select_as()
+        .await?;
+        for (mapping,) in second_mappings {
             signoff(
                 workspace_id,
                 &user,
                 mapping,
                 "reuse_existing",
                 Some("account".to_string()),
-                proposed_target,
+                Some(existing_account),
                 None,
             )
             .await?;
         }
     }
-    for mapping in mapping_ids_for_subject_key(workspace_id, "currency", "currency:PHP").await? {
+    let second_currencies: Vec<(Uuid,)> = db::query!(
+        "SELECT id FROM migration_mappings
+         WHERE workspace_id = {workspace_id} AND root_batch_id = {second_batch}
+           AND subject_type = 'currency' AND subject_key = 'currency:PHP'"
+    )
+    .select_as()
+    .await?;
+    for (mapping,) in second_currencies {
         signoff(workspace_id, &user, mapping, "create_new", None, None, None).await?;
     }
-    for batch_id in [first_batch, second_batch] {
-        advance_to_committing(workspace_id, batch_id).await?;
-        apply_reference_data(workspace_id, batch_id, &user).await?;
-    }
+    advance_to_committing(workspace_id, second_batch).await?;
+    apply_reference_data(workspace_id, second_batch, &user).await?;
 
     commit(workspace_id, first_batch, &user).await?;
     let err = commit(workspace_id, second_batch, &user)

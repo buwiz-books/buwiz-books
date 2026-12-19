@@ -35,7 +35,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -1556,7 +1556,20 @@ async fn migration_import_rows_are_isolated_under_workspace_rls(app: Application
 
 #[laravel::test]
 async fn migration_import_rejects_existing_operational_writes(app: Application) -> laravel::Result<()> {
-    let (ws, user) = workspace(&app, "migration-nonempty").await;
+    let user = create_user("migration-nonempty@example.com").await;
+    let response = app
+        .post("/workspaces")
+        .acting_as(&user)
+        .json(json!({
+            "name": "migration-nonempty",
+            "slug": "migration-nonempty",
+            "functional_currency": "PHP",
+            "timezone": "Asia/Manila",
+            "coa_preset": "philippines_smb",
+        }))
+        .await;
+    response.assert_status(201);
+    let ws: Uuid = response.json()["workspace"]["id"].as_str().unwrap().parse().unwrap();
     let user_id = user.id as i64;
     let csv = b"date,description,amount\n2026-11-01,One,1\n".to_vec();
     let account_id: Uuid =
@@ -1589,7 +1602,7 @@ async fn migration_import_rejects_existing_operational_writes(app: Application) 
         rejected
             .expect_err("nonempty workspace rejection")
             .to_string()
-            .contains("empty/new workspace")
+            .contains("blank/empty workspace")
     );
     Ok(())
 }
@@ -1988,6 +2001,12 @@ async fn pr_a_regression_independent_inventory_detects_dropped_source_object(app
     .await?;
 
     let validation = with_workspace_context(ws_id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_ctx| {
+        app::migration::mapping_review::MigrationMappingReviewService::generate_proposals(
+            ws_id,
+            imported.batch_id,
+            owner.id as i64,
+        )
+        .await?;
         app::migration::verification::MigrationVerificationService::validate_pre_commit(
             ws_id,
             imported.batch_id,
@@ -2017,5 +2036,365 @@ async fn pr_a_regression_independent_inventory_detects_dropped_source_object(app
     .await?
     .unwrap_or(0);
     assert!(bank_mismatch >= 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_b_regression_blank_workspace_vs_seeded_and_custom_reference_rejection(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = create_user("pr-b-blank@example.com").await;
+
+    // 1. Standard workspace seeds COA/tax rows and must be rejected for v1 QBO migration.
+    let seeded_res = app
+        .post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Seeded Co",
+            "slug": "pr-b-seeded",
+            "functional_currency": "PHP",
+            "timezone": "Asia/Manila",
+        }))
+        .await;
+    seeded_res.assert_status(201);
+    let seeded_ws: Uuid = seeded_res.json()["workspace"]["id"].as_str().unwrap().parse().unwrap();
+    let seeded_account_count: i64 = db::query!("SELECT COUNT(*) FROM accounts WHERE workspace_id = {seeded_ws}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert!(seeded_account_count > 0, "standard workspace must keep seeded COA");
+
+    let csv_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        b"Description,Date,Amount\nCoffee,2026-11-01,10.00\n",
+    );
+    let seeded_import = app
+        .post("/w/pr-b-seeded/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "Bank.csv",
+            "content_type": "text/csv",
+            "content_base64": csv_b64,
+            "idempotency_key": "pr-b-seeded-import",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    seeded_import.assert_status(422);
+    let seeded_account_count_after: i64 = db::query!("SELECT COUNT(*) FROM accounts WHERE workspace_id = {seeded_ws}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(
+        seeded_account_count_after, seeded_account_count,
+        "rejected import must never delete existing accounts"
+    );
+
+    // 2. Blank workspace has 0 accounts and 0 tax codes and accepts v1 QBO migration.
+    let blank_res = app
+        .post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Blank Migration Co",
+            "slug": "pr-b-blank",
+            "functional_currency": "PHP",
+            "timezone": "Asia/Manila",
+            "blank_for_migration": true,
+        }))
+        .await;
+    blank_res.assert_status(201);
+    let blank_ws: Uuid = blank_res.json()["workspace"]["id"].as_str().unwrap().parse().unwrap();
+    let blank_counts: (i64, i64) = db::query!(
+        "SELECT (SELECT COUNT(*) FROM accounts WHERE workspace_id = {blank_ws}),
+                (SELECT COUNT(*) FROM tax_codes WHERE workspace_id = {blank_ws})"
+    )
+    .select_one_as()
+    .await?
+    .unwrap();
+    assert_eq!(blank_counts, (0, 0));
+
+    let blank_import = app
+        .post("/w/pr-b-blank/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "Bank.csv",
+            "content_type": "text/csv",
+            "content_base64": csv_b64,
+            "idempotency_key": "pr-b-blank-import",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    blank_import.assert_status(201);
+
+    // 3. Blank workspace with custom reference data (dimension) must be rejected.
+    let custom_res = app
+        .post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Custom Ref Co",
+            "slug": "pr-b-custom-ref",
+            "functional_currency": "PHP",
+            "timezone": "Asia/Manila",
+            "blank_for_migration": true,
+        }))
+        .await;
+    custom_res.assert_status(201);
+    let custom_ws: Uuid = custom_res.json()["workspace"]["id"].as_str().unwrap().parse().unwrap();
+    let dim_id = laravel::str::uuid();
+    db::query!(
+        "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name, is_active)
+         VALUES ({dim_id}, {custom_ws}, 'class', 'OPS', 'Operations', true)"
+    )
+    .insert()
+    .await?;
+    let custom_import = app
+        .post("/w/pr-b-custom-ref/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "Bank.csv",
+            "content_type": "text/csv",
+            "content_base64": csv_b64,
+            "idempotency_key": "pr-b-custom-ref-import",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    custom_import.assert_status(422);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_b_regression_unusable_upload_stays_normal_and_owner_can_abandon_no_effect_trial(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws_id, owner) = workspace(&app, "pr-b-trial-exit").await;
+    let accountant = create_user("pr-b-accountant@example.com").await;
+    let member_id = laravel::str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({member_id}, {ws_id}, {accountant.id}, 'accountant')"
+    )
+    .insert()
+    .await?;
+
+    // 1. Unusable/corrupt ZIP produces a quarantined batch WITHOUT locking the workspace into migration_trial.
+    let bad_zip_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"not-a-valid-zip");
+    let bad_upload = app
+        .post("/w/pr-b-trial-exit/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "corrupt.zip",
+            "content_type": "application/zip",
+            "content_base64": bad_zip_b64,
+            "idempotency_key": "pr-b-bad-zip",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    bad_upload.assert_status(201);
+    assert_eq!(bad_upload.json()["import"]["status"], "quarantined");
+
+    let mode_after_bad: (String, String, i64) = db::query!(
+        "SELECT current_authoritative_system, migration_interaction_mode, version
+         FROM workspace_migration_states WHERE workspace_id = {ws_id}"
+    )
+    .select_one_as()
+    .await?
+    .unwrap();
+    assert_eq!(mode_after_bad.0, "books");
+    assert_eq!(mode_after_bad.1, "normal");
+
+    // 2. Valid import enters migration_trial.
+    let valid_csv_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        b"Description,Date,Amount\nCoffee,2026-11-01,10.00\n",
+    );
+    let good_upload = app
+        .post("/w/pr-b-trial-exit/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "Bank.csv",
+            "content_type": "text/csv",
+            "content_base64": valid_csv_b64,
+            "idempotency_key": "pr-b-good-csv",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    good_upload.assert_status(201);
+    let batch_id = good_upload.json()["import"]["batch_id"].as_str().unwrap().to_string();
+
+    let trial_state: (String, String, i64) = db::query!(
+        "SELECT current_authoritative_system, migration_interaction_mode, version
+         FROM workspace_migration_states WHERE workspace_id = {ws_id}"
+    )
+    .select_one_as()
+    .await?
+    .unwrap();
+    assert_eq!(trial_state.0, "quickbooks_online");
+    assert_eq!(trial_state.1, "migration_trial");
+
+    // 3. Accountant cannot abandon trial (owner-only -> 403).
+    let accountant_abandon = app
+        .post("/w/pr-b-trial-exit/migration/trial/abandon")
+        .acting_as(&accountant)
+        .json(json!({ "expected_version": trial_state.2 }))
+        .await;
+    accountant_abandon.assert_status(403);
+
+    // 4. Stale expected_version fails closed (409).
+    let stale_abandon = app
+        .post("/w/pr-b-trial-exit/migration/trial/abandon")
+        .acting_as(&owner)
+        .json(json!({ "expected_version": trial_state.2 - 1 }))
+        .await;
+    stale_abandon.assert_status(409);
+
+    // 5. Owner with matching expected_version succeeds, cancels open trial batch, restores books/normal.
+    let owner_abandon = app
+        .post("/w/pr-b-trial-exit/migration/trial/abandon")
+        .acting_as(&owner)
+        .json(json!({ "expected_version": trial_state.2 }))
+        .await;
+    owner_abandon.assert_status(200);
+    assert_eq!(owner_abandon.json()["trial"]["next_interaction_mode"], "normal");
+    assert_eq!(owner_abandon.json()["trial"]["cancelled_batch_ids"], json!([batch_id]));
+
+    let restored_state: (String, String, i64) = db::query!(
+        "SELECT current_authoritative_system, migration_interaction_mode, version
+         FROM workspace_migration_states WHERE workspace_id = {ws_id}"
+    )
+    .select_one_as()
+    .await?
+    .unwrap();
+    assert_eq!(restored_state.0, "books");
+    assert_eq!(restored_state.1, "normal");
+    assert_eq!(restored_state.2, trial_state.2 + 1);
+
+    // 6. Second abandon fails closed (409) since workspace is no longer in migration_trial.
+    let repeat_abandon = app
+        .post("/w/pr-b-trial-exit/migration/trial/abandon")
+        .acting_as(&owner)
+        .json(json!({ "expected_version": restored_state.2 }))
+        .await;
+    repeat_abandon.assert_status(409);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_b_regression_early_validation_does_not_strand_and_failed_no_effect_recovers(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws_id, owner) = workspace(&app, "pr-b-early-val").await;
+    let csv_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        b"Description,Date,Amount\nCoffee,2026-11-01,10.00\n",
+    );
+    let import_res = app
+        .post("/w/pr-b-early-val/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "Bank.csv",
+            "content_type": "text/csv",
+            "content_base64": csv_b64,
+            "idempotency_key": "pr-b-early-val-import",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    import_res.assert_status(201);
+    let batch_id: Uuid = import_res.json()["import"]["batch_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 1. Calling pre-commit validation before generating mapping proposals fails with 422
+    //    and leaves the batch in mapping_review (never stranding it).
+    let early_val = app
+        .post(format!(
+            "/w/pr-b-early-val/migration/batches/{batch_id}/pre-commit-validation"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    early_val.assert_status(422);
+
+    let status_after_early: String =
+        db::query!("SELECT status FROM migration_batches WHERE workspace_id = {ws_id} AND id = {batch_id}")
+            .scalar()
+            .await?
+            .unwrap();
+    assert_eq!(status_after_early, "mapping_review");
+
+    // 2. Generating mapping proposals immediately succeeds.
+    let gen_res = app
+        .post(format!(
+            "/w/pr-b-early-val/migration/batches/{batch_id}/mapping-proposals"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    gen_res.assert_status(201);
+
+    // 3. A legacy/pre-existing no-effect failed batch recovers cleanly to mapping_review on generate_proposals.
+    let owner_id = owner.id as i64;
+    db::transaction(async move |tx| {
+        let ev1 = laravel::str::uuid();
+        let ev2 = laravel::str::uuid();
+        let corr = laravel::str::uuid();
+        db::query!(
+            tx,
+            "INSERT INTO migration_batch_events (
+                 id, workspace_id, batch_id, event_type, previous_status, next_status,
+                 reason, batch_version, actor_type, actor_user_id, correlation_id
+             ) VALUES
+             ({ev1}, {ws_id}, {batch_id}, 'status_transition', 'mapping_review', 'validating', 'test', 4, 'user', {owner_id}, {corr})"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "UPDATE migration_batches SET status = 'validating', version = version + 1
+             WHERE workspace_id = {ws_id} AND id = {batch_id}"
+        )
+        .statement()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_batch_events (
+                 id, workspace_id, batch_id, event_type, previous_status, next_status,
+                 reason, batch_version, actor_type, actor_user_id, correlation_id
+             ) VALUES
+             ({ev2}, {ws_id}, {batch_id}, 'status_transition', 'validating', 'failed', 'test', 5, 'user', {owner_id}, {corr})"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "UPDATE migration_batches SET status = 'failed', version = version + 1
+             WHERE workspace_id = {ws_id} AND id = {batch_id}"
+        )
+        .statement()
+        .await?;
+        Ok::<(), laravel::Error>(())
+    })
+    .await?;
+
+    let recover_res = app
+        .post(format!(
+            "/w/pr-b-early-val/migration/batches/{batch_id}/mapping-proposals"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    recover_res.assert_status(200);
+    let recovered_status: String =
+        db::query!("SELECT status FROM migration_batches WHERE workspace_id = {ws_id} AND id = {batch_id}")
+            .scalar()
+            .await?
+            .unwrap();
+    assert_eq!(recovered_status, "mapping_review");
     Ok(())
 }

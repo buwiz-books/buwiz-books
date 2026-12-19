@@ -31,6 +31,8 @@ pub struct CreateWorkspaceInput {
     pub timezone: Option<String>,
     #[serde(default)]
     pub coa_preset: Option<String>,
+    #[serde(default)]
+    pub blank_for_migration: bool,
 }
 
 #[derive(Deserialize, Validate)]
@@ -132,10 +134,15 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         laravel::abort!(422, "Workspace slug could not be derived from name");
     }
 
-    let preset = match input.coa_preset.as_deref() {
-        Some(raw) => raw.parse::<CoaPreset>().map_err(laravel::Error::msg)?,
-        None if currency == "PHP" => CoaPreset::PhilippinesSmb,
-        None => CoaPreset::GeneralSmallBusiness,
+    let blank_for_migration = input.blank_for_migration;
+    let preset = if blank_for_migration {
+        None
+    } else {
+        Some(match input.coa_preset.as_deref() {
+            Some(raw) => raw.parse::<CoaPreset>().map_err(laravel::Error::msg)?,
+            None if currency == "PHP" => CoaPreset::PhilippinesSmb,
+            None => CoaPreset::GeneralSmallBusiness,
+        })
     };
 
     let ws_id = str::uuid();
@@ -161,9 +168,11 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         .insert()
         .await?;
 
-        apply_coa_preset(ws_id, &ws.functional_currency, preset).await?;
-        if preset == CoaPreset::PhilippinesSmb {
-            seed_ph_bir_tax_codes(ws_id).await?;
+        if let Some(preset) = preset {
+            apply_coa_preset(ws_id, &ws.functional_currency, preset).await?;
+            if preset == CoaPreset::PhilippinesSmb {
+                seed_ph_bir_tax_codes(ws_id).await?;
+            }
         }
 
         Ok(ws)

@@ -90,3 +90,37 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         Err(err) => Err(err),
     }
 }
+
+#[derive(Deserialize)]
+pub struct AbandonMigrationTrialPayload {
+    pub expected_version: i64,
+}
+
+pub async fn abandon_trial(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::manage_migration, &current.workspace)
+        .await?;
+    let payload: AbandonMigrationTrialPayload = parse_json(&request)?;
+    let workspace_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role = current.role;
+
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationSnapshotImportService::abandon_trial(workspace_id, actor_user_id, payload.expected_version).await
+    })
+    .await;
+
+    match result {
+        Ok(abandoned) => Ok((StatusCode::OK, Json(json!({ "trial": abandoned }))).into_response()),
+        Err(err) if err.status() == StatusCode::FORBIDDEN => {
+            Ok((StatusCode::FORBIDDEN, Json(json!({ "message": err.to_string() }))).into_response())
+        }
+        Err(err) if err.status() == StatusCode::CONFLICT => {
+            Ok((StatusCode::CONFLICT, Json(json!({ "message": err.to_string() }))).into_response())
+        }
+        Err(err) => Err(err),
+    }
+}

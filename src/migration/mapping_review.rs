@@ -82,7 +82,57 @@ impl MigrationMappingReviewService {
             .statement()
             .await?;
         let batch = lock_batch(workspace_id, batch_id).await?;
-        if batch.status != "mapping_review" {
+        if batch.status == "failed" {
+            let committed_effects: i64 = db::query!(
+                "SELECT
+                     (SELECT COUNT(*)
+                      FROM migration_target_links links
+                      JOIN migration_objects objects
+                        ON objects.workspace_id = links.workspace_id
+                       AND objects.id = links.migration_object_id
+                      WHERE links.workspace_id = {workspace_id}
+                        AND objects.batch_id = {batch_id}) +
+                     (SELECT COUNT(*) FROM migration_operations
+                      WHERE workspace_id = {workspace_id}
+                        AND batch_id = {batch_id}
+                        AND operation_type IN (
+                            'apply_reference_data', 'commit_journal_history', 'stage_bank_transactions',
+                            'reverse_committed_journal', 'remediate_committed_staging', 'apply_corrective_mapping'
+                        )
+                        AND status IN ('running', 'succeeded'))"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if committed_effects != 0 {
+                return Err(laravel::abort_with(
+                    StatusCode::CONFLICT,
+                    "failed batch has committed effects and cannot be recovered to mapping_review",
+                ));
+            }
+            let event_id = str::uuid();
+            let correlation_id = str::uuid();
+            let reason = "recovered no-effect failed pre-commit batch to mapping_review";
+            db::query!(
+                "INSERT INTO migration_batch_events (
+                     id, workspace_id, batch_id, event_type, previous_status, next_status,
+                     reason, batch_version, actor_type, actor_user_id, correlation_id
+                 ) VALUES (
+                     {event_id}, {workspace_id}, {batch_id}, 'status_transition', 'failed', 'mapping_review',
+                     {reason}, (SELECT version + 1 FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {batch_id}),
+                     'user', {actor_user_id}, {correlation_id}
+                 )"
+            )
+            .insert()
+            .await?;
+            db::query!(
+                "UPDATE migration_batches
+                 SET status = 'mapping_review', version = version + 1, updated_at = now()
+                 WHERE workspace_id = {workspace_id} AND id = {batch_id} AND status = 'failed'"
+            )
+            .statement()
+            .await?;
+        } else if batch.status != "mapping_review" {
             return Err(laravel::abort_with(
                 StatusCode::CONFLICT,
                 "mapping proposals can be generated only while the batch is in mapping_review",
