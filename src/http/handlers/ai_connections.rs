@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ai::providers::validate_systemone_base_url;
+use crate::http::handlers::ai_models::prune_from_chains;
 use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload};
 use crate::http::outbound::validate_outbound_url;
 use crate::models::{AiConnection, AiProviderKind, User, encrypt_api_key, mask_api_key};
@@ -194,10 +195,22 @@ pub async fn destroy(
 
     let payload = admin
         .run(async move || {
+            #[derive(db::FromRow)]
+            struct ModelIdRow {
+                id: Uuid,
+            }
+
             find_connection(ws_id, id).await?;
+            let cascaded_models: Vec<ModelIdRow> =
+                db::query!("SELECT id FROM ai_models WHERE workspace_id = {ws_id} AND connection_id = {id}")
+                    .select_as()
+                    .await?;
             db::query!("DELETE FROM ai_connections WHERE workspace_id = {ws_id} AND id = {id}")
                 .delete()
                 .await?;
+            for row in cascaded_models {
+                prune_from_chains(ws_id, row.id, None).await?;
+            }
             settings_payload(ws_id).await
         })
         .await?;

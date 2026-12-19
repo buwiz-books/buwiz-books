@@ -898,3 +898,95 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
 
     Ok(())
 }
+
+#[laravel::test]
+async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overrides(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-conn-prune.test").await?;
+    create_workspace(&app, &owner, "ai-conn-prune").await;
+    let conn_a = add_openai(&app, &owner, "ai-conn-prune").await;
+
+    let conn_b_resp = app
+        .post("/w/ai-conn-prune/ai/connections")
+        .acting_as(&owner)
+        .json(json!({
+            "kind": "anthropic",
+            "label": "Anthropic Backup",
+            "api_key": "sk-ant-test-key-backup-9999",
+        }))
+        .await;
+    conn_b_resp.assert_status(201);
+    let conn_b = conn_b_resp.json()["connection_id"].as_str().unwrap().to_string();
+
+    let model_a_resp = app
+        .post("/w/ai-conn-prune/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": conn_a,
+            "model_id": "gpt-4.1-mini",
+            "capabilities": ["text", "vision"],
+        }))
+        .await;
+    model_a_resp.assert_status(201);
+    let model_a = model_a_resp.json()["model_id"].as_str().unwrap().to_string();
+
+    let model_b_resp = app
+        .post("/w/ai-conn-prune/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": conn_b,
+            "model_id": "claude-sonnet-4-6",
+            "capabilities": ["text"],
+        }))
+        .await;
+    model_b_resp.assert_status(201);
+    let model_b = model_b_resp.json()["model_id"].as_str().unwrap().to_string();
+
+    // Put model_a + model_b in `text` default, model_a alone in `vision` default,
+    // model_a + model_b in `workspace_assistant` override, and model_a alone in `statement_extraction` override.
+    app.put("/w/ai-conn-prune/ai/defaults/text")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a, model_b] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-conn-prune/ai/defaults/vision")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-conn-prune/ai/tasks/workspace_assistant")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a, model_b] }))
+        .await
+        .assert_status(200);
+    app.put("/w/ai-conn-prune/ai/tasks/statement_extraction")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_a] }))
+        .await
+        .assert_status(200);
+
+    // Deleting conn_a cascades model_a and must prune it from both capability defaults and task overrides.
+    let del_resp = app
+        .delete(format!("/w/ai-conn-prune/ai/connections/{conn_a}"))
+        .acting_as(&owner)
+        .await;
+    del_resp.assert_status(200);
+    let body = del_resp.json();
+
+    assert_eq!(body["defaults"]["text"], json!([model_b]));
+    assert!(
+        body["defaults"]["vision"].is_null() || body["defaults"]["vision"] == json!([]),
+        "empty vision default row should be deleted: {:?}",
+        body["defaults"]
+    );
+    assert_eq!(body["task_overrides"]["workspace_assistant"], json!([model_b]));
+    assert!(
+        body["task_overrides"]["statement_extraction"].is_null()
+            || body["task_overrides"]["statement_extraction"] == json!([]),
+        "empty statement_extraction override row should be deleted: {:?}",
+        body["task_overrides"]
+    );
+
+    Ok(())
+}

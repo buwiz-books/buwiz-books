@@ -198,7 +198,11 @@ pub async fn destroy(
 
 /// Drops a model from every chain it can no longer serve, so saved chains only hold eligible models.
 /// `capabilities` is the model's remaining declarations, or `None` when it is disabled or deleted.
-async fn prune_from_chains(ws_id: Uuid, id: Uuid, capabilities: Option<&DbJson<Vec<String>>>) -> laravel::Result<()> {
+pub(crate) async fn prune_from_chains(
+    ws_id: Uuid,
+    id: Uuid,
+    capabilities: Option<&DbJson<Vec<String>>>,
+) -> laravel::Result<()> {
     let id_text = id.to_string();
     let keep_all = capabilities.is_none();
     let declared = capabilities.cloned().unwrap_or(DbJson(Vec::new()));
