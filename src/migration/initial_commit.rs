@@ -66,8 +66,10 @@ impl MigrationInitialCommitService {
         build_preview(workspace_id, &batch).await
     }
 
-    /// Runs the explicit-approval, resumable initial-commit sequence across discrete tenant
-    /// transactions so completed sub-operations persist and replay idempotently on retry.
+    /// Runs the explicit-approval, resumable initial-commit sequence inside a single tenant
+    /// transaction so any mid-commit validation failure (e.g. unmatched bank account) rolls back
+    /// atomically without stranding the batch in `committing`, while already-succeeded operations
+    /// from an earlier partial `committing` state replay idempotently on resume.
     pub async fn commit(
         input: InitialCommitApprovalInput,
         role: WorkspaceRole,
@@ -91,12 +93,7 @@ impl MigrationInitialCommitService {
             .filter(|note| !note.is_empty())
             .map(str::to_string);
 
-        enum BeginOutcome {
-            AlreadyCommitted,
-            Proceed { resumed: bool },
-        }
-
-        let begin = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
             revalidate_commit_actor(workspace_id, actor_user_id).await?;
             let lock_key = format!("migration-initial-commit:{workspace_id}:{batch_id}");
             db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
@@ -136,7 +133,7 @@ impl MigrationInitialCommitService {
                 ));
             }
 
-            if matches!(
+            let (idempotent_replay, resumed) = if matches!(
                 batch.status.as_str(),
                 "committed"
                     | "verifying"
@@ -144,119 +141,90 @@ impl MigrationInitialCommitService {
                     | "remediation_required"
                     | "remediating"
                     | "parallel_running"
+                    | "cutover_ready"
+                    | "cutover_completed"
             ) {
-                return Ok(BeginOutcome::AlreadyCommitted);
-            }
+                (true, false)
+            } else {
+                if !authority.is_active_migration_trial() {
+                    return Err(laravel::abort_with(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "workspace authority state ({}/{}) does not permit initial migration commit; an active migration_trial is required",
+                            authority.current_authoritative_system, authority.migration_interaction_mode
+                        ),
+                    ));
+                }
 
-            if !authority.is_active_migration_trial() {
-                return Err(laravel::abort_with(
-                    StatusCode::CONFLICT,
-                    format!(
-                        "workspace authority state ({}/{}) does not permit initial migration commit; an active migration_trial is required",
-                        authority.current_authoritative_system, authority.migration_interaction_mode
-                    ),
-                ));
-            }
+                if has_competing_committed_initial_batch(workspace_id, batch_id).await? {
+                    return Err(laravel::abort_with(
+                        StatusCode::CONFLICT,
+                        "another initial migration batch has already committed or started committing in this workspace",
+                    ));
+                }
 
-            if has_competing_committed_initial_batch(workspace_id, batch_id).await? {
-                return Err(laravel::abort_with(
-                    StatusCode::CONFLICT,
-                    "another initial migration batch has already committed or started committing in this workspace",
-                ));
-            }
+                if batch.status == "committing" {
+                    (false, true)
+                } else if batch.status == "ready_for_commit" {
+                    let event_id = str::uuid();
+                    let correlation_id = str::uuid();
+                    let next_version = batch.version + 1;
+                    let metadata = json!({
+                        "explicit_approval": true,
+                        "approval_hash": expected_approval_hash,
+                        "approval_note": approval_note,
+                        "pre_commit_verification_report_id": latest_report_id,
+                        "reference_object_count": preview.reference_object_count,
+                        "journal_object_count": preview.journal_object_count,
+                        "bank_object_count": preview.bank_object_count,
+                    });
+                    db::query!(
+                        "INSERT INTO migration_batch_events (
+                             id, workspace_id, batch_id, event_type, previous_status, next_status,
+                             verification_report_id, reason, metadata, batch_version, actor_type,
+                             actor_user_id, correlation_id
+                         ) VALUES (
+                             {event_id}, {workspace_id}, {batch_id}, 'status_transition',
+                             'ready_for_commit', 'committing', {latest_report_id},
+                             'explicit human approval for initial migration commit', {metadata},
+                             {next_version}, 'user', {actor_user_id}, {correlation_id}
+                         )"
+                    )
+                    .insert()
+                    .await?;
+                    db::query!(
+                        "UPDATE migration_batches
+                         SET status = 'committing', version = version + 1, updated_at = now()
+                         WHERE workspace_id = {workspace_id} AND id = {batch_id} AND status = 'ready_for_commit'"
+                    )
+                    .statement()
+                    .await?;
+                    (false, false)
+                } else {
+                    return Err(laravel::abort_with(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        format!(
+                            "initial migration commit requires ready_for_commit or committing status (currently {})",
+                            batch.status
+                        ),
+                    ));
+                }
+            };
 
-            if batch.status == "committing" {
-                return Ok(BeginOutcome::Proceed { resumed: true });
-            }
+            let reference_data = ReferenceDataApplicationService::apply(workspace_id, batch_id, actor_user_id).await?;
+            let journal_history = MigrationJournalHistoryService::commit(workspace_id, batch_id, actor_user_id).await?;
+            let bank_staging = BankTransactionStagingService::stage(workspace_id, batch_id, actor_user_id).await?;
 
-            if batch.status != "ready_for_commit" {
-                return Err(laravel::abort_with(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!(
-                        "initial migration commit requires ready_for_commit or committing status (currently {})",
-                        batch.status
-                    ),
-                ));
-            }
-
-            let event_id = str::uuid();
-            let correlation_id = str::uuid();
-            let next_version = batch.version + 1;
-            let metadata = json!({
-                "explicit_approval": true,
-                "approval_hash": expected_approval_hash,
-                "approval_note": approval_note,
-                "pre_commit_verification_report_id": latest_report_id,
-                "reference_object_count": preview.reference_object_count,
-                "journal_object_count": preview.journal_object_count,
-                "bank_object_count": preview.bank_object_count,
-            });
-            db::query!(
-                "INSERT INTO migration_batch_events (
-                     id, workspace_id, batch_id, event_type, previous_status, next_status,
-                     verification_report_id, reason, metadata, batch_version, actor_type,
-                     actor_user_id, correlation_id
-                 ) VALUES (
-                     {event_id}, {workspace_id}, {batch_id}, 'status_transition',
-                     'ready_for_commit', 'committing', {latest_report_id},
-                     'explicit human approval for initial migration commit', {metadata},
-                     {next_version}, 'user', {actor_user_id}, {correlation_id}
-                 )"
-            )
-            .insert()
-            .await?;
-            db::query!(
-                "UPDATE migration_batches
-                 SET status = 'committing', version = version + 1, updated_at = now()
-                 WHERE workspace_id = {workspace_id} AND id = {batch_id} AND status = 'ready_for_commit'"
-            )
-            .statement()
-            .await?;
-
-            Ok(BeginOutcome::Proceed { resumed: false })
-        })
-        .await?;
-
-        let (idempotent_replay, resumed) = match begin {
-            BeginOutcome::AlreadyCommitted => (true, false),
-            BeginOutcome::Proceed { resumed } => (false, resumed),
-        };
-
-        let reference_data = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
-            ReferenceDataApplicationService::apply(workspace_id, batch_id, actor_user_id).await
-        })
-        .await?;
-
-        let journal_history = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
-            MigrationJournalHistoryService::commit(workspace_id, batch_id, actor_user_id).await
-        })
-        .await?;
-
-        let bank_staging = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
-            BankTransactionStagingService::stage(workspace_id, batch_id, actor_user_id).await
-        })
-        .await?;
-
-        let reference_op_id = reference_data.operation_id;
-        let journal_op_id = journal_history.operation_id;
-        let bank_op_id = bank_staging.operation_id;
-        let approval_hash_for_finalize = input.approval_hash.clone();
-
-        let final_status = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
-            let lock_key = format!("migration-initial-commit:{workspace_id}:{batch_id}");
-            db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
-                .statement()
-                .await?;
-            let batch = load_batch(workspace_id, batch_id, true).await?;
-            if batch.status == "committing" {
+            let refreshed = load_batch(workspace_id, batch_id, true).await?;
+            let final_status = if refreshed.status == "committing" {
                 let event_id = str::uuid();
                 let correlation_id = str::uuid();
-                let next_version = batch.version + 1;
+                let next_version = refreshed.version + 1;
                 let metadata = json!({
-                    "approval_hash": approval_hash_for_finalize,
-                    "reference_operation_id": reference_op_id,
-                    "journal_operation_id": journal_op_id,
-                    "bank_operation_id": bank_op_id,
+                    "approval_hash": expected_approval_hash,
+                    "reference_operation_id": reference_data.operation_id,
+                    "journal_operation_id": journal_history.operation_id,
+                    "bank_operation_id": bank_staging.operation_id,
                 });
                 db::query!(
                     "INSERT INTO migration_batch_events (
@@ -279,23 +247,24 @@ impl MigrationInitialCommitService {
                 )
                 .statement()
                 .await?;
-                return Ok("committed".to_string());
-            }
-            Ok(batch.status)
-        })
-        .await?;
+                "committed".to_string()
+            } else {
+                refreshed.status
+            };
 
-        Ok(InitialCommitResult {
-            batch_id,
-            batch_status: final_status,
-            pre_commit_verification_report_id: expected_report_id,
-            approval_hash: input.approval_hash,
-            idempotent_replay,
-            resumed,
-            reference_data,
-            journal_history,
-            bank_staging,
+            Ok(InitialCommitResult {
+                batch_id,
+                batch_status: final_status,
+                pre_commit_verification_report_id: expected_report_id,
+                approval_hash: expected_approval_hash,
+                idempotent_replay,
+                resumed,
+                reference_data,
+                journal_history,
+                bank_staging,
+            })
         })
+        .await
     }
 }
 
@@ -511,6 +480,9 @@ async fn build_preview(workspace_id: Uuid, batch: &BatchRow) -> laravel::Result<
     };
 
     let authority = load_workspace_authority_state(workspace_id, false).await.ok();
+    let competing_commit = has_competing_committed_initial_batch(workspace_id, batch_id)
+        .await
+        .unwrap_or(false);
     let blocking_reason = if batch.batch_kind != "initial_migration" {
         Some(format!(
             "Initial commit coordinator applies only to initial_migration batches (batch kind is {})",
@@ -521,6 +493,10 @@ async fn build_preview(workspace_id: Uuid, batch: &BatchRow) -> laravel::Result<
         .is_some_and(WorkspaceAuthorityRow::is_active_migration_trial)
     {
         Some("Workspace is not in an active migration_trial state".to_string())
+    } else if competing_commit {
+        Some(
+            "Another initial migration batch has already committed or started committing in this workspace".to_string(),
+        )
     } else if !matches!(batch.status.as_str(), "ready_for_commit" | "committing") {
         Some(format!(
             "Batch must be in ready_for_commit or committing status (currently {})",
