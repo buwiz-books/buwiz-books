@@ -15,6 +15,7 @@ use crate::migration::bank_staging::{
     envelope_target_hash_evidence, item_target_hash_evidence, materialize_row, resolve_financial_account_id_from_keys,
 };
 use crate::migration::dependency_input_sha256;
+use crate::migration::file_import::{parse_qbo_export, validate_bank_amount_and_direction};
 use crate::migration::journal_history::{
     self, BatchRow as JournalBatchRow, JournalHeaderSnapshot, JournalLineTargetEvidence, PlannedState,
     ReferenceResolver, ReferenceResolverSeed, SourceLine, canonical_journal_group_key, decimal_key,
@@ -2934,6 +2935,15 @@ async fn compute_pre_commit(workspace_id: Uuid, batch_id: Uuid, batch: &BatchRow
 
     validate_precommit_mappings(workspace_id, batch, &rows, &mut exception_specs).await;
     validate_bank_source_shape(&rows, &mut exception_specs);
+    reconcile_source_artifact_inventory(
+        workspace_id,
+        batch_id,
+        period,
+        batch,
+        &mut control_specs,
+        &mut exception_specs,
+    )
+    .await;
 
     for (report_kind, measure, label) in [
         ("trial_balance", "net_debit", "trial-balance comparison"),
@@ -3213,6 +3223,260 @@ fn validate_bank_source_shape(rows: &[SourceObjectRow], exception_specs: &mut Ve
                 Some(row.object_identity_id),
                 Some(row.migration_object_id),
             ));
+            continue;
+        }
+        if let Some(fields) = row.canonical_payload_json.get("fields").and_then(Value::as_object) {
+            let field_str = |key: &str| fields.get(key).and_then(Value::as_str);
+            if field_str("amount").is_some()
+                || field_str("debit").is_some()
+                || field_str("credit").is_some()
+                || field_str("direction").is_some()
+            {
+                let norm_amount = row
+                    .canonical_payload_json
+                    .get("normalized")
+                    .and_then(|n| n.get("amount"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| crate::accounting::parse_import_decimal(raw).ok());
+                let norm_direction = row
+                    .canonical_payload_json
+                    .get("normalized")
+                    .and_then(|n| n.get("direction"))
+                    .and_then(Value::as_str);
+                match validate_bank_amount_and_direction(
+                    field_str("amount"),
+                    field_str("debit"),
+                    field_str("credit"),
+                    field_str("direction"),
+                ) {
+                    Ok((validated_amount, validated_direction)) => {
+                        if norm_amount != Some(validated_amount) || norm_direction != Some(validated_direction) {
+                            exception_specs.push(ExceptionSpec::critical(
+                                "bank_source_conflicting_amounts",
+                                "bank transaction source raw amount/debit/credit fields contradict normalized evidence"
+                                    .to_string(),
+                                None,
+                                Some(row.object_identity_id),
+                                Some(row.migration_object_id),
+                            ));
+                        }
+                    }
+                    Err(reason) => {
+                        exception_specs.push(ExceptionSpec::critical(
+                            "bank_source_conflicting_amounts",
+                            format!("bank transaction source has conflicting or malformed amount evidence: {reason}"),
+                            None,
+                            Some(row.object_identity_id),
+                            Some(row.migration_object_id),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(db::FromRow)]
+struct SourceArtifactInventoryRow {
+    id: Uuid,
+    batch_id: Uuid,
+    filename: String,
+    content_type: Option<String>,
+    data: Option<Vec<u8>>,
+}
+
+#[derive(db::FromRow)]
+struct PersistedArtifactObjectRow {
+    source_object_type: String,
+    canonical_payload_json: Value,
+    normalization_status: String,
+}
+
+async fn reconcile_source_artifact_inventory(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    period: (Option<Date>, Option<Date>),
+    batch: &BatchRow,
+    control_specs: &mut Vec<ControlSpec>,
+    exception_specs: &mut Vec<ExceptionSpec>,
+) {
+    let artifacts: Vec<SourceArtifactInventoryRow> = match db::query!(
+        "SELECT id, batch_id, filename, content_type, data
+         FROM migration_source_artifacts
+         WHERE workspace_id = {workspace_id}
+           AND batch_id = {batch_id}
+           AND data IS NOT NULL
+           AND octet_length(data) > 0
+           AND COALESCE((metadata->>'corrective_copy')::boolean, false) = false
+         ORDER BY created_at ASC, id ASC"
+    )
+    .select_as()
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            exception_specs.push(ExceptionSpec::critical(
+                "source_inventory_load_failed",
+                format!("raw source artifacts could not be loaded for independent inventory check: {error}"),
+                None,
+                None,
+                None,
+            ));
+            return;
+        }
+    };
+
+    for artifact in artifacts {
+        let Some(bytes) = artifact.data.as_deref().filter(|b| !b.is_empty()) else {
+            continue;
+        };
+        let parsed = match parse_qbo_export(&artifact.filename, artifact.content_type.as_deref(), bytes) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                exception_specs.push(ExceptionSpec::critical(
+                    "source_inventory_reparse_failed",
+                    format!(
+                        "raw source artifact {} could not be independently reparsed: {error}",
+                        artifact.filename
+                    ),
+                    None,
+                    None,
+                    None,
+                ));
+                continue;
+            }
+        };
+        let persisted: Vec<PersistedArtifactObjectRow> = match db::query!(
+            "SELECT source_object_type, canonical_payload_json, normalization_status
+             FROM migration_objects
+             WHERE workspace_id = {workspace_id}
+               AND batch_id = {artifact.batch_id}
+               AND raw_artifact_id = {artifact.id}"
+        )
+        .select_as()
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                exception_specs.push(ExceptionSpec::critical(
+                    "source_inventory_load_failed",
+                    format!(
+                        "persisted source objects could not be loaded for artifact {}: {error}",
+                        artifact.id
+                    ),
+                    None,
+                    None,
+                    None,
+                ));
+                continue;
+            }
+        };
+
+        let expected_count = parsed.objects.len() as i64;
+        let actual_count = persisted.len() as i64;
+        let artifact_subject_key = format!("source_artifact:{}", artifact.id);
+        let count_control = ControlSpec::compared(
+            "custom_control",
+            "report_total",
+            artifact_subject_key.clone(),
+            "object_count",
+            period,
+            Some(batch.functional_currency.clone()),
+            None,
+            None,
+            Some(expected_count),
+            Some(actual_count),
+            json!({
+                "artifact_id": artifact.id,
+                "filename": artifact.filename,
+                "member_count": parsed.member_count,
+                "scope": "independent_raw_artifact_inventory",
+            }),
+        );
+        push_comparison_control(
+            control_specs,
+            exception_specs,
+            count_control,
+            "source_inventory_count_mismatch",
+            format!(
+                "persisted migration object count ({actual_count}) differs from independent raw artifact inventory ({expected_count}) for {}",
+                artifact.filename
+            ),
+        );
+
+        let mut expected_bank = BankAmounts::zero();
+        for object in &parsed.objects {
+            if object.object_type == "bank_transaction" && object.normalization_status == "normalized" {
+                let Some(amount) = object
+                    .canonical_payload_json
+                    .get("normalized")
+                    .and_then(|n| n.get("amount"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| crate::accounting::parse_import_decimal(raw).ok())
+                else {
+                    continue;
+                };
+                expected_bank.count += 1;
+                if amount >= Decimal::from(0) {
+                    expected_bank.inflow = (&expected_bank.inflow + &amount).round(MONEY_SCALE);
+                } else {
+                    expected_bank.outflow = (&expected_bank.outflow + &amount.abs()).round(MONEY_SCALE);
+                }
+            }
+        }
+        let mut actual_bank = BankAmounts::zero();
+        for row in &persisted {
+            if row.source_object_type == "bank_transaction" && row.normalization_status == "normalized" {
+                let Some(amount) = row
+                    .canonical_payload_json
+                    .get("normalized")
+                    .and_then(|n| n.get("amount"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| crate::accounting::parse_import_decimal(raw).ok())
+                else {
+                    continue;
+                };
+                actual_bank.count += 1;
+                if amount >= Decimal::from(0) {
+                    actual_bank.inflow = (&actual_bank.inflow + &amount).round(MONEY_SCALE);
+                } else {
+                    actual_bank.outflow = (&actual_bank.outflow + &amount.abs()).round(MONEY_SCALE);
+                }
+            }
+        }
+        if expected_bank.count > 0 || actual_bank.count > 0 {
+            for (measure, exp_val, act_val) in [
+                ("inflow_total", expected_bank.inflow, actual_bank.inflow),
+                ("outflow_total", expected_bank.outflow, actual_bank.outflow),
+            ] {
+                let control = ControlSpec::compared(
+                    "custom_control",
+                    "report_total",
+                    artifact_subject_key.clone(),
+                    measure,
+                    period,
+                    Some(batch.functional_currency.clone()),
+                    Some(exp_val),
+                    Some(act_val),
+                    None,
+                    None,
+                    json!({
+                        "artifact_id": artifact.id,
+                        "filename": artifact.filename,
+                        "scope": "independent_raw_artifact_bank_inventory",
+                    }),
+                );
+                push_comparison_control(
+                    control_specs,
+                    exception_specs,
+                    control,
+                    "source_bank_inventory_mismatch",
+                    format!(
+                        "persisted bank {measure} differs from independent raw artifact evidence for {}",
+                        artifact.filename
+                    ),
+                );
+            }
         }
     }
 }
@@ -7826,6 +8090,16 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
             Vec::new()
         }
     };
+    validate_bank_source_shape(&rows, &mut exception_specs);
+    reconcile_source_artifact_inventory(
+        workspace_id,
+        batch.id,
+        (Some(batch.cutoff_date), Some(batch.cutoff_date)),
+        batch,
+        &mut control_specs,
+        &mut exception_specs,
+    )
+    .await;
     match validate_reference_target_integrity(workspace_id, batch.root_batch_id).await {
         Ok(problems) => {
             for problem in problems {
