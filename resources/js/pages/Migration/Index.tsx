@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CutoverPanel } from '@/components/migration/CutoverPanel';
 import type { CutoverBatchDetail } from '@/components/migration/cutover';
+import { InitialCommitPanel } from '@/components/migration/InitialCommitPanel';
 import { ParallelRunPanel } from '@/components/migration/ParallelRunPanel';
 import {
     collisionCandidates,
@@ -824,6 +825,19 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                         onCorrectiveSignoff={(mapping, context) => {
                                             setSignoffCorrectiveContext(context);
                                             setSignoffMapping(mapping);
+                                        }}
+                                    />
+                                )}
+                                {detail && (
+                                    <InitialCommitPanel
+                                        slug={slug}
+                                        batchId={detail.batch.id}
+                                        batchKind={detail.batch.batch_kind}
+                                        batchStatus={detail.batch.status}
+                                        canManage={can_manage_migration}
+                                        role={role}
+                                        onBatchChanged={async () => {
+                                            await Promise.all([loadBatchDetail(detail.batch.id), loadBatches()]);
                                         }}
                                     />
                                 )}
