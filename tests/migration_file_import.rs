@@ -1810,6 +1810,17 @@ async fn pr_a_regression_preserves_valid_rows_and_tracks_row_inventory() -> lara
     assert_eq!(parsed_gl.quarantined_count, 0);
     assert_eq!(parsed_gl.members[0].row_inventory.structural_section_row_count, 1);
     assert_eq!(parsed_gl.members[0].row_inventory.structural_aggregate_row_count, 1);
+
+    // Titled bank export with an incomplete description-only row must quarantine it, never drop it as a heading.
+    let titled_bank =
+        "QuickBooks Online\nBank Transactions\nDate,Description,Amount\n,Orphan Coffee,\n2026-11-01,Valid,10.00\n";
+    let parsed_titled_bank = parse_qbo_export("Bank.csv", None, titled_bank.as_bytes()).expect("titled bank parses");
+    assert_eq!(parsed_titled_bank.object_count, 2);
+    assert_eq!(parsed_titled_bank.quarantined_count, 1);
+    assert_eq!(
+        parsed_titled_bank.members[0].row_inventory.structural_section_row_count,
+        0
+    );
     Ok(())
 }
 

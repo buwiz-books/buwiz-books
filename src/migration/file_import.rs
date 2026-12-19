@@ -2854,7 +2854,7 @@ fn proven_report_section_heading(
     headers: &[String],
     raw_row: &[String],
 ) -> Option<String> {
-    if !is_report_layout || !matches!(object_type, "journal_entry" | "opening_balance" | "bank_transaction") {
+    if !is_report_layout || !matches!(object_type, "journal_entry" | "opening_balance") {
         return None;
     }
     let non_empty = raw_row
