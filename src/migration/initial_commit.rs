@@ -107,33 +107,7 @@ impl MigrationInitialCommitService {
                     "initial migration commit coordinator only supports initial_migration batches",
                 ));
             }
-            let preview = build_preview(workspace_id, &batch).await?;
-            let Some(latest_report_id) = preview.pre_commit_verification_report_id else {
-                return Err(laravel::abort_with(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "initial migration commit requires a passed pre-commit validation report",
-                ));
-            };
-            if preview.pre_commit_verification_result.as_deref() != Some("passed") {
-                return Err(laravel::abort_with(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "initial migration commit requires the latest pre-commit validation report to have passed",
-                ));
-            }
-            if latest_report_id != expected_report_id {
-                return Err(laravel::abort_with(
-                    StatusCode::CONFLICT,
-                    "pre_commit_verification_report_id does not match the latest passed pre-commit report; refresh preview and re-approve",
-                ));
-            }
-            if preview.approval_hash.as_deref() != Some(expected_approval_hash.as_str()) {
-                return Err(laravel::abort_with(
-                    StatusCode::CONFLICT,
-                    "approval_hash is stale or does not match the current commit preview; refresh preview and re-approve",
-                ));
-            }
-
-            let (idempotent_replay, resumed) = if matches!(
+            let already_committed = matches!(
                 batch.status.as_str(),
                 "committed"
                     | "verifying"
@@ -143,9 +117,63 @@ impl MigrationInitialCommitService {
                     | "parallel_running"
                     | "cutover_ready"
                     | "cutover_completed"
-            ) {
+            );
+
+            let (idempotent_replay, resumed) = if already_committed {
+                if let Some((recorded_report_id, recorded_hash)) =
+                    load_recorded_approval_binding(workspace_id, batch_id).await?
+                {
+                    if recorded_report_id != expected_report_id {
+                        return Err(laravel::abort_with(
+                            StatusCode::CONFLICT,
+                            "pre_commit_verification_report_id does not match the recorded initial commit approval",
+                        ));
+                    }
+                    if recorded_hash != expected_approval_hash {
+                        return Err(laravel::abort_with(
+                            StatusCode::CONFLICT,
+                            "approval_hash does not match the recorded initial commit approval",
+                        ));
+                    }
+                } else {
+                    let preview = build_preview(workspace_id, &batch).await?;
+                    if preview.pre_commit_verification_report_id != Some(expected_report_id)
+                        || preview.approval_hash.as_deref() != Some(expected_approval_hash.as_str())
+                    {
+                        return Err(laravel::abort_with(
+                            StatusCode::CONFLICT,
+                            "approval_hash or pre_commit_verification_report_id does not match the batch approval",
+                        ));
+                    }
+                }
                 (true, false)
             } else {
+                let preview = build_preview(workspace_id, &batch).await?;
+                let Some(latest_report_id) = preview.pre_commit_verification_report_id else {
+                    return Err(laravel::abort_with(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "initial migration commit requires a passed pre-commit validation report",
+                    ));
+                };
+                if preview.pre_commit_verification_result.as_deref() != Some("passed") {
+                    return Err(laravel::abort_with(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "initial migration commit requires the latest pre-commit validation report to have passed",
+                    ));
+                }
+                if latest_report_id != expected_report_id {
+                    return Err(laravel::abort_with(
+                        StatusCode::CONFLICT,
+                        "pre_commit_verification_report_id does not match the latest passed pre-commit report; refresh preview and re-approve",
+                    ));
+                }
+                if preview.approval_hash.as_deref() != Some(expected_approval_hash.as_str()) {
+                    return Err(laravel::abort_with(
+                        StatusCode::CONFLICT,
+                        "approval_hash is stale or does not match the current commit preview; refresh preview and re-approve",
+                    ));
+                }
+
                 if !authority.is_active_migration_trial() {
                     return Err(laravel::abort_with(
                         StatusCode::CONFLICT,
@@ -323,6 +351,24 @@ async fn load_workspace_authority_state(
             "workspace migration authority state is not initialized",
         )
     })
+}
+
+async fn load_recorded_approval_binding(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<Option<(Uuid, String)>> {
+    let row: Option<(Uuid, String)> = db::query!(
+        "SELECT verification_report_id, metadata->>'approval_hash'
+         FROM migration_batch_events
+         WHERE workspace_id = {workspace_id}
+           AND batch_id = {batch_id}
+           AND event_type = 'status_transition'
+           AND next_status IN ('committed', 'committing')
+           AND verification_report_id IS NOT NULL
+           AND NULLIF(metadata->>'approval_hash', '') IS NOT NULL
+         ORDER BY batch_version DESC, created_at DESC, id DESC
+         LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    Ok(row)
 }
 
 async fn has_competing_committed_initial_batch(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<bool> {
