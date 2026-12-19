@@ -8811,6 +8811,24 @@ async fn compare_reconciliation_summary_controls(
     )
     .select_as()
     .await?;
+    let account_links: Vec<(Uuid, Uuid)> = db::query!(
+        "SELECT links.object_identity_id, links.account_id
+         FROM migration_target_links links
+         JOIN migration_objects objects
+           ON objects.workspace_id = links.workspace_id
+          AND objects.id = links.migration_object_id
+         WHERE links.workspace_id = {workspace_id}
+           AND objects.batch_id = {batch.id}
+           AND links.target_type = 'account'
+           AND links.account_id IS NOT NULL"
+    )
+    .select_as()
+    .await?;
+    let linked_account_by_identity: BTreeMap<Uuid, Uuid> = account_links.into_iter().collect();
+    let source_account_rows: Vec<&SourceObjectRow> = rows
+        .iter()
+        .filter(|row| row.source_object_type == "account" && row.usable())
+        .collect();
     let financial_accounts: Vec<FinancialAccountRow> = db::query!(
         "SELECT id, account_id, currency_code
          FROM financial_accounts
@@ -8875,7 +8893,32 @@ async fn compare_reconciliation_summary_controls(
         )
         .and_then(|raw| raw.parse::<i64>().ok());
 
-        let matched_accounts: Vec<&ReconciliationAccountRow> = if let Some(code) = account_number {
+        // First resolve via approved migration_target_links for source account objects
+        // (supports reuse_existing mappings where Books account_number/name differs from QBO).
+        let mut mapped_target_ids: BTreeSet<Uuid> = BTreeSet::new();
+        for src_acct in &source_account_rows {
+            let Some(&target_account_id) = linked_account_by_identity.get(&src_acct.object_identity_id) else {
+                continue;
+            };
+            let src_number = reconciliation_payload_str(&src_acct.canonical_payload_json, &["account_number", "code"]);
+            let src_name =
+                reconciliation_payload_str(&src_acct.canonical_payload_json, &["account_name", "name", "account"]);
+            let number_matches = account_number
+                .zip(src_number)
+                .is_some_and(|(expected, actual)| expected.eq_ignore_ascii_case(actual));
+            let name_matches = account_name
+                .zip(src_name)
+                .is_some_and(|(expected, actual)| expected.eq_ignore_ascii_case(actual));
+            if number_matches || (account_number.is_none() && name_matches) || (src_number.is_none() && name_matches) {
+                mapped_target_ids.insert(target_account_id);
+            }
+        }
+        let matched_accounts: Vec<&ReconciliationAccountRow> = if !mapped_target_ids.is_empty() {
+            accounts
+                .iter()
+                .filter(|acct| mapped_target_ids.contains(&acct.id))
+                .collect()
+        } else if let Some(code) = account_number {
             let by_code = accounts
                 .iter()
                 .filter(|acct| acct.account_number.eq_ignore_ascii_case(code))
