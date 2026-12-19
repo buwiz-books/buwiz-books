@@ -1,5 +1,7 @@
 # QuickBooks Online file-export identity spike
 
+> **Done (2026-12-19).** The spike is finished (#103); its result gates lanes 29–31 of `../quickbooks-migration-blueprint.md`, which are built.
+
 Status: adjudicating evidence spike for blueprint lane PR20a  
 Date: 2026-12-11  
 Scope: documentation and evidence only. No production migration implementation.

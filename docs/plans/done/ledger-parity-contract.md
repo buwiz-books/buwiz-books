@@ -1,5 +1,7 @@
 # Ledger Parity Contract (Phases 1–3)
 
+> **Built (2026-12-19).** Phases 1–3 are on `main` (#41–#48), covered by `tests/ledger_parity_phase1.rs` to `phase3.rs`. Kept as the reference for these endpoints.
+
 Shared frontend <-> backend contract for 1:1 `buwiz-books` Ledger parity in `books` (Laravel for Rust + Inertia React + Tailwind, no AI).
 
 ## Global Invariants (Non-Negotiable)

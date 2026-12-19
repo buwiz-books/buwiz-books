@@ -1,6 +1,6 @@
 # AI Inference Layer — Implementation Plan
 
-**Status:** Plan only, for Uriah's approval. Nothing is built yet.
+**Status (2026-12-19):** Partly built. PRs 1–3 and 5 are on `main`, PR 4 is partly built, and PRs 6–8 are not started. The Status column in [§7](#7-suggested-approach--phased-prs) marks each one, and [README.md](README.md) lists what is left. The rest of this document is the original plan and is not updated to match the code.
 
 **Ask (Uriah, 2026-12-06):** build our own AI layer for the whole app, since Laravel for Rust has no AI SDK.
 
@@ -274,16 +274,16 @@ export interface AiSuggestion<T> {
 
 Each PR goes through the reviewer agent, with CI green. Everything is inert until a workspace configures a provider.
 
-| # | PR | Contents | Tests |
-|---|---|---|---|
-| 1 | **AI data model + secrets** | Migrations for §3.6 with RLS, `src/models/ai.rs`, encrypt/mask, shared SSRF guard moved to `src/http/outbound.rs`, `ai` Inertia prop (all false) | RLS cross-workspace, key never serialized, SSRF rejects private IPs |
-| 2 | **Core + adapters (text, vision, structured output)** | `src/ai/` request/response types, schema helper (`schemars`), OpenAI + compatible, Anthropic, Gemini adapters, model listing, error classes, fallback chain, `ai_invocations` + budget | `client::fake()` fixtures per provider: JSON schema path, compatible fallback path, 401/429/timeout, schema-invalid → repair → fallback |
-| 3 | **Settings → AI tab** | Handlers for connections/models/defaults, Test connection, Verify vision/decision, capability defaults with "only declared models" rule, budget fields; React tab + modals | Feature tests (owner/admin only, bookkeeper 403); UI recorded by testing agent |
-| 4 | **Decision capability + first consumer** | Decision mode for chat models, `classifier` adapter, history embeddings + nearest-neighbour, `POST /ai/suggestions`, category + party suggestion on unmatched statement lines and on Transactions → New, feedback capture | Fake classifier; labels outside the list rejected; no suggestion below 0.6; nothing configured = unchanged response |
-| 5 | **Vision consumer: statement extraction** | `docs/plans/statement-vision-extraction-plan.md` PRs 2, 4 and 5, now using this layer's `vision` capability | As in that plan (BPI 4-page fixture, benchmark and UI screenshots rejected) |
-| 6 | **Image generation** | OpenAI images + Gemini image output adapters, Verify image check; no app consumer until Uriah picks one | Fakes only |
-| 7 | **More consumers** | Match rerank (medium/low only), BIR tax-field suggestions, CSV column mapping, COA draft | Per consumer |
-| 8 | **Usage page** | Per task/model calls, cost, failures, suggestion acceptance rate on the AI tab | Feature test |
+| # | PR | Contents | Tests | Status (2026-12-19) |
+|---|---|---|---|---|
+| 1 | **AI data model + secrets** | Migrations for §3.6 with RLS, `src/models/ai.rs`, encrypt/mask, shared SSRF guard moved to `src/http/outbound.rs`, `ai` Inertia prop (all false) | RLS cross-workspace, key never serialized, SSRF rejects private IPs | **Built** — #38 |
+| 2 | **Core + adapters (text, vision, structured output)** | `src/ai/` request/response types, schema helper (`schemars`), OpenAI + compatible, Anthropic, Gemini adapters, model listing, error classes, fallback chain, `ai_invocations` + budget | `client::fake()` fixtures per provider: JSON schema path, compatible fallback path, 401/429/timeout, schema-invalid → repair → fallback | **Built** — #39, #46, #53 |
+| 3 | **Settings → AI tab** | Handlers for connections/models/defaults, Test connection, Verify vision/decision, capability defaults with "only declared models" rule, budget fields; React tab + modals | Feature tests (owner/admin only, bookkeeper 403); UI recorded by testing agent | **Built** — #40, #166 |
+| 4 | **Decision capability + first consumer** | Decision mode for chat models, `classifier` adapter, history embeddings + nearest-neighbour, `POST /ai/suggestions`, category + party suggestion on unmatched statement lines and on Transactions → New, feedback capture | Fake classifier; labels outside the list rejected; no suggestion below 0.6; nothing configured = unchanged response | **Partly built** — decision mode and decision providers (#53); AI category suggestions for bank import (#71, #73), a consumer this row does not list. Not found on `main`: `POST /ai/suggestions`, history embeddings and nearest-neighbour, category and party suggestions on unmatched statement lines and on Transactions → New, feedback capture (the `ai_feedback` table exists, nothing writes to it) |
+| 5 | **Vision consumer: statement extraction** | `docs/plans/statement-vision-extraction-plan.md` PRs 2, 4 and 5, now using this layer's `vision` capability | As in that plan (BPI 4-page fixture, benchmark and UI screenshots rejected) | **Built** — see the Status column in `statement-vision-extraction-plan.md` §9 |
+| 6 | **Image generation** | OpenAI images + Gemini image output adapters, Verify image check; no app consumer until Uriah picks one | Fakes only | Not started — only the `image_generation` capability name exists; no adapter, no Verify check |
+| 7 | **More consumers** | Match rerank (medium/low only), BIR tax-field suggestions, CSV column mapping, COA draft | Per consumer | Not started |
+| 8 | **Usage page** | Per task/model calls, cost, failures, suggestion acceptance rate on the AI tab | Feature test | Not started |
 
 PRs 1–4 are the foundation and come first. PR 5 can start right after PR 2 (it only needs `vision`).
 

@@ -1,6 +1,6 @@
 # Statement Vision Extraction — Implementation Plan
 
-**Status:** Plan only, for Uriah's approval. Nothing here is built yet. AI OCR is still listed under "Deferred from v1" in `docs/plans/v1-decisions.md`; approving this plan moves it in scope.
+**Status (2026-12-19):** Partly built. PRs 1, 2, 4 and 5 are on `main`, PR 3 is partly built, and PRs 6 and 7 are not started. The Status column in [§9](#9-phased-pr-breakdown) marks each one, and [README.md](README.md) lists what is left. The rest of this document is the original plan and is not updated to match the code: reading now goes through the AI layer in `ai-inference-layer-plan.md`, and no `ai_statement_reading` flag was found on `main`.
 
 **Goal:** When someone uploads a bank statement as a PNG/JPEG/WebP or an image-only PDF, Books should:
 
@@ -138,7 +138,7 @@ export interface StatementExtraction {
 | `Reconciliations/Show` + viewer | No new fields. `statement_page_image_urls` and `statement_line_bounding_boxes` are now filled for vision uploads too. Lines with confidence below 0.85 get a dashed box and a "Check this line" tooltip, using the existing `flags`. |
 | Text-layer PDFs / CSV / seeder | Wrapped in the same `StatementExtraction` with `source: text_layer / csv / seeded`, so the card has one code path. The seeded November BPI statement becomes the golden fixture. |
 
-`docs/plans/reconciliation-smart-matching-contract.md` §5 gets a new "Vision extraction" subsection, and its "Deterministic / no AI OCR" rule is reworded: matching stays deterministic, and only reading the document uses a model.
+`docs/plans/done/reconciliation-smart-matching-contract.md` §5 gets a new "Vision extraction" subsection, and its "Deterministic / no AI OCR" rule is reworded: matching stays deterministic, and only reading the document uses a model.
 
 ---
 
@@ -315,15 +315,15 @@ Its results table goes into this doc and decides the default provider.
 
 Each PR is reviewed by the reviewer agent and passes CI. Everything ships behind `ai_statement_reading` (off), so each PR can merge without changing behaviour for anyone.
 
-| # | PR | Contents | Depends on |
-|---|---|---|---|
-| 1 | **Contract + validator** | `StatementExtraction` Rust type + TS mirror, `StatementExtractor` trait with `FakeStatementExtractor`, the pure validation/confidence module (§4), golden fixture generated from the seeder, unit tests, contract doc update. No endpoints change. | — |
-| 2 | **Normalize, rasterize, store, queue** | Image normalization with limits, `pdftoppm` rasterizer (add `poppler-utils` to the Docker image and the blueprint), `statement_extractions` + `statement_extraction_pages` migrations with RLS, `ExtractStatementJob` skeleton running the fake, Reverb event, 24 h purge task, workspace setting columns. | 1 |
-| 3 | **Gemini adapter + eval harness** | Gemini Flash adapter over `laravel::http::client` (strict JSON response schema, prompt v1, retries, Pro escalation), cost/token accounting, budget cap, `statement:eval` command, first eval results written into §2/§8.3. | 2 |
-| 4 | **Smart upload integration (backend)** | Probe returns `extraction_id` / `extraction`, `GET /reconciliations/extractions/{id}`, commit from `extraction_id` creates lines with boxes + pages, text-layer/CSV wrapped in the same contract, filename removed as a vision signal, feature tests (§8.2). | 3 |
-| 5 | **Smart upload card + viewer (frontend)** | `SmartStatementUploadCard`: processing state, per-field confidence, failed-check list, rejection state, Reverb + polling; viewer dashed boxes for flagged lines; workspace setting toggle in Workspace Settings; recorded UI test (§8.4). | 4 |
-| 6 | **Privacy mode: self-hosted** | Qwen-VL (vLLM sidecar on a GPU) adapter behind the same trait, optional Tesseract/PaddleOCR box snapping (tighten each line box to the OCR words that contain its amount and date), per-workspace provider choice, eval comparison. | 3 (can run in parallel with 4–5) |
-| 7 | **Hardening (optional)** | PDF password prompt, rotated phone-photo deskew, extraction-based `possible_duplicate` across statements, learning per-bank layouts from confirmed corrections. | 5 |
+| # | PR | Contents | Depends on | Status (2026-12-19) |
+|---|---|---|---|---|
+| 1 | **Contract + validator** | `StatementExtraction` Rust type + TS mirror, `StatementExtractor` trait with `FakeStatementExtractor`, the pure validation/confidence module (§4), golden fixture generated from the seeder, unit tests, contract doc update. No endpoints change. | — | **Built** — #49, #54 |
+| 2 | **Normalize, rasterize, store, queue** | Image normalization with limits, `pdftoppm` rasterizer (add `poppler-utils` to the Docker image and the blueprint), `statement_extractions` + `statement_extraction_pages` migrations with RLS, `ExtractStatementJob` skeleton running the fake, Reverb event, 24 h purge task, workspace setting columns. | 1 | **Built** — #49, #57. Not found on `main`: the workspace setting columns |
+| 3 | **Gemini adapter + eval harness** | Gemini Flash adapter over `laravel::http::client` (strict JSON response schema, prompt v1, retries, Pro escalation), cost/token accounting, budget cap, `statement:eval` command, first eval results written into §2/§8.3. | 2 | **Partly built** — reading uses the AI layer's vision capability (#39, #49) instead of a dedicated Gemini adapter; the scorer and runner exist as `benchmark:statement-extraction` (#78, #81). Not found: eval results written into §2 and §8.3 |
+| 4 | **Smart upload integration (backend)** | Probe returns `extraction_id` / `extraction`, `GET /reconciliations/extractions/{id}`, commit from `extraction_id` creates lines with boxes + pages, text-layer/CSV wrapped in the same contract, filename removed as a vision signal, feature tests (§8.2). | 3 | **Built** — #54, #57, #59, #92 |
+| 5 | **Smart upload card + viewer (frontend)** | `SmartStatementUploadCard`: processing state, per-field confidence, failed-check list, rejection state, Reverb + polling; viewer dashed boxes for flagged lines; workspace setting toggle in Workspace Settings; recorded UI test (§8.4). | 4 | **Built** — #56, #75, #76, #77. Not found on `main`: dashed boxes for flagged lines in the viewer, the workspace setting toggle |
+| 6 | **Privacy mode: self-hosted** | Qwen-VL (vLLM sidecar on a GPU) adapter behind the same trait, optional Tesseract/PaddleOCR box snapping (tighten each line box to the OCR words that contain its amount and date), per-workspace provider choice, eval comparison. | 3 (can run in parallel with 4–5) | Not started |
+| 7 | **Hardening (optional)** | PDF password prompt, rotated phone-photo deskew, extraction-based `possible_duplicate` across statements, learning per-bank layouts from confirmed corrections. | 5 | Not started |
 
 Rough size: PRs 1–5 are about one focused build day of agent time, gated by review. PR 6 depends on getting a GPU host.
 

@@ -4,6 +4,17 @@
 **Reference Repo:** `hexuria/buwiz-books` (audited at `/home/ubuntu/repos/buwiz-books`)  
 **Role:** Agent 2 (Frontend Inertia/React Engineer)
 
+**Status (2026-12-19):** Built, apart from the items below. Milestones M1–M7 are on `main`; the Status column in [§6](#6-ordered-port-sequence--ui-verification-plan) names the pull requests. The merged pull requests number their milestones differently from this plan. The rest of this document is the original plan: later decisions in `v1-decisions.md` changed some of it (five roles, URL-scoped workspaces).
+
+Planned here and not found on `main`:
+
+- **Reports (§2.1, M6):** comparison mode (previous period, year on year).
+- **Transaction detail (§2.1, §3.2):** the right sidebar with activity log, comments and party insights, and the `POST /transactions/:id/comments` endpoint.
+- **Transaction form (§5.1):** the split save button (`Save & Close`, `Save & New`); the form has `Save Draft` and `Save & Post`.
+- **Keyboard (§5.3):** `E` to toggle edit mode, `Ctrl/Cmd + Enter`, `Ctrl/Cmd + Shift + Enter`, `Alt + Down`. `/` and `N` work on the Ledger.
+- **Realtime (§4.2):** the "Live" dot, the row highlight flash and the "Reconnecting…" indicator. The debounced reload and the unsaved-edits guard are built.
+- **Primitives (§2.2, §2.1):** `PullToRefresh`, `MultiAvatar`.
+
 ---
 
 ## 1. Design System & Styling Foundation (Port Verbatim)
@@ -189,15 +200,15 @@ Preserving what `buwiz-books` already nails while sharpening the highest-frequen
 
 Each milestone ends with `bun run check` / `tsc --noEmit` + **screenshot/video proof** captured from the running Vite + Laravel Rust app before advancing:
 
-| Milestone | Scope | Verification Proof (Screenshot / Video) |
-|---|---|---|
-| **M1 — Foundation, Shell & Tenancy** | `app.css` tokens, `ThemeContext`, `SidebarContext`, `Toast`, `AppSidebar` (v1 nav), `OrganizationSwitcher`, `Auth/Login`, `Workspaces/Create`, `Workspaces/Join`, `Workspaces/Settings` (General + Members/Invites/Roles) | Screenshot: Light & Dark shell, Workspace Switcher dropdown switching between 2 workspaces, Members invite & role change UI |
-| **M2 — Shared UI Primitives & Chart of Accounts** | `Combobox`, `MultiCheckboxCombobox`, `DayPicker`, `Modal`, `ConfirmModal`, `SmartDateFilter`; `Accounts/Index` (`CategoryManagerLayout`, `CategoryTree`, `CategoryDetail`, `CategoryForm`, `PresetPickerModal`, `FilterPanel`, `DeleteCategoryModal`) | Video/Screenshots: Empty-COA preset picker, hierarchical tree filter/search, create/edit/delete account |
-| **M3 — Transaction Creator & Detail (4 Modes)** | `Transactions/New` & `Transactions/Show` with `JournalForm`, `PayForm`, `TransferForm`, `CategoryPartyCombobox`, `MultiAvatar`, live Debit=Credit bar + auto-balance, keyboard shortcuts (`Ctrl+Enter`, `Save & New`), inline New Category modal | Video: Creating a balanced multi-line Journal Entry, a split Pay Out, and a Transfer; viewing & editing a posted transaction |
-| **M4 — Transaction Ledger, Inline Edit & Period Close** | `Transactions/Index` with `AccountSidebar`, `LedgerHeader` (View/Edit), `LedgerRow` (11-col grid + mobile cards), `AccountGroupedList`, `BalancesView`, `LedgerFilters`, `InlineEditBar`, `BatchActionBar`, `ManageCloseModal`, CSV import | Video: Filtering by account & date range, inline-categorizing 3 rows and applying via `InlineEditBar`, batch action, responsive mobile view |
-| **M5 — Reconciliation Workspace** | `Reconciliations/Index` (12-month matrix + tiles) & `Reconciliations/Show` (3-column workspace, statement lines ↔ ledger bidirectional hover-link, manual match/unmatch, clear toggle, finalize) | Video: Starting a monthly reconciliation, matching statement lines to ledger transactions, reaching $0.00 difference, finalizing |
-| **M6 — Core Financial Reports & Dashboard** | `Financials/Index` (Trial Balance, P&L, Balance Sheet, General Ledger, Cash Flow + comparison mode + CSV/print export) & `Dashboard/Index` | Screenshots: Trial Balance (balanced totals), P&L with period comparison, Balance Sheet, General Ledger, Overview Dashboard |
-| **M7 — Real-Time Live Updates & E2E Polish** | `useWorkspaceRealtime()` hook (Reverb/SSE), live row flash, non-clobbering edit-mode banner, reconnect sync, cross-browser/mobile visual polish | Video: Two browser windows side-by-side in the same workspace — posting a journal entry in Window A updates Window B's Ledger & Trial Balance live |
+| Milestone | Scope | Verification Proof (Screenshot / Video) | Status (2026-12-19) |
+|---|---|---|---|
+| **M1 — Foundation, Shell & Tenancy** | `app.css` tokens, `ThemeContext`, `SidebarContext`, `Toast`, `AppSidebar` (v1 nav), `OrganizationSwitcher`, `Auth/Login`, `Workspaces/Create`, `Workspaces/Join`, `Workspaces/Settings` (General + Members/Invites/Roles) | Screenshot: Light & Dark shell, Workspace Switcher dropdown switching between 2 workspaces, Members invite & role change UI | **Built** — #1, #2, #11 |
+| **M2 — Shared UI Primitives & Chart of Accounts** | `Combobox`, `MultiCheckboxCombobox`, `DayPicker`, `Modal`, `ConfirmModal`, `SmartDateFilter`; `Accounts/Index` (`CategoryManagerLayout`, `CategoryTree`, `CategoryDetail`, `CategoryForm`, `PresetPickerModal`, `FilterPanel`, `DeleteCategoryModal`) | Video/Screenshots: Empty-COA preset picker, hierarchical tree filter/search, create/edit/delete account | **Built** — #3, #13 |
+| **M3 — Transaction Creator & Detail (4 Modes)** | `Transactions/New` & `Transactions/Show` with `JournalForm`, `PayForm`, `TransferForm`, `CategoryPartyCombobox`, `MultiAvatar`, live Debit=Credit bar + auto-balance, keyboard shortcuts (`Ctrl+Enter`, `Save & New`), inline New Category modal | Video: Creating a balanced multi-line Journal Entry, a split Pay Out, and a Transfer; viewing & editing a posted transaction | **Built** — #5, except the split save button and form shortcuts |
+| **M4 — Transaction Ledger, Inline Edit & Period Close** | `Transactions/Index` with `AccountSidebar`, `LedgerHeader` (View/Edit), `LedgerRow` (11-col grid + mobile cards), `AccountGroupedList`, `BalancesView`, `LedgerFilters`, `InlineEditBar`, `BatchActionBar`, `ManageCloseModal`, CSV import | Video: Filtering by account & date range, inline-categorizing 3 rows and applying via `InlineEditBar`, batch action, responsive mobile view | **Built** — #5, #6, #41, #45, #47 |
+| **M5 — Reconciliation Workspace** | `Reconciliations/Index` (12-month matrix + tiles) & `Reconciliations/Show` (3-column workspace, statement lines ↔ ledger bidirectional hover-link, manual match/unmatch, clear toggle, finalize) | Video: Starting a monthly reconciliation, matching statement lines to ledger transactions, reaching $0.00 difference, finalizing | **Built** — #6, #17, #20, #27, #30 |
+| **M6 — Core Financial Reports & Dashboard** | `Financials/Index` (Trial Balance, P&L, Balance Sheet, General Ledger, Cash Flow + comparison mode + CSV/print export) & `Dashboard/Index` | Screenshots: Trial Balance (balanced totals), P&L with period comparison, Balance Sheet, General Ledger, Overview Dashboard | **Built** — #7, except comparison mode |
+| **M7 — Real-Time Live Updates & E2E Polish** | `useWorkspaceRealtime()` hook (Reverb/SSE), live row flash, non-clobbering edit-mode banner, reconnect sync, cross-browser/mobile visual polish | Video: Two browser windows side-by-side in the same workspace — posting a journal entry in Window A updates Window B's Ledger & Trial Balance live | **Built** — #7, #9, #10, except the Live dot, row flash and Reconnecting indicator |
 
 ---
 
