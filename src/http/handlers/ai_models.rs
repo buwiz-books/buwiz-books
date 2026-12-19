@@ -203,6 +203,7 @@ pub async fn destroy(
 /// Which chains models leave.
 pub(crate) enum Prune<'a> {
     /// One enabled model, with what it still declares: it leaves the defaults of the other capabilities.
+    /// Task overrides keep it, since chain readers skip a model that lacks the task's capability.
     Undeclared(Uuid, &'a DbJson<Vec<String>>),
     /// Disabled or deleted models: they leave every chain.
     Gone(&'a [Uuid]),

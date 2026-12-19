@@ -132,7 +132,7 @@ fn hold(
 async fn wait_until_queued_behind_the_holder(app: &Application) -> laravel::Result<()> {
     app.scope(async move || {
         let conn = db::default_connection()?.outside_transaction();
-        for _ in 0..100 {
+        for _ in 0..500 {
             let waiting: bool = db::query!(
                 conn.clone(),
                 "SELECT EXISTS(

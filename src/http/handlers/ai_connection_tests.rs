@@ -19,7 +19,7 @@ pub async fn store(
     let admin = AiAdmin::from_request(&auth, &request).await?;
     admin.throttle_provider_calls().await?;
     let ws_id = admin.ws_id;
-    let connection = admin.run(async move || find_connection(ws_id, id).await).await?;
+    let connection = admin.read(async move || find_connection(ws_id, id).await).await?;
     let Some(kind) = connection.provider_kind() else {
         laravel::abort!(422, "Unknown provider kind.");
     };
