@@ -282,6 +282,23 @@ impl MigrationMappingReviewService {
             };
         }
 
+        let inactive_batch_status: Option<String> = db::query!(
+            "SELECT status
+             FROM migration_batches
+             WHERE workspace_id = {input.workspace_id}
+               AND id IN ({base_mapping.introduced_batch_id}, {base_mapping.root_batch_id})
+               AND status IN ('cancelled', 'quarantined', 'failed')
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
+        if let Some(status) = inactive_batch_status {
+            return Err(laravel::abort_with(
+                StatusCode::CONFLICT,
+                format!("cannot sign off mapping for a {status} migration batch"),
+            ));
+        }
+
         let state = load_mapping_state(
             input.workspace_id,
             base_mapping.root_batch_id,
