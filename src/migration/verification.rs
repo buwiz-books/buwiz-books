@@ -8812,15 +8812,21 @@ async fn compare_reconciliation_summary_controls(
     .select_as()
     .await?;
     let account_links: Vec<(Uuid, Uuid)> = db::query!(
-        "SELECT links.object_identity_id, links.account_id
-         FROM migration_target_links links
-         JOIN migration_objects objects
-           ON objects.workspace_id = links.workspace_id
-          AND objects.id = links.migration_object_id
-         WHERE links.workspace_id = {workspace_id}
-           AND objects.batch_id = {batch.id}
-           AND links.target_type = 'account'
-           AND links.account_id IS NOT NULL"
+        "SELECT latest.object_identity_id, latest.account_id
+         FROM (
+             SELECT DISTINCT ON (object_identity_id)
+                    object_identity_id,
+                    assertion_state,
+                    account_id
+             FROM migration_target_links
+             WHERE workspace_id = {workspace_id}
+               AND link_kind = 'ownership'
+               AND target_type = 'account'
+               AND link_role = 'primary'
+             ORDER BY object_identity_id, link_version DESC
+         ) latest
+         WHERE latest.assertion_state = 'linked'
+           AND latest.account_id IS NOT NULL"
     )
     .select_as()
     .await?;
