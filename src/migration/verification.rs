@@ -3445,10 +3445,20 @@ async fn reconcile_source_artifact_inventory(
             }
         }
         if expected_bank.count > 0 || actual_bank.count > 0 {
+            let numeric_20_8_limit = Decimal::from(1_000_000_000_000_i64);
             for (measure, exp_val, act_val) in [
                 ("inflow_total", expected_bank.inflow, actual_bank.inflow),
                 ("outflow_total", expected_bank.outflow, actual_bank.outflow),
             ] {
+                let diff_val = (&act_val - &exp_val).round(MONEY_SCALE);
+                let fits_numeric_20_8 = exp_val.abs() < numeric_20_8_limit
+                    && act_val.abs() < numeric_20_8_limit
+                    && diff_val.abs() < numeric_20_8_limit;
+                let (stored_expected, stored_actual) = if fits_numeric_20_8 {
+                    (Some(exp_val.clone()), Some(act_val.clone()))
+                } else {
+                    (None, None)
+                };
                 let control = ControlSpec::compared(
                     "custom_control",
                     "report_total",
@@ -3456,16 +3466,42 @@ async fn reconcile_source_artifact_inventory(
                     measure,
                     period,
                     Some(batch.functional_currency.clone()),
-                    Some(exp_val),
-                    Some(act_val),
-                    None,
-                    None,
+                    stored_expected,
+                    stored_actual,
+                    if fits_numeric_20_8 {
+                        None
+                    } else {
+                        Some(expected_bank.count)
+                    },
+                    if fits_numeric_20_8 {
+                        None
+                    } else {
+                        Some(actual_bank.count)
+                    },
                     json!({
                         "artifact_id": artifact.id,
                         "filename": artifact.filename,
                         "scope": "independent_raw_artifact_bank_inventory",
+                        "expected_exact": decimal_string(&exp_val),
+                        "actual_exact": decimal_string(&act_val),
+                        "diff_exact": decimal_string(&diff_val),
+                        "exceeds_numeric_20_8": !fits_numeric_20_8,
                     }),
                 );
+                if !fits_numeric_20_8 && diff_val != Decimal::from(0_i64) {
+                    exception_specs.push(ExceptionSpec::critical(
+                        "source_bank_inventory_mismatch",
+                        format!(
+                            "persisted bank {measure} ({}) differs from independent raw artifact evidence ({}) for {}",
+                            decimal_string(&act_val),
+                            decimal_string(&exp_val),
+                            artifact.filename
+                        ),
+                        None,
+                        None,
+                        None,
+                    ));
+                }
                 push_comparison_control(
                     control_specs,
                     exception_specs,
