@@ -195,7 +195,17 @@ pub async fn destroy(
 
     let payload = admin
         .run(async move || {
-            find_connection(ws_id, id).await?;
+            // Locked before its models are read: one added in between would be cascaded but never pruned.
+            let locked: Option<Uuid> = db::query!(
+                "SELECT id FROM ai_connections
+                 WHERE workspace_id = {ws_id} AND id = {id} AND revoked_at IS NULL
+                 FOR UPDATE"
+            )
+            .select_one_as()
+            .await?;
+            if locked.is_none() {
+                laravel::abort!(404, "AI connection not found.");
+            }
             let cascaded_models: Vec<Uuid> =
                 db::query!("SELECT id FROM ai_models WHERE workspace_id = {ws_id} AND connection_id = {id}")
                     .select_as()
@@ -203,9 +213,7 @@ pub async fn destroy(
             db::query!("DELETE FROM ai_connections WHERE workspace_id = {ws_id} AND id = {id}")
                 .delete()
                 .await?;
-            for model_id in cascaded_models {
-                prune_from_chains(ws_id, model_id, None).await?;
-            }
+            prune_from_chains(ws_id, &cascaded_models, None).await?;
             settings_payload(ws_id).await
         })
         .await?;

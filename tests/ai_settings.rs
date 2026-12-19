@@ -931,6 +931,18 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
     model_a_resp.assert_status(201);
     let model_a = model_a_resp.json()["model_id"].as_str().unwrap().to_string();
 
+    let vision_a_resp = app
+        .post("/w/ai-conn-prune/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": conn_a,
+            "model_id": "gpt-4.1",
+            "capabilities": ["vision"],
+        }))
+        .await;
+    vision_a_resp.assert_status(201);
+    let vision_a = vision_a_resp.json()["model_id"].as_str().unwrap().to_string();
+
     let model_b_resp = app
         .post("/w/ai-conn-prune/ai/models")
         .acting_as(&owner)
@@ -943,8 +955,6 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
     model_b_resp.assert_status(201);
     let model_b = model_b_resp.json()["model_id"].as_str().unwrap().to_string();
 
-    // Put model_a + model_b in `text` default, model_a alone in `vision` default,
-    // model_a + model_b in `workspace_assistant` override, and model_a alone in `statement_extraction` override.
     app.put("/w/ai-conn-prune/ai/defaults/text")
         .acting_as(&owner)
         .json(json!({ "model_ids": [model_a, model_b] }))
@@ -952,7 +962,7 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
         .assert_status(200);
     app.put("/w/ai-conn-prune/ai/defaults/vision")
         .acting_as(&owner)
-        .json(json!({ "model_ids": [model_a] }))
+        .json(json!({ "model_ids": [model_a, vision_a] }))
         .await
         .assert_status(200);
     app.put("/w/ai-conn-prune/ai/tasks/workspace_assistant")
@@ -966,7 +976,7 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
         .await
         .assert_status(200);
 
-    // Deleting conn_a cascades model_a and must prune it from both capability defaults and task overrides.
+    // Deleting conn_a cascades its models and must prune them from both capability defaults and task overrides.
     let del_resp = app
         .delete(format!("/w/ai-conn-prune/ai/connections/{conn_a}"))
         .acting_as(&owner)
