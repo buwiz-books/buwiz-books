@@ -285,6 +285,13 @@ impl MigrationSnapshotImportService {
         let committed_effects: i64 = db::query!(
             "SELECT
                  (SELECT COUNT(*) FROM migration_target_links WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM migration_operations
+                  WHERE workspace_id = {workspace_id}
+                    AND operation_type IN (
+                        'apply_reference_data', 'commit_journal_history', 'stage_bank_transactions',
+                        'reverse_committed_journal', 'remediate_committed_staging', 'apply_corrective_mapping'
+                    )
+                    AND status IN ('running', 'succeeded')) +
                  (SELECT COUNT(*) FROM migration_batches
                   WHERE workspace_id = {workspace_id}
                     AND status IN (
@@ -302,12 +309,27 @@ impl MigrationSnapshotImportService {
                 "cannot abandon migration trial after migration commits or target effects exist",
             ));
         }
-        enforce_empty_workspace(workspace_id).await.map_err(|_| {
-            laravel::abort_with(
+        // Allow pre-upgrade trials that started on seeded reference data (default COA/tax codes) to
+        // exit safely when zero migration effects and zero operational ledger/ingestion writes exist.
+        let operational_writes: i64 = db::query!(
+            "SELECT
+                 (SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM ingestion_items WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM ingestion_envelopes WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM statement_extractions WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM proposals WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM statement_lines WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM reconciliations WHERE workspace_id = {workspace_id})"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if operational_writes != 0 {
+            return Err(laravel::abort_with(
                 StatusCode::CONFLICT,
-                "cannot abandon migration trial because workspace already contains operational or reference data",
-            )
-        })?;
+                "cannot abandon migration trial because workspace already contains operational ledger or ingestion data",
+            ));
+        }
 
         #[derive(db::FromRow)]
         struct OpenBatchRow {
