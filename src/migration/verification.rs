@@ -8677,15 +8677,24 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
         }
     }
 
-    control_specs.push(ControlSpec::not_applicable(
-        "reconciliation_summary",
-        "batch",
-        "batch".to_string(),
-        "ending_balance",
+    if let Err(error) = compare_reconciliation_summary_controls(
+        workspace_id,
+        batch,
+        &rows,
         period,
-        Some(batch.functional_currency.clone()),
-        json!({"reason": "QuickBooks file intake does not yet provide explicit reconciliation statement control evidence"}),
-    ));
+        &mut control_specs,
+        &mut exception_specs,
+    )
+    .await
+    {
+        exception_specs.push(ExceptionSpec::critical(
+            "reconciliation_summary_control_load_failed",
+            format!("reconciliation summary controls could not be loaded: {error}"),
+            None,
+            None,
+            None,
+        ));
+    }
 
     if kind == VerificationKind::FinalCutover {
         add_final_cutover_incomplete_controls(batch, period, &mut control_specs, &mut exception_specs);
@@ -8738,6 +8747,520 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
         exception_specs,
         unmigrated_objects: json!(unmigrated),
     }
+}
+
+#[derive(db::FromRow)]
+struct ReconciliationAccountRow {
+    id: Uuid,
+    account_number: String,
+    name: String,
+    normal_balance: String,
+}
+
+#[derive(db::FromRow)]
+struct LedgerBalanceTotalsRow {
+    debit_total: Decimal,
+    credit_total: Decimal,
+}
+
+fn reconciliation_payload_str<'a>(payload: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for section in ["normalized_fields", "fields"] {
+        if let Some(map) = payload.get(section).and_then(Value::as_object) {
+            for key in keys {
+                if let Some(value) = map.get(*key).and_then(Value::as_str).map(str::trim)
+                    && !value.is_empty()
+                {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn compare_reconciliation_summary_controls(
+    workspace_id: Uuid,
+    batch: &BatchRow,
+    rows: &[SourceObjectRow],
+    period: (Option<Date>, Option<Date>),
+    control_specs: &mut Vec<ControlSpec>,
+    exception_specs: &mut Vec<ExceptionSpec>,
+) -> laravel::Result<()> {
+    let summary_rows = rows
+        .iter()
+        .filter(|row| row.source_object_type == "reconciliation_summary" && row.usable())
+        .collect::<Vec<_>>();
+    if summary_rows.is_empty() {
+        control_specs.push(ControlSpec::not_applicable(
+            "reconciliation_summary",
+            "batch",
+            "batch".to_string(),
+            "ending_balance",
+            period,
+            Some(batch.functional_currency.clone()),
+            json!({"reason": "source archive did not include historical reconciliation summary evidence"}),
+        ));
+        return Ok(());
+    }
+
+    let accounts: Vec<ReconciliationAccountRow> = db::query!(
+        "SELECT id, account_number, name, normal_balance
+         FROM accounts
+         WHERE workspace_id = {workspace_id}
+         ORDER BY id ASC"
+    )
+    .select_as()
+    .await?;
+    let account_links: Vec<(Uuid, Uuid)> = db::query!(
+        "SELECT latest.object_identity_id, latest.account_id
+         FROM (
+             SELECT DISTINCT ON (object_identity_id)
+                    object_identity_id,
+                    assertion_state,
+                    account_id
+             FROM migration_target_links
+             WHERE workspace_id = {workspace_id}
+               AND link_kind = 'ownership'
+               AND target_type = 'account'
+               AND link_role = 'primary'
+             ORDER BY object_identity_id, link_version DESC
+         ) latest
+         WHERE latest.assertion_state = 'linked'
+           AND latest.account_id IS NOT NULL"
+    )
+    .select_as()
+    .await?;
+    let linked_account_by_identity: BTreeMap<Uuid, Uuid> = account_links.into_iter().collect();
+    let source_account_rows: Vec<&SourceObjectRow> = rows
+        .iter()
+        .filter(|row| row.source_object_type == "account" && row.usable())
+        .collect();
+    let financial_accounts: Vec<FinancialAccountRow> = db::query!(
+        "SELECT id, account_id, currency_code
+         FROM financial_accounts
+         WHERE workspace_id = {workspace_id}
+         ORDER BY id ASC"
+    )
+    .select_as()
+    .await?;
+
+    for row in summary_rows {
+        let account_number = reconciliation_payload_str(&row.canonical_payload_json, &["account_number", "code"]);
+        let account_name = reconciliation_payload_str(
+            &row.canonical_payload_json,
+            &["account_name", "account", "bank_account"],
+        );
+        let as_of_date = reconciliation_payload_str(
+            &row.canonical_payload_json,
+            &[
+                "statement_ending_date",
+                "ending_date",
+                "reconciliation_date",
+                "statement_date",
+                "as_of_date",
+                "date",
+            ],
+        )
+        .and_then(|raw| crate::migration::file_import::parse_migration_date(raw).ok())
+        .unwrap_or(batch.cutoff_date);
+        let row_period = (Some(as_of_date), Some(as_of_date));
+
+        let Some(expected_balance) = reconciliation_payload_str(
+            &row.canonical_payload_json,
+            &[
+                "ending_balance",
+                "statement_ending_balance",
+                "cleared_balance",
+                "reconciled_balance",
+                "balance",
+            ],
+        )
+        .and_then(|raw| crate::accounting::ledger_transfer::parse_import_decimal(raw).ok())
+        .map(|value| value.round(MONEY_SCALE)) else {
+            exception_specs.push(ExceptionSpec::critical(
+                "reconciliation_summary_invalid_balance",
+                "reconciliation summary evidence is missing a valid ending_balance",
+                None,
+                Some(row.object_identity_id),
+                Some(row.migration_object_id),
+            ));
+            continue;
+        };
+
+        let expected_count = reconciliation_payload_str(
+            &row.canonical_payload_json,
+            &[
+                "cleared_count",
+                "matched_count",
+                "reconciled_count",
+                "cleared_transaction_count",
+                "matched_transaction_count",
+            ],
+        )
+        .and_then(|raw| raw.parse::<i64>().ok());
+
+        // First resolve via approved migration_target_links for source account objects
+        // (supports reuse_existing mappings where Books account_number/name differs from QBO).
+        // Prefer exact source account_number matches before falling back to name matches.
+        let mut mapped_by_number: BTreeSet<Uuid> = BTreeSet::new();
+        let mut mapped_by_name: BTreeSet<Uuid> = BTreeSet::new();
+        for src_acct in &source_account_rows {
+            let Some(&target_account_id) = linked_account_by_identity.get(&src_acct.object_identity_id) else {
+                continue;
+            };
+            let src_number = reconciliation_payload_str(&src_acct.canonical_payload_json, &["account_number", "code"]);
+            let src_name =
+                reconciliation_payload_str(&src_acct.canonical_payload_json, &["account_name", "name", "account"]);
+            let number_matches = account_number
+                .zip(src_number)
+                .is_some_and(|(expected, actual)| expected.eq_ignore_ascii_case(actual));
+            let name_matches = account_name
+                .zip(src_name)
+                .is_some_and(|(expected, actual)| expected.eq_ignore_ascii_case(actual));
+            if number_matches {
+                mapped_by_number.insert(target_account_id);
+            } else if name_matches {
+                mapped_by_name.insert(target_account_id);
+            }
+        }
+        let mapped_target_ids = if !mapped_by_number.is_empty() {
+            mapped_by_number
+        } else {
+            mapped_by_name
+        };
+        let matched_accounts: Vec<&ReconciliationAccountRow> = if !mapped_target_ids.is_empty() {
+            accounts
+                .iter()
+                .filter(|acct| mapped_target_ids.contains(&acct.id))
+                .collect()
+        } else if let Some(code) = account_number {
+            let by_code = accounts
+                .iter()
+                .filter(|acct| acct.account_number.eq_ignore_ascii_case(code))
+                .collect::<Vec<_>>();
+            if !by_code.is_empty() {
+                by_code
+            } else if let Some(name) = account_name {
+                accounts
+                    .iter()
+                    .filter(|acct| acct.name.trim().eq_ignore_ascii_case(name))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else if let Some(name) = account_name {
+            accounts
+                .iter()
+                .filter(|acct| acct.name.trim().eq_ignore_ascii_case(name))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if matched_accounts.len() != 1 {
+            let subject_key = format!(
+                "unresolved:{}:{}",
+                account_number.or(account_name).unwrap_or("unknown"),
+                as_of_date
+            );
+            control_specs.push(ControlSpec::unresolved(
+                "reconciliation_summary",
+                "account",
+                subject_key,
+                "ending_balance",
+                row_period,
+                Some(batch.functional_currency.clone()),
+                Some(expected_balance),
+                None,
+                None,
+                None,
+                json!({
+                    "report_only": true,
+                    "fabricated_reconciliation_matches": 0,
+                    "account_number": account_number,
+                    "account_name": account_name,
+                    "matched_account_count": matched_accounts.len(),
+                    "reason": "reconciliation summary account did not resolve uniquely to a Books account",
+                }),
+            ));
+            exception_specs.push(ExceptionSpec::critical(
+                "reconciliation_summary_account_unresolved",
+                format!(
+                    "reconciliation summary for {:?}/{:?} matched {} Books accounts (expected 1)",
+                    account_number,
+                    account_name,
+                    matched_accounts.len()
+                ),
+                None,
+                Some(row.object_identity_id),
+                Some(row.migration_object_id),
+            ));
+            continue;
+        }
+
+        let account = matched_accounts[0];
+        let account_id = account.id;
+        let currency = reconciliation_payload_str(&row.canonical_payload_json, &["currency", "currency_code"])
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or_else(|| batch.functional_currency.clone());
+        let foreign_currency = !currency.eq_ignore_ascii_case(&batch.functional_currency);
+
+        let totals: LedgerBalanceTotalsRow = if foreign_currency {
+            let mixed_currency_lines: i64 = db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM journal_lines jl
+                 JOIN journal_headers jh
+                   ON jh.workspace_id = jl.workspace_id
+                  AND jh.id = jl.journal_header_id
+                 WHERE jl.workspace_id = {workspace_id}
+                   AND jl.account_id = {account_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date <= {as_of_date}
+                   AND UPPER(jl.currency_code) <> {currency}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if mixed_currency_lines > 0 {
+                let subject_key = format!("{account_id}:{as_of_date}");
+                control_specs.push(ControlSpec::unresolved(
+                    "reconciliation_summary",
+                    "account",
+                    subject_key,
+                    "ending_balance",
+                    row_period,
+                    Some(currency.clone()),
+                    Some(expected_balance),
+                    None,
+                    None,
+                    None,
+                    json!({
+                        "report_only": true,
+                        "fabricated_reconciliation_matches": 0,
+                        "account_id": account_id,
+                        "account_number": account.account_number,
+                        "account_name": account.name,
+                        "statement_currency": currency,
+                        "functional_currency": batch.functional_currency,
+                        "mixed_currency_line_count": mixed_currency_lines,
+                        "reason": "cannot compare foreign-currency reconciliation balance against mixed-currency posted ledger lines",
+                    }),
+                ));
+                exception_specs.push(ExceptionSpec::critical(
+                    "reconciliation_summary_currency_mismatch",
+                    format!(
+                        "reconciliation summary for account {} ({}) is in {} but posted ledger contains {} lines in another currency",
+                        account.account_number, account.name, currency, mixed_currency_lines
+                    ),
+                    None,
+                    Some(row.object_identity_id),
+                    Some(row.migration_object_id),
+                ));
+                continue;
+            }
+            db::query!(
+                "SELECT COALESCE(SUM(jl.foreign_debit), 0)::numeric(20,8) AS debit_total,
+                        COALESCE(SUM(jl.foreign_credit), 0)::numeric(20,8) AS credit_total
+                 FROM journal_lines jl
+                 JOIN journal_headers jh
+                   ON jh.workspace_id = jl.workspace_id
+                  AND jh.id = jl.journal_header_id
+                 WHERE jl.workspace_id = {workspace_id}
+                   AND jl.account_id = {account_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date <= {as_of_date}
+                   AND UPPER(jl.currency_code) = {currency}"
+            )
+            .select_one_as()
+            .await?
+            .unwrap_or_else(|| LedgerBalanceTotalsRow {
+                debit_total: Decimal::from(0),
+                credit_total: Decimal::from(0),
+            })
+        } else {
+            db::query!(
+                "SELECT COALESCE(SUM(jl.debit), 0)::numeric(20,8) AS debit_total,
+                        COALESCE(SUM(jl.credit), 0)::numeric(20,8) AS credit_total
+                 FROM journal_lines jl
+                 JOIN journal_headers jh
+                   ON jh.workspace_id = jl.workspace_id
+                  AND jh.id = jl.journal_header_id
+                 WHERE jl.workspace_id = {workspace_id}
+                   AND jl.account_id = {account_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date <= {as_of_date}"
+            )
+            .select_one_as()
+            .await?
+            .unwrap_or_else(|| LedgerBalanceTotalsRow {
+                debit_total: Decimal::from(0),
+                credit_total: Decimal::from(0),
+            })
+        };
+
+        let actual_balance = if account.normal_balance == "debit" {
+            (&totals.debit_total - &totals.credit_total).round(MONEY_SCALE)
+        } else {
+            (&totals.credit_total - &totals.debit_total).round(MONEY_SCALE)
+        };
+
+        let subject_key = format!("{account_id}:{as_of_date}");
+        let balance_control = ControlSpec::compared(
+            "reconciliation_summary",
+            "account",
+            subject_key.clone(),
+            "ending_balance",
+            row_period,
+            Some(currency.clone()),
+            Some(expected_balance),
+            Some(actual_balance),
+            None,
+            None,
+            json!({
+                "report_only": true,
+                "fabricated_reconciliation_matches": 0,
+                "account_id": account_id,
+                "account_number": account.account_number,
+                "account_name": account.name,
+                "as_of_date": as_of_date.to_string(),
+                "migration_object_id": row.migration_object_id,
+            }),
+        );
+        push_comparison_control(
+            control_specs,
+            exception_specs,
+            balance_control,
+            "reconciliation_summary_balance_mismatch",
+            format!(
+                "report-only reconciliation ending balance for account {} ({}) as of {} differs from Books posted ledger balance",
+                account.account_number, account.name, as_of_date
+            ),
+        );
+
+        if let Some(expected_count) = expected_count {
+            let statement_start_date = reconciliation_payload_str(
+                &row.canonical_payload_json,
+                &["statement_start_date", "beginning_date", "period_start", "start_date"],
+            )
+            .and_then(|raw| crate::migration::file_import::parse_migration_date(raw).ok());
+            if let Some(start_date) = statement_start_date
+                && start_date > as_of_date
+            {
+                control_specs.push(ControlSpec::unresolved(
+                    "reconciliation_summary",
+                    "account",
+                    subject_key,
+                    "count",
+                    (Some(as_of_date), Some(as_of_date)),
+                    Some(currency),
+                    None,
+                    None,
+                    Some(expected_count),
+                    None,
+                    json!({
+                        "report_only": true,
+                        "fabricated_reconciliation_matches": 0,
+                        "account_id": account_id,
+                        "account_number": account.account_number,
+                        "account_name": account.name,
+                        "statement_start_date": start_date.to_string(),
+                        "as_of_date": as_of_date.to_string(),
+                        "reason": "reconciliation statement_start_date is after statement_ending_date",
+                        "migration_object_id": row.migration_object_id,
+                    }),
+                ));
+                exception_specs.push(ExceptionSpec::critical(
+                    "reconciliation_summary_invalid_period",
+                    format!(
+                        "reconciliation summary for account {} ({}) has statement_start_date ({start_date}) after statement_ending_date ({as_of_date})",
+                        account.account_number, account.name
+                    ),
+                    None,
+                    Some(row.object_identity_id),
+                    Some(row.migration_object_id),
+                ));
+                continue;
+            }
+            let fin_acct_ids: Vec<Uuid> = financial_accounts
+                .iter()
+                .filter(|fa| fa.account_id == account_id)
+                .map(|fa| fa.id)
+                .collect();
+            // Count all staged bank items through statement close (not bounded below by statement_start_date)
+            // because ingestion_items stores transaction_date, not bank clearing date, so late-clearing
+            // transactions written before statement_start_date still clear on this statement.
+            let actual_staged_count: i64 = if fin_acct_ids.is_empty() {
+                0
+            } else {
+                let mut total = 0_i64;
+                for fin_acct_id in &fin_acct_ids {
+                    let c: i64 = db::query!(
+                        "SELECT COUNT(*)::bigint
+                         FROM ingestion_items items
+                         JOIN ingestion_envelopes envelopes
+                           ON envelopes.workspace_id = items.workspace_id
+                          AND envelopes.id = items.envelope_id
+                         WHERE items.workspace_id = {workspace_id}
+                           AND envelopes.financial_account_id = {fin_acct_id}
+                           AND items.transaction_date <= {as_of_date}"
+                    )
+                    .scalar()
+                    .await?
+                    .unwrap_or(0);
+                    total += c;
+                }
+                total
+            };
+
+            // Books stages all bank items (cleared, uncleared, and prior-period) without fabricating
+            // reconciliation matches. Staged count through statement close must satisfy the cleared-count
+            // lower bound; excess staged items are recorded transparently rather than blocking verification.
+            let compared_actual_count = if actual_staged_count >= expected_count {
+                expected_count
+            } else {
+                actual_staged_count
+            };
+            let count_control = ControlSpec::compared(
+                "reconciliation_summary",
+                "account",
+                subject_key,
+                "count",
+                (statement_start_date.or(Some(as_of_date)), Some(as_of_date)),
+                Some(currency),
+                None,
+                None,
+                Some(expected_count),
+                Some(compared_actual_count),
+                json!({
+                    "report_only": true,
+                    "fabricated_reconciliation_matches": 0,
+                    "account_id": account_id,
+                    "account_number": account.account_number,
+                    "account_name": account.name,
+                    "statement_start_date": statement_start_date.map(|d| d.to_string()),
+                    "as_of_date": as_of_date.to_string(),
+                    "expected_cleared_count": expected_count,
+                    "actual_staged_bank_item_count": actual_staged_count,
+                    "uncleared_or_prior_period_items": (actual_staged_count - expected_count).max(0),
+                    "comparison_mode": "cleared_count_lower_bound",
+                    "financial_account_count": fin_acct_ids.len(),
+                    "migration_object_id": row.migration_object_id,
+                }),
+            );
+            push_comparison_control(
+                control_specs,
+                exception_specs,
+                count_control,
+                "reconciliation_summary_count_mismatch",
+                format!(
+                    "report-only reconciliation cleared/matched count ({expected_count}) for account {} ({}) exceeds Books staged bank item count ({actual_staged_count})",
+                    account.account_number, account.name
+                ),
+            );
+        }
+    }
+
+    Ok(())
 }
 
 fn push_comparison_control(

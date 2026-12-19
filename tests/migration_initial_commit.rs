@@ -628,3 +628,320 @@ async fn pr_c_unmatched_bank_account_rolls_back_atomically_without_stranding(app
     assert_eq!(journal_count, 0, "rolled-back commit must leave zero journals");
     Ok(())
 }
+
+#[laravel::test]
+async fn pr_d_reconciliation_summary_report_only_match_and_mismatch_without_fabricated_matches(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = create_user("pr-d-recon-owner@example.com").await;
+
+    // 1. Matching ReconciliationSummary.csv passes post-commit verification with matched controls
+    // and writes zero rows to reconciliations / reconciliation_matches.
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "PR D Recon Match",
+            "slug": "pr-d-recon-match",
+            "country": "PH",
+            "currency": "PHP",
+            "blank_for_migration": true,
+        }))
+        .await
+        .assert_status(201);
+    let match_ws_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = 'pr-d-recon-match'")
+        .scalar()
+        .await?
+        .unwrap();
+
+    let match_zip = build_qbo_zip(&[
+        (
+            "ChartOfAccounts.csv",
+            b"Account Number,Account Name,Account Type,Detail Type,Currency\n1010,Operating Bank,asset,bank,PHP\n4000,Sales Revenue,revenue,Sales of Product Income,PHP\n",
+        ),
+        (
+            "Journal.csv",
+            b"Date,Transaction Type,Num,Account,Debit,Credit,Memo,Currency\n2026-11-05,Journal Entry,JE-1,Operating Bank,500.00,,Initial sale,PHP\n2026-11-05,Journal Entry,JE-1,Sales Revenue,,500.00,Initial sale,PHP\n",
+        ),
+        (
+            "BankTransactions.csv",
+            b"Date,Description,Amount,Account Name,Currency\n2026-11-06,Customer Deposit,500.00,Operating Bank,PHP\n",
+        ),
+        (
+            "ReconciliationSummary.csv",
+            b"Account Number,Account Name,Statement Ending Date,Ending Balance,Cleared Count,Currency\n1010,Operating Bank,2026-11-30,500.00,1,PHP\n",
+        ),
+    ]);
+    let match_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &match_zip);
+    let import_res = app
+        .post("/w/pr-d-recon-match/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "qbo-recon-match.zip",
+            "content_type": "application/zip",
+            "content_base64": match_b64,
+            "idempotency_key": "pr-d-recon-match-import",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    import_res.assert_status(201);
+    let match_batch_id: Uuid = import_res.json()["import"]["batch_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    app.post(format!(
+        "/w/pr-d-recon-match/migration/batches/{match_batch_id}/mapping-proposals"
+    ))
+    .acting_as(&owner)
+    .json(json!({}))
+    .await
+    .assert_status(201);
+
+    let mappings = app
+        .get(format!(
+            "/w/pr-d-recon-match/migration/batches/{match_batch_id}/mappings"
+        ))
+        .acting_as(&owner)
+        .await
+        .json()["mappings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (idx, mapping) in mappings.iter().enumerate() {
+        app.post(format!(
+            "/w/pr-d-recon-match/migration/mappings/{}/signoff",
+            mapping["mapping_id"].as_str().unwrap()
+        ))
+        .acting_as(&owner)
+        .json(json!({
+            "expected_mapping_version": mapping["mapping_version"].as_i64().unwrap(),
+            "expected_dependency_input_sha256": mapping["dependency_input_sha256"].as_str().unwrap(),
+            "decision_type": "create_new",
+            "idempotency_key": format!("pr-d-recon-match-signoff-{idx}"),
+        }))
+        .await
+        .assert_status(201);
+    }
+
+    let pre = app
+        .post(format!(
+            "/w/pr-d-recon-match/migration/batches/{match_batch_id}/pre-commit-validation"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    pre.assert_status(201);
+    assert_eq!(pre.json()["verification"]["overall_result"], "passed");
+
+    let preview = app
+        .get(format!(
+            "/w/pr-d-recon-match/migration/batches/{match_batch_id}/initial-commit-preview"
+        ))
+        .acting_as(&owner)
+        .await
+        .json()["preview"]
+        .clone();
+    app.post(format!(
+        "/w/pr-d-recon-match/migration/batches/{match_batch_id}/initial-commit"
+    ))
+    .acting_as(&owner)
+    .json(json!({
+        "pre_commit_verification_report_id": preview["pre_commit_verification_report_id"].as_str().unwrap(),
+        "approval_hash": preview["approval_hash"].as_str().unwrap(),
+        "explicit_approval": true,
+    }))
+    .await
+    .assert_status(201);
+
+    let post = app
+        .post(format!(
+            "/w/pr-d-recon-match/migration/batches/{match_batch_id}/post-commit-verification"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    post.assert_status(201);
+    assert_eq!(post.json()["verification"]["overall_result"], "passed");
+    assert_eq!(post.json()["verification"]["batch_status"], "verified");
+
+    let matched_controls: i64 = db::query!(
+        "SELECT COUNT(*)
+         FROM migration_control_totals controls
+         JOIN migration_verification_reports reports
+           ON reports.workspace_id = controls.workspace_id
+          AND reports.id = controls.verification_report_id
+         WHERE controls.workspace_id = {match_ws_id}
+           AND reports.batch_id = {match_batch_id}
+           AND reports.verification_type = 'post_commit_verification'
+           AND controls.report_kind = 'reconciliation_summary'
+           AND controls.result = 'matched'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        matched_controls, 2,
+        "expected matched report-only ending_balance and count controls"
+    );
+
+    let fabricated_reconciliations: i64 =
+        db::query!("SELECT COUNT(*) FROM reconciliations WHERE workspace_id = {match_ws_id}")
+            .scalar()
+            .await?
+            .unwrap_or(0);
+    assert_eq!(
+        fabricated_reconciliations, 0,
+        "report-only reconciliation comparison must never fabricate Books reconciliation records"
+    );
+
+    // 2. Mismatched ReconciliationSummary.csv fails post-commit verification with critical exceptions.
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "PR D Recon Mismatch",
+            "slug": "pr-d-recon-mismatch",
+            "country": "PH",
+            "currency": "PHP",
+            "blank_for_migration": true,
+        }))
+        .await
+        .assert_status(201);
+    let mismatch_ws_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = 'pr-d-recon-mismatch'")
+        .scalar()
+        .await?
+        .unwrap();
+
+    let mismatch_zip = build_qbo_zip(&[
+        (
+            "ChartOfAccounts.csv",
+            b"Account Number,Account Name,Account Type,Detail Type,Currency\n1010,Operating Bank,asset,bank,PHP\n4000,Sales Revenue,revenue,Sales of Product Income,PHP\n",
+        ),
+        (
+            "Journal.csv",
+            b"Date,Transaction Type,Num,Account,Debit,Credit,Memo,Currency\n2026-11-05,Journal Entry,JE-1,Operating Bank,500.00,,Initial sale,PHP\n2026-11-05,Journal Entry,JE-1,Sales Revenue,,500.00,Initial sale,PHP\n",
+        ),
+        (
+            "BankTransactions.csv",
+            b"Date,Description,Amount,Account Name,Currency\n2026-11-06,Customer Deposit,500.00,Operating Bank,PHP\n",
+        ),
+        (
+            "ReconciliationSummary.csv",
+            b"Account Number,Account Name,Statement Ending Date,Ending Balance,Cleared Count,Currency\n1010,Operating Bank,2026-11-30,999.00,5,PHP\n",
+        ),
+    ]);
+    let mismatch_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &mismatch_zip);
+    let import_res2 = app
+        .post("/w/pr-d-recon-mismatch/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "qbo-recon-mismatch.zip",
+            "content_type": "application/zip",
+            "content_base64": mismatch_b64,
+            "idempotency_key": "pr-d-recon-mismatch-import",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    import_res2.assert_status(201);
+    let mismatch_batch_id: Uuid = import_res2.json()["import"]["batch_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    app.post(format!(
+        "/w/pr-d-recon-mismatch/migration/batches/{mismatch_batch_id}/mapping-proposals"
+    ))
+    .acting_as(&owner)
+    .json(json!({}))
+    .await
+    .assert_status(201);
+
+    let mappings2 = app
+        .get(format!(
+            "/w/pr-d-recon-mismatch/migration/batches/{mismatch_batch_id}/mappings"
+        ))
+        .acting_as(&owner)
+        .await
+        .json()["mappings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (idx, mapping) in mappings2.iter().enumerate() {
+        app.post(format!(
+            "/w/pr-d-recon-mismatch/migration/mappings/{}/signoff",
+            mapping["mapping_id"].as_str().unwrap()
+        ))
+        .acting_as(&owner)
+        .json(json!({
+            "expected_mapping_version": mapping["mapping_version"].as_i64().unwrap(),
+            "expected_dependency_input_sha256": mapping["dependency_input_sha256"].as_str().unwrap(),
+            "decision_type": "create_new",
+            "idempotency_key": format!("pr-d-recon-mismatch-signoff-{idx}"),
+        }))
+        .await
+        .assert_status(201);
+    }
+
+    app.post(format!(
+        "/w/pr-d-recon-mismatch/migration/batches/{mismatch_batch_id}/pre-commit-validation"
+    ))
+    .acting_as(&owner)
+    .json(json!({}))
+    .await
+    .assert_status(201);
+
+    let preview2 = app
+        .get(format!(
+            "/w/pr-d-recon-mismatch/migration/batches/{mismatch_batch_id}/initial-commit-preview"
+        ))
+        .acting_as(&owner)
+        .await
+        .json()["preview"]
+        .clone();
+    app.post(format!(
+        "/w/pr-d-recon-mismatch/migration/batches/{mismatch_batch_id}/initial-commit"
+    ))
+    .acting_as(&owner)
+    .json(json!({
+        "pre_commit_verification_report_id": preview2["pre_commit_verification_report_id"].as_str().unwrap(),
+        "approval_hash": preview2["approval_hash"].as_str().unwrap(),
+        "explicit_approval": true,
+    }))
+    .await
+    .assert_status(201);
+
+    let post2 = app
+        .post(format!(
+            "/w/pr-d-recon-mismatch/migration/batches/{mismatch_batch_id}/post-commit-verification"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    post2.assert_status(201);
+    assert_eq!(post2.json()["verification"]["overall_result"], "documented_difference");
+    assert_ne!(post2.json()["verification"]["batch_status"], "verified");
+
+    let mismatched_controls: i64 = db::query!(
+        "SELECT COUNT(*)
+         FROM migration_control_totals controls
+         JOIN migration_verification_reports reports
+           ON reports.workspace_id = controls.workspace_id
+          AND reports.id = controls.verification_report_id
+         WHERE controls.workspace_id = {mismatch_ws_id}
+           AND reports.batch_id = {mismatch_batch_id}
+           AND reports.verification_type = 'post_commit_verification'
+           AND controls.report_kind = 'reconciliation_summary'
+           AND controls.result = 'documented_difference'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        mismatched_controls, 2,
+        "expected mismatched ending_balance and count controls for conflicting reconciliation summary"
+    );
+    Ok(())
+}

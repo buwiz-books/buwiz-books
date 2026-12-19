@@ -2765,7 +2765,48 @@ async fn insert_historical_cutover_attestation(
     Ok(id)
 }
 
+async fn seed_elapsed_shadow_activation_for_nov_2026(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    user: &User,
+) -> laravel::Result<()> {
+    let state_id: Uuid = db::query!("SELECT id FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+        .scalar()
+        .await?
+        .expect("workspace_migration_states row must exist");
+    let epoch: i64 =
+        db::query!("SELECT comparison_epoch FROM workspace_migration_states WHERE workspace_id = {workspace_id}")
+            .scalar()
+            .await?
+            .unwrap_or(1);
+    let event_id = laravel::str::uuid();
+    let correlation_id = laravel::str::uuid();
+    let actor = user.id as i64;
+    db::query!(
+        "INSERT INTO workspace_migration_state_events (
+             id, workspace_id, workspace_migration_state_id, event_type,
+             previous_authoritative_system, next_authoritative_system,
+             previous_interaction_mode, next_interaction_mode,
+             previous_write_policy, next_write_policy, comparison_epoch,
+             previous_cutover_candidate_batch_id, next_cutover_candidate_batch_id,
+             reason, metadata, actor_type, actor_user_id, correlation_id, created_at
+         ) VALUES (
+             {event_id}, {workspace_id}, {state_id}, 'authority_transition',
+             'quickbooks_online', 'quickbooks_online',
+             'migration_trial', 'quickbooks_authoritative_shadow',
+             NULL, 'hard_read_only', {epoch},
+             NULL, {root_batch_id},
+             'test fixture: simulate shadow parallel run activated before Nov 2026 windows',
+             '{{}}'::jsonb, 'user', {actor}, {correlation_id}, '2026-10-31T00:00:00Z'::timestamptz
+         )"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
 async fn import_q4_proof(workspace_id: Uuid, root_batch_id: Uuid, user: &User) -> laravel::Result<()> {
+    seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, user).await?;
     for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
         let import = import_delta(
             workspace_id,
@@ -5024,6 +5065,7 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
 ) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-drift-ack").await?;
     activate(workspace_id, root_batch_id, &user).await?;
+    seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, &user).await?;
     for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
         let import = import_delta(
             workspace_id,
@@ -5425,6 +5467,7 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
 ) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-drift-resolve").await?;
     activate(workspace_id, root_batch_id, &user).await?;
+    seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, &user).await?;
     for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
         let import = import_delta(
             workspace_id,
@@ -5704,6 +5747,7 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
 async fn pr31_stale_clean_comparison_cannot_resolve_later_drift_or_satisfy_q4(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-stale-resolution").await?;
     activate(workspace_id, root_batch_id, &user).await?;
+    seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, &user).await?;
     for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
         let import = import_delta(
             workspace_id,
@@ -8570,5 +8614,54 @@ async fn malformed_terminal_archive_is_recoverable_by_exact_supersession(app: Ap
         "malformed-archive-recovery",
     ))
     .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_d_elapsed_parallel_run_blocks_backfilled_and_incomplete_windows(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr-d-elapsed-q4").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+
+    // Immediately submitting 4 historical weekly + 1 monthly windows on the day of activation
+    // must NOT satisfy Q4 elapsed parallel-run gating.
+    for (index, start, end) in [(1, 1, 7), (2, 8, 14), (3, 15, 21), (4, 22, 28)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            &format!("backfilled-weekly-{index}"),
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(end),
+            Some("backfilled-weekly"),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        assert_eq!(comparison.drift_classification, "none");
+    }
+    let monthly = import_delta(
+        workspace_id,
+        root_batch_id,
+        &user,
+        "backfilled-monthly",
+        parallel_fixture_zip("100.12345678", "Customer deposit"),
+        nov(1),
+        nov(30),
+        Some("backfilled-monthly"),
+    )
+    .await?;
+    let monthly_cmp = compare(workspace_id, monthly.batch_id, &user).await?;
+    assert_eq!(monthly_cmp.drift_classification, "none");
+
+    let blocked = start_cutover(workspace_id, root_batch_id, &user, "pr-d-backfilled-start").await;
+    assert!(
+        blocked.is_err(),
+        "backfilled historical windows recorded immediately after shadow activation must not pass Q4 cutover freeze"
+    );
+
+    // Once shadow activation actually preceded the elapsed Nov 2026 windows, cutover freeze succeeds.
+    seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, &user).await?;
+    let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr-d-elapsed-start").await?;
+    assert_eq!(cutover.migration_interaction_mode, "cutover_frozen");
     Ok(())
 }
