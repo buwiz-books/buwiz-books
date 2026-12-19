@@ -1404,11 +1404,7 @@ async fn validate_operation_prerequisites(
              WHERE objects.workspace_id = {workspace_id}
                AND identities.root_batch_id = {root_batch_id}
                AND states.disposition NOT IN ('quarantined', 'skipped_non_goal')
-               AND objects.source_object_type IN (
-                   'account', 'tax_code', 'dimension', 'class', 'location',
-                   'customer', 'vendor', 'employee', 'journal_entry',
-                   'opening_balance', 'bank_transaction'
-               )"
+               AND objects.source_object_type <> 'unsupported'"
         )
         .scalar()
         .await?
