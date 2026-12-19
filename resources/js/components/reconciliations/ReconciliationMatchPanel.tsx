@@ -11,7 +11,7 @@ import {
     Sparkles,
     Unlink,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
     MatchSuggestion,
     ReconciliationCommentItem,
@@ -133,12 +133,24 @@ export default function ReconciliationMatchPanel({
 
     const selectedStatementLineId = selectedStatementLine?.id ?? null;
     const candidateJournalLineId = candidateLedgerLine?.journal_line_id ?? null;
+    const previewAbortRef = useRef<AbortController | null>(null);
+    const previewRequestSeqRef = useRef(0);
 
     useEffect(() => {
+        previewRequestSeqRef.current += 1;
+        previewAbortRef.current?.abort();
+        previewAbortRef.current = null;
         setMatchPreview(null);
         setUnmatchPreview(null);
         setGatedError(null);
-    }, [selectedStatementLineId, candidateJournalLineId]);
+        setGatedBusy(false);
+    }, [reconciliation.id, selectedStatementLineId, candidateJournalLineId]);
+
+    useEffect(() => {
+        return () => {
+            previewAbortRef.current?.abort();
+        };
+    }, []);
 
     useEffect(() => {
         setReceiptsByStatementLine({});
@@ -152,34 +164,72 @@ export default function ReconciliationMatchPanel({
         return receipt;
     }, [selectedStatementLineId, matchedRecord, receiptsByStatementLine]);
 
+    const visibleMatchPreview = useMemo(() => {
+        if (!matchPreview || !selectedStatementLineId || !candidateJournalLineId) return null;
+        if (matchPreview.reconciliation_id !== reconciliation.id) return null;
+        if (matchPreview.statement_line.statement_line_id !== selectedStatementLineId) return null;
+        if (
+            matchPreview.journal_lines.length !== 1 ||
+            matchPreview.journal_lines[0].journal_line_id !== candidateJournalLineId
+        ) {
+            return null;
+        }
+        return matchPreview;
+    }, [matchPreview, reconciliation.id, selectedStatementLineId, candidateJournalLineId]);
+
+    const visibleUnmatchPreview = useMemo(() => {
+        if (!unmatchPreview || !activeReceipt) return null;
+        if (unmatchPreview.original_receipt_id !== activeReceipt.receipt_id) return null;
+        return unmatchPreview;
+    }, [unmatchPreview, activeReceipt]);
+
     async function handlePreviewGatedMatch() {
         if (!workspaceSlug || !selectedStatementLine || !candidateLedgerLine || gatedBusy) return;
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        const seq = ++previewRequestSeqRef.current;
+
         setGatedBusy(true);
         setGatedError(null);
-        const result = await previewReconciliationMatch(workspaceSlug, {
-            reconciliation_id: reconciliation.id,
-            statement_line_id: selectedStatementLine.id,
-            journal_line_ids: [candidateLedgerLine.journal_line_id],
-        });
-        setGatedBusy(false);
-        if (result.error) {
-            setGatedError(result.error);
-            return;
-        }
-        if (result.preview) {
-            setMatchPreview(result.preview);
+        try {
+            const result = await previewReconciliationMatch(
+                workspaceSlug,
+                {
+                    reconciliation_id: reconciliation.id,
+                    statement_line_id: selectedStatementLine.id,
+                    journal_line_ids: [candidateLedgerLine.journal_line_id],
+                },
+                controller.signal,
+            );
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (result.error) {
+                setGatedError(result.error);
+                return;
+            }
+            if (result.preview) {
+                setMatchPreview(result.preview);
+            }
+        } catch (err) {
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setGatedError('Books could not validate this reconciliation match preview.');
         }
     }
 
     async function handleApproveGatedMatch() {
-        if (!workspaceSlug || !matchPreview?.review || !selectedStatementLine || gatedBusy) return;
+        if (!workspaceSlug || !visibleMatchPreview?.review || !selectedStatementLine || gatedBusy) return;
+        const seq = previewRequestSeqRef.current;
         setGatedBusy(true);
         setGatedError(null);
         const result = await approveReconciliationMatch(
             workspaceSlug,
-            matchPreview.review.review_id,
-            matchPreview.review.nonce,
+            visibleMatchPreview.review.review_id,
+            visibleMatchPreview.review.nonce,
         );
+        if (seq !== previewRequestSeqRef.current) return;
         setGatedBusy(false);
         if (result.error) {
             setGatedError(result.error);
@@ -196,28 +246,47 @@ export default function ReconciliationMatchPanel({
 
     async function handlePreviewGatedUnmatch() {
         if (!workspaceSlug || !activeReceipt || gatedBusy) return;
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        const seq = ++previewRequestSeqRef.current;
+
         setGatedBusy(true);
         setGatedError(null);
-        const result = await previewReconciliationUnmatch(workspaceSlug, activeReceipt.receipt_id);
-        setGatedBusy(false);
-        if (result.error) {
-            setGatedError(result.error);
-            return;
-        }
-        if (result.preview) {
-            setUnmatchPreview(result.preview);
+        try {
+            const result = await previewReconciliationUnmatch(
+                workspaceSlug,
+                activeReceipt.receipt_id,
+                controller.signal,
+            );
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (result.error) {
+                setGatedError(result.error);
+                return;
+            }
+            if (result.preview) {
+                setUnmatchPreview(result.preview);
+            }
+        } catch (err) {
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setGatedError('Books could not prepare an unmatch preview.');
         }
     }
 
     async function handleApproveGatedUnmatch() {
-        if (!workspaceSlug || !unmatchPreview?.review || gatedBusy) return;
+        if (!workspaceSlug || !visibleUnmatchPreview?.review || gatedBusy) return;
+        const seq = previewRequestSeqRef.current;
         setGatedBusy(true);
         setGatedError(null);
         const result = await approveReconciliationUnmatch(
             workspaceSlug,
-            unmatchPreview.review.review_id,
-            unmatchPreview.review.nonce,
+            visibleUnmatchPreview.review.review_id,
+            visibleUnmatchPreview.review.nonce,
         );
+        if (seq !== previewRequestSeqRef.current) return;
         setGatedBusy(false);
         if (result.error) {
             setGatedError(result.error);
@@ -385,7 +454,7 @@ export default function ReconciliationMatchPanel({
                                         {activeReceipt && (
                                             <ReconciliationMatchReceiptCard
                                                 receipt={activeReceipt}
-                                                unmatchPreview={unmatchPreview}
+                                                unmatchPreview={visibleUnmatchPreview}
                                                 busy={gatedBusy}
                                                 error={gatedError}
                                                 readOnly={readOnly}
@@ -582,22 +651,20 @@ export default function ReconciliationMatchPanel({
                                                 />
                                             )}
 
-                                        {matchPreview &&
-                                            matchPreview.statement_line.statement_line_id ===
-                                                selectedStatementLine.id && (
-                                                <ReconciliationMatchPreviewCard
-                                                    preview={matchPreview}
-                                                    busy={gatedBusy}
-                                                    error={gatedError}
-                                                    onApprove={() => void handleApproveGatedMatch()}
-                                                    onDismiss={() => {
-                                                        setMatchPreview(null);
-                                                        setGatedError(null);
-                                                    }}
-                                                />
-                                            )}
+                                        {visibleMatchPreview && (
+                                            <ReconciliationMatchPreviewCard
+                                                preview={visibleMatchPreview}
+                                                busy={gatedBusy}
+                                                error={gatedError}
+                                                onApprove={() => void handleApproveGatedMatch()}
+                                                onDismiss={() => {
+                                                    setMatchPreview(null);
+                                                    setGatedError(null);
+                                                }}
+                                            />
+                                        )}
 
-                                        {!matchPreview && gatedError && (
+                                        {!visibleMatchPreview && gatedError && (
                                             <div
                                                 role="alert"
                                                 className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -630,7 +697,7 @@ export default function ReconciliationMatchPanel({
                                                                 M
                                                             </kbd>
                                                         </button>
-                                                        {workspaceSlug && amountMatches && !matchPreview && (
+                                                        {workspaceSlug && amountMatches && !visibleMatchPreview && (
                                                             <button
                                                                 type="button"
                                                                 data-preview-gated-match
