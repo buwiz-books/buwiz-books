@@ -222,15 +222,21 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
 }
 
 /// Keeps only the models that exist in this workspace, are enabled, and declare `capability`.
+/// They stay share-locked until the transaction ends, so a model change that prunes chains waits
+/// for the chain this transaction saves instead of missing it.
 pub async fn declared_model_ids(
     ws_id: Uuid,
     capability: AiCapability,
     requested: &[Uuid],
 ) -> laravel::Result<Result<Vec<Uuid>, Uuid>> {
+    if requested.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
     let models: Vec<AiModel> = db::query!(
         "SELECT m.* FROM ai_models m
          INNER JOIN ai_connections c ON c.id = m.connection_id AND c.revoked_at IS NULL
-         WHERE m.workspace_id = {ws_id}"
+         WHERE m.workspace_id = {ws_id} AND m.id IN ({...requested})
+         FOR SHARE OF m"
     )
     .select_as()
     .await?;
