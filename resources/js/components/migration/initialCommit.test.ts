@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
     buildInitialCommitApprovalPayload,
     canSubmitInitialCommit,
+    INITIAL_COMMIT_OPERATION_ORDER,
     initialCommitActionLabel,
     initialCommitTone,
     isInitialCommitCompleted,
+    isInitialCommitStepCompleted,
     operationLabel,
     type InitialCommitPreview,
 } from './initialCommit';
@@ -58,10 +60,13 @@ describe('initialCommit helpers', () => {
         const resumable = makePreview({
             batch_status: 'committing',
             resumable: true,
-            completed_operations: ['apply-reference-data'],
+            completed_operations: ['apply_reference_data'],
         });
         expect(initialCommitTone(resumable)).toBe('resumable');
         expect(initialCommitActionLabel(resumable)).toBe('Resume initial commit');
+        expect(isInitialCommitStepCompleted(resumable, 'apply_reference_data')).toBe(true);
+        expect(isInitialCommitStepCompleted(resumable, 'commit_journal_history')).toBe(false);
+        expect(isInitialCommitStepCompleted(resumable, 'stage_bank_transactions')).toBe(false);
 
         const blocked = makePreview({
             batch_status: 'mapping_review',
@@ -146,10 +151,15 @@ describe('initialCommit helpers', () => {
         expect(buildInitialCommitApprovalPayload(makePreview({ approval_hash: null }), true, 'note')).toBeNull();
     });
 
-    it('formats operation keys for display', () => {
-        expect(operationLabel('apply-reference-data')).toBe('Apply reference data');
-        expect(operationLabel('commit-journal-history')).toBe('Commit journal history');
-        expect(operationLabel('stage-bank-transactions')).toBe('Stage bank transactions');
+    it('formats underscored backend operation types for display', () => {
+        expect(INITIAL_COMMIT_OPERATION_ORDER).toEqual([
+            'apply_reference_data',
+            'commit_journal_history',
+            'stage_bank_transactions',
+        ]);
+        expect(operationLabel('apply_reference_data')).toBe('Apply reference data');
+        expect(operationLabel('commit_journal_history')).toBe('Commit journal history');
+        expect(operationLabel('stage_bank_transactions')).toBe('Stage bank transactions');
         expect(operationLabel('custom_step')).toBe('custom step');
     });
 });

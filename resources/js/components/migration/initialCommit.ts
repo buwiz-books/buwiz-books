@@ -80,13 +80,20 @@ const COMMITTED_OR_LATER_STATUSES = new Set([
 ]);
 
 export const INITIAL_COMMIT_OPERATION_ORDER = [
-    'apply-reference-data',
-    'commit-journal-history',
-    'stage-bank-transactions',
+    'apply_reference_data',
+    'commit_journal_history',
+    'stage_bank_transactions',
 ] as const;
 
 export function isInitialCommitCompleted(status: string): boolean {
     return COMMITTED_OR_LATER_STATUSES.has(status);
+}
+
+export function isInitialCommitStepCompleted(preview: InitialCommitPreview, operationType: string): boolean {
+    if (isInitialCommitCompleted(preview.batch_status)) {
+        return true;
+    }
+    return preview.completed_operations.includes(operationType);
 }
 
 export type InitialCommitTone = 'completed' | 'resumable' | 'ready' | 'blocked';
@@ -110,11 +117,11 @@ export function initialCommitActionLabel(preview: InitialCommitPreview): string 
 
 export function operationLabel(operationKey: string): string {
     switch (operationKey) {
-        case 'apply-reference-data':
+        case 'apply_reference_data':
             return 'Apply reference data';
-        case 'commit-journal-history':
+        case 'commit_journal_history':
             return 'Commit journal history';
-        case 'stage-bank-transactions':
+        case 'stage_bank_transactions':
             return 'Stage bank transactions';
         default:
             return operationKey.replaceAll('-', ' ').replaceAll('_', ' ');

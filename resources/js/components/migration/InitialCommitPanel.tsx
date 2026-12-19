@@ -7,6 +7,7 @@ import {
     initialCommitActionLabel,
     initialCommitTone,
     isInitialCommitCompleted,
+    isInitialCommitStepCompleted,
     operationLabel,
     type InitialCommitPreview,
     type InitialCommitResult,
@@ -132,7 +133,6 @@ export function InitialCommitPanel({
 
     const tone = preview ? initialCommitTone(preview) : 'blocked';
     const completed = preview ? isInitialCommitCompleted(preview.batch_status) : false;
-    const completedOps = new Set(preview?.completed_operations ?? []);
     const canSubmit = canSubmitInitialCommit({
         canManage,
         preview,
@@ -275,7 +275,7 @@ export function InitialCommitPanel({
                             </div>
                             <ol className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
                                 {INITIAL_COMMIT_OPERATION_ORDER.map((stepKey, index) => {
-                                    const done = completed || completedOps.has(stepKey);
+                                    const done = isInitialCommitStepCompleted(preview, stepKey);
                                     return (
                                         <li
                                             key={stepKey}
