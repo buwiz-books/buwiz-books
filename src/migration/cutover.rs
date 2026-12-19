@@ -3031,6 +3031,7 @@ struct ComparisonGateRow {
     started_during_shadow_epoch: bool,
     period_elapsed: bool,
     recorded_after_period_end: bool,
+    export_uploaded_after_period_end: bool,
 }
 
 #[derive(db::FromRow)]
@@ -3557,15 +3558,26 @@ async fn evaluate_q4_proof_inner(
     let today_local_date = clock.today_local_date;
 
     let rows: Vec<ComparisonGateRow> = db::query!(
-        "SELECT id, canonical_comparison_sha256, comparison_period_start, comparison_period_end, financial_account_id, drift_classification, canonical_deltas_json,
-                (comparison_period_start = date_trunc('month', comparison_period_start)::date
-                 AND comparison_period_end = (date_trunc('month', comparison_period_start)::date + interval '1 month -1 day')::date) AS full_calendar_month,
-                ((comparison_period_end - comparison_period_start) = 6) AS seven_day_window,
+        "SELECT comparisons.id, comparisons.canonical_comparison_sha256, comparisons.comparison_period_start, comparisons.comparison_period_end, comparisons.financial_account_id, comparisons.drift_classification, comparisons.canonical_deltas_json,
+                (comparisons.comparison_period_start = date_trunc('month', comparisons.comparison_period_start)::date
+                 AND comparisons.comparison_period_end = (date_trunc('month', comparisons.comparison_period_start)::date + interval '1 month -1 day')::date) AS full_calendar_month,
+                ((comparisons.comparison_period_end - comparisons.comparison_period_start) = 6) AS seven_day_window,
                 ({activation_local_date}::date IS NOT NULL
-                 AND comparison_period_start >= {activation_local_date}::date) AS started_during_shadow_epoch,
-                (comparison_period_end < {today_local_date}::date) AS period_elapsed,
-                (comparisons.created_at >= ((comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})) AS recorded_after_period_end
+                 AND comparisons.comparison_period_start >= {activation_local_date}::date) AS started_during_shadow_epoch,
+                (comparisons.comparison_period_end < {today_local_date}::date) AS period_elapsed,
+                (comparisons.created_at >= ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})) AS recorded_after_period_end,
+                (delta_batch.created_at >= ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM migration_source_artifacts artifacts
+                     WHERE artifacts.workspace_id = delta_batch.workspace_id
+                       AND artifacts.batch_id = delta_batch.id
+                       AND artifacts.created_at < ((comparisons.comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})
+                 )) AS export_uploaded_after_period_end
          FROM migration_parallel_run_comparisons comparisons
+         JOIN migration_batches delta_batch
+           ON delta_batch.workspace_id = comparisons.workspace_id
+          AND delta_batch.id = comparisons.delta_batch_id
          WHERE comparisons.workspace_id = {workspace_id}
            AND comparisons.root_batch_id = {root_batch_id}
            AND comparisons.comparison_epoch = {epoch}
@@ -3611,8 +3623,10 @@ async fn evaluate_q4_proof_inner(
         if row.financial_account_id.is_some() {
             continue;
         }
-        let elapsed_during_shadow =
-            row.started_during_shadow_epoch && row.period_elapsed && row.recorded_after_period_end;
+        let elapsed_during_shadow = row.started_during_shadow_epoch
+            && row.period_elapsed
+            && row.recorded_after_period_end
+            && row.export_uploaded_after_period_end;
         let eligible = coverage_complete
             && elapsed_during_shadow
             && if require_drift_closed {
@@ -3628,6 +3642,7 @@ async fn evaluate_q4_proof_inner(
             "started_during_shadow_epoch": row.started_during_shadow_epoch,
             "period_elapsed": row.period_elapsed,
             "recorded_after_period_end": row.recorded_after_period_end,
+            "export_uploaded_after_period_end": row.export_uploaded_after_period_end,
             "elapsed_during_shadow": elapsed_during_shadow,
             "drift_classification": row.drift_classification,
             "drift_closed": drift_closed,
