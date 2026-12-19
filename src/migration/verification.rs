@@ -8988,25 +8988,100 @@ async fn compare_reconciliation_summary_controls(
         let currency = reconciliation_payload_str(&row.canonical_payload_json, &["currency", "currency_code"])
             .map(|c| c.to_ascii_uppercase())
             .unwrap_or_else(|| batch.functional_currency.clone());
+        let foreign_currency = !currency.eq_ignore_ascii_case(&batch.functional_currency);
 
-        let totals: LedgerBalanceTotalsRow = db::query!(
-            "SELECT COALESCE(SUM(jl.debit), 0)::numeric(20,8) AS debit_total,
-                    COALESCE(SUM(jl.credit), 0)::numeric(20,8) AS credit_total
-             FROM journal_lines jl
-             JOIN journal_headers jh
-               ON jh.workspace_id = jl.workspace_id
-              AND jh.id = jl.journal_header_id
-             WHERE jl.workspace_id = {workspace_id}
-               AND jl.account_id = {account_id}
-               AND jh.status = 'posted'
-               AND jh.entry_date <= {as_of_date}"
-        )
-        .select_one_as()
-        .await?
-        .unwrap_or_else(|| LedgerBalanceTotalsRow {
-            debit_total: Decimal::from(0),
-            credit_total: Decimal::from(0),
-        });
+        let totals: LedgerBalanceTotalsRow = if foreign_currency {
+            let mixed_currency_lines: i64 = db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM journal_lines jl
+                 JOIN journal_headers jh
+                   ON jh.workspace_id = jl.workspace_id
+                  AND jh.id = jl.journal_header_id
+                 WHERE jl.workspace_id = {workspace_id}
+                   AND jl.account_id = {account_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date <= {as_of_date}
+                   AND UPPER(jl.currency_code) <> {currency}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if mixed_currency_lines > 0 {
+                let subject_key = format!("{account_id}:{as_of_date}");
+                control_specs.push(ControlSpec::unresolved(
+                    "reconciliation_summary",
+                    "account",
+                    subject_key,
+                    "ending_balance",
+                    row_period,
+                    Some(currency.clone()),
+                    Some(expected_balance),
+                    None,
+                    None,
+                    None,
+                    json!({
+                        "report_only": true,
+                        "fabricated_reconciliation_matches": 0,
+                        "account_id": account_id,
+                        "account_number": account.account_number,
+                        "account_name": account.name,
+                        "statement_currency": currency,
+                        "functional_currency": batch.functional_currency,
+                        "mixed_currency_line_count": mixed_currency_lines,
+                        "reason": "cannot compare foreign-currency reconciliation balance against mixed-currency posted ledger lines",
+                    }),
+                ));
+                exception_specs.push(ExceptionSpec::critical(
+                    "reconciliation_summary_currency_mismatch",
+                    format!(
+                        "reconciliation summary for account {} ({}) is in {} but posted ledger contains {} lines in another currency",
+                        account.account_number, account.name, currency, mixed_currency_lines
+                    ),
+                    None,
+                    Some(row.object_identity_id),
+                    Some(row.migration_object_id),
+                ));
+                continue;
+            }
+            db::query!(
+                "SELECT COALESCE(SUM(jl.foreign_debit), 0)::numeric(20,8) AS debit_total,
+                        COALESCE(SUM(jl.foreign_credit), 0)::numeric(20,8) AS credit_total
+                 FROM journal_lines jl
+                 JOIN journal_headers jh
+                   ON jh.workspace_id = jl.workspace_id
+                  AND jh.id = jl.journal_header_id
+                 WHERE jl.workspace_id = {workspace_id}
+                   AND jl.account_id = {account_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date <= {as_of_date}
+                   AND UPPER(jl.currency_code) = {currency}"
+            )
+            .select_one_as()
+            .await?
+            .unwrap_or_else(|| LedgerBalanceTotalsRow {
+                debit_total: Decimal::from(0),
+                credit_total: Decimal::from(0),
+            })
+        } else {
+            db::query!(
+                "SELECT COALESCE(SUM(jl.debit), 0)::numeric(20,8) AS debit_total,
+                        COALESCE(SUM(jl.credit), 0)::numeric(20,8) AS credit_total
+                 FROM journal_lines jl
+                 JOIN journal_headers jh
+                   ON jh.workspace_id = jl.workspace_id
+                  AND jh.id = jl.journal_header_id
+                 WHERE jl.workspace_id = {workspace_id}
+                   AND jl.account_id = {account_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date <= {as_of_date}"
+            )
+            .select_one_as()
+            .await?
+            .unwrap_or_else(|| LedgerBalanceTotalsRow {
+                debit_total: Decimal::from(0),
+                credit_total: Decimal::from(0),
+            })
+        };
 
         let actual_balance = if account.normal_balance == "debit" {
             (&totals.debit_total - &totals.credit_total).round(MONEY_SCALE)
