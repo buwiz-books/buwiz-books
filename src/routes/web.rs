@@ -206,6 +206,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/migration/imports", migration_imports::store)
                 .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+            route.post("/migration/trial/abandon", migration_imports::abandon_trial);
             route.get("/migration/batches/{batch_id}", migration_batches::show);
             route
                 .get("/migration/batches/{batch_id}/mappings", migration_mappings::index)

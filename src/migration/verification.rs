@@ -753,8 +753,9 @@ async fn run(
         )
         .await
     } else {
-        prepare_batch_for_first_run(workspace_id, batch_id, actor_user_id, kind, &batch).await?;
+        validate_batch_status_for_first_run(&batch, kind)?;
         validate_operation_prerequisites(workspace_id, &batch, kind).await?;
+        prepare_batch_for_first_run(workspace_id, batch_id, actor_user_id, kind, &batch).await?;
         let operation_id = str::uuid();
         let operation_correlation_id = str::uuid();
         let operation_key = kind.operation_key();
@@ -1289,6 +1290,43 @@ fn validate_batch_status_for_retry(kind: VerificationKind, batch: &BatchRow) -> 
     Ok(())
 }
 
+fn validate_batch_status_for_first_run(batch: &BatchRow, kind: VerificationKind) -> laravel::Result<()> {
+    match kind {
+        VerificationKind::PreCommit => {
+            if !matches!(batch.status.as_str(), "mapping_review" | "validating") {
+                return Err(unprocessable(
+                    "pre-commit validation requires the batch to be in mapping_review or validating status",
+                ));
+            }
+        }
+        VerificationKind::PostCommit => {
+            if batch.batch_kind != "initial_migration" && batch.batch_kind != "corrective_remediation" {
+                return Err(conflict(
+                    "post-commit verification is limited to migration and corrective-remediation batches before cutover lanes",
+                ));
+            }
+            if !matches!(batch.status.as_str(), "committed" | "remediating" | "verifying") {
+                return Err(unprocessable(
+                    "post-commit verification requires the batch to be in committed, remediating, or verifying status",
+                ));
+            }
+        }
+        VerificationKind::FinalCutover => {
+            if !matches!(batch.batch_kind.as_str(), "final_archive" | "cutover") {
+                return Err(conflict(
+                    "final-cutover verification requires a final archive or cutover batch",
+                ));
+            }
+            if !final_cutover_evidence_status_eligible(&batch.status) {
+                return Err(unprocessable(
+                    "final-cutover evidence verification requires a nonterminal archive/cutover batch and never asserts final readiness",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn prepare_batch_for_first_run(
     workspace_id: Uuid,
     batch_id: Uuid,
@@ -1352,6 +1390,42 @@ async fn validate_operation_prerequisites(
     kind: VerificationKind,
 ) -> laravel::Result<()> {
     if kind == VerificationKind::PreCommit {
+        let root_batch_id = batch.root_batch_id;
+        let mappable_objects: i64 = db::query!(
+            "SELECT COUNT(*)::bigint
+             FROM migration_objects objects
+             JOIN migration_object_identities identities
+               ON identities.workspace_id = objects.workspace_id
+              AND identities.id = objects.object_identity_id
+             JOIN migration_object_states states
+               ON states.workspace_id = objects.workspace_id
+              AND states.object_identity_id = objects.object_identity_id
+              AND states.current_migration_object_id = objects.id
+             WHERE objects.workspace_id = {workspace_id}
+               AND identities.root_batch_id = {root_batch_id}
+               AND states.disposition NOT IN ('quarantined', 'skipped_non_goal')
+               AND objects.source_object_type <> 'unsupported'"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if mappable_objects > 0 {
+            let mapping_count: i64 = db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM migration_mapping_states
+                 WHERE workspace_id = {workspace_id}
+                   AND root_batch_id = {root_batch_id}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if mapping_count == 0 {
+                return Err(laravel::abort_with(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "pre-commit validation requires mapping proposals first; generate mapping proposals before running validation",
+                ));
+            }
+        }
         return Ok(());
     }
     let root_batch_id = batch.root_batch_id;

@@ -109,6 +109,7 @@ interface MigrationBatchDetail {
         parallel_run_write_policy: string | null;
         comparison_epoch: number;
         final_archive_batch_id: string | null;
+        version: number;
     } | null;
     cutover_evidence: CutoverBatchDetail['cutover_evidence'];
     inventory: {
@@ -296,6 +297,8 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
     const [importError, setImportError] = useState<string | null>(null);
     const [generating, setGenerating] = useState(false);
     const [generationMessage, setGenerationMessage] = useState<string | null>(null);
+    const [abandoningTrial, setAbandoningTrial] = useState(false);
+    const pendingImportRef = useRef<{ fingerprint: string; idempotencyKey: string } | null>(null);
     const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
     const [signoffMapping, setSignoffMapping] = useState<MigrationMapping | null>(null);
     const [signoffCorrectiveContext, setSignoffCorrectiveContext] = useState<CorrectiveSignoffContext | null>(null);
@@ -386,6 +389,49 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
         }
     };
 
+    const pendingImportStorageKey = `books.migration.pending_import.${slug}`;
+
+    const resolvePendingImportKey = (fingerprint: string): string => {
+        if (pendingImportRef.current?.fingerprint === fingerprint) {
+            return pendingImportRef.current.idempotencyKey;
+        }
+        if (typeof window !== 'undefined') {
+            try {
+                const storedRaw = window.sessionStorage.getItem(pendingImportStorageKey);
+                if (storedRaw) {
+                    const stored = JSON.parse(storedRaw) as { fingerprint?: string; idempotencyKey?: string };
+                    if (stored.fingerprint === fingerprint && stored.idempotencyKey) {
+                        pendingImportRef.current = { fingerprint, idempotencyKey: stored.idempotencyKey };
+                        return stored.idempotencyKey;
+                    }
+                }
+            } catch {
+                // Ignore corrupt sessionStorage entries and generate a fresh key below.
+            }
+        }
+        const idempotencyKey = crypto.randomUUID();
+        pendingImportRef.current = { fingerprint, idempotencyKey };
+        if (typeof window !== 'undefined') {
+            try {
+                window.sessionStorage.setItem(pendingImportStorageKey, JSON.stringify({ fingerprint, idempotencyKey }));
+            } catch {
+                // Storage quota/privacy mode must not block upload.
+            }
+        }
+        return idempotencyKey;
+    };
+
+    const clearPendingImportKey = () => {
+        pendingImportRef.current = null;
+        if (typeof window !== 'undefined') {
+            try {
+                window.sessionStorage.removeItem(pendingImportStorageKey);
+            } catch {
+                // Ignore storage errors.
+            }
+        }
+    };
+
     const handleImport = async (event: React.FormEvent) => {
         event.preventDefault();
         if (!selectedFile || !slug || !can_manage_migration) return;
@@ -395,6 +441,15 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
             if (!/\.(zip|csv|xlsx)$/i.test(selectedFile.name)) {
                 throw new Error('Unsupported file type. Use a QuickBooks ZIP, CSV, or XLSX export.');
             }
+            const fingerprint = [
+                selectedFile.name,
+                String(selectedFile.size),
+                String(selectedFile.lastModified),
+                migrationMode,
+                cutoffDate,
+                sourceRegion.trim(),
+            ].join(':');
+            const idempotencyKey = resolvePendingImportKey(fingerprint);
             const contentBase64 = await fileToBase64(selectedFile);
             const response = await fetch(workspacePath(slug, '/migration/imports'), {
                 method: 'POST',
@@ -404,16 +459,22 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                     filename: selectedFile.name,
                     content_type: selectedFile.type || null,
                     content_base64: contentBase64,
-                    idempotency_key: crypto.randomUUID(),
+                    idempotency_key: idempotencyKey,
                     migration_mode: migrationMode,
                     cutoff_date: cutoffDate,
                     source_product_region: sourceRegion.trim() || null,
                 }),
             });
-            if (!response.ok) throw new Error(await parseError(response, 'Migration import failed'));
+            if (!response.ok) {
+                if (response.status >= 400 && response.status < 500) {
+                    clearPendingImportKey();
+                }
+                throw new Error(await parseError(response, 'Migration import failed'));
+            }
             const body = await response.json();
             const importedBatchId = body?.import?.batch_id as string | undefined;
             if (!importedBatchId) throw new Error('Migration import response did not include a batch id');
+            clearPendingImportKey();
             showToast(
                 body?.import?.idempotent_replay
                     ? 'Exact migration import replay loaded; no duplicate batch was created'
@@ -427,6 +488,33 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
             setImportError(error instanceof Error ? error.message : 'Migration import failed');
         } finally {
             setImporting(false);
+        }
+    };
+
+    const abandonTrial = async () => {
+        if (!detail?.workspace_authority || !slug || role !== 'owner') return;
+        setAbandoningTrial(true);
+        try {
+            const response = await fetch(workspacePath(slug, '/migration/trial/abandon'), {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: getJsonHeaders(),
+                body: JSON.stringify({ expected_version: detail.workspace_authority.version }),
+            });
+            if (!response.ok) throw new Error(await parseError(response, 'Could not abandon migration trial'));
+            showToast('Migration trial abandoned; workspace returned to normal Books authority', {
+                icon: 'success',
+            });
+            await loadBatches();
+            if (selectedBatchId) {
+                await loadBatchDetail(selectedBatchId);
+            }
+        } catch (error) {
+            showToast(error instanceof Error ? error.message : 'Could not abandon migration trial', {
+                icon: 'error',
+            });
+        } finally {
+            setAbandoningTrial(false);
         }
     };
 
@@ -452,7 +540,7 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                     ? `Exact replay: ${generation.mapping_count} existing mapping proposal(s), no duplicate generation.`
                     : `Generated ${generation?.created_count ?? 0} new mapping proposal(s). These are proposals, not decisions.`,
             );
-            await loadMappings(selectedBatchId, 0);
+            await Promise.all([loadMappings(selectedBatchId, 0), loadBatchDetail(selectedBatchId)]);
             setMappingOffset(0);
         } catch (error) {
             showToast(error instanceof Error ? error.message : 'Could not generate mapping proposals', {
@@ -705,6 +793,9 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                                     generating={generating}
                                     canManage={can_manage_migration}
                                     generationMessage={generationMessage}
+                                    role={role}
+                                    onAbandonTrial={abandonTrial}
+                                    abandoningTrial={abandoningTrial}
                                 />
                                 {detail && (
                                     <MigrationVerificationPanel
@@ -852,6 +943,9 @@ function BatchInventoryPanel({
     generating,
     canManage,
     generationMessage,
+    role,
+    onAbandonTrial,
+    abandoningTrial,
 }: {
     detail: MigrationBatchDetail | null;
     loading: boolean;
@@ -860,6 +954,9 @@ function BatchInventoryPanel({
     generating: boolean;
     canManage: boolean;
     generationMessage: string | null;
+    role: string | null;
+    onAbandonTrial: () => void;
+    abandoningTrial: boolean;
 }) {
     if (loading) {
         return (
@@ -889,6 +986,12 @@ function BatchInventoryPanel({
     const authority = detail.workspace_authority;
     const members = Array.isArray(detail.artifact?.metadata?.members) ? detail.artifact.metadata.members : [];
     const inventoryTruncated = detail.inventory.object_count > detail.inventory.objects.length;
+    const canRecoverFailedBatch = detail.batch.status === 'failed' && detail.target_link_count === 0;
+    const canGenerateProposals = detail.batch.status === 'mapping_review' || canRecoverFailedBatch;
+    const canAbandonTrial =
+        role === 'owner' &&
+        authority?.migration_interaction_mode === 'migration_trial' &&
+        detail.target_link_count === 0;
 
     return (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -917,11 +1020,26 @@ function BatchInventoryPanel({
                             type="button"
                             className={buttonPrimary}
                             onClick={onGenerate}
-                            disabled={!canManage || generating || detail.batch.status !== 'mapping_review'}
+                            disabled={!canManage || generating || !canGenerateProposals}
                         >
                             {generating && <Loader2 className="h-4 w-4 animate-spin" />}
-                            {generating ? 'Generating proposals…' : 'Generate mapping proposals'}
+                            {generating
+                                ? 'Generating proposals…'
+                                : canRecoverFailedBatch
+                                  ? 'Recover & generate mapping proposals'
+                                  : 'Generate mapping proposals'}
                         </button>
+                        {canAbandonTrial && (
+                            <button
+                                type="button"
+                                className={buttonSecondary}
+                                onClick={onAbandonTrial}
+                                disabled={abandoningTrial}
+                            >
+                                {abandoningTrial && <Loader2 className="h-4 w-4 animate-spin" />}
+                                {abandoningTrial ? 'Abandoning trial…' : 'Abandon migration trial'}
+                            </button>
+                        )}
                     </div>
                 </div>
                 {authority?.migration_interaction_mode === 'quickbooks_authoritative_shadow' &&

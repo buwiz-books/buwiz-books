@@ -54,7 +54,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -286,16 +286,20 @@ async fn approve_fixture_mappings(workspace_id: Uuid, user: &User) -> laravel::R
     for account_number in ["10100", "40100"] {
         for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", account_number).await? {
             let (_, _, proposed_target) = mapping_details(workspace_id, mapping).await?;
-            signoff(
-                workspace_id,
-                user,
-                mapping,
-                "reuse_existing",
-                Some("account".to_string()),
-                proposed_target,
-                None,
-            )
-            .await?;
+            if let Some(target_id) = proposed_target {
+                signoff(
+                    workspace_id,
+                    user,
+                    mapping,
+                    "reuse_existing",
+                    Some("account".to_string()),
+                    Some(target_id),
+                    None,
+                )
+                .await?;
+            } else {
+                signoff(workspace_id, user, mapping, "create_new", None, None, None).await?;
+            }
         }
         for mapping in
             mapping_ids_for_dependency(workspace_id, "financial_account", "ledger_account_key", account_number).await?
@@ -1468,11 +1472,24 @@ async fn reviewer_corrective_journal_replacement_uses_corrected_mapping_not_stal
     .scalar()
     .await?
     .expect("approved cash account mapping");
-    let corrected_target: Uuid =
-        db::query!("SELECT id FROM accounts WHERE workspace_id = {workspace_id} AND account_number = '10200'")
-            .scalar()
-            .await?
-            .expect("cash-in-bank corrective target");
+    let corrected_target: Uuid = match db::query!(
+        "SELECT id FROM accounts WHERE workspace_id = {workspace_id} AND account_number = '10200'"
+    )
+    .scalar()
+    .await?
+    {
+        Some(id) => id,
+        None => {
+            let id = str::uuid();
+            db::query!(
+                "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code, is_active)
+                 VALUES ({id}, {workspace_id}, '10200', 'Cash in Bank', 'asset', 'debit', 'PHP', true)"
+            )
+            .insert()
+            .await?;
+            id
+        }
+    };
     let (_corrected_mapping_id, corrective_decision_id) = signoff(
         workspace_id,
         &user,

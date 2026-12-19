@@ -42,6 +42,16 @@ pub struct MigrationSnapshotImportResult {
     pub normalization_version: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct TrialAbandonResult {
+    pub workspace_id: Uuid,
+    pub previous_interaction_mode: String,
+    pub next_interaction_mode: String,
+    pub version: i64,
+    pub cancelled_batch_ids: Vec<Uuid>,
+}
+
 pub struct MigrationSnapshotImportService;
 
 impl MigrationSnapshotImportService {
@@ -79,9 +89,14 @@ impl MigrationSnapshotImportService {
         }
 
         enforce_empty_workspace(workspace_id).await?;
-        transition_workspace_to_migration_trial(workspace_id, input.actor_user_id).await?;
         let preview = parse_qbo_export(&input.filename, input.content_type.as_deref(), &input.bytes)
             .map_err(|message| laravel::abort_with(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+        let is_unusable_upload = preview.object_count == 0 || preview.quarantined_count == preview.object_count;
+        if is_unusable_upload {
+            assert_workspace_allows_onboarding_without_trial(workspace_id).await?;
+        } else {
+            transition_workspace_to_migration_trial(workspace_id, input.actor_user_id).await?;
+        }
 
         let preview_canonical_snapshot_sha256 = preview.canonical_snapshot_sha256.clone();
         let workspace_settings = load_workspace_settings(workspace_id).await?;
@@ -208,7 +223,7 @@ impl MigrationSnapshotImportService {
             actor_user_id,
         )
         .await?;
-        let next_batch_status = if parsed.object_count > 0 && parsed.quarantined_count == parsed.object_count {
+        let next_batch_status = if parsed.object_count == 0 || parsed.quarantined_count == parsed.object_count {
             "quarantined"
         } else {
             "mapping_review"
@@ -216,6 +231,167 @@ impl MigrationSnapshotImportService {
         transition_batch(workspace_id, batch_id, "normalizing", next_batch_status, actor_user_id).await?;
 
         load_import_result(workspace_id, batch_id, false).await
+    }
+
+    /// Owner-only, version-checked exit from `migration_trial` back to `normal` Books authority
+    /// when no accounting or reference effects have been committed. Must run inside `with_workspace_context`.
+    pub async fn abandon_trial(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        expected_version: i64,
+    ) -> laravel::Result<TrialAbandonResult> {
+        let role: Option<String> = db::query!(
+            "SELECT role FROM workspace_members WHERE workspace_id = {workspace_id} AND user_id = {actor_user_id}"
+        )
+        .scalar()
+        .await?;
+        if role.as_deref() != Some("owner") {
+            return Err(laravel::abort_with(
+                StatusCode::FORBIDDEN,
+                "only workspace owners may abandon a migration trial",
+            ));
+        }
+
+        let lock_key = format!("migration-trial-abandon:{workspace_id}");
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+            .statement()
+            .await?;
+
+        let state: WorkspaceMigrationStateRow = db::query!(
+            "SELECT id, current_authoritative_system, migration_interaction_mode, comparison_epoch, version
+             FROM workspace_migration_states
+             WHERE workspace_id = {workspace_id}
+             FOR NO KEY UPDATE"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("workspace migration state missing"))?;
+
+        if state.version != expected_version {
+            return Err(laravel::abort_with(
+                StatusCode::CONFLICT,
+                "workspace migration state version changed; refresh before abandoning the trial",
+            ));
+        }
+        if state.current_authoritative_system != "quickbooks_online"
+            || state.migration_interaction_mode != "migration_trial"
+        {
+            return Err(laravel::abort_with(
+                StatusCode::CONFLICT,
+                "migration trial abandonment is only allowed while workspace authority is in migration_trial",
+            ));
+        }
+
+        let committed_effects: i64 = db::query!(
+            "SELECT
+                 (SELECT COUNT(*) FROM migration_target_links WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM migration_operations
+                  WHERE workspace_id = {workspace_id}
+                    AND operation_type IN (
+                        'apply_reference_data', 'commit_journal_history', 'stage_bank_transactions',
+                        'reverse_committed_journal', 'remediate_committed_staging', 'apply_corrective_mapping'
+                    )
+                    AND status IN ('running', 'succeeded')) +
+                 (SELECT COUNT(*) FROM migration_batches
+                  WHERE workspace_id = {workspace_id}
+                    AND status IN (
+                        'committing', 'committed', 'verifying', 'verified',
+                        'remediation_required', 'remediating', 'parallel_running',
+                        'cutover_ready', 'cutover_committed'
+                    ))"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if committed_effects != 0 {
+            return Err(laravel::abort_with(
+                StatusCode::CONFLICT,
+                "cannot abandon migration trial after migration commits or target effects exist",
+            ));
+        }
+        // Allow pre-upgrade trials that started on seeded reference data (default COA/tax codes) to
+        // exit safely when zero migration effects and zero operational ledger/ingestion writes exist.
+        let operational_writes: i64 = db::query!(
+            "SELECT
+                 (SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM ingestion_items WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM ingestion_envelopes WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM statement_extractions WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM proposals WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM statement_lines WHERE workspace_id = {workspace_id}) +
+                 (SELECT COUNT(*) FROM reconciliations WHERE workspace_id = {workspace_id})"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if operational_writes != 0 {
+            return Err(laravel::abort_with(
+                StatusCode::CONFLICT,
+                "cannot abandon migration trial because workspace already contains operational ledger or ingestion data",
+            ));
+        }
+
+        #[derive(db::FromRow)]
+        struct OpenBatchRow {
+            id: Uuid,
+            status: String,
+        }
+        let open_batches: Vec<OpenBatchRow> = db::query!(
+            "SELECT id, status
+             FROM migration_batches
+             WHERE workspace_id = {workspace_id}
+               AND status IN ('received', 'normalizing', 'mapping_review', 'validating', 'ready_for_commit')
+             ORDER BY created_at ASC, id ASC"
+        )
+        .select_as()
+        .await?;
+        let mut cancelled_batch_ids = Vec::with_capacity(open_batches.len());
+        for batch in open_batches {
+            transition_batch(workspace_id, batch.id, &batch.status, "cancelled", actor_user_id).await?;
+            cancelled_batch_ids.push(batch.id);
+        }
+
+        let event_id = str::uuid();
+        let correlation_id = str::uuid();
+        let metadata = json!({
+            "reason": "owner abandoned no-effect migration trial",
+            "cancelled_batch_ids": cancelled_batch_ids,
+        });
+        db::query!(
+            "INSERT INTO workspace_migration_state_events (
+                 id, workspace_id, workspace_migration_state_id, event_type,
+                 previous_authoritative_system, next_authoritative_system,
+                 previous_interaction_mode, next_interaction_mode, comparison_epoch,
+                 metadata, actor_type, actor_user_id, correlation_id
+             ) VALUES (
+                 {event_id}, {workspace_id}, {state.id}, 'authority_transition',
+                 'quickbooks_online', 'books', 'migration_trial', 'normal', {state.comparison_epoch},
+                 {metadata}, 'user', {actor_user_id}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "UPDATE workspace_migration_states
+             SET current_authoritative_system = 'books',
+                 migration_interaction_mode = 'normal',
+                 version = version + 1,
+                 actor_type = 'user',
+                 actor_user_id = {actor_user_id},
+                 correlation_id = {correlation_id},
+                 updated_at = now()
+             WHERE workspace_id = {workspace_id} AND id = {state.id}"
+        )
+        .statement()
+        .await?;
+
+        Ok(TrialAbandonResult {
+            workspace_id,
+            previous_interaction_mode: "migration_trial".to_string(),
+            next_interaction_mode: "normal".to_string(),
+            version: state.version + 1,
+            cancelled_batch_ids,
+        })
     }
 }
 
@@ -235,12 +411,16 @@ async fn revalidate_actor_role(workspace_id: Uuid, actor_user_id: i64) -> larave
     Ok(())
 }
 
-// System-generated COA/tax template rows are part of a newly initialized workspace, not
-// pre-existing Books business data. Q9 is enforced here against operational writes and
-// user-created reference data that can be distinguished without rejecting every new workspace.
+// Q9: v1 targets blank/empty workspaces only. Operational writes and seeded or custom
+// reference data (accounts, tax codes, dimensions, category mappings, parties, financial
+// accounts) are all rejected at admission without deleting anything.
 async fn enforce_empty_workspace(workspace_id: Uuid) -> laravel::Result<()> {
     let existing_writes: i64 = db::query!(
         "SELECT
+             (SELECT COUNT(*) FROM accounts WHERE workspace_id = {workspace_id}) +
+             (SELECT COUNT(*) FROM tax_codes WHERE workspace_id = {workspace_id}) +
+             (SELECT COUNT(*) FROM dimensions WHERE workspace_id = {workspace_id}) +
+             (SELECT COUNT(*) FROM category_mappings WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM ingestion_items WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM ingestion_envelopes WHERE workspace_id = {workspace_id}) +
@@ -258,7 +438,7 @@ async fn enforce_empty_workspace(workspace_id: Uuid) -> laravel::Result<()> {
     if existing_writes != 0 {
         return Err(laravel::abort_with(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "v1 QuickBooks migration imports require an empty/new workspace without existing operational or custom reference data",
+            "v1 QuickBooks migration imports require a blank/empty workspace without existing operational, seeded, or custom reference data (create a blank workspace for migration)",
         ));
     }
     Ok(())
@@ -270,11 +450,34 @@ struct WorkspaceMigrationStateRow {
     current_authoritative_system: String,
     migration_interaction_mode: String,
     comparison_epoch: i64,
+    version: i64,
+}
+
+async fn assert_workspace_allows_onboarding_without_trial(workspace_id: Uuid) -> laravel::Result<()> {
+    let state: WorkspaceMigrationStateRow = db::query!(
+        "SELECT id, current_authoritative_system, migration_interaction_mode, comparison_epoch, version
+         FROM workspace_migration_states
+         WHERE workspace_id = {workspace_id}
+         FOR NO KEY UPDATE"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("workspace migration state missing"))?;
+    let allowed = (state.current_authoritative_system == "books" && state.migration_interaction_mode == "normal")
+        || (state.current_authoritative_system == "quickbooks_online"
+            && state.migration_interaction_mode == "migration_trial");
+    if !allowed {
+        return Err(laravel::abort_with(
+            StatusCode::CONFLICT,
+            "workspace authority state does not permit initial QuickBooks migration onboarding",
+        ));
+    }
+    enforce_empty_workspace(workspace_id).await
 }
 
 async fn transition_workspace_to_migration_trial(workspace_id: Uuid, actor_user_id: i64) -> laravel::Result<()> {
     let state: WorkspaceMigrationStateRow = db::query!(
-        "SELECT id, current_authoritative_system, migration_interaction_mode, comparison_epoch
+        "SELECT id, current_authoritative_system, migration_interaction_mode, comparison_epoch, version
          FROM workspace_migration_states
          WHERE workspace_id = {workspace_id}
          FOR NO KEY UPDATE"

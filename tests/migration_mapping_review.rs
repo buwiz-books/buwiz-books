@@ -38,7 +38,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -129,6 +129,34 @@ fn mapping_fixture_zip() -> Vec<u8> {
     ])
 }
 
+async fn seed_collision_targets(workspace_id: Uuid) -> laravel::Result<()> {
+    let cash_id = str::uuid();
+    let bank_id = str::uuid();
+    let tax_id = str::uuid();
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, subtype, normal_balance, currency_code, is_system, is_active)
+         VALUES ({cash_id}, {workspace_id}, '10100', 'Cash on Hand', 'asset', 'cash', 'debit', 'PHP', TRUE, TRUE)
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, subtype, normal_balance, currency_code, is_system, is_active)
+         VALUES ({bank_id}, {workspace_id}, '10200', 'Cash in Bank', 'asset', 'bank', 'debit', 'PHP', TRUE, TRUE)
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO tax_codes (id, workspace_id, code, name, rate, tax_type, effective_from, is_active)
+         VALUES ({tax_id}, {workspace_id}, 'VAT-12', 'Standard Rated VAT 12%', 12.00000000, 'vat', DATE '2026-01-01', TRUE)
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
 async fn import_fixture(workspace_id: Uuid, user: &User, key: &str) -> laravel::Result<Uuid> {
     let actor_user_id = user.id as i64;
     let input = MigrationSnapshotImportInput {
@@ -149,6 +177,7 @@ async fn import_fixture(workspace_id: Uuid, user: &User, key: &str) -> laravel::
         async move |_ctx| MigrationSnapshotImportService::import(input).await,
     )
     .await?;
+    seed_collision_targets(workspace_id).await?;
     Ok(result.batch_id)
 }
 
@@ -533,6 +562,7 @@ async fn signoff_rejects_cross_tenant_reuse_targets_and_unauthorized_roles(app: 
             .scalar()
             .await?
             .expect("own workspace cash account");
+    seed_collision_targets(other_workspace_id).await?;
     let other_cash_id: Uuid =
         db::query!("SELECT id FROM accounts WHERE workspace_id = {other_workspace_id} AND account_number = '10100'")
             .scalar()
@@ -1086,6 +1116,7 @@ async fn import_bytes(workspace_id: Uuid, user: &User, key: &str, bytes: Vec<u8>
         async move |_ctx| MigrationSnapshotImportService::import(input).await,
     )
     .await?;
+    seed_collision_targets(workspace_id).await?;
     Ok(result.batch_id)
 }
 

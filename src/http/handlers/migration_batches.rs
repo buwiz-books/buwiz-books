@@ -200,7 +200,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
 
     let authority: Option<AuthorityRow> = laravel::db::query!(
         "SELECT current_authoritative_system, migration_interaction_mode, parallel_run_write_policy,
-                comparison_epoch, final_archive_batch_id
+                comparison_epoch, final_archive_batch_id, version
          FROM workspace_migration_states
          WHERE workspace_id = {workspace_id}"
     )
@@ -545,6 +545,7 @@ async fn load_batch_detail(workspace_id: Uuid, batch_id: Uuid) -> laravel::Resul
             "parallel_run_write_policy": authority.parallel_run_write_policy,
             "comparison_epoch": authority.comparison_epoch,
             "final_archive_batch_id": authority.final_archive_batch_id,
+            "version": authority.version,
         })),
         "cutover_evidence": cutover_evidence,
         "inventory": {
@@ -767,6 +768,7 @@ struct AuthorityRow {
     parallel_run_write_policy: Option<String>,
     comparison_epoch: i64,
     final_archive_batch_id: Option<Uuid>,
+    version: i64,
 }
 
 #[derive(laravel::db::FromRow)]

@@ -55,7 +55,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -1192,19 +1192,20 @@ async fn reviewer_journal_history_commit_must_precede_bank_staging_and_exposes_d
     generate(workspace_id, batch_id, user.id as i64).await?;
     approve_financial_fixture(workspace_id, &user, &["10100"]).await?;
     for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", "40100").await? {
-        let target: Option<Uuid> =
-            db::query!("SELECT id FROM accounts WHERE workspace_id = {workspace_id} AND account_number = '40100'")
-                .scalar()
-                .await?;
-        signoff(
-            workspace_id,
-            &user,
-            mapping,
-            "reuse_existing",
-            Some("account".to_string()),
-            target,
-        )
-        .await?;
+        let (_, _, target) = mapping_details(workspace_id, mapping).await?;
+        if let Some(target_id) = target {
+            signoff(
+                workspace_id,
+                &user,
+                mapping,
+                "reuse_existing",
+                Some("account".to_string()),
+                Some(target_id),
+            )
+            .await?;
+        } else {
+            signoff(workspace_id, &user, mapping, "create_new", None, None).await?;
+        }
     }
     for currency_mapping in mapping_ids_for_subject_key(workspace_id, "currency", "currency:PHP").await? {
         signoff(workspace_id, &user, currency_mapping, "create_new", None, None).await?;

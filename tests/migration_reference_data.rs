@@ -41,7 +41,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -179,7 +179,24 @@ fn reference_fixture_zip() -> Vec<u8> {
 }
 
 async fn import_fixture(workspace_id: Uuid, user: &User, key: &str) -> laravel::Result<Uuid> {
-    import_bytes(workspace_id, user, key, reference_fixture_zip()).await
+    let batch_id = import_bytes(workspace_id, user, key, reference_fixture_zip()).await?;
+    let cash_id = str::uuid();
+    let bank_id = str::uuid();
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, subtype, normal_balance, currency_code, is_system, is_active)
+         VALUES ({cash_id}, {workspace_id}, '10100', 'Cash on Hand', 'asset', 'cash', 'debit', 'PHP', TRUE, TRUE)
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, subtype, normal_balance, currency_code, is_system, is_active)
+         VALUES ({bank_id}, {workspace_id}, '10200', 'Cash in Bank', 'asset', 'bank', 'debit', 'PHP', TRUE, TRUE)
+         ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    Ok(batch_id)
 }
 
 async fn import_bytes(workspace_id: Uuid, user: &User, key: &str, bytes: Vec<u8>) -> laravel::Result<Uuid> {
@@ -1515,6 +1532,17 @@ async fn reviewer_probe_case_canonical_ledger_account_reuse_applies_financial_cr
     app: Application,
 ) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "probe-fa-case-reuse").await;
+    let bytes = zip_files(vec![(
+        "Accounts.csv",
+        concat!(
+            "QuickBooks Accounts Export\n",
+            "name,account_number,account_type,subtype,currency,institution_name,account_mask\n",
+            "Case Target Cash,x100,asset,cash,php,Test Bank,4321\n"
+        )
+        .as_bytes()
+        .to_vec(),
+    )]);
+    let batch_id = import_bytes(workspace_id, &user, "probe-fa-case-import", bytes).await?;
     let ledger_account_id = str::uuid();
     db::query!(
         "INSERT INTO accounts (
@@ -1527,17 +1555,6 @@ async fn reviewer_probe_case_canonical_ledger_account_reuse_applies_financial_cr
     )
     .insert()
     .await?;
-    let bytes = zip_files(vec![(
-        "Accounts.csv",
-        concat!(
-            "QuickBooks Accounts Export\n",
-            "name,account_number,account_type,subtype,currency,institution_name,account_mask\n",
-            "Case Target Cash,x100,asset,cash,php,Test Bank,4321\n"
-        )
-        .as_bytes()
-        .to_vec(),
-    )]);
-    let batch_id = import_bytes(workspace_id, &user, "probe-fa-case-import", bytes).await?;
     generate(workspace_id, batch_id, user.id as i64).await?;
     let account_mapping = mapping_id_for_dependency(workspace_id, "account", "account_number", "x100").await?;
     signoff(

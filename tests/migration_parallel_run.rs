@@ -70,7 +70,7 @@ async fn workspace(app: &Application, slug: &str) -> (Uuid, User) {
             "slug": slug,
             "functional_currency": "PHP",
             "timezone": "Asia/Manila",
-            "coa_preset": "philippines_smb",
+            "blank_for_migration": true,
         }))
         .await;
     response.assert_status(201);
@@ -348,15 +348,19 @@ async fn approve_fixture_mappings(workspace_id: Uuid, user: &User) -> laravel::R
     for account_number in ["10100", "40100"] {
         for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", account_number).await? {
             let (_, _, proposed_target) = mapping_details(workspace_id, mapping).await?;
-            signoff(
-                workspace_id,
-                user,
-                mapping,
-                "reuse_existing",
-                Some("account".to_string()),
-                proposed_target,
-            )
-            .await?;
+            if let Some(target_id) = proposed_target {
+                signoff(
+                    workspace_id,
+                    user,
+                    mapping,
+                    "reuse_existing",
+                    Some("account".to_string()),
+                    Some(target_id),
+                )
+                .await?;
+            } else {
+                signoff(workspace_id, user, mapping, "create_new", None, None).await?;
+            }
         }
         for mapping in
             mapping_ids_for_dependency(workspace_id, "financial_account", "ledger_account_key", account_number).await?
