@@ -132,6 +132,7 @@ struct StoredUnmatchPayload {
     match_ids: Vec<Uuid>,
     snapshot_hash: String,
     difference_before: String,
+    difference_after: String,
 }
 
 #[derive(Debug, laravel::db::FromRow)]
@@ -171,6 +172,7 @@ struct LinkedAccountInfo {
 
 #[derive(Debug, laravel::db::FromRow)]
 struct PostedClearedLineRow {
+    statement_line_id: Uuid,
     debit: Decimal,
     credit: Decimal,
     foreign_debit: Decimal,
@@ -271,6 +273,7 @@ fn compute_unmatch_binding_hash(
         "match_ids": payload.match_ids,
         "snapshot_hash": payload.snapshot_hash,
         "difference_before": payload.difference_before,
+        "difference_after": payload.difference_after,
     });
     Ok(sha256_hex(serde_json::to_string(&canonical)?.as_bytes()))
 }
@@ -334,14 +337,15 @@ async fn fetch_statement_line_matches(
     .await
 }
 
-/// Computes the cleared delta from currently posted, non-ignored matches so unmatching can still
-/// proceed when a previously matched journal has been voided.
-async fn compute_posted_difference(
+/// Computes `(currency, difference_before, difference_after)` from a single atomic snapshot of
+/// currently posted, non-ignored matches so unmatching succeeds even after a matched journal is
+/// voided, binds both before/after projections, and never attributes concurrent unrelated voids.
+async fn compute_posted_unmatch_differences(
     workspace_id: Uuid,
     rec: &Reconciliation,
     ws_currency: &str,
-    exclude_statement_line_id: Option<Uuid>,
-) -> laravel::Result<(String, Decimal)> {
+    target_statement_line_id: Uuid,
+) -> laravel::Result<(String, Decimal, Decimal)> {
     let fa_id = rec.financial_account_id;
     let fa: Option<FinancialAccountInfo> = db::query!(
         "SELECT account_id, currency_code
@@ -366,56 +370,39 @@ async fn compute_posted_difference(
     };
 
     let rec_id = rec.id;
-    let rows: Vec<PostedClearedLineRow> = match exclude_statement_line_id {
-        Some(excluded_id) => {
-            db::query!(
-                "SELECT jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
-                 FROM reconciliation_matches rm
-                 INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
-                 INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
-                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-                 WHERE rm.workspace_id = {workspace_id}
-                   AND rm.reconciliation_id = {rec_id}
-                   AND sl.is_ignored = FALSE
-                   AND jh.status = 'posted'
-                   AND jl.account_id = {linked_acct_id}
-                   AND rm.statement_line_id != {excluded_id}"
-            )
-            .select_as()
-            .await?
-        }
-        None => {
-            db::query!(
-                "SELECT jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
-                 FROM reconciliation_matches rm
-                 INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
-                 INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
-                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-                 WHERE rm.workspace_id = {workspace_id}
-                   AND rm.reconciliation_id = {rec_id}
-                   AND sl.is_ignored = FALSE
-                   AND jh.status = 'posted'
-                   AND jl.account_id = {linked_acct_id}"
-            )
-            .select_as()
-            .await?
-        }
-    };
+    let rows: Vec<PostedClearedLineRow> = db::query!(
+        "SELECT rm.statement_line_id, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
+         FROM reconciliation_matches rm
+         INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
+         INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
+         INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+         WHERE rm.workspace_id = {workspace_id}
+           AND rm.reconciliation_id = {rec_id}
+           AND sl.is_ignored = FALSE
+           AND jh.status = 'posted'
+           AND jl.account_id = {linked_acct_id}"
+    )
+    .select_as()
+    .await?;
 
     let use_foreign = fa.currency_code != ws_currency;
-    let mut cleared_delta = Decimal::from(0);
+    let mut cleared_before = Decimal::from(0);
+    let mut cleared_after = Decimal::from(0);
     for row in rows {
         let impact = if use_foreign {
             signed_impact(&acct.normal_balance, row.foreign_debit, row.foreign_credit)
         } else {
             signed_impact(&acct.normal_balance, row.debit, row.credit)
         };
-        cleared_delta += impact;
+        cleared_before += impact.clone();
+        if row.statement_line_id != target_statement_line_id {
+            cleared_after += impact;
+        }
     }
 
-    let cleared_balance = rec.beginning_balance.clone() + cleared_delta;
-    let difference = rec.statement_ending_balance.clone() - cleared_balance;
-    Ok((fa.currency_code, difference))
+    let diff_before = rec.statement_ending_balance.clone() - (rec.beginning_balance.clone() + cleared_before);
+    let diff_after = rec.statement_ending_balance.clone() - (rec.beginning_balance.clone() + cleared_after);
+    Ok((fa.currency_code, diff_before, diff_after))
 }
 
 async fn resolve_match_candidate(
@@ -1198,13 +1185,11 @@ pub async fn preview_reconciliation_unmatch(
                 return Ok(Err((409, "Statement line no longer exists".into())));
             };
 
-            let (currency, diff_before) =
-                compute_posted_difference(workspace_id, &rec, &ws_fresh.functional_currency, None).await?;
-            let (_, diff_after) = compute_posted_difference(
+            let (currency, diff_before, diff_after) = compute_posted_unmatch_differences(
                 workspace_id,
                 &rec,
                 &ws_fresh.functional_currency,
-                Some(stmt_line.id),
+                stmt_line.id,
             )
             .await?;
             let diff_before_str = format_money(&diff_before);
@@ -1221,6 +1206,7 @@ pub async fn preview_reconciliation_unmatch(
                 match_ids: match_ids.clone(),
                 snapshot_hash: original.snapshot_hash,
                 difference_before: diff_before_str.clone(),
+                difference_after: diff_after_str.clone(),
             };
             let binding_hash = compute_unmatch_binding_hash(workspace_id, actor_id, &member, &rec, &payload)?;
 
@@ -1432,11 +1418,18 @@ pub async fn approve_reconciliation_unmatch(
                         )));
                     }
 
-                    let (currency, diff_before) =
-                        compute_posted_difference(workspace_id, &rec, &ws_fresh.functional_currency, None).await?;
+                    let (currency, diff_before, diff_after) = compute_posted_unmatch_differences(
+                        workspace_id,
+                        &rec,
+                        &ws_fresh.functional_currency,
+                        payload.statement_line_id,
+                    )
+                    .await?;
                     let live_diff_before = format_money(&diff_before);
+                    let diff_after_str = format_money(&diff_after);
                     let mut live_payload = payload.clone();
                     live_payload.difference_before = live_diff_before.clone();
+                    live_payload.difference_after = diff_after_str.clone();
                     let recomputed =
                         compute_unmatch_binding_hash(workspace_id, actor_id, &member, &rec, &live_payload)?;
                     if recomputed != pending.binding_hash {
@@ -1452,10 +1445,6 @@ pub async fn approve_reconciliation_unmatch(
                         payload.statement_line_id,
                     ))
                     .await?;
-
-                    let (_, diff_after) =
-                        compute_posted_difference(workspace_id, &rec, &ws_fresh.functional_currency, None).await?;
-                    let diff_after_str = format_money(&diff_after);
 
                     let receipt_id = str::uuid();
                     let operation = UNMATCH_OP;
