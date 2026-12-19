@@ -2552,12 +2552,23 @@ fn is_known_header(header: &str) -> bool {
             | "employee"
             | "num"
             | "reference"
+            | "ending_balance"
+            | "statement_ending_balance"
+            | "cleared_balance"
+            | "reconciled_balance"
+            | "statement_ending_date"
+            | "ending_date"
+            | "reconciliation_date"
+            | "cleared_count"
+            | "matched_count"
+            | "reconciled_count"
     )
 }
 
 fn infer_context_object_type(context: &str) -> Option<&'static str> {
     let context = context.to_ascii_lowercase();
     let context_rules = [
+        ("reconciliation", "reconciliation_summary"),
         ("journal", "journal_entry"),
         ("bank", "bank_transaction"),
         ("opening", "opening_balance"),
@@ -2588,7 +2599,24 @@ fn infer_context_object_type(context: &str) -> Option<&'static str> {
 }
 
 fn infer_independent_header_object_type(headers: &[String]) -> Option<&'static str> {
-    if headers.iter().any(|header| header == "transaction_type")
+    if headers.iter().any(|header| {
+        matches!(
+            header.as_str(),
+            "ending_balance" | "statement_ending_balance" | "cleared_balance" | "reconciled_balance"
+        )
+    }) && headers.iter().any(|header| {
+        matches!(
+            header.as_str(),
+            "statement_ending_date" | "ending_date" | "reconciliation_date" | "statement_date" | "as_of_date" | "date"
+        )
+    }) && headers.iter().any(|header| {
+        matches!(
+            header.as_str(),
+            "account" | "account_name" | "account_number" | "bank_account"
+        )
+    }) {
+        Some("reconciliation_summary")
+    } else if headers.iter().any(|header| header == "transaction_type")
         && headers
             .iter()
             .any(|header| matches!(header.as_str(), "debit" | "credit"))
@@ -2690,6 +2718,43 @@ fn normalize_fields(object_type: &str, fields: &Map<String, Value>) -> Result<Ve
             normalized.push((key.clone(), currency));
         } else if key == "direction" {
             normalized.push((key.clone(), raw.trim().to_ascii_lowercase()));
+        } else if matches!(
+            key.as_str(),
+            "cleared_count"
+                | "matched_count"
+                | "reconciled_count"
+                | "cleared_transaction_count"
+                | "matched_transaction_count"
+        ) {
+            let count = raw
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| format!("invalid_count_in_{key}"))?;
+            if count < 0 {
+                return Err(format!("negative_count_in_{key}"));
+            }
+            normalized.push((key.clone(), count.to_string()));
+        }
+    }
+
+    if object_type == "reconciliation_summary" {
+        let has_account = fields.keys().any(|key| {
+            matches!(
+                key.as_str(),
+                "account" | "account_name" | "account_number" | "bank_account"
+            ) && fields
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+        let has_ending_balance = normalized.iter().any(|(key, _)| {
+            matches!(
+                key.as_str(),
+                "ending_balance" | "statement_ending_balance" | "cleared_balance" | "reconciled_balance" | "balance"
+            )
+        });
+        if !has_account || !has_ending_balance {
+            return Err("missing_reconciliation_account_or_ending_balance".to_string());
         }
     }
 

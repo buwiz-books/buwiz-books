@@ -3028,6 +3028,16 @@ struct ComparisonGateRow {
     canonical_deltas_json: Value,
     full_calendar_month: bool,
     seven_day_window: bool,
+    started_during_shadow_epoch: bool,
+    period_elapsed: bool,
+    recorded_after_period_end: bool,
+}
+
+#[derive(db::FromRow)]
+struct ShadowEpochClockRow {
+    workspace_timezone: String,
+    activation_local_date: Option<Date>,
+    today_local_date: Date,
 }
 
 async fn evaluate_cutover_readiness(
@@ -3522,11 +3532,39 @@ async fn evaluate_q4_proof_inner(
     epoch: i64,
     require_drift_closed: bool,
 ) -> laravel::Result<Q4Evaluation> {
+    let clock: ShadowEpochClockRow = db::query!(
+        "SELECT COALESCE(NULLIF(ws.timezone, ''), 'UTC') AS workspace_timezone,
+                (
+                    SELECT (events.created_at AT TIME ZONE COALESCE(NULLIF(ws.timezone, ''), 'UTC'))::date
+                    FROM workspace_migration_state_events events
+                    WHERE events.workspace_id = ws.id
+                      AND events.comparison_epoch = {epoch}
+                      AND events.next_interaction_mode = 'quickbooks_authoritative_shadow'
+                      AND events.next_write_policy = 'hard_read_only'
+                    ORDER BY events.created_at ASC, events.id ASC
+                    LIMIT 1
+                ) AS activation_local_date,
+                (now() AT TIME ZONE COALESCE(NULLIF(ws.timezone, ''), 'UTC'))::date AS today_local_date
+         FROM workspaces ws
+         WHERE ws.id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::abort_with(StatusCode::NOT_FOUND, "workspace not found"))?;
+
+    let ws_tz = clock.workspace_timezone.clone();
+    let activation_local_date = clock.activation_local_date;
+    let today_local_date = clock.today_local_date;
+
     let rows: Vec<ComparisonGateRow> = db::query!(
         "SELECT id, canonical_comparison_sha256, comparison_period_start, comparison_period_end, financial_account_id, drift_classification, canonical_deltas_json,
                 (comparison_period_start = date_trunc('month', comparison_period_start)::date
                  AND comparison_period_end = (date_trunc('month', comparison_period_start)::date + interval '1 month -1 day')::date) AS full_calendar_month,
-                ((comparison_period_end - comparison_period_start) = 6) AS seven_day_window
+                ((comparison_period_end - comparison_period_start) = 6) AS seven_day_window,
+                ({activation_local_date}::date IS NOT NULL
+                 AND comparison_period_start >= {activation_local_date}::date) AS started_during_shadow_epoch,
+                (comparison_period_end < {today_local_date}::date) AS period_elapsed,
+                (comparisons.created_at >= ((comparison_period_end + 1)::timestamp AT TIME ZONE {ws_tz})) AS recorded_after_period_end
          FROM migration_parallel_run_comparisons comparisons
          WHERE comparisons.workspace_id = {workspace_id}
            AND comparisons.root_batch_id = {root_batch_id}
@@ -3573,7 +3611,10 @@ async fn evaluate_q4_proof_inner(
         if row.financial_account_id.is_some() {
             continue;
         }
+        let elapsed_during_shadow =
+            row.started_during_shadow_epoch && row.period_elapsed && row.recorded_after_period_end;
         let eligible = coverage_complete
+            && elapsed_during_shadow
             && if require_drift_closed {
                 drift_closed
             } else {
@@ -3584,6 +3625,10 @@ async fn evaluate_q4_proof_inner(
             "period_start": row.comparison_period_start.to_string(),
             "period_end": row.comparison_period_end.to_string(),
             "coverage_complete": coverage_complete,
+            "started_during_shadow_epoch": row.started_during_shadow_epoch,
+            "period_elapsed": row.period_elapsed,
+            "recorded_after_period_end": row.recorded_after_period_end,
+            "elapsed_during_shadow": elapsed_during_shadow,
             "drift_classification": row.drift_classification,
             "drift_closed": drift_closed,
             "unclosable_before_freeze": unclosable_before_freeze,
@@ -3640,6 +3685,9 @@ async fn evaluate_q4_proof_inner(
         passed,
         comparison_references,
         detail: json!({
+            "workspace_timezone": clock.workspace_timezone,
+            "activation_local_date": activation_local_date.map(|date| date.to_string()),
+            "today_local_date": today_local_date.to_string(),
             "required_weekly_contiguous_non_overlapping_count": 4,
             "qualifying_non_overlapping_weekly_count": selected_weekly.len(),
             "selected_weekly_comparison_ids": selected_weekly,
@@ -3647,7 +3695,7 @@ async fn evaluate_q4_proof_inner(
             "rejected_or_incomplete_comparison_count": rejected.len(),
             "unclosable_latest_comparison_count": unclosable_latest_count,
             "rejected_or_incomplete_examples": rejected.into_iter().take(20).collect::<Vec<_>>(),
-            "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required; only the deterministically latest comparison per exact scope/window can satisfy candidacy; prefreeze rejects latest unresolved or acceptance-ineligible evidence because the irreversible freeze cannot recover it",
+            "semantics": "immutable comparisons only; scope names are never trusted; complete object-family and watermark coverage required; each qualifying weekly/monthly window must begin on or after the shadow-epoch activation date in workspace timezone, fully elapse before the workspace local server date, and be recorded after the period ends; only the deterministically latest comparison per exact scope/window can satisfy candidacy; prefreeze rejects latest unresolved or acceptance-ineligible evidence because the irreversible freeze cannot recover it",
         }),
     })
 }
