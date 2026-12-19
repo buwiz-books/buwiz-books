@@ -189,7 +189,7 @@ struct StoredDiscardDraftPayload {
     snapshot_hash: String,
 }
 
-fn decimal_string(d: &Decimal) -> String {
+pub(crate) fn decimal_string(d: &Decimal) -> String {
     let raw = d.to_string();
     if let Some((whole, frac)) = raw.split_once('.') {
         let trimmed = frac.trim_end_matches('0');
@@ -203,11 +203,14 @@ fn decimal_string(d: &Decimal) -> String {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-async fn fetch_member_for_share(workspace_id: Uuid, actor_id: i64) -> laravel::Result<Option<WorkspaceMember>> {
+pub(crate) async fn fetch_member_for_share(
+    workspace_id: Uuid,
+    actor_id: i64,
+) -> laravel::Result<Option<WorkspaceMember>> {
     db::query!(
         "SELECT * FROM workspace_members
          WHERE workspace_id = {workspace_id} AND user_id = {actor_id}
@@ -217,14 +220,14 @@ async fn fetch_member_for_share(workspace_id: Uuid, actor_id: i64) -> laravel::R
     .await
 }
 
-async fn fetch_workspace_fresh(workspace_id: Uuid) -> laravel::Result<Workspace> {
+pub(crate) async fn fetch_workspace_fresh(workspace_id: Uuid) -> laravel::Result<Workspace> {
     let ws: Option<Workspace> = db::query!("SELECT * FROM workspaces WHERE id = {workspace_id}")
         .select_one_as()
         .await?;
     ws.ok_or_else(|| laravel::Error::msg("Workspace not found"))
 }
 
-async fn audit_write(
+pub(crate) async fn audit_write(
     workspace_id: Uuid,
     actor_id: i64,
     entity_id: Uuid,
