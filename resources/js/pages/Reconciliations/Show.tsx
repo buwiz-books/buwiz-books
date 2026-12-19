@@ -24,6 +24,7 @@ import {
     type StatementBoundingBox,
 } from '@/components/reconciliations/ReconciliationDocumentViewer';
 import ReconciliationMatchPanel from '@/components/reconciliations/ReconciliationMatchPanel';
+import type { ReconciliationMatchReceipt } from '@/components/reconciliations/reconciliationMatchApproval';
 import ReconciliationReviewStep from '@/components/reconciliations/ReconciliationReviewStep';
 import ReconciliationStatementDetailsPanel from '@/components/reconciliations/ReconciliationStatementDetailsPanel';
 import ReconciliationStepperBar, {
@@ -162,6 +163,14 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         ],
         isDirty: false,
     });
+
+    const [gatedReceiptsByStatementLine, setGatedReceiptsByStatementLine] = useState<
+        Record<string, ReconciliationMatchReceipt>
+    >({});
+
+    useEffect(() => {
+        setGatedReceiptsByStatementLine({});
+    }, [reconciliation.id, auth.user?.id, readOnly]);
 
     useEscapeKeyWithRestore(menuOpen, () => setMenuOpen(false));
 
@@ -1554,6 +1563,20 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                             onConfirmMatch={(slId, jlId) => void handleMatchPair(slId, jlId)}
                                             onUnmatch={(matchId) => void handleUnmatch(matchId)}
                                             workspaceSlug={slug}
+                                            gatedReceiptsByStatementLine={gatedReceiptsByStatementLine}
+                                            onGatedReceiptSaved={(receipt) =>
+                                                setGatedReceiptsByStatementLine((prev) => ({
+                                                    ...prev,
+                                                    [receipt.statement_line_id]: receipt,
+                                                }))
+                                            }
+                                            onGatedReceiptRemoved={(statementLineId) =>
+                                                setGatedReceiptsByStatementLine((prev) => {
+                                                    const next = { ...prev };
+                                                    delete next[statementLineId];
+                                                    return next;
+                                                })
+                                            }
                                             onGatedMatchMutated={() => router.reload({ preserveUrl: true })}
                                             onChooseDifferentEntry={() => {
                                                 setChosenLedgerLineId(null);
