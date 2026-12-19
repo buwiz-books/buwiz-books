@@ -9143,54 +9143,78 @@ async fn compare_reconciliation_summary_controls(
                 &["statement_start_date", "beginning_date", "period_start", "start_date"],
             )
             .and_then(|raw| crate::migration::file_import::parse_migration_date(raw).ok());
+            if let Some(start_date) = statement_start_date
+                && start_date > as_of_date
+            {
+                control_specs.push(ControlSpec::unresolved(
+                    "reconciliation_summary",
+                    "account",
+                    subject_key,
+                    "count",
+                    (Some(as_of_date), Some(as_of_date)),
+                    Some(currency),
+                    None,
+                    None,
+                    Some(expected_count),
+                    None,
+                    json!({
+                        "report_only": true,
+                        "fabricated_reconciliation_matches": 0,
+                        "account_id": account_id,
+                        "account_number": account.account_number,
+                        "account_name": account.name,
+                        "statement_start_date": start_date.to_string(),
+                        "as_of_date": as_of_date.to_string(),
+                        "reason": "reconciliation statement_start_date is after statement_ending_date",
+                        "migration_object_id": row.migration_object_id,
+                    }),
+                ));
+                exception_specs.push(ExceptionSpec::critical(
+                    "reconciliation_summary_invalid_period",
+                    format!(
+                        "reconciliation summary for account {} ({}) has statement_start_date ({start_date}) after statement_ending_date ({as_of_date})",
+                        account.account_number, account.name
+                    ),
+                    None,
+                    Some(row.object_identity_id),
+                    Some(row.migration_object_id),
+                ));
+                continue;
+            }
             let fin_acct_ids: Vec<Uuid> = financial_accounts
                 .iter()
                 .filter(|fa| fa.account_id == account_id)
                 .map(|fa| fa.id)
                 .collect();
+            // Count all staged bank items through statement close (not bounded below by statement_start_date)
+            // because ingestion_items stores transaction_date, not bank clearing date, so late-clearing
+            // transactions written before statement_start_date still clear on this statement.
             let actual_staged_count: i64 = if fin_acct_ids.is_empty() {
                 0
             } else {
                 let mut total = 0_i64;
                 for fin_acct_id in &fin_acct_ids {
-                    let c: i64 = if let Some(start_date) = statement_start_date {
-                        db::query!(
-                            "SELECT COUNT(*)::bigint
-                             FROM ingestion_items items
-                             JOIN ingestion_envelopes envelopes
-                               ON envelopes.workspace_id = items.workspace_id
-                              AND envelopes.id = items.envelope_id
-                             WHERE items.workspace_id = {workspace_id}
-                               AND envelopes.financial_account_id = {fin_acct_id}
-                               AND items.transaction_date >= {start_date}
-                               AND items.transaction_date <= {as_of_date}"
-                        )
-                        .scalar()
-                        .await?
-                        .unwrap_or(0)
-                    } else {
-                        db::query!(
-                            "SELECT COUNT(*)::bigint
-                             FROM ingestion_items items
-                             JOIN ingestion_envelopes envelopes
-                               ON envelopes.workspace_id = items.workspace_id
-                              AND envelopes.id = items.envelope_id
-                             WHERE items.workspace_id = {workspace_id}
-                               AND envelopes.financial_account_id = {fin_acct_id}
-                               AND items.transaction_date <= {as_of_date}"
-                        )
-                        .scalar()
-                        .await?
-                        .unwrap_or(0)
-                    };
+                    let c: i64 = db::query!(
+                        "SELECT COUNT(*)::bigint
+                         FROM ingestion_items items
+                         JOIN ingestion_envelopes envelopes
+                           ON envelopes.workspace_id = items.workspace_id
+                          AND envelopes.id = items.envelope_id
+                         WHERE items.workspace_id = {workspace_id}
+                           AND envelopes.financial_account_id = {fin_acct_id}
+                           AND items.transaction_date <= {as_of_date}"
+                    )
+                    .scalar()
+                    .await?
+                    .unwrap_or(0);
                     total += c;
                 }
                 total
             };
 
-            // Books stages all bank items (cleared, uncleared, and prior-period when no start date is supplied)
-            // without fabricating reconciliation matches. Staged count must satisfy the cleared-count lower bound;
-            // excess staged items are recorded transparently as uncleared/prior-period rather than blocking verification.
+            // Books stages all bank items (cleared, uncleared, and prior-period) without fabricating
+            // reconciliation matches. Staged count through statement close must satisfy the cleared-count
+            // lower bound; excess staged items are recorded transparently rather than blocking verification.
             let compared_actual_count = if actual_staged_count >= expected_count {
                 expected_count
             } else {
