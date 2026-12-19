@@ -641,3 +641,98 @@ async fn p7_stale_preview_and_modified_match_rejected() -> laravel::Result<()> {
     let _ = external_database::admin_execute(format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)")).await;
     result
 }
+
+#[tokio::test]
+async fn p7_unmatch_succeeds_even_after_matched_journal_is_voided() -> laravel::Result<()> {
+    let (writes_app, database) = migrated_writes_app("p7_recon_voided_undo", true).await?;
+
+    let result: laravel::Result<()> = writes_app
+        .scope(async || {
+            let (owner, manila) = demo().await?;
+            let fx = setup_reconciliation_fixture(&manila, owner.id as i64).await?;
+
+            // Match line 1 via assistant.
+            let preview = writes_app
+                .post(MATCH_PREVIEW_PATH)
+                .acting_as(&owner)
+                .json(json!({
+                    "reconciliation_id": fx.reconciliation_id,
+                    "statement_line_id": fx.statement_line_id,
+                    "journal_line_ids": [fx.journal_line_id],
+                }))
+                .await
+                .json();
+            let review_id = preview["review"]["review_id"].as_str().expect("review_id").to_string();
+            let nonce = preview["review"]["nonce"].as_str().expect("nonce").to_string();
+
+            let receipt_res = writes_app
+                .post(format!("{MATCH_PREVIEW_PATH}/{review_id}/approve"))
+                .acting_as(&owner)
+                .json(json!({ "nonce": nonce }))
+                .await;
+            assert_eq!(receipt_res.status().as_u16(), 200);
+            let receipt_id = receipt_res.json()["receipt_id"]
+                .as_str()
+                .expect("receipt_id")
+                .to_string();
+
+            // Void the matched journal directly so ReconciliationService::get_detail would fail.
+            with_workspace_context(
+                manila.id,
+                Some(owner.id as i64),
+                WorkspaceRole::Owner,
+                async move |_| {
+                    let jh_id: Uuid = db::query!(
+                        "SELECT journal_header_id FROM journal_lines
+                     WHERE id = {fx.journal_line_id} AND workspace_id = {manila.id}"
+                    )
+                    .scalar()
+                    .await?
+                    .expect("journal_header_id");
+                    JournalService::void_journal(manila.id, owner.id as i64, jh_id).await?;
+                    Ok(())
+                },
+            )
+            .await?;
+
+            // Fresh-approval unmatch preview & approve still succeed to clear the voided match.
+            let unmatch_preview_res = writes_app
+                .post(format!(
+                    "/w/manila-trading/assistant/reconciliation-match-receipts/{receipt_id}/unmatch-preview"
+                ))
+                .acting_as(&owner)
+                .json(json!({}))
+                .await;
+            assert_eq!(
+                unmatch_preview_res.status().as_u16(),
+                200,
+                "body: {}",
+                unmatch_preview_res.text()
+            );
+            let up = unmatch_preview_res.json();
+            let ur = up["review"]["review_id"].as_str().expect("ur").to_string();
+            let un = up["review"]["nonce"].as_str().expect("un").to_string();
+
+            let unmatch_approve_res = writes_app
+                .post(format!(
+                    "/w/manila-trading/assistant/reconciliation-unmatch/{ur}/approve"
+                ))
+                .acting_as(&owner)
+                .json(json!({ "nonce": un }))
+                .await;
+            assert_eq!(
+                unmatch_approve_res.status().as_u16(),
+                200,
+                "body: {}",
+                unmatch_approve_res.text()
+            );
+            assert_eq!(unmatch_approve_res.json()["status"], "unmatched");
+            assert_eq!(match_count(fx.reconciliation_id).await?, 0);
+
+            Ok(())
+        })
+        .await;
+
+    let _ = external_database::admin_execute(format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)")).await;
+    result
+}

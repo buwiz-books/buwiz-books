@@ -170,6 +170,14 @@ struct LinkedAccountInfo {
 }
 
 #[derive(Debug, laravel::db::FromRow)]
+struct PostedClearedLineRow {
+    debit: Decimal,
+    credit: Decimal,
+    foreign_debit: Decimal,
+    foreign_credit: Decimal,
+}
+
+#[derive(Debug, laravel::db::FromRow)]
 struct CandidateJournalLineDetail {
     id: Uuid,
     journal_header_id: Uuid,
@@ -324,6 +332,90 @@ async fn fetch_statement_line_matches(
     )
     .select_as()
     .await
+}
+
+/// Computes the cleared delta from currently posted, non-ignored matches so unmatching can still
+/// proceed when a previously matched journal has been voided.
+async fn compute_posted_difference(
+    workspace_id: Uuid,
+    rec: &Reconciliation,
+    ws_currency: &str,
+    exclude_statement_line_id: Option<Uuid>,
+) -> laravel::Result<(String, Decimal)> {
+    let fa_id = rec.financial_account_id;
+    let fa: Option<FinancialAccountInfo> = db::query!(
+        "SELECT account_id, currency_code
+         FROM financial_accounts
+         WHERE id = {fa_id} AND workspace_id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?;
+    let Some(fa) = fa else {
+        return Err(laravel::Error::msg("Financial account not found in workspace"));
+    };
+    let linked_acct_id = fa.account_id;
+    let acct: Option<LinkedAccountInfo> = db::query!(
+        "SELECT normal_balance
+         FROM accounts
+         WHERE id = {linked_acct_id} AND workspace_id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?;
+    let Some(acct) = acct else {
+        return Err(laravel::Error::msg("Linked ledger account not found in workspace"));
+    };
+
+    let rec_id = rec.id;
+    let rows: Vec<PostedClearedLineRow> = match exclude_statement_line_id {
+        Some(excluded_id) => {
+            db::query!(
+                "SELECT jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
+                 FROM reconciliation_matches rm
+                 INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
+                 INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
+                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+                 WHERE rm.workspace_id = {workspace_id}
+                   AND rm.reconciliation_id = {rec_id}
+                   AND sl.is_ignored = FALSE
+                   AND jh.status = 'posted'
+                   AND jl.account_id = {linked_acct_id}
+                   AND rm.statement_line_id != {excluded_id}"
+            )
+            .select_as()
+            .await?
+        }
+        None => {
+            db::query!(
+                "SELECT jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
+                 FROM reconciliation_matches rm
+                 INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
+                 INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
+                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+                 WHERE rm.workspace_id = {workspace_id}
+                   AND rm.reconciliation_id = {rec_id}
+                   AND sl.is_ignored = FALSE
+                   AND jh.status = 'posted'
+                   AND jl.account_id = {linked_acct_id}"
+            )
+            .select_as()
+            .await?
+        }
+    };
+
+    let use_foreign = fa.currency_code != ws_currency;
+    let mut cleared_delta = Decimal::from(0);
+    for row in rows {
+        let impact = if use_foreign {
+            signed_impact(&acct.normal_balance, row.foreign_debit, row.foreign_credit)
+        } else {
+            signed_impact(&acct.normal_balance, row.debit, row.credit)
+        };
+        cleared_delta += impact;
+    }
+
+    let cleared_balance = rec.beginning_balance.clone() + cleared_delta;
+    let difference = rec.statement_ending_balance.clone() - cleared_balance;
+    Ok((fa.currency_code, difference))
 }
 
 async fn resolve_match_candidate(
@@ -1106,19 +1198,17 @@ pub async fn preview_reconciliation_unmatch(
                 return Ok(Err((409, "Statement line no longer exists".into())));
             };
 
-            let fa_id = rec.financial_account_id;
-            let currency = db::query!(
-                "SELECT currency_code FROM financial_accounts
-                 WHERE id = {fa_id} AND workspace_id = {workspace_id}"
+            let (currency, diff_before) =
+                compute_posted_difference(workspace_id, &rec, &ws_fresh.functional_currency, None).await?;
+            let (_, diff_after) = compute_posted_difference(
+                workspace_id,
+                &rec,
+                &ws_fresh.functional_currency,
+                Some(stmt_line.id),
             )
-            .scalar::<String>()
-            .await?
-            .unwrap_or_else(|| ws_fresh.functional_currency.clone());
-
-            let detail = Box::pin(ReconciliationService::get_detail(workspace_id, original.reconciliation_id)).await?;
-            let diff_before_str = format_money(&detail.difference);
-            let cleared_after = detail.cleared_balance - stmt_line.amount;
-            let diff_after_str = format_money(&(rec.statement_ending_balance.clone() - cleared_after));
+            .await?;
+            let diff_before_str = format_money(&diff_before);
+            let diff_after_str = format_money(&diff_after);
 
             let journal_line_ids: Vec<Uuid> = serde_json::from_value(original.journal_line_ids)?;
             let match_ids: Vec<Uuid> = serde_json::from_value(original.match_ids)?;
@@ -1342,9 +1432,9 @@ pub async fn approve_reconciliation_unmatch(
                         )));
                     }
 
-                    let before_detail =
-                        Box::pin(ReconciliationService::get_detail(workspace_id, payload.reconciliation_id)).await?;
-                    let live_diff_before = format_money(&before_detail.difference);
+                    let (currency, diff_before) =
+                        compute_posted_difference(workspace_id, &rec, &ws_fresh.functional_currency, None).await?;
+                    let live_diff_before = format_money(&diff_before);
                     let mut live_payload = payload.clone();
                     live_payload.difference_before = live_diff_before.clone();
                     let recomputed =
@@ -1363,18 +1453,9 @@ pub async fn approve_reconciliation_unmatch(
                     ))
                     .await?;
 
-                    let after_detail =
-                        Box::pin(ReconciliationService::get_detail(workspace_id, payload.reconciliation_id)).await?;
-                    let diff_after_str = format_money(&after_detail.difference);
-
-                    let fa_id = rec.financial_account_id;
-                    let currency = db::query!(
-                        "SELECT currency_code FROM financial_accounts
-                         WHERE id = {fa_id} AND workspace_id = {workspace_id}"
-                    )
-                    .scalar::<String>()
-                    .await?
-                    .unwrap_or_else(|| ws_fresh.functional_currency.clone());
+                    let (_, diff_after) =
+                        compute_posted_difference(workspace_id, &rec, &ws_fresh.functional_currency, None).await?;
+                    let diff_after_str = format_money(&diff_after);
 
                     let receipt_id = str::uuid();
                     let operation = UNMATCH_OP;
