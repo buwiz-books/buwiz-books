@@ -250,6 +250,8 @@ impl MigrationInitialCommitService {
                 let next_version = refreshed.version + 1;
                 let metadata = json!({
                     "approval_hash": expected_approval_hash,
+                    "approval_note": approval_note,
+                    "resumed": resumed,
                     "reference_operation_id": reference_data.operation_id,
                     "journal_operation_id": journal_history.operation_id,
                     "bank_operation_id": bank_staging.operation_id,
