@@ -2854,7 +2854,7 @@ fn proven_report_section_heading(
     headers: &[String],
     raw_row: &[String],
 ) -> Option<String> {
-    if !is_report_layout {
+    if !is_report_layout || !matches!(object_type, "journal_entry" | "opening_balance" | "bank_transaction") {
         return None;
     }
     let non_empty = raw_row
@@ -2865,15 +2865,11 @@ fn proven_report_section_heading(
             (!text.is_empty()).then_some((index, text))
         })
         .collect::<Vec<_>>();
-    if non_empty.len() != 1 || non_empty[0].0 != 0 {
+    if non_empty.len() != 1 {
         return None;
     }
-    let label = &non_empty[0].1;
-    let is_flat_entity_list = matches!(
-        object_type,
-        "account" | "customer" | "vendor" | "employee" | "dimension" | "tax_code"
-    );
-    if is_flat_entity_list && raw_row.len() == headers.len() {
+    let (col_index, label) = &non_empty[0];
+    if headers.get(*col_index).is_some_and(|h| is_numeric_header(h)) {
         return None;
     }
     if parse_migration_date(label).is_ok() || parse_import_decimal(label).is_ok() {

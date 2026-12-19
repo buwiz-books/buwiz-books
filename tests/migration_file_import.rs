@@ -1775,6 +1775,41 @@ async fn pr_a_regression_preserves_valid_rows_and_tracks_row_inventory() -> lara
         parsed_customers.objects[1].canonical_payload_json["fields"]["name"],
         json!("Ben")
     );
+
+    // Class & location exports preceded by a report title must preserve name-only rows.
+    let classes_csv = "QuickBooks Online\nClass List\nName,Active\nNorth,\nSouth,Yes\n";
+    let parsed_classes = parse_qbo_export("Classes.csv", None, classes_csv.as_bytes()).expect("classes parse");
+    assert_eq!(parsed_classes.object_count, 2);
+    assert_eq!(parsed_classes.quarantined_count, 0);
+    assert_eq!(
+        parsed_classes.objects[0].canonical_payload_json["fields"]["name"],
+        json!("North")
+    );
+
+    let locations_csv = "QuickBooks Online\nLocation List\nName,Active\nManila,\nCebu,Yes\n";
+    let parsed_locations = parse_qbo_export("Locations.csv", None, locations_csv.as_bytes()).expect("locations parse");
+    assert_eq!(parsed_locations.object_count, 2);
+    assert_eq!(parsed_locations.quarantined_count, 0);
+    assert_eq!(
+        parsed_locations.objects[0].canonical_payload_json["fields"]["name"],
+        json!("Manila")
+    );
+
+    // Indented report section headings in General Ledger exports must be treated as structural headings.
+    let indented_gl = concat!(
+        "QuickBooks Online\n",
+        "General Ledger\n",
+        "date,transaction_type,transaction_id,memo,account,debit,credit\n",
+        ",Operating Account,,,,,\n",
+        "11/13/2026,Journal,T-1,Opening,Checking,50.00,\n",
+        "11/13/2026,Journal,T-1,Opening,Revenue,,50.00\n",
+        "Total for Operating Account,,,,,50.00,\n",
+    );
+    let parsed_gl = parse_qbo_export("GeneralLedger.csv", None, indented_gl.as_bytes()).expect("indented gl parses");
+    assert_eq!(parsed_gl.object_count, 2);
+    assert_eq!(parsed_gl.quarantined_count, 0);
+    assert_eq!(parsed_gl.members[0].row_inventory.structural_section_row_count, 1);
+    assert_eq!(parsed_gl.members[0].row_inventory.structural_aggregate_row_count, 1);
     Ok(())
 }
 
@@ -1835,9 +1870,9 @@ async fn pr_a_regression_rejects_conflicting_bank_amounts_malformed_decimals_and
     let parsed_money = parse_qbo_export("Bank.csv", None, malformed_money.as_bytes()).expect("money cases parse");
     assert_eq!(parsed_money.object_count, 6);
     assert_eq!(parsed_money.quarantined_count, 3);
-    for idx in 0..3 {
+    for (idx, obj) in parsed_money.objects.iter().enumerate().take(3) {
         assert_eq!(
-            parsed_money.objects[idx].disposition_reason.as_deref(),
+            obj.disposition_reason.as_deref(),
             Some("invalid_decimal_in_amount"),
             "row {idx} must be quarantined"
         );
