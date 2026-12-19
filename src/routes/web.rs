@@ -150,6 +150,22 @@ pub fn routes(route: &mut Router) {
                 "/assistant/draft-journal-discard/{review_id}/approve",
                 crate::http::handlers::assistant_draft_preview::approve_discard,
             );
+            route.post(
+                "/assistant/reconciliation-match-preview",
+                crate::http::handlers::assistant_reconciliation_preview::store,
+            );
+            route.post(
+                "/assistant/reconciliation-match-preview/{review_id}/approve",
+                crate::http::handlers::assistant_reconciliation_preview::approve,
+            );
+            route.post(
+                "/assistant/reconciliation-match-receipts/{receipt_id}/unmatch-preview",
+                crate::http::handlers::assistant_reconciliation_preview::unmatch_preview,
+            );
+            route.post(
+                "/assistant/reconciliation-unmatch/{review_id}/approve",
+                crate::http::handlers::assistant_reconciliation_preview::approve_unmatch,
+            );
             route.get("/assistant/runs", crate::http::handlers::assistant_runs::index);
             route.post("/assistant/runs", crate::http::handlers::assistant_runs::store);
             route.get("/assistant/runs/{run_id}", crate::http::handlers::assistant_runs::show);

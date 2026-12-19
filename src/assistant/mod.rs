@@ -7,6 +7,7 @@ pub mod exceptions;
 pub mod memories;
 pub mod periods;
 pub mod plan;
+pub mod reconciliation_preview;
 pub mod runs;
 pub mod threads;
 pub mod tmp;
