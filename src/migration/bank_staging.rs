@@ -19,7 +19,7 @@ use crate::ingestion::{
 };
 use crate::lock_order::lock_financial_account_scopes;
 use crate::migration::dependency_input_sha256;
-use crate::migration::file_import::parse_migration_date;
+use crate::migration::file_import::{parse_migration_date, validate_bank_amount_and_direction};
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot};
 use crate::migration::write_authority::MigrationProductionWriteAuthority;
 
@@ -1220,6 +1220,27 @@ pub(crate) fn materialize_row(
         }
         _ => return Err(unprocessable("migration bank row has invalid direction evidence")),
     };
+    if let Some(fields) = row.canonical_payload_json.get("fields").and_then(Value::as_object) {
+        let field_str = |key: &str| fields.get(key).and_then(Value::as_str);
+        if field_str("amount").is_some()
+            || field_str("debit").is_some()
+            || field_str("credit").is_some()
+            || field_str("direction").is_some()
+        {
+            let (validated_amount, validated_direction) = validate_bank_amount_and_direction(
+                field_str("amount"),
+                field_str("debit"),
+                field_str("credit"),
+                field_str("direction"),
+            )
+            .map_err(|reason| unprocessable(format!("migration bank row raw amount conflict: {reason}")))?;
+            if validated_amount != amount || validated_direction != direction_raw {
+                return Err(unprocessable(
+                    "migration bank row raw amount/debit/credit fields contradict normalized amount evidence",
+                ));
+            }
+        }
+    }
     let transaction_types = distinct_text_values(&row.canonical_payload_json, &["transaction_type", "txn_type"])
         .into_iter()
         .map(|value| canonical_mapping_text(&value))

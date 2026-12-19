@@ -577,40 +577,78 @@ fn parse_month_name_date(s: &str) -> Result<Date, String> {
     Date::new(year, month, day).map_err(|_| format!("Invalid calendar date '{s}'"))
 }
 
-/// Parse an exact decimal amount string (handles validated thousands commas, currency symbols,
-/// and accounting parentheses; rejects European decimal commas and >8 decimal places).
+/// Parse an exact decimal amount string (handles validated thousands commas, single leading
+/// currency marker, and accounting parentheses; rejects double signs, embedded currency symbols,
+/// European decimal commas, exponent notation, and >8 decimal places).
 pub fn parse_import_decimal(raw: &str) -> Result<Decimal, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Amount is required".to_string());
     }
 
-    let (neg_parens, inner) = if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() >= 2 {
-        (true, trimmed[1..trimmed.len() - 1].trim())
+    let (neg_parens, mut rest) = if trimmed.starts_with('(') || trimmed.ends_with(')') {
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() >= 2) {
+            return Err(format!("Invalid amount '{raw}'"));
+        }
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        if inner.starts_with('(') || inner.ends_with(')') {
+            return Err(format!("Invalid amount '{raw}'"));
+        }
+        (true, inner)
     } else {
         (false, trimmed)
     };
 
-    let no_sym = inner
-        .replace(['₱', '$', '€', '£', ' '], "")
-        .trim_start_matches("PHP")
-        .trim_start_matches("USD")
-        .trim()
-        .to_string();
-
-    if no_sym.is_empty() {
-        return Err(format!("Invalid amount '{raw}'"));
+    let mut sign: Option<char> = None;
+    if let Some(ch) = rest.chars().next()
+        && matches!(ch, '+' | '-')
+    {
+        if neg_parens {
+            return Err(format!(
+                "Invalid amount '{raw}' (cannot combine parentheses with an explicit sign)"
+            ));
+        }
+        sign = Some(ch);
+        rest = rest[1..].trim_start();
     }
 
-    if no_sym.contains(',') {
-        let mut dot_parts = no_sym.split('.');
-        let int_part = dot_parts.next().unwrap_or("");
-        let frac_part = dot_parts.next();
-        if dot_parts.next().is_some() || frac_part.is_some_and(|f| f.contains(',')) {
-            return Err(format!("Invalid decimal format '{raw}'"));
+    let stripped_currency = rest
+        .strip_prefix(['₱', '$', '€', '£'])
+        .or_else(|| rest.strip_prefix("PHP"))
+        .or_else(|| rest.strip_prefix("USD"));
+    if let Some(after) = stripped_currency {
+        rest = after.trim_start();
+    }
+
+    if let Some(ch) = rest.chars().next()
+        && matches!(ch, '+' | '-')
+    {
+        if neg_parens || sign.is_some() {
+            return Err(format!("Invalid amount '{raw}' (multiple sign markers)"));
         }
-        let unsigned_int = int_part.strip_prefix(['+', '-']).unwrap_or(int_part);
-        let groups: Vec<&str> = unsigned_int.split(',').collect();
+        sign = Some(ch);
+        rest = rest[1..].trim_start();
+    }
+
+    if rest.is_empty() {
+        return Err(format!("Invalid amount '{raw}'"));
+    }
+    if !rest.bytes().all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.')) {
+        return Err(format!("Invalid decimal amount '{raw}'"));
+    }
+
+    let mut dot_parts = rest.split('.');
+    let int_part = dot_parts.next().unwrap_or("");
+    let frac_part = dot_parts.next();
+    if dot_parts.next().is_some() || frac_part.is_some_and(|f| f.contains(',')) {
+        return Err(format!("Invalid decimal format '{raw}'"));
+    }
+    if int_part.is_empty() && frac_part.is_none_or(str::is_empty) {
+        return Err(format!("Invalid decimal amount '{raw}'"));
+    }
+
+    if int_part.contains(',') {
+        let groups: Vec<&str> = int_part.split(',').collect();
         let valid_grouping = groups.len() >= 2
             && (1..=3).contains(&groups[0].len())
             && groups[0].bytes().all(|b| b.is_ascii_digit())
@@ -624,12 +662,7 @@ pub fn parse_import_decimal(raw: &str) -> Result<Decimal, String> {
         }
     }
 
-    let stripped = no_sym.replace(',', "");
-    if stripped.bytes().any(|byte| matches!(byte, b'e' | b'E')) {
-        return Err(format!(
-            "Invalid decimal amount '{raw}' (exponent notation is not an exact import decimal)"
-        ));
-    }
+    let stripped = rest.replace(',', "");
     if let Some((_, frac)) = stripped.split_once('.')
         && frac.trim_end_matches('0').len() > 8
     {
@@ -637,7 +670,8 @@ pub fn parse_import_decimal(raw: &str) -> Result<Decimal, String> {
     }
 
     let parsed = Decimal::from_str(&stripped).map_err(|_| format!("Invalid decimal amount '{raw}'"))?;
-    Ok(if neg_parens { -parsed } else { parsed })
+    let is_negative = neg_parens || sign == Some('-');
+    Ok(if is_negative { -parsed } else { parsed })
 }
 
 // ---------------------------------------------------------------------------

@@ -52,6 +52,14 @@ pub struct ParsedSnapshot {
     pub objects: Vec<ParsedObject>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TableRowInventory {
+    pub non_blank_row_count: usize,
+    pub data_row_count: usize,
+    pub structural_section_row_count: usize,
+    pub structural_aggregate_row_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ParsedMember {
     pub member_name: String,
@@ -59,6 +67,7 @@ pub struct ParsedMember {
     pub byte_size: u64,
     pub content_sha256: String,
     pub row_count: usize,
+    pub row_inventory: TableRowInventory,
     pub schema_validation: MemberSchemaEvidence,
 }
 
@@ -109,6 +118,7 @@ struct TableInput {
 struct TableOutcome {
     objects: Vec<ParsedObject>,
     row_count: usize,
+    row_inventory: TableRowInventory,
     snapshot_cap_exceeded: bool,
 }
 
@@ -120,7 +130,17 @@ fn snapshot_cap_outcome(row_count: usize) -> TableOutcome {
     TableOutcome {
         objects: Vec::new(),
         row_count,
+        row_inventory: TableRowInventory::default(),
         snapshot_cap_exceeded: true,
+    }
+}
+
+fn table_error_outcome(object: ParsedObject, row_count: usize) -> TableOutcome {
+    TableOutcome {
+        objects: vec![object],
+        row_count,
+        row_inventory: TableRowInventory::default(),
+        snapshot_cap_exceeded: false,
     }
 }
 
@@ -207,6 +227,7 @@ pub fn parse_qbo_export(filename: &str, content_type: Option<&str>, bytes: &[u8]
                 byte_size: member.bytes.len() as u64,
                 content_sha256: member_hash,
                 row_count: outcome.row_count,
+                row_inventory: outcome.row_inventory,
                 schema_validation: csv_member_schema_evidence(&member),
             });
             objects.extend(outcome.objects);
@@ -386,30 +407,23 @@ fn parse_csv_member(member: &MemberInput, object_budget: usize) -> TableOutcome 
     if member.name == "__archive_quarantine__.txt" {
         let detail = String::from_utf8_lossy(&member.bytes).to_string();
         let (reason, detail) = detail.split_once(':').unwrap_or(("archive_cap_violation", &detail));
-        return TableOutcome {
-            objects: vec![quarantined_member_object(
-                &member.name,
-                None,
-                reason,
-                detail.trim_start(),
-            )],
-            row_count: 0,
-            snapshot_cap_exceeded: false,
-        };
+        return table_error_outcome(
+            quarantined_member_object(&member.name, None, reason, detail.trim_start()),
+            0,
+        );
     }
     let text = match std::str::from_utf8(&member.bytes) {
         Ok(text) => text.strip_prefix('\u{feff}').unwrap_or(text),
         Err(_) => {
-            return TableOutcome {
-                objects: vec![quarantined_member_object(
+            return table_error_outcome(
+                quarantined_member_object(
                     &member.name,
                     None,
                     "encoding_ambiguity",
                     "CSV source is not valid UTF-8",
-                )],
-                row_count: 0,
-                snapshot_cap_exceeded: false,
-            };
+                ),
+                0,
+            );
         }
     };
     let mut reader = csv::ReaderBuilder::new()
@@ -421,29 +435,27 @@ fn parse_csv_member(member: &MemberInput, object_budget: usize) -> TableOutcome 
         match record {
             Ok(record) => rows.push(record.iter().map(str::to_string).collect()),
             Err(error) => {
-                return TableOutcome {
-                    objects: vec![quarantined_member_object(
+                return table_error_outcome(
+                    quarantined_member_object(
                         &member.name,
                         None,
                         "malformed_csv",
                         &format!("CSV syntax error: {error}"),
-                    )],
-                    row_count: rows.len(),
-                    snapshot_cap_exceeded: false,
-                };
+                    ),
+                    rows.len(),
+                );
             }
         }
         if rows.len() > MAX_TABLE_ROWS + 20 {
-            return TableOutcome {
-                objects: vec![quarantined_member_object(
+            return table_error_outcome(
+                quarantined_member_object(
                     &member.name,
                     None,
                     "row_cap_exceeded",
                     &format!("CSV source exceeds {MAX_TABLE_ROWS} data rows"),
-                )],
-                row_count: rows.len(),
-                snapshot_cap_exceeded: false,
-            };
+                ),
+                rows.len(),
+            );
         }
     }
     process_table(TableInput {
@@ -654,6 +666,7 @@ fn parse_workbook_member(member: &MemberInput, object_budget: usize) -> (Vec<Par
                 byte_size: member.bytes.len() as u64,
                 content_sha256: sha256_hex(&member.bytes),
                 row_count: 0,
+                row_inventory: TableRowInventory::default(),
                 schema_validation: member_schema_evidence(&member.name, &[]),
             }],
             false,
@@ -837,6 +850,7 @@ fn parse_workbook_member(member: &MemberInput, object_budget: usize) -> (Vec<Par
             byte_size: member.bytes.len() as u64,
             content_sha256: sha256_hex(&member.bytes),
             row_count: outcome.row_count,
+            row_inventory: outcome.row_inventory,
             schema_validation,
         });
         objects.extend(outcome.objects);
@@ -2217,97 +2231,89 @@ fn workbook_cell_text(cell: &Data) -> String {
 
 fn process_table(input: TableInput) -> TableOutcome {
     if input.rows.len() > MAX_TABLE_ROWS + 20 {
-        return TableOutcome {
-            objects: vec![quarantined_member_object(
+        return table_error_outcome(
+            quarantined_member_object(
                 &input.member_name,
                 input.sheet_name.as_deref(),
                 "row_cap_exceeded",
                 &format!("table exceeds {MAX_TABLE_ROWS} data rows"),
-            )],
-            row_count: input.rows.len(),
-            snapshot_cap_exceeded: false,
-        };
+            ),
+            input.rows.len(),
+        );
     }
     if input.rows.iter().any(|row| row.len() > MAX_TABLE_COLUMNS) {
-        return TableOutcome {
-            objects: vec![quarantined_member_object(
+        return table_error_outcome(
+            quarantined_member_object(
                 &input.member_name,
                 input.sheet_name.as_deref(),
                 "column_cap_exceeded",
                 &format!("table exceeds {MAX_TABLE_COLUMNS} columns"),
-            )],
-            row_count: input.rows.len(),
-            snapshot_cap_exceeded: false,
-        };
+            ),
+            input.rows.len(),
+        );
     }
     if input.rows.iter().flatten().any(|cell| cell.len() > MAX_CELL_BYTES) {
-        return TableOutcome {
-            objects: vec![quarantined_member_object(
+        return table_error_outcome(
+            quarantined_member_object(
                 &input.member_name,
                 input.sheet_name.as_deref(),
                 "cell_cap_exceeded",
                 &format!("table contains a cell over {MAX_CELL_BYTES} bytes"),
-            )],
-            row_count: input.rows.len(),
-            snapshot_cap_exceeded: false,
-        };
+            ),
+            input.rows.len(),
+        );
     }
 
     let Some((header_index, headers)) = detect_headers(&input.rows) else {
-        return TableOutcome {
-            objects: vec![quarantined_member_object(
+        return table_error_outcome(
+            quarantined_member_object(
                 &input.member_name,
                 input.sheet_name.as_deref(),
                 "missing_header",
                 "source table has no recognizable header row",
-            )],
-            row_count: input.rows.len(),
-            snapshot_cap_exceeded: false,
-        };
+            ),
+            input.rows.len(),
+        );
     };
     let object_type = infer_object_type(&input.context, &headers);
-    let data_row_count = input
+    let is_report_layout = header_index > 0;
+    let non_blank_row_count = input
         .rows
         .iter()
         .skip(header_index + 1)
-        .filter(|row| row.iter().filter(|cell| !canonical_text(cell).is_empty()).count() > 1)
+        .filter(|row| row.iter().any(|cell| !canonical_text(cell).is_empty()))
         .count();
-    if data_row_count > MAX_TABLE_ROWS {
-        return TableOutcome {
-            objects: vec![quarantined_member_object(
+    if non_blank_row_count > MAX_TABLE_ROWS {
+        return table_error_outcome(
+            quarantined_member_object(
                 &input.member_name,
                 input.sheet_name.as_deref(),
                 "row_cap_exceeded",
-                &format!("table contains {data_row_count} data rows; maximum is {MAX_TABLE_ROWS}"),
-            )],
-            row_count: data_row_count,
-            snapshot_cap_exceeded: false,
-        };
+                &format!("table contains {non_blank_row_count} data rows; maximum is {MAX_TABLE_ROWS}"),
+            ),
+            non_blank_row_count,
+        );
     }
     let mut objects = Vec::new();
-    let mut row_count = 0_usize;
+    let mut row_inventory = TableRowInventory::default();
     let mut current_section: Option<String> = None;
 
     for (zero_index, raw_row) in input.rows.iter().enumerate().skip(header_index + 1) {
         if raw_row.iter().all(|cell| canonical_text(cell).is_empty()) {
             continue;
         }
-        let non_empty_cells = raw_row
-            .iter()
-            .map(|cell| canonical_text(cell))
-            .filter(|cell| !cell.is_empty())
-            .collect::<Vec<_>>();
-        if non_empty_cells
-            .first()
-            .is_some_and(|cell| is_report_aggregate_label(&cell.to_ascii_lowercase()))
-        {
+        row_inventory.non_blank_row_count += 1;
+        if is_proven_report_aggregate_row(is_report_layout, &headers, raw_row) {
+            row_inventory.structural_aggregate_row_count += 1;
             continue;
         }
-        if non_empty_cells.len() == 1 {
-            current_section = Some(non_empty_cells[0].clone());
+        if let Some(section_label) = proven_report_section_heading(is_report_layout, object_type, &headers, raw_row) {
+            row_inventory.structural_section_row_count += 1;
+            current_section = Some(section_label);
             continue;
         }
-        row_count += 1;
+        row_inventory.data_row_count += 1;
+        let row_count = row_inventory.data_row_count;
         if objects.len() >= input.object_budget {
             return snapshot_cap_outcome(row_count);
         }
@@ -2403,9 +2409,11 @@ fn process_table(input: TableInput) -> TableOutcome {
     }
 
     enforce_journal_debit_credit_balance(&mut objects);
+    let row_count = row_inventory.data_row_count;
     TableOutcome {
         objects,
         row_count,
+        row_inventory,
         snapshot_cap_exceeded: false,
     }
 }
@@ -2636,6 +2644,7 @@ pub(crate) fn parse_migration_date(raw: &str) -> Result<laravel::time::civil::Da
         let day_first = parse_import_date(raw, second_format);
         return match (month_first, day_first) {
             (Ok(date), Err(_)) | (Err(_), Ok(date)) => Ok(date),
+            (Ok(left), Ok(right)) if left == right => Ok(left),
             (Ok(_), Ok(_)) => Err("ambiguous_date"),
             _ => Err("invalid_date"),
         };
@@ -2723,45 +2732,150 @@ fn normalize_fields(object_type: &str, fields: &Map<String, Value>) -> Result<Ve
         let existing_amount = value_for(&normalized, "amount");
         let debit = value_for(&normalized, "debit");
         let credit = value_for(&normalized, "credit");
-        let mut direction = value_for(&normalized, "direction").map(|value| value.to_ascii_lowercase());
-        if let Some(value) = direction.as_deref()
-            && !matches!(value, "inflow" | "outflow" | "credit" | "debit")
-        {
-            return Err("invalid_direction".to_string());
-        }
-
-        let mut amount = existing_amount;
-        if amount.is_none() {
-            match (debit, credit) {
-                (Some(debit), None) => {
-                    let debit = parse_import_decimal(&debit).map_err(|_| "invalid_decimal_in_debit".to_string())?;
-                    amount = Some((-debit).normalized().to_string());
-                    direction.get_or_insert_with(|| "outflow".to_string());
-                }
-                (None, Some(credit)) => {
-                    let credit = parse_import_decimal(&credit).map_err(|_| "invalid_decimal_in_credit".to_string())?;
-                    amount = Some(credit.normalized().to_string());
-                    direction.get_or_insert_with(|| "inflow".to_string());
-                }
-                (Some(_), Some(_)) => return Err("both_debit_and_credit_in_bank_row".to_string()),
-                (None, None) => {}
-            }
-        }
-        let Some(amount) = amount else {
-            return Err("missing_required_date_or_amount".to_string());
-        };
-        let canonical_direction = match direction.as_deref() {
-            Some("inflow" | "credit") => "inflow",
-            Some("outflow" | "debit") => "outflow",
-            _ if amount.starts_with('-') => "outflow",
-            _ => "inflow",
-        };
+        let direction = value_for(&normalized, "direction");
+        let (resolved_amount, canonical_direction) = validate_bank_amount_and_direction(
+            existing_amount.as_deref(),
+            debit.as_deref(),
+            credit.as_deref(),
+            direction.as_deref(),
+        )?;
         normalized.retain(|(key, _)| key != "amount" && key != "direction");
-        normalized.push(("amount".to_string(), amount));
+        normalized.push(("amount".to_string(), resolved_amount.normalized().to_string()));
         normalized.push(("direction".to_string(), canonical_direction.to_string()));
     }
     normalized.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(normalized)
+}
+
+pub(crate) fn validate_bank_amount_and_direction(
+    amount_raw: Option<&str>,
+    debit_raw: Option<&str>,
+    credit_raw: Option<&str>,
+    direction_raw: Option<&str>,
+) -> Result<(laravel::numeric::Decimal, &'static str), String> {
+    let parse_opt = |raw: Option<&str>, key: &str| -> Result<Option<laravel::numeric::Decimal>, String> {
+        let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+        let decimal = parse_import_decimal(raw).map_err(|_| format!("invalid_decimal_in_{key}"))?;
+        if decimal.abs() >= laravel::numeric::Decimal::from(1_000_000_000_000_i64) {
+            return Err(format!("amount_out_of_range_in_{key}"));
+        }
+        if decimal == laravel::numeric::Decimal::from(0) {
+            return Err(format!("zero_amount_in_{key}"));
+        }
+        if decimal < laravel::numeric::Decimal::from(0) && matches!(key, "debit" | "credit") {
+            return Err(format!("negative_amount_in_{key}"));
+        }
+        Ok(Some(decimal))
+    };
+
+    let amount = parse_opt(amount_raw, "amount")?;
+    let debit = parse_opt(debit_raw, "debit")?;
+    let credit = parse_opt(credit_raw, "credit")?;
+
+    let side = match (debit, credit) {
+        (Some(_), Some(_)) => return Err("both_debit_and_credit_in_bank_row".to_string()),
+        (Some(debit), None) => Some((-debit, "outflow")),
+        (None, Some(credit)) => Some((credit, "inflow")),
+        (None, None) => None,
+    };
+
+    let resolved_amount = match (amount, side) {
+        (Some(amount), Some((side_amount, _))) => {
+            if amount != side_amount {
+                return Err("conflicting_bank_amount_columns".to_string());
+            }
+            amount
+        }
+        (Some(amount), None) => amount,
+        (None, Some((side_amount, _))) => side_amount,
+        (None, None) => return Err("missing_required_date_or_amount".to_string()),
+    };
+
+    let explicit_direction = match direction_raw.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if !value.is_empty() => match value.as_str() {
+            "inflow" | "credit" => Some("inflow"),
+            "outflow" | "debit" => Some("outflow"),
+            _ => return Err("invalid_direction".to_string()),
+        },
+        _ => None,
+    };
+
+    let inferred_direction = if resolved_amount < laravel::numeric::Decimal::from(0) {
+        "outflow"
+    } else {
+        "inflow"
+    };
+    if let Some(explicit) = explicit_direction
+        && explicit != inferred_direction
+    {
+        return Err("bank_amount_direction_mismatch".to_string());
+    }
+
+    Ok((resolved_amount, explicit_direction.unwrap_or(inferred_direction)))
+}
+
+fn is_numeric_header(header: &str) -> bool {
+    matches!(header, "amount" | "debit" | "credit" | "balance" | "rate" | "quantity")
+        || header.ends_with("_amount")
+        || header.ends_with("_balance")
+}
+
+fn is_proven_report_aggregate_row(is_report_layout: bool, headers: &[String], raw_row: &[String]) -> bool {
+    if !is_report_layout {
+        return false;
+    }
+    let Some(first_cell) = raw_row.first().map(|cell| canonical_text(cell)) else {
+        return false;
+    };
+    if first_cell.is_empty() || !is_report_aggregate_label(&first_cell.to_ascii_lowercase()) {
+        return false;
+    }
+    for (index, cell) in raw_row.iter().enumerate() {
+        let text = canonical_text(cell);
+        if text.is_empty() {
+            continue;
+        }
+        let header = headers.get(index).map(String::as_str).unwrap_or("");
+        if header.contains("date") && parse_migration_date(&text).is_ok() {
+            return false;
+        }
+        if index > 0 && !is_numeric_header(header) {
+            return false;
+        }
+    }
+    true
+}
+
+fn proven_report_section_heading(
+    is_report_layout: bool,
+    object_type: &str,
+    headers: &[String],
+    raw_row: &[String],
+) -> Option<String> {
+    if !is_report_layout || !matches!(object_type, "journal_entry" | "opening_balance") {
+        return None;
+    }
+    let non_empty = raw_row
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cell)| {
+            let text = canonical_text(cell);
+            (!text.is_empty()).then_some((index, text))
+        })
+        .collect::<Vec<_>>();
+    if non_empty.len() != 1 {
+        return None;
+    }
+    let (col_index, label) = &non_empty[0];
+    if headers.get(*col_index).is_some_and(|h| is_numeric_header(h)) {
+        return None;
+    }
+    if parse_migration_date(label).is_ok() || parse_import_decimal(label).is_ok() {
+        return None;
+    }
+    Some(label.clone())
 }
 
 struct RowOutcome<'a> {

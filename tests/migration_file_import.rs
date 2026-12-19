@@ -1736,3 +1736,286 @@ async fn migration_import_http_requires_authorized_human_role(app: Application) 
     unauthenticated.assert_status(401);
     Ok(())
 }
+
+#[laravel::test]
+async fn pr_a_regression_preserves_valid_rows_and_tracks_row_inventory() -> laravel::Result<()> {
+    let bank_csv = concat!(
+        "Description,Date,Amount\n",
+        "Coffee,2026-11-01,100.12345678\n",
+        "Subtotal Cafe,2026-11-02,42.00\n",
+    );
+    let parsed = parse_qbo_export("Bank.csv", None, bank_csv.as_bytes()).expect("bank csv parses");
+    assert_eq!(parsed.object_count, 2);
+    assert_eq!(parsed.quarantined_count, 0);
+    assert_eq!(parsed.members[0].row_inventory.non_blank_row_count, 2);
+    assert_eq!(parsed.members[0].row_inventory.data_row_count, 2);
+    assert_eq!(parsed.members[0].row_inventory.structural_aggregate_row_count, 0);
+    assert_eq!(parsed.members[0].row_inventory.structural_section_row_count, 0);
+    let sum: laravel::numeric::Decimal = parsed
+        .objects
+        .iter()
+        .map(|obj| {
+            let raw = obj.canonical_payload_json["normalized"]["amount"]
+                .as_str()
+                .expect("normalized amount");
+            app::accounting::parse_import_decimal(raw).expect("exact decimal")
+        })
+        .fold(laravel::numeric::Decimal::from(0), |acc, val| acc + val);
+    assert_eq!(sum.normalized().to_string(), "142.12345678");
+
+    let customers_csv = "Name,Email\nAna,\nBen,ben@example.com\n";
+    let parsed_customers = parse_qbo_export("Customers.csv", None, customers_csv.as_bytes()).expect("customers parse");
+    assert_eq!(parsed_customers.object_count, 2);
+    assert_eq!(parsed_customers.quarantined_count, 0);
+    assert_eq!(
+        parsed_customers.objects[0].canonical_payload_json["fields"]["name"],
+        json!("Ana")
+    );
+    assert_eq!(
+        parsed_customers.objects[1].canonical_payload_json["fields"]["name"],
+        json!("Ben")
+    );
+
+    // Class & location exports preceded by a report title must preserve name-only rows.
+    let classes_csv = "QuickBooks Online\nClass List\nName,Active\nNorth,\nSouth,Yes\n";
+    let parsed_classes = parse_qbo_export("Classes.csv", None, classes_csv.as_bytes()).expect("classes parse");
+    assert_eq!(parsed_classes.object_count, 2);
+    assert_eq!(parsed_classes.quarantined_count, 0);
+    assert_eq!(
+        parsed_classes.objects[0].canonical_payload_json["fields"]["name"],
+        json!("North")
+    );
+
+    let locations_csv = "QuickBooks Online\nLocation List\nName,Active\nManila,\nCebu,Yes\n";
+    let parsed_locations = parse_qbo_export("Locations.csv", None, locations_csv.as_bytes()).expect("locations parse");
+    assert_eq!(parsed_locations.object_count, 2);
+    assert_eq!(parsed_locations.quarantined_count, 0);
+    assert_eq!(
+        parsed_locations.objects[0].canonical_payload_json["fields"]["name"],
+        json!("Manila")
+    );
+
+    // Indented report section headings in General Ledger exports must be treated as structural headings.
+    let indented_gl = concat!(
+        "QuickBooks Online\n",
+        "General Ledger\n",
+        "date,transaction_type,transaction_id,memo,account,debit,credit\n",
+        ",Operating Account,,,,,\n",
+        "11/13/2026,Journal,T-1,Opening,Checking,50.00,\n",
+        "11/13/2026,Journal,T-1,Opening,Revenue,,50.00\n",
+        "Total for Operating Account,,,,,50.00,\n",
+    );
+    let parsed_gl = parse_qbo_export("GeneralLedger.csv", None, indented_gl.as_bytes()).expect("indented gl parses");
+    assert_eq!(parsed_gl.object_count, 2);
+    assert_eq!(parsed_gl.quarantined_count, 0);
+    assert_eq!(parsed_gl.members[0].row_inventory.structural_section_row_count, 1);
+    assert_eq!(parsed_gl.members[0].row_inventory.structural_aggregate_row_count, 1);
+
+    // Titled bank export with an incomplete description-only row must quarantine it, never drop it as a heading.
+    let titled_bank =
+        "QuickBooks Online\nBank Transactions\nDate,Description,Amount\n,Orphan Coffee,\n2026-11-01,Valid,10.00\n";
+    let parsed_titled_bank = parse_qbo_export("Bank.csv", None, titled_bank.as_bytes()).expect("titled bank parses");
+    assert_eq!(parsed_titled_bank.object_count, 2);
+    assert_eq!(parsed_titled_bank.quarantined_count, 1);
+    assert_eq!(
+        parsed_titled_bank.members[0].row_inventory.structural_section_row_count,
+        0
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_a_regression_rejects_conflicting_bank_amounts_malformed_decimals_and_accepts_equal_dates()
+-> laravel::Result<()> {
+    let conflicting = concat!(
+        "Date,Description,Amount,Debit,Credit\n",
+        "2026-11-01,Three columns,100.12345678,300,200\n",
+        "2026-11-02,Scale8 mismatch,100.12345678,,100.12345679\n",
+        "2026-11-03,Opposite sign,100.00,100.00,\n",
+        "2026-11-04,Consistent outflow,-100.12345678,100.12345678,\n",
+        "2026-11-05,Consistent inflow,250.50,,250.50\n",
+    );
+    let parsed = parse_qbo_export("Bank.csv", None, conflicting.as_bytes()).expect("bank conflicts parse");
+    assert_eq!(parsed.object_count, 5);
+    assert_eq!(parsed.quarantined_count, 3);
+    assert_eq!(
+        parsed.objects[0].disposition_reason.as_deref(),
+        Some("both_debit_and_credit_in_bank_row")
+    );
+    assert_eq!(
+        parsed.objects[1].disposition_reason.as_deref(),
+        Some("conflicting_bank_amount_columns")
+    );
+    assert_eq!(
+        parsed.objects[2].disposition_reason.as_deref(),
+        Some("conflicting_bank_amount_columns")
+    );
+    assert_eq!(parsed.objects[3].disposition, "pending");
+    assert_eq!(
+        parsed.objects[3].canonical_payload_json["normalized"]["amount"],
+        json!("-100.12345678")
+    );
+    assert_eq!(
+        parsed.objects[3].canonical_payload_json["normalized"]["direction"],
+        json!("outflow")
+    );
+    assert_eq!(parsed.objects[4].disposition, "pending");
+    assert_eq!(
+        parsed.objects[4].canonical_payload_json["normalized"]["amount"],
+        json!("250.5")
+    );
+    assert_eq!(
+        parsed.objects[4].canonical_payload_json["normalized"]["direction"],
+        json!("inflow")
+    );
+
+    let malformed_money = concat!(
+        "Date,Description,Amount\n",
+        "2026-11-01,Double neg,(-100.12345678)\n",
+        "2026-11-02,Embedded symbol,1$25.00\n",
+        "2026-11-03,Double currency,PHPPHP 125.00\n",
+        "2026-11-04,Parens outflow,(125.00)\n",
+        "2026-11-05,Minus outflow,-PHP 125.00\n",
+        "2026-11-06,Grouped inflow,\"₱1,250.50\"\n",
+    );
+    let parsed_money = parse_qbo_export("Bank.csv", None, malformed_money.as_bytes()).expect("money cases parse");
+    assert_eq!(parsed_money.object_count, 6);
+    assert_eq!(parsed_money.quarantined_count, 3);
+    for (idx, obj) in parsed_money.objects.iter().enumerate().take(3) {
+        assert_eq!(
+            obj.disposition_reason.as_deref(),
+            Some("invalid_decimal_in_amount"),
+            "row {idx} must be quarantined"
+        );
+    }
+    assert_eq!(
+        parsed_money.objects[3].canonical_payload_json["normalized"]["amount"],
+        json!("-125")
+    );
+    assert_eq!(
+        parsed_money.objects[3].canonical_payload_json["normalized"]["direction"],
+        json!("outflow")
+    );
+    assert_eq!(
+        parsed_money.objects[4].canonical_payload_json["normalized"]["amount"],
+        json!("-125")
+    );
+    assert_eq!(
+        parsed_money.objects[4].canonical_payload_json["normalized"]["direction"],
+        json!("outflow")
+    );
+    assert_eq!(
+        parsed_money.objects[5].canonical_payload_json["normalized"]["amount"],
+        json!("1250.5")
+    );
+
+    let dates = concat!(
+        "Date,Description,Amount\n",
+        "11/11/2026,Equal slash,10.00\n",
+        "03-03-2026,Equal dash,20.00\n",
+        "03/04/2026,Ambiguous,30.00\n",
+        "02/30/2026,Impossible,40.00\n",
+    );
+    let parsed_dates = parse_qbo_export("Bank.csv", None, dates.as_bytes()).expect("date cases parse");
+    assert_eq!(parsed_dates.object_count, 4);
+    assert_eq!(parsed_dates.quarantined_count, 2);
+    assert_eq!(
+        parsed_dates.objects[0].canonical_payload_json["normalized"]["date"],
+        json!("2026-11-11")
+    );
+    assert_eq!(
+        parsed_dates.objects[1].canonical_payload_json["normalized"]["date"],
+        json!("2026-03-03")
+    );
+    assert_eq!(
+        parsed_dates.objects[2].disposition_reason.as_deref(),
+        Some("ambiguous_date_in_date")
+    );
+    assert_eq!(
+        parsed_dates.objects[3].disposition_reason.as_deref(),
+        Some("invalid_date_in_date")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_a_regression_independent_inventory_detects_dropped_source_object(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = workspace(&app, "migration-dropped-row").await;
+    let csv = concat!(
+        "Description,Date,Amount\n",
+        "Coffee,2026-11-01,100.12345678\n",
+        "Subtotal Cafe,2026-11-02,42.00\n",
+    );
+    let imported = with_workspace_context(ws_id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_ctx| {
+        MigrationSnapshotImportService::import(MigrationSnapshotImportInput {
+            workspace_id: ws_id,
+            actor_user_id: owner.id as i64,
+            filename: "Bank.csv".to_string(),
+            content_type: Some("text/csv".to_string()),
+            bytes: csv.as_bytes().to_vec(),
+            idempotency_key: "dropped-row-test".to_string(),
+            cutoff_date: Date::new(2026, 11, 30).unwrap(),
+            migration_mode: "full_history".to_string(),
+            source_product_region: Some("US".to_string()),
+        })
+        .await
+    })
+    .await?;
+
+    // Simulate a legacy/dropped-row artifact: store a second immutable source artifact
+    // containing 2 bank rows with no corresponding persisted migration_objects.
+    let unpersisted_artifact_id = laravel::str::uuid();
+    let unpersisted_corr = laravel::str::uuid();
+    let unpersisted_bytes = csv.as_bytes().to_vec();
+    let unpersisted_hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&unpersisted_bytes))
+    };
+    let unpersisted_len = unpersisted_bytes.len() as i64;
+    let owner_id = owner.id as i64;
+    db::query!(
+        "INSERT INTO migration_source_artifacts (
+             id, workspace_id, batch_id, artifact_kind, filename, content_type, byte_size,
+             content_sha256, payload_sha256, data, parser_version, encryption_state,
+             redaction_state, retention_class, metadata, actor_type, actor_user_id, correlation_id
+         ) VALUES (
+             {unpersisted_artifact_id}, {ws_id}, {imported.batch_id}, 'csv', 'DroppedBank.csv', 'text/csv', {unpersisted_len},
+             {unpersisted_hash}, {unpersisted_hash}, {unpersisted_bytes}, 'books.qbo-file-parser.v1', 'plaintext_bounded',
+             'none', 'migration_evidence', '{{}}'::jsonb, 'user', {owner_id}, {unpersisted_corr}
+         )"
+    )
+    .insert()
+    .await?;
+
+    let validation = with_workspace_context(ws_id, Some(owner.id as i64), WorkspaceRole::Owner, async move |_ctx| {
+        app::migration::verification::MigrationVerificationService::validate_pre_commit(
+            ws_id,
+            imported.batch_id,
+            owner.id as i64,
+        )
+        .await
+    })
+    .await?;
+    assert_eq!(validation.overall_result, "failed");
+    let count_mismatch: i64 = db::query!(
+        "SELECT COUNT(*) FROM migration_exceptions
+         WHERE workspace_id = {ws_id}
+           AND verification_report_id = {validation.verification_report_id}
+           AND reason_code = 'source_inventory_count_mismatch'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(count_mismatch, 1);
+    let bank_mismatch: i64 = db::query!(
+        "SELECT COUNT(*) FROM migration_exceptions
+         WHERE workspace_id = {ws_id}
+           AND verification_report_id = {validation.verification_report_id}
+           AND reason_code = 'source_bank_inventory_mismatch'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert!(bank_mismatch >= 1);
+    Ok(())
+}
