@@ -1553,6 +1553,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                             isBusy={isBusy}
                                             onConfirmMatch={(slId, jlId) => void handleMatchPair(slId, jlId)}
                                             onUnmatch={(matchId) => void handleUnmatch(matchId)}
+                                            workspaceSlug={slug}
+                                            onGatedMatchMutated={() => router.reload({ preserveUrl: true })}
                                             onChooseDifferentEntry={() => {
                                                 setChosenLedgerLineId(null);
                                                 setMatchFilter('unmatched');
