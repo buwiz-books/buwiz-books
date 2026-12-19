@@ -91,7 +91,7 @@ impl MigrationSnapshotImportService {
         enforce_empty_workspace(workspace_id).await?;
         let preview = parse_qbo_export(&input.filename, input.content_type.as_deref(), &input.bytes)
             .map_err(|message| laravel::abort_with(StatusCode::UNPROCESSABLE_ENTITY, message))?;
-        let is_unusable_upload = preview.object_count > 0 && preview.quarantined_count == preview.object_count;
+        let is_unusable_upload = preview.object_count == 0 || preview.quarantined_count == preview.object_count;
         if is_unusable_upload {
             assert_workspace_allows_onboarding_without_trial(workspace_id).await?;
         } else {
@@ -223,7 +223,7 @@ impl MigrationSnapshotImportService {
             actor_user_id,
         )
         .await?;
-        let next_batch_status = if parsed.object_count > 0 && parsed.quarantined_count == parsed.object_count {
+        let next_batch_status = if parsed.object_count == 0 || parsed.quarantined_count == parsed.object_count {
             "quarantined"
         } else {
             "mapping_review"
