@@ -4,6 +4,13 @@
 **Target Stack:** `laravel-rust` `0.2.0` (Rust 1.99+, Axum, SQLx, Inertia/React) + PostgreSQL 16+  
 **Reference Audited:** `hexuria/buwiz-books` (schema, COA/mappings, money, RLS, period locks, reconciliation triggers `0041`–`0053`, permissions)
 
+**Status (2026-12-19):** Built, apart from the two items below. Every step of the build sequence in [§5](#5-ordered-build-sequence) is on `main`: schema, RLS, seeders and auth (#2), the ledger engine, amendments and period close (#4), reconciliation, reports, the tax API, realtime and webhooks (#8), Inertia wiring and settings (#11), and COA presets and import (#13). The "Deferred (Post-v1)" column in §1 is still deferred. The rest of this document is the original plan; `v1-decisions.md` records where the build departed from it (for example `reconciliation_matches` instead of `statement_line_matches`).
+
+Planned here and not found on `main`:
+
+- **`posting_rules` (§1, §3.2):** no table or code by that name.
+- **Streamed CSV exports (§4.1):** exports are built in memory; nothing uses `Download::try_stream`.
+
 ---
 
 ## 1. v1 Scope vs Deferred

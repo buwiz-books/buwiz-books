@@ -1,5 +1,7 @@
 # Reconciliation Smart Matching, Exceptions, Index Status & Smart Upload Contract
 
+> **Built (2026-12-19).** On `main` (#28, #30), covered by `tests/reconciliation_smart_matching.rs`. Image and PDF reading was added later under `../statement-vision-extraction-plan.md`. Kept as the reference for these endpoints.
+
 Agreed backend–frontend contract for the 6 reconciliation workflow enhancements in Books.
 
 ## Scope & RBAC

@@ -1,5 +1,7 @@
 # Category Detail Page & Category Manager List Gaps Contract
 
+> **Built (2026-12-19).** On `main` (#31, #32, #34), covered by `tests/category_activity.rs`. Kept as the reference for these endpoints.
+
 Agreed backend–frontend contract for porting the Category Detail page, category comments store, auto-numbering on create, and list deep-linking in Books (aligned with `category-manager-plan.md`).
 
 ## Scope, Accounting Invariants & RBAC
