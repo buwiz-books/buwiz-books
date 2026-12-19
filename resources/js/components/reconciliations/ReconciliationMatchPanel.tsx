@@ -79,6 +79,8 @@ interface ReconciliationMatchPanelProps {
 
 type MatchSidebarTab = 'match' | 'issues' | 'notes' | 'activity';
 
+const persistedReceiptsByReconciliation = new Map<string, Record<string, ReconciliationMatchReceipt>>();
+
 function normalizeRef(ref: string | null | undefined): string {
     return (ref ?? '')
         .trim()
@@ -121,15 +123,30 @@ export default function ReconciliationMatchPanel({
     workspaceSlug,
     onGatedMatchMutated,
 }: ReconciliationMatchPanelProps) {
+    const receiptStoreKey = `${workspaceSlug ?? ''}:${reconciliation.id}`;
     const [tab, setTab] = useState<MatchSidebarTab>('match');
     const [gatedBusy, setGatedBusy] = useState(false);
     const [gatedError, setGatedError] = useState<string | null>(null);
     const [matchPreview, setMatchPreview] = useState<ReconciliationMatchPreview | null>(null);
     const [receiptsByStatementLine, setReceiptsByStatementLine] = useState<Record<string, ReconciliationMatchReceipt>>(
-        {},
+        () => persistedReceiptsByReconciliation.get(receiptStoreKey) ?? {},
     );
     const [unmatchPreview, setUnmatchPreview] = useState<ReconciliationUnmatchPreview | null>(null);
     const [lastUnmatchReceipt, setLastUnmatchReceipt] = useState<ReconciliationMatchReceipt | null>(null);
+
+    function updateReceipts(
+        updater: (prev: Record<string, ReconciliationMatchReceipt>) => Record<string, ReconciliationMatchReceipt>,
+    ) {
+        setReceiptsByStatementLine((prev) => {
+            const next = updater(prev);
+            if (Object.keys(next).length === 0) {
+                persistedReceiptsByReconciliation.delete(receiptStoreKey);
+            } else {
+                persistedReceiptsByReconciliation.set(receiptStoreKey, next);
+            }
+            return next;
+        });
+    }
 
     const selectedStatementLineId = selectedStatementLine?.id ?? null;
     const candidateJournalLineId = candidateLedgerLine?.journal_line_id ?? null;
@@ -153,9 +170,9 @@ export default function ReconciliationMatchPanel({
     }, []);
 
     useEffect(() => {
-        setReceiptsByStatementLine({});
+        setReceiptsByStatementLine(persistedReceiptsByReconciliation.get(receiptStoreKey) ?? {});
         setLastUnmatchReceipt(null);
-    }, [reconciliation.id]);
+    }, [receiptStoreKey]);
 
     const activeReceipt = useMemo(() => {
         if (!selectedStatementLineId || !matchedRecord) return null;
@@ -237,7 +254,7 @@ export default function ReconciliationMatchPanel({
         }
         if (result.receipt) {
             const receipt = result.receipt;
-            setReceiptsByStatementLine((prev) => ({ ...prev, [receipt.statement_line_id]: receipt }));
+            updateReceipts((prev) => ({ ...prev, [receipt.statement_line_id]: receipt }));
             setMatchPreview(null);
             setLastUnmatchReceipt(null);
             onGatedMatchMutated?.();
@@ -294,7 +311,7 @@ export default function ReconciliationMatchPanel({
         }
         if (result.receipt) {
             const receipt = result.receipt;
-            setReceiptsByStatementLine((prev) => {
+            updateReceipts((prev) => {
                 const next = { ...prev };
                 delete next[receipt.statement_line_id];
                 return next;
