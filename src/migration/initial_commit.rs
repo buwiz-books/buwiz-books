@@ -102,6 +102,7 @@ impl MigrationInitialCommitService {
             db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
                 .statement()
                 .await?;
+            let authority = load_workspace_authority_state(workspace_id, true).await?;
             let batch = load_batch(workspace_id, batch_id, true).await?;
             if batch.batch_kind != "initial_migration" {
                 return Err(laravel::abort_with(
@@ -145,6 +146,16 @@ impl MigrationInitialCommitService {
                     | "parallel_running"
             ) {
                 return Ok(BeginOutcome::AlreadyCommitted);
+            }
+
+            if !authority.is_active_migration_trial() {
+                return Err(laravel::abort_with(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "workspace authority state ({}/{}) does not permit initial migration commit; an active migration_trial is required",
+                        authority.current_authoritative_system, authority.migration_interaction_mode
+                    ),
+                ));
             }
 
             if batch.status == "committing" {
@@ -296,6 +307,48 @@ struct PreCommitReportRow {
     report_sha256: String,
 }
 
+#[derive(db::FromRow)]
+struct WorkspaceAuthorityRow {
+    current_authoritative_system: String,
+    migration_interaction_mode: String,
+}
+
+impl WorkspaceAuthorityRow {
+    fn is_active_migration_trial(&self) -> bool {
+        self.current_authoritative_system == "quickbooks_online" && self.migration_interaction_mode == "migration_trial"
+    }
+}
+
+async fn load_workspace_authority_state(
+    workspace_id: Uuid,
+    for_update: bool,
+) -> laravel::Result<WorkspaceAuthorityRow> {
+    let row: Option<WorkspaceAuthorityRow> = if for_update {
+        db::query!(
+            "SELECT current_authoritative_system, migration_interaction_mode
+             FROM workspace_migration_states
+             WHERE workspace_id = {workspace_id}
+             FOR UPDATE"
+        )
+        .select_one_as()
+        .await?
+    } else {
+        db::query!(
+            "SELECT current_authoritative_system, migration_interaction_mode
+             FROM workspace_migration_states
+             WHERE workspace_id = {workspace_id}"
+        )
+        .select_one_as()
+        .await?
+    };
+    row.ok_or_else(|| {
+        laravel::abort_with(
+            StatusCode::CONFLICT,
+            "workspace migration authority state is not initialized",
+        )
+    })
+}
+
 async fn load_batch(workspace_id: Uuid, batch_id: Uuid, for_update: bool) -> laravel::Result<BatchRow> {
     let row: Option<BatchRow> = if for_update {
         db::query!(
@@ -407,11 +460,17 @@ async fn build_preview(workspace_id: Uuid, batch: &BatchRow) -> laravel::Result<
         None => (None, None, None),
     };
 
+    let authority = load_workspace_authority_state(workspace_id, false).await.ok();
     let blocking_reason = if batch.batch_kind != "initial_migration" {
         Some(format!(
             "Initial commit coordinator applies only to initial_migration batches (batch kind is {})",
             batch.batch_kind
         ))
+    } else if !authority
+        .as_ref()
+        .is_some_and(WorkspaceAuthorityRow::is_active_migration_trial)
+    {
+        Some("Workspace is not in an active migration_trial state".to_string())
     } else if !matches!(batch.status.as_str(), "ready_for_commit" | "committing") {
         Some(format!(
             "Batch must be in ready_for_commit or committing status (currently {})",
