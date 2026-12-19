@@ -158,6 +158,13 @@ impl MigrationInitialCommitService {
                 ));
             }
 
+            if has_competing_committed_initial_batch(workspace_id, batch_id).await? {
+                return Err(laravel::abort_with(
+                    StatusCode::CONFLICT,
+                    "another initial migration batch has already committed or started committing in this workspace",
+                ));
+            }
+
             if batch.status == "committing" {
                 return Ok(BeginOutcome::Proceed { resumed: true });
             }
@@ -347,6 +354,49 @@ async fn load_workspace_authority_state(
             "workspace migration authority state is not initialized",
         )
     })
+}
+
+async fn has_competing_committed_initial_batch(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<bool> {
+    let competing: bool = db::query!(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM migration_batches
+             WHERE workspace_id = {workspace_id}
+               AND id <> {batch_id}
+               AND batch_kind = 'initial_migration'
+               AND status IN (
+                   'committing', 'committed', 'verifying', 'verified',
+                   'remediation_required', 'remediating', 'parallel_running',
+                   'cutover_ready', 'cutover_completed'
+               )
+         ) OR EXISTS (
+             SELECT 1
+             FROM migration_operations
+             WHERE workspace_id = {workspace_id}
+               AND batch_id <> {batch_id}
+               AND operation_type IN ('apply_reference_data', 'commit_journal_history', 'stage_bank_transactions')
+               AND status IN ('running', 'succeeded')
+         ) OR EXISTS (
+             SELECT 1
+             FROM journal_headers
+             WHERE workspace_id = {workspace_id}
+               AND status = 'posted'
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM migration_target_links links
+                   JOIN migration_objects objects
+                     ON objects.workspace_id = links.workspace_id
+                    AND objects.id = links.migration_object_id
+                   WHERE links.workspace_id = {workspace_id}
+                     AND links.journal_header_id = journal_headers.id
+                     AND objects.batch_id = {batch_id}
+               )
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    Ok(competing)
 }
 
 async fn load_batch(workspace_id: Uuid, batch_id: Uuid, for_update: bool) -> laravel::Result<BatchRow> {
