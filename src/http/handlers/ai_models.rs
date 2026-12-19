@@ -168,7 +168,11 @@ pub async fn update(
             )
             .update()
             .await?;
-            prune_from_chains(ws_id, &[id], enabled.then_some(&capabilities)).await?;
+            if enabled {
+                prune_from_chains(ws_id, Prune::Undeclared(id, &capabilities)).await?;
+            } else {
+                prune_from_chains(ws_id, Prune::Gone(&[id])).await?;
+            }
             settings_payload(ws_id).await
         })
         .await?;
@@ -189,26 +193,33 @@ pub async fn destroy(
             db::query!("DELETE FROM ai_models WHERE workspace_id = {ws_id} AND id = {id}")
                 .delete()
                 .await?;
-            prune_from_chains(ws_id, &[id], None).await?;
+            prune_from_chains(ws_id, Prune::Gone(&[id])).await?;
             settings_payload(ws_id).await
         })
         .await?;
     Ok(Json(payload))
 }
 
-/// Drops models from every chain they can no longer serve, so saved chains only hold eligible models.
-/// `capabilities` is the models' remaining declarations, or `None` when they are disabled or deleted.
-pub(crate) async fn prune_from_chains(
-    ws_id: Uuid,
-    ids: &[Uuid],
-    capabilities: Option<&DbJson<Vec<String>>>,
-) -> laravel::Result<()> {
+/// Which chains models leave.
+pub(crate) enum Prune<'a> {
+    /// One enabled model, with what it still declares: it leaves the defaults of the other capabilities.
+    Undeclared(Uuid, &'a DbJson<Vec<String>>),
+    /// Disabled or deleted models: they leave every chain.
+    Gone(&'a [Uuid]),
+}
+
+/// Drops models from the chains they can no longer serve, so saved chains only hold eligible models.
+pub(crate) async fn prune_from_chains(ws_id: Uuid, prune: Prune<'_>) -> laravel::Result<()> {
+    let (ids, declared) = match prune {
+        Prune::Undeclared(id, declared) => (vec![id], Some(declared)),
+        Prune::Gone(ids) => (ids.to_vec(), None),
+    };
     if ids.is_empty() {
         return Ok(());
     }
     let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-    let keep_all = capabilities.is_none();
-    let declared = capabilities.cloned().unwrap_or(DbJson(Vec::new()));
+    let keep_all = declared.is_none();
+    let declared = declared.cloned().unwrap_or(DbJson(Vec::new()));
     db::query!(
         "UPDATE ai_capability_defaults
          SET model_ids = model_ids - ARRAY[{...ids}]::text[], updated_at = now()
