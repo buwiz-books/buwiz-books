@@ -1,6 +1,7 @@
 pub mod bank_staging;
 pub mod cutover;
 pub mod file_import;
+pub mod initial_commit;
 pub mod journal_history;
 pub mod mapping_review;
 pub mod parallel_run;
