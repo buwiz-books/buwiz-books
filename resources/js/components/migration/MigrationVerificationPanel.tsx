@@ -111,6 +111,23 @@ function resultClasses(result: string) {
     }
 }
 
+interface InitialCommitPreviewData {
+    batch_id: string;
+    batch_kind: string;
+    batch_status: string;
+    batch_version: number;
+    pre_commit_verification_report_id: string | null;
+    pre_commit_verification_result: string | null;
+    can_commit: boolean;
+    resumable: boolean;
+    blocking_reason: string | null;
+    reference_object_count: number;
+    journal_object_count: number;
+    bank_object_count: number;
+    completed_operations: string[];
+    approval_hash: string | null;
+}
+
 function batchStatusClasses(status: string) {
     switch (status) {
         case 'verified':
@@ -291,6 +308,68 @@ export function MigrationVerificationPanel({
         }
         void loadDetail(selectedReportId);
     }, [selectedReportId, loadDetail]);
+
+    const [initialCommitPreview, setInitialCommitPreview] = useState<InitialCommitPreviewData | null>(null);
+    const [initialCommitPreviewLoading, setInitialCommitPreviewLoading] = useState(false);
+    const [initialCommitApproved, setInitialCommitApproved] = useState(false);
+    const [initialCommitNote, setInitialCommitNote] = useState('');
+
+    const showInitialCommitPanel =
+        batchKind === 'initial_migration' && ['ready_for_commit', 'committing'].includes(batchStatus);
+
+    const loadInitialCommitPreview = useCallback(async () => {
+        if (!slug || !showInitialCommitPanel) {
+            setInitialCommitPreview(null);
+            return;
+        }
+        setInitialCommitPreviewLoading(true);
+        try {
+            const response = await fetch(workspacePath(slug, `/migration/batches/${batchId}/initial-commit-preview`), {
+                credentials: 'same-origin',
+                headers: getJsonHeaders(),
+            });
+            if (!response.ok) {
+                setInitialCommitPreview(null);
+                return;
+            }
+            const body = (await response.json()) as { preview?: InitialCommitPreviewData };
+            setInitialCommitPreview(body.preview ?? null);
+        } catch {
+            setInitialCommitPreview(null);
+        } finally {
+            setInitialCommitPreviewLoading(false);
+        }
+    }, [slug, batchId, showInitialCommitPanel]);
+
+    useEffect(() => {
+        setInitialCommitApproved(false);
+        setInitialCommitNote('');
+        void loadInitialCommitPreview();
+    }, [loadInitialCommitPreview, batchStatus, batchEventCount]);
+
+    const runInitialCommit = async () => {
+        if (
+            !initialCommitPreview?.can_commit ||
+            !initialCommitPreview.pre_commit_verification_report_id ||
+            !initialCommitPreview.approval_hash ||
+            !initialCommitApproved
+        ) {
+            return;
+        }
+        await runPost(
+            'initial-commit',
+            `/migration/batches/${batchId}/initial-commit`,
+            {
+                pre_commit_verification_report_id: initialCommitPreview.pre_commit_verification_report_id,
+                approval_hash: initialCommitPreview.approval_hash,
+                explicit_approval: true,
+                approval_note: initialCommitNote.trim() || null,
+            },
+            initialCommitPreview.resumable
+                ? 'Initial migration commit resumed and completed.'
+                : 'Initial migration committed. Run post-commit verification next.',
+        );
+    };
 
     const runPost = async (key: string, path: string, body: Record<string, unknown>, success: string) => {
         if (!canManage) return;
@@ -620,8 +699,139 @@ export function MigrationVerificationPanel({
                         </div>
                     </div>
                 )}
+                {showInitialCommitPanel && (
+                    <div className="mt-3 rounded-xl border border-teal-200 bg-teal-50/60 p-4 dark:border-teal-900 dark:bg-teal-950/30">
+                        <div className="flex flex-col gap-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h3 className="text-sm font-semibold text-teal-950 dark:text-teal-100">
+                                        {batchStatus === 'committing'
+                                            ? 'Resume initial migration commit'
+                                            : 'Approve & commit initial migration'}
+                                    </h3>
+                                    <p className="mt-0.5 text-xs text-teal-900/80 dark:text-teal-200/80">
+                                        Applies approved reference data, posts journal history, and stages bank
+                                        transactions via canonical ingestion. Completed steps replay idempotently if
+                                        resumed.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    className={buttonSecondary}
+                                    disabled={initialCommitPreviewLoading || running !== null}
+                                    onClick={() => void loadInitialCommitPreview()}
+                                >
+                                    <RefreshCw
+                                        className={cx('h-4 w-4', initialCommitPreviewLoading && 'animate-spin')}
+                                    />
+                                    Refresh preview
+                                </button>
+                            </div>
+                            {initialCommitPreviewLoading && !initialCommitPreview ? (
+                                <p className="flex items-center gap-2 text-xs text-teal-900 dark:text-teal-200">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading commit preview…
+                                </p>
+                            ) : initialCommitPreview ? (
+                                <>
+                                    <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                        <div className="rounded-lg border border-teal-200/80 bg-white/80 px-3 py-2 dark:border-teal-900/80 dark:bg-slate-900/70">
+                                            <dt className="text-xs text-slate-500 dark:text-slate-400">
+                                                Reference objects
+                                            </dt>
+                                            <dd className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                                                {initialCommitPreview.reference_object_count}
+                                            </dd>
+                                        </div>
+                                        <div className="rounded-lg border border-teal-200/80 bg-white/80 px-3 py-2 dark:border-teal-900/80 dark:bg-slate-900/70">
+                                            <dt className="text-xs text-slate-500 dark:text-slate-400">
+                                                Journal / opening objects
+                                            </dt>
+                                            <dd className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                                                {initialCommitPreview.journal_object_count}
+                                            </dd>
+                                        </div>
+                                        <div className="rounded-lg border border-teal-200/80 bg-white/80 px-3 py-2 dark:border-teal-900/80 dark:bg-slate-900/70">
+                                            <dt className="text-xs text-slate-500 dark:text-slate-400">
+                                                Bank transactions to stage
+                                            </dt>
+                                            <dd className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                                                {initialCommitPreview.bank_object_count}
+                                            </dd>
+                                        </div>
+                                    </dl>
+                                    {initialCommitPreview.completed_operations.length > 0 && (
+                                        <p className="text-xs text-teal-900 dark:text-teal-200">
+                                            Already completed (will replay idempotently):{' '}
+                                            <strong>
+                                                {initialCommitPreview.completed_operations
+                                                    .map((op) => titleize(op))
+                                                    .join(', ')}
+                                            </strong>
+                                        </p>
+                                    )}
+                                    {initialCommitPreview.blocking_reason && (
+                                        <p className="text-xs font-medium text-amber-800 dark:text-amber-200">
+                                            {initialCommitPreview.blocking_reason}
+                                        </p>
+                                    )}
+                                    {canManage && initialCommitPreview.can_commit && (
+                                        <div className="flex flex-col gap-3 border-t border-teal-200/80 pt-3 dark:border-teal-900/80">
+                                            <label className="flex items-start gap-2.5 text-sm text-slate-800 dark:text-slate-100">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={initialCommitApproved}
+                                                    onChange={(event) => setInitialCommitApproved(event.target.checked)}
+                                                    className="mt-1 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                                                />
+                                                <span>
+                                                    I have reviewed pre-commit report{' '}
+                                                    <code className="text-xs">
+                                                        {initialCommitPreview.pre_commit_verification_report_id?.slice(
+                                                            0,
+                                                            8,
+                                                        )}
+                                                    </code>{' '}
+                                                    and explicitly approve committing these records to Books.
+                                                </span>
+                                            </label>
+                                            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                                                <div className="flex-1">
+                                                    <label htmlFor="initial-commit-note" className={labelClass}>
+                                                        Approval note (optional)
+                                                    </label>
+                                                    <input
+                                                        id="initial-commit-note"
+                                                        type="text"
+                                                        value={initialCommitNote}
+                                                        onChange={(event) => setInitialCommitNote(event.target.value)}
+                                                        placeholder="e.g. Verified COA and trial balance against QBO export"
+                                                        className={inputClass}
+                                                    />
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className={buttonPrimary}
+                                                    disabled={!initialCommitApproved || running !== null}
+                                                    onClick={() => void runInitialCommit()}
+                                                >
+                                                    {running === 'initial-commit' && (
+                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                    )}
+                                                    {initialCommitPreview.resumable
+                                                        ? 'Resume initial commit'
+                                                        : 'Approve & commit initial migration'}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            ) : null}
+                        </div>
+                    </div>
+                )}
                 {!['mapping_review', 'validating'].includes(batchStatus) &&
-                    !['committed', 'remediating', 'verifying'].includes(batchStatus) && (
+                    !['committed', 'remediating', 'verifying'].includes(batchStatus) &&
+                    !showInitialCommitPanel && (
                         <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300">
                             Verification actions are unavailable in batch status{' '}
                             <strong>{titleize(batchStatus)}</strong>. Existing immutable reports remain readable below.

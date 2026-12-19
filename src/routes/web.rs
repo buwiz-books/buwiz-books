@@ -5,10 +5,10 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
     ai_settings, ai_task_overrides, auth, business_rules, ingestion, invitations, ledger_batch, ledger_transfer,
-    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_journal_history,
-    migration_mappings, migration_parallel_run, migration_reference_data, migration_remediation,
-    migration_verification, periods, proposals, reconciliations, reference, reports, rule_feedback,
-    statement_extractions, transactions, webhooks, welcome, workspaces,
+    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
+    migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
+    migration_remediation, migration_verification, periods, proposals, reconciliations, reference, reports,
+    rule_feedback, statement_extractions, transactions, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{enforce_json_content_contract, normalize_machine_action_json, resolve_workspace};
 
@@ -225,6 +225,12 @@ pub fn routes(route: &mut Router) {
                 .middleware(laravel::http::middleware::LimitBody::megabytes(1));
             route
                 .post(
+                    "/migration/batches/{batch_id}/initial-commit",
+                    migration_initial_commit::store,
+                )
+                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route
+                .post(
                     "/migration/batches/{batch_id}/reference-data-application",
                     migration_reference_data::store,
                 )
@@ -345,6 +351,10 @@ pub fn routes(route: &mut Router) {
             route.get(
                 "/migration/parallel-comparisons/{comparison_id}",
                 migration_parallel_run::show_comparison,
+            );
+            route.get(
+                "/migration/batches/{batch_id}/initial-commit-preview",
+                migration_initial_commit::preview,
             );
             route.get(
                 "/migration/batches/{batch_id}/verification-reports",
