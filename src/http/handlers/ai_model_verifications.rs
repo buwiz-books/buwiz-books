@@ -313,6 +313,7 @@ pub async fn store(
                              ELSE verified_capabilities - {name}::text END,
                          updated_at = now()
                      WHERE workspace_id = {ws_id} AND id = {id}
+                       AND capabilities @> jsonb_build_array({name}::text)
                        AND EXISTS (
                            SELECT 1 FROM ai_connections c
                            WHERE c.id = ai_models.connection_id
