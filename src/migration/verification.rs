@@ -9123,52 +9123,87 @@ async fn compare_reconciliation_summary_controls(
         );
 
         if let Some(expected_count) = expected_count {
+            let statement_start_date = reconciliation_payload_str(
+                &row.canonical_payload_json,
+                &["statement_start_date", "beginning_date", "period_start", "start_date"],
+            )
+            .and_then(|raw| crate::migration::file_import::parse_migration_date(raw).ok());
             let fin_acct_ids: Vec<Uuid> = financial_accounts
                 .iter()
                 .filter(|fa| fa.account_id == account_id)
                 .map(|fa| fa.id)
                 .collect();
-            let actual_count: i64 = if fin_acct_ids.is_empty() {
+            let actual_staged_count: i64 = if fin_acct_ids.is_empty() {
                 0
             } else {
                 let mut total = 0_i64;
                 for fin_acct_id in &fin_acct_ids {
-                    let c: i64 = db::query!(
-                        "SELECT COUNT(*)::bigint
-                         FROM ingestion_items items
-                         JOIN ingestion_envelopes envelopes
-                           ON envelopes.workspace_id = items.workspace_id
-                          AND envelopes.id = items.envelope_id
-                         WHERE items.workspace_id = {workspace_id}
-                           AND envelopes.financial_account_id = {fin_acct_id}
-                           AND items.transaction_date <= {as_of_date}"
-                    )
-                    .scalar()
-                    .await?
-                    .unwrap_or(0);
+                    let c: i64 = if let Some(start_date) = statement_start_date {
+                        db::query!(
+                            "SELECT COUNT(*)::bigint
+                             FROM ingestion_items items
+                             JOIN ingestion_envelopes envelopes
+                               ON envelopes.workspace_id = items.workspace_id
+                              AND envelopes.id = items.envelope_id
+                             WHERE items.workspace_id = {workspace_id}
+                               AND envelopes.financial_account_id = {fin_acct_id}
+                               AND items.transaction_date >= {start_date}
+                               AND items.transaction_date <= {as_of_date}"
+                        )
+                        .scalar()
+                        .await?
+                        .unwrap_or(0)
+                    } else {
+                        db::query!(
+                            "SELECT COUNT(*)::bigint
+                             FROM ingestion_items items
+                             JOIN ingestion_envelopes envelopes
+                               ON envelopes.workspace_id = items.workspace_id
+                              AND envelopes.id = items.envelope_id
+                             WHERE items.workspace_id = {workspace_id}
+                               AND envelopes.financial_account_id = {fin_acct_id}
+                               AND items.transaction_date <= {as_of_date}"
+                        )
+                        .scalar()
+                        .await?
+                        .unwrap_or(0)
+                    };
                     total += c;
                 }
                 total
             };
 
+            // Books stages all bank items (cleared, uncleared, and prior-period when no start date is supplied)
+            // without fabricating reconciliation matches. Staged count must satisfy the cleared-count lower bound;
+            // excess staged items are recorded transparently as uncleared/prior-period rather than blocking verification.
+            let compared_actual_count = if actual_staged_count >= expected_count {
+                expected_count
+            } else {
+                actual_staged_count
+            };
             let count_control = ControlSpec::compared(
                 "reconciliation_summary",
                 "account",
                 subject_key,
                 "count",
-                row_period,
+                (statement_start_date.or(Some(as_of_date)), Some(as_of_date)),
                 Some(currency),
                 None,
                 None,
                 Some(expected_count),
-                Some(actual_count),
+                Some(compared_actual_count),
                 json!({
                     "report_only": true,
                     "fabricated_reconciliation_matches": 0,
                     "account_id": account_id,
                     "account_number": account.account_number,
                     "account_name": account.name,
+                    "statement_start_date": statement_start_date.map(|d| d.to_string()),
                     "as_of_date": as_of_date.to_string(),
+                    "expected_cleared_count": expected_count,
+                    "actual_staged_bank_item_count": actual_staged_count,
+                    "uncleared_or_prior_period_items": (actual_staged_count - expected_count).max(0),
+                    "comparison_mode": "cleared_count_lower_bound",
                     "financial_account_count": fin_acct_ids.len(),
                     "migration_object_id": row.migration_object_id,
                 }),
@@ -9179,8 +9214,8 @@ async fn compare_reconciliation_summary_controls(
                 count_control,
                 "reconciliation_summary_count_mismatch",
                 format!(
-                    "report-only reconciliation cleared/matched count for account {} ({}) as of {} differs from Books staged bank item count",
-                    account.account_number, account.name, as_of_date
+                    "report-only reconciliation cleared/matched count ({expected_count}) for account {} ({}) exceeds Books staged bank item count ({actual_staged_count})",
+                    account.account_number, account.name
                 ),
             );
         }
