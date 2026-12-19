@@ -1,4 +1,5 @@
-use app::models::User;
+use app::http::handlers::ai_settings::AiAdmin;
+use app::models::{User, WorkspaceRole};
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::hash::Password;
@@ -69,19 +70,16 @@ async fn fixture(app: &Application, slug: &str) -> laravel::Result<Fixture> {
     })
 }
 
-/// A change another session has made but not yet committed.
+/// A change another AI settings transaction has made but not yet committed.
 enum Pending {
     ModelDelete(Uuid),
-    ModelInVisionDefault {
-        ws_id: Uuid,
-        connection_id: Uuid,
-        model_id: Uuid,
-    },
+    ModelInVisionDefault { connection_id: Uuid, model_id: Uuid },
 }
 
-/// Makes `pending` on a second session and commits it only once released.
+/// Makes `pending` in an AI settings transaction on a second session and commits it once released.
 fn hold(
     app: Application,
+    admin: AiAdmin,
     pending: Pending,
 ) -> (
     JoinHandle<laravel::Result<()>>,
@@ -90,50 +88,48 @@ fn hold(
 ) {
     let (made_tx, made_rx) = oneshot::channel::<()>();
     let (release_tx, release_rx) = oneshot::channel::<()>();
+    let ws_id = admin.ws_id;
     let holder = tokio::spawn(async move {
         app.scope(async move || {
-            let conn = db::default_connection()?.outside_transaction();
-            conn.transaction(async move |tx| {
-                match pending {
-                    Pending::ModelDelete(model_id) => {
-                        db::query!(tx, "DELETE FROM ai_models WHERE id = {model_id}")
-                            .delete()
+            admin
+                .run(async move || {
+                    match pending {
+                        Pending::ModelDelete(model_id) => {
+                            db::query!("DELETE FROM ai_models WHERE workspace_id = {ws_id} AND id = {model_id}")
+                                .delete()
+                                .await?;
+                        }
+                        Pending::ModelInVisionDefault {
+                            connection_id,
+                            model_id,
+                        } => {
+                            db::query!(
+                                "INSERT INTO ai_models (id, workspace_id, connection_id, model_id, capabilities)
+                                 VALUES ({model_id}, {ws_id}, {connection_id}, 'late-model', '[\"vision\"]'::jsonb)"
+                            )
+                            .insert()
                             .await?;
+                            let id = str::uuid();
+                            db::query!(
+                                "INSERT INTO ai_capability_defaults (id, workspace_id, capability, model_ids)
+                                 VALUES ({id}, {ws_id}, 'vision', jsonb_build_array({model_id}::text))"
+                            )
+                            .insert()
+                            .await?;
+                        }
                     }
-                    Pending::ModelInVisionDefault {
-                        ws_id,
-                        connection_id,
-                        model_id,
-                    } => {
-                        db::query!(
-                            tx,
-                            "INSERT INTO ai_models (id, workspace_id, connection_id, model_id, capabilities)
-                             VALUES ({model_id}, {ws_id}, {connection_id}, 'late-model', '[\"vision\"]'::jsonb)"
-                        )
-                        .insert()
-                        .await?;
-                        let id = str::uuid();
-                        db::query!(
-                            tx,
-                            "INSERT INTO ai_capability_defaults (id, workspace_id, capability, model_ids)
-                             VALUES ({id}, {ws_id}, 'vision', jsonb_build_array({model_id}::text))"
-                        )
-                        .insert()
-                        .await?;
-                    }
-                }
-                let _ = made_tx.send(());
-                let _ = release_rx.await;
-                Ok(())
-            })
-            .await
+                    let _ = made_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(())
+                })
+                .await
         })
         .await
     });
     (holder, made_rx, release_tx)
 }
 
-async fn wait_until_blocked_on(app: &Application, table: &'static str) -> laravel::Result<()> {
+async fn wait_until_queued_behind_the_holder(app: &Application) -> laravel::Result<()> {
     app.scope(async move || {
         let conn = db::default_connection()?.outside_transaction();
         for _ in 0..100 {
@@ -143,7 +139,7 @@ async fn wait_until_blocked_on(app: &Application, table: &'static str) -> larave
                     SELECT 1 FROM pg_stat_activity
                     WHERE datname = current_database()
                       AND wait_event_type = 'Lock'
-                      AND position({table} in query) > 0
+                      AND wait_event = 'advisory'
                 )"
             )
             .scalar()
@@ -154,9 +150,9 @@ async fn wait_until_blocked_on(app: &Application, table: &'static str) -> larave
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        Err(laravel::Error::msg(format!(
-            "the request never waited on a {table} row lock"
-        )))
+        Err(laravel::Error::msg(
+            "the request never waited for the other AI settings transaction",
+        ))
     })
     .await
 }
@@ -189,7 +185,12 @@ async fn saving_a_chain_waits_for_a_model_delete_and_refuses_the_deleted_model(
             .scope(async move || fixture(&fixture_app, "chain-save-lock").await)
             .await?;
 
-        let (holder, made, release) = hold(external_app.clone(), Pending::ModelDelete(model_id));
+        let admin = AiAdmin {
+            ws_id,
+            user_id: owner.id as i64,
+            role: WorkspaceRole::Owner,
+        };
+        let (holder, made, release) = hold(external_app.clone(), admin, Pending::ModelDelete(model_id));
         made.await
             .map_err(|_| laravel::Error::msg("the model delete never started"))?;
 
@@ -207,7 +208,7 @@ async fn saving_a_chain_waits_for_a_model_delete_and_refuses_the_deleted_model(
                 })
                 .await
         });
-        wait_until_blocked_on(&external_app, "ai_models").await?;
+        wait_until_queued_behind_the_holder(&external_app).await?;
         let _ = release.send(());
         joined(holder.await)?;
 
@@ -237,12 +238,16 @@ async fn deleting_a_connection_waits_for_a_model_insert_and_prunes_that_model(
             .scope(async move || fixture(&fixture_app, "connection-delete-lock").await)
             .await?;
 
-        let late_model = Pending::ModelInVisionDefault {
+        let admin = AiAdmin {
             ws_id,
+            user_id: owner.id as i64,
+            role: WorkspaceRole::Owner,
+        };
+        let late_model = Pending::ModelInVisionDefault {
             connection_id,
             model_id: str::uuid(),
         };
-        let (holder, made, release) = hold(external_app.clone(), late_model);
+        let (holder, made, release) = hold(external_app.clone(), admin, late_model);
         made.await
             .map_err(|_| laravel::Error::msg("the model insert never started"))?;
 
@@ -259,7 +264,7 @@ async fn deleting_a_connection_waits_for_a_model_insert_and_prunes_that_model(
                 })
                 .await
         });
-        wait_until_blocked_on(&external_app, "ai_connections").await?;
+        wait_until_queued_behind_the_holder(&external_app).await?;
         let _ = release.send(());
         joined(holder.await)?;
 

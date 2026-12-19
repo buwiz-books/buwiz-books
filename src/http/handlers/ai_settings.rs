@@ -44,12 +44,22 @@ impl AiAdmin {
         Ok(())
     }
 
+    /// Runs `f` in the workspace's transaction, one AI settings transaction per workspace at a time.
+    /// A chain save checks its models and then writes, and a model or connection change prunes
+    /// chains after it lands; interleaved, the save would keep a model that had just been pruned.
     pub async fn run<T, F, Fut>(self, f: F) -> laravel::Result<T>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = laravel::Result<T>>,
     {
-        with_workspace_context(self.ws_id, Some(self.user_id), self.role, async move |_ctx| f().await).await
+        let lock_key = format!("ai-settings:{}", self.ws_id);
+        with_workspace_context(self.ws_id, Some(self.user_id), self.role, async move |_ctx| {
+            db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+                .statement()
+                .await?;
+            f().await
+        })
+        .await
     }
 }
 
@@ -222,21 +232,15 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
 }
 
 /// Keeps only the models that exist in this workspace, are enabled, and declare `capability`.
-/// They stay share-locked until the transaction ends, so a model change that prunes chains waits
-/// for the chain this transaction saves instead of missing it.
 pub async fn declared_model_ids(
     ws_id: Uuid,
     capability: AiCapability,
     requested: &[Uuid],
 ) -> laravel::Result<Result<Vec<Uuid>, Uuid>> {
-    if requested.is_empty() {
-        return Ok(Ok(Vec::new()));
-    }
     let models: Vec<AiModel> = db::query!(
         "SELECT m.* FROM ai_models m
          INNER JOIN ai_connections c ON c.id = m.connection_id AND c.revoked_at IS NULL
-         WHERE m.workspace_id = {ws_id} AND m.id IN ({...requested})
-         FOR SHARE OF m"
+         WHERE m.workspace_id = {ws_id}"
     )
     .select_as()
     .await?;
