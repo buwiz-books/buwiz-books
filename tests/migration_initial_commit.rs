@@ -442,6 +442,7 @@ async fn pr_c_resumes_partial_committing_batch_and_blocks_viewer(app: Applicatio
             "pre_commit_verification_report_id": report_id,
             "approval_hash": approval_hash,
             "explicit_approval": true,
+            "approval_note": "Resumed after transient failure",
         }))
         .await;
     resume_res.assert_status(201);
@@ -455,10 +456,175 @@ async fn pr_c_resumes_partial_committing_batch_and_blocks_viewer(app: Applicatio
     assert_eq!(resume_res.json()["commit"]["bank_staging"]["idempotent_replay"], false);
     assert_eq!(resume_res.json()["commit"]["batch_status"], "committed");
 
+    let committed_note: Option<String> = db::query!(
+        "SELECT metadata->>'approval_note'
+         FROM migration_batch_events
+         WHERE workspace_id = {ws_id}
+           AND batch_id = {batch_id}
+           AND previous_status = 'committing'
+           AND next_status = 'committed'
+         ORDER BY batch_version DESC
+         LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .flatten();
+    assert_eq!(
+        committed_note.as_deref(),
+        Some("Resumed after transient failure"),
+        "approval note submitted on resume must be preserved in audit metadata"
+    );
+
     let account_count: i64 = db::query!("SELECT COUNT(*) FROM accounts WHERE workspace_id = {ws_id}")
         .scalar()
         .await?
         .unwrap_or(0);
     assert_eq!(account_count, 2, "resumed commit must not duplicate reference accounts");
+    Ok(())
+}
+
+#[laravel::test]
+async fn pr_c_unmatched_bank_account_rolls_back_atomically_without_stranding(app: Application) -> laravel::Result<()> {
+    let owner = create_user("pr-c-atomic-owner@example.com").await;
+
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "PR C Atomic",
+            "slug": "pr-c-atomic",
+            "country": "PH",
+            "currency": "PHP",
+            "blank_for_migration": true,
+        }))
+        .await
+        .assert_status(201);
+    let ws_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = 'pr-c-atomic'")
+        .scalar()
+        .await?
+        .unwrap();
+
+    // Bank CSV references "Missing Bank Account" which is NOT in ChartOfAccounts.csv.
+    let zip_bytes = build_qbo_zip(&[
+        (
+            "ChartOfAccounts.csv",
+            b"Account Number,Account Name,Account Type,Detail Type,Currency\n1010,Operating Bank,asset,bank,PHP\n4000,Sales Revenue,revenue,Sales of Product Income,PHP\n",
+        ),
+        (
+            "Journal.csv",
+            b"Date,Transaction Type,Num,Account,Debit,Credit,Memo,Currency\n2026-11-05,Journal Entry,JE-1,Operating Bank,500.00,,Initial sale,PHP\n2026-11-05,Journal Entry,JE-1,Sales Revenue,,500.00,Initial sale,PHP\n",
+        ),
+        (
+            "BankTransactions.csv",
+            b"Date,Description,Amount,Account Name,Currency\n2026-11-06,Orphan Deposit,250.00,Missing Bank Account,PHP\n",
+        ),
+    ]);
+    let zip_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &zip_bytes);
+
+    let import_res = app
+        .post("/w/pr-c-atomic/migration/imports")
+        .acting_as(&owner)
+        .json(json!({
+            "filename": "qbo-unmatched-bank.zip",
+            "content_type": "application/zip",
+            "content_base64": zip_b64,
+            "idempotency_key": "pr-c-atomic-import-1",
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    import_res.assert_status(201);
+    let batch_id: Uuid = import_res.json()["import"]["batch_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    app.post(format!("/w/pr-c-atomic/migration/batches/{batch_id}/mapping-proposals"))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_status(201);
+
+    let mappings = app
+        .get(format!("/w/pr-c-atomic/migration/batches/{batch_id}/mappings"))
+        .acting_as(&owner)
+        .await
+        .json()["mappings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (idx, mapping) in mappings.iter().enumerate() {
+        let mapping_id = mapping["mapping_id"].as_str().unwrap();
+        let version = mapping["mapping_version"].as_i64().unwrap();
+        let dep_sha = mapping["dependency_input_sha256"].as_str().unwrap();
+        app.post(format!("/w/pr-c-atomic/migration/mappings/{mapping_id}/signoff"))
+            .acting_as(&owner)
+            .json(json!({
+                "expected_mapping_version": version,
+                "expected_dependency_input_sha256": dep_sha,
+                "decision_type": "create_new",
+                "idempotency_key": format!("pr-c-atomic-signoff-{idx}"),
+            }))
+            .await
+            .assert_status(201);
+    }
+
+    let pre_res = app
+        .post(format!(
+            "/w/pr-c-atomic/migration/batches/{batch_id}/pre-commit-validation"
+        ))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    pre_res.assert_status(201);
+    assert_eq!(pre_res.json()["verification"]["overall_result"], "passed");
+
+    let preview = app
+        .get(format!(
+            "/w/pr-c-atomic/migration/batches/{batch_id}/initial-commit-preview"
+        ))
+        .acting_as(&owner)
+        .await
+        .json()["preview"]
+        .clone();
+    let report_id = preview["pre_commit_verification_report_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let approval_hash = preview["approval_hash"].as_str().unwrap().to_string();
+
+    // Commit fails at bank staging because "Missing Bank Account" cannot resolve;
+    // the entire transaction must roll back cleanly (0 accounts, 0 journals, status stays ready_for_commit).
+    let commit_res = app
+        .post(format!("/w/pr-c-atomic/migration/batches/{batch_id}/initial-commit"))
+        .acting_as(&owner)
+        .json(json!({
+            "pre_commit_verification_report_id": report_id,
+            "approval_hash": approval_hash,
+            "explicit_approval": true,
+        }))
+        .await;
+    commit_res.assert_status(422);
+
+    let status: String =
+        db::query!("SELECT status FROM migration_batches WHERE workspace_id = {ws_id} AND id = {batch_id}")
+            .scalar()
+            .await?
+            .unwrap();
+    assert_eq!(
+        status, "ready_for_commit",
+        "failed bank staging must not strand batch in committing"
+    );
+
+    let account_count: i64 = db::query!("SELECT COUNT(*) FROM accounts WHERE workspace_id = {ws_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    let journal_count: i64 = db::query!("SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {ws_id}")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(account_count, 0, "rolled-back commit must leave zero accounts");
+    assert_eq!(journal_count, 0, "rolled-back commit must leave zero journals");
     Ok(())
 }
