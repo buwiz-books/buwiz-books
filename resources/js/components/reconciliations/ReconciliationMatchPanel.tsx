@@ -7,10 +7,11 @@ import {
     Link2,
     Plus,
     RotateCcw,
+    ShieldCheck,
     Sparkles,
     Unlink,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
     MatchSuggestion,
     ReconciliationCommentItem,
@@ -24,7 +25,21 @@ import type {
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
 import ReconciliationExceptionsTab from './ReconciliationExceptionsTab';
+import {
+    ReconciliationMatchPreviewCard,
+    ReconciliationMatchReceiptCard,
+    ReconciliationUnmatchReceiptBanner,
+} from './ReconciliationMatchApprovalCard';
 import { ReconciliationActivityTab, ReconciliationNotesTab } from './ReconciliationNotesActivityTabs';
+import {
+    approveReconciliationMatch,
+    approveReconciliationUnmatch,
+    previewReconciliationMatch,
+    previewReconciliationUnmatch,
+    type ReconciliationMatchPreview,
+    type ReconciliationMatchReceipt,
+    type ReconciliationUnmatchPreview,
+} from './reconciliationMatchApproval';
 
 interface ReconciliationMatchPanelProps {
     reconciliation: ReconciliationDetail;
@@ -58,6 +73,11 @@ interface ReconciliationMatchPanelProps {
     onContinueToReview: () => void;
     onAddComment?: (body: string, statementLineId: string | null) => Promise<boolean>;
     onDeleteComment?: (commentId: string) => Promise<void>;
+    workspaceSlug?: string;
+    gatedReceiptsByStatementLine?: Record<string, ReconciliationMatchReceipt>;
+    onGatedReceiptSaved?: (receipt: ReconciliationMatchReceipt) => void;
+    onGatedReceiptRemoved?: (statementLineId: string) => void;
+    onGatedMatchMutated?: () => void;
 }
 
 type MatchSidebarTab = 'match' | 'issues' | 'notes' | 'activity';
@@ -101,8 +121,223 @@ export default function ReconciliationMatchPanel({
     onContinueToReview,
     onAddComment,
     onDeleteComment,
+    workspaceSlug,
+    gatedReceiptsByStatementLine,
+    onGatedReceiptSaved,
+    onGatedReceiptRemoved,
+    onGatedMatchMutated,
 }: ReconciliationMatchPanelProps) {
     const [tab, setTab] = useState<MatchSidebarTab>('match');
+    const [gatedBusy, setGatedBusy] = useState(false);
+    const [gatedError, setGatedError] = useState<string | null>(null);
+    const [matchPreview, setMatchPreview] = useState<ReconciliationMatchPreview | null>(null);
+    const [localReceiptsByStatementLine, setLocalReceiptsByStatementLine] = useState<
+        Record<string, ReconciliationMatchReceipt>
+    >({});
+    const [unmatchPreview, setUnmatchPreview] = useState<ReconciliationUnmatchPreview | null>(null);
+    const [lastUnmatchReceipt, setLastUnmatchReceipt] = useState<ReconciliationMatchReceipt | null>(null);
+
+    const receiptsByStatementLine = gatedReceiptsByStatementLine ?? localReceiptsByStatementLine;
+
+    function saveReceipt(receipt: ReconciliationMatchReceipt) {
+        if (onGatedReceiptSaved) {
+            onGatedReceiptSaved(receipt);
+        } else {
+            setLocalReceiptsByStatementLine((prev) => ({ ...prev, [receipt.statement_line_id]: receipt }));
+        }
+    }
+
+    function removeReceipt(statementLineId: string) {
+        if (onGatedReceiptRemoved) {
+            onGatedReceiptRemoved(statementLineId);
+        } else {
+            setLocalReceiptsByStatementLine((prev) => {
+                const next = { ...prev };
+                delete next[statementLineId];
+                return next;
+            });
+        }
+    }
+
+    const selectedStatementLineId = selectedStatementLine?.id ?? null;
+    const candidateJournalLineId = candidateLedgerLine?.journal_line_id ?? null;
+    const previewAbortRef = useRef<AbortController | null>(null);
+    const previewRequestSeqRef = useRef(0);
+
+    useEffect(() => {
+        previewRequestSeqRef.current += 1;
+        previewAbortRef.current?.abort();
+        previewAbortRef.current = null;
+        setMatchPreview(null);
+        setUnmatchPreview(null);
+        setGatedError(null);
+        setGatedBusy(false);
+    }, [reconciliation.id, selectedStatementLineId, candidateJournalLineId]);
+
+    useEffect(() => {
+        return () => {
+            previewAbortRef.current?.abort();
+        };
+    }, []);
+
+    useEffect(() => {
+        setLocalReceiptsByStatementLine({});
+        setLastUnmatchReceipt(null);
+    }, [reconciliation.id, currentUserId, readOnly]);
+
+    const activeReceipt = useMemo(() => {
+        if (readOnly || !selectedStatementLineId || !matchedRecord) return null;
+        const receipt = receiptsByStatementLine[selectedStatementLineId];
+        if (!receipt || !receipt.match_ids.includes(matchedRecord.id)) return null;
+        return receipt;
+    }, [readOnly, selectedStatementLineId, matchedRecord, receiptsByStatementLine]);
+
+    const visibleMatchPreview = useMemo(() => {
+        if (!matchPreview || !selectedStatementLineId || !candidateJournalLineId) return null;
+        if (matchPreview.reconciliation_id !== reconciliation.id) return null;
+        if (matchPreview.statement_line.statement_line_id !== selectedStatementLineId) return null;
+        if (
+            matchPreview.journal_lines.length !== 1 ||
+            matchPreview.journal_lines[0].journal_line_id !== candidateJournalLineId
+        ) {
+            return null;
+        }
+        return matchPreview;
+    }, [matchPreview, reconciliation.id, selectedStatementLineId, candidateJournalLineId]);
+
+    const visibleUnmatchPreview = useMemo(() => {
+        if (!unmatchPreview || !activeReceipt) return null;
+        if (unmatchPreview.original_receipt_id !== activeReceipt.receipt_id) return null;
+        return unmatchPreview;
+    }, [unmatchPreview, activeReceipt]);
+
+    async function handlePreviewGatedMatch() {
+        if (!workspaceSlug || !selectedStatementLine || !candidateLedgerLine || gatedBusy) return;
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        const seq = ++previewRequestSeqRef.current;
+
+        setGatedBusy(true);
+        setGatedError(null);
+        try {
+            const result = await previewReconciliationMatch(
+                workspaceSlug,
+                {
+                    reconciliation_id: reconciliation.id,
+                    statement_line_id: selectedStatementLine.id,
+                    journal_line_ids: [candidateLedgerLine.journal_line_id],
+                },
+                controller.signal,
+            );
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (result.error) {
+                setGatedError(result.error);
+                return;
+            }
+            if (result.preview) {
+                setMatchPreview(result.preview);
+            }
+        } catch (err) {
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setGatedError('Books could not validate this reconciliation match preview.');
+        }
+    }
+
+    async function handleApproveGatedMatch() {
+        if (!workspaceSlug || !visibleMatchPreview?.review || !selectedStatementLine || gatedBusy) return;
+        const seq = previewRequestSeqRef.current;
+        setGatedBusy(true);
+        setGatedError(null);
+        const result = await approveReconciliationMatch(
+            workspaceSlug,
+            visibleMatchPreview.review.review_id,
+            visibleMatchPreview.review.nonce,
+        );
+        if (seq === previewRequestSeqRef.current) {
+            setGatedBusy(false);
+        }
+        if (result.error) {
+            if (seq === previewRequestSeqRef.current) {
+                setGatedError(result.error);
+            }
+            return;
+        }
+        if (result.receipt) {
+            const receipt = result.receipt;
+            saveReceipt(receipt);
+            if (seq === previewRequestSeqRef.current) {
+                setMatchPreview(null);
+                setLastUnmatchReceipt(null);
+            }
+            onGatedMatchMutated?.();
+        }
+    }
+
+    async function handlePreviewGatedUnmatch() {
+        if (!workspaceSlug || !activeReceipt || gatedBusy) return;
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        const seq = ++previewRequestSeqRef.current;
+
+        setGatedBusy(true);
+        setGatedError(null);
+        try {
+            const result = await previewReconciliationUnmatch(
+                workspaceSlug,
+                activeReceipt.receipt_id,
+                controller.signal,
+            );
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (result.error) {
+                setGatedError(result.error);
+                return;
+            }
+            if (result.preview) {
+                setUnmatchPreview(result.preview);
+            }
+        } catch (err) {
+            if (controller.signal.aborted || seq !== previewRequestSeqRef.current) return;
+            setGatedBusy(false);
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setGatedError('Books could not prepare an unmatch preview.');
+        }
+    }
+
+    async function handleApproveGatedUnmatch() {
+        if (!workspaceSlug || !visibleUnmatchPreview?.review || gatedBusy) return;
+        const seq = previewRequestSeqRef.current;
+        setGatedBusy(true);
+        setGatedError(null);
+        const result = await approveReconciliationUnmatch(
+            workspaceSlug,
+            visibleUnmatchPreview.review.review_id,
+            visibleUnmatchPreview.review.nonce,
+        );
+        if (seq === previewRequestSeqRef.current) {
+            setGatedBusy(false);
+        }
+        if (result.error) {
+            if (seq === previewRequestSeqRef.current) {
+                setGatedError(result.error);
+            }
+            return;
+        }
+        if (result.receipt) {
+            const receipt = result.receipt;
+            removeReceipt(receipt.statement_line_id);
+            if (seq === previewRequestSeqRef.current) {
+                setUnmatchPreview(null);
+                setLastUnmatchReceipt(receipt);
+            }
+            onGatedMatchMutated?.();
+        }
+    }
 
     const minorUnits = getCurrencyMeta(currency).minorUnits;
     const amountMatches =
@@ -249,6 +484,22 @@ export default function ReconciliationMatchPanel({
                                                 </div>
                                             </div>
                                         </div>
+
+                                        {activeReceipt && (
+                                            <ReconciliationMatchReceiptCard
+                                                receipt={activeReceipt}
+                                                unmatchPreview={visibleUnmatchPreview}
+                                                busy={gatedBusy}
+                                                error={gatedError}
+                                                readOnly={readOnly}
+                                                onRequestUnmatchPreview={() => void handlePreviewGatedUnmatch()}
+                                                onApproveUnmatch={() => void handleApproveGatedUnmatch()}
+                                                onCancelUnmatchPreview={() => {
+                                                    setUnmatchPreview(null);
+                                                    setGatedError(null);
+                                                }}
+                                            />
+                                        )}
 
                                         {!readOnly && matchedRecord && (
                                             <button
@@ -426,28 +677,75 @@ export default function ReconciliationMatchPanel({
                                                 </div>
                                             ))}
 
+                                        {lastUnmatchReceipt &&
+                                            lastUnmatchReceipt.statement_line_id === selectedStatementLine.id && (
+                                                <ReconciliationUnmatchReceiptBanner
+                                                    receipt={lastUnmatchReceipt}
+                                                    onDismiss={() => setLastUnmatchReceipt(null)}
+                                                />
+                                            )}
+
+                                        {visibleMatchPreview && (
+                                            <ReconciliationMatchPreviewCard
+                                                preview={visibleMatchPreview}
+                                                busy={gatedBusy}
+                                                error={gatedError}
+                                                onApprove={() => void handleApproveGatedMatch()}
+                                                onDismiss={() => {
+                                                    setMatchPreview(null);
+                                                    setGatedError(null);
+                                                }}
+                                            />
+                                        )}
+
+                                        {!visibleMatchPreview && gatedError && (
+                                            <div
+                                                role="alert"
+                                                className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                                            >
+                                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                                <span>{gatedError}</span>
+                                            </div>
+                                        )}
+
                                         {/* Actions */}
                                         {!readOnly && (
                                             <div className="space-y-2 pt-1">
                                                 {candidateLedgerLine ? (
-                                                    <button
-                                                        type="button"
-                                                        data-confirm-match-next
-                                                        disabled={isBusy}
-                                                        onClick={() =>
-                                                            onConfirmMatch(
-                                                                selectedStatementLine.id,
-                                                                candidateLedgerLine.journal_line_id,
-                                                            )
-                                                        }
-                                                        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1E7E5F] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#17654c] disabled:cursor-not-allowed disabled:opacity-50"
-                                                    >
-                                                        <span>Confirm &amp; next</span>
-                                                        <ArrowRight className="h-3.5 w-3.5" />
-                                                        <kbd className="rounded bg-white/20 px-1.5 py-0.5 font-mono text-[10px]">
-                                                            M
-                                                        </kbd>
-                                                    </button>
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            data-confirm-match-next
+                                                            disabled={isBusy || gatedBusy}
+                                                            onClick={() =>
+                                                                onConfirmMatch(
+                                                                    selectedStatementLine.id,
+                                                                    candidateLedgerLine.journal_line_id,
+                                                                )
+                                                            }
+                                                            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1E7E5F] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#17654c] disabled:cursor-not-allowed disabled:opacity-50"
+                                                        >
+                                                            <span>Confirm &amp; next</span>
+                                                            <ArrowRight className="h-3.5 w-3.5" />
+                                                            <kbd className="rounded bg-white/20 px-1.5 py-0.5 font-mono text-[10px]">
+                                                                M
+                                                            </kbd>
+                                                        </button>
+                                                        {workspaceSlug && amountMatches && !visibleMatchPreview && (
+                                                            <button
+                                                                type="button"
+                                                                data-preview-gated-match
+                                                                disabled={isBusy || gatedBusy}
+                                                                onClick={() => void handlePreviewGatedMatch()}
+                                                                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1E7E5F]/50 hover:bg-emerald-50/40 hover:text-[#1E7E5F] disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-emerald-600/60 dark:hover:bg-emerald-950/30 dark:hover:text-emerald-300"
+                                                            >
+                                                                <ShieldCheck className="h-3.5 w-3.5" />
+                                                                {gatedBusy
+                                                                    ? 'Loading approval preview…'
+                                                                    : 'Preview & approve match'}
+                                                            </button>
+                                                        )}
+                                                    </>
                                                 ) : (
                                                     <button
                                                         type="button"
