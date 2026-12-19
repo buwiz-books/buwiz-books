@@ -246,17 +246,22 @@ export default function ReconciliationMatchPanel({
             visibleMatchPreview.review.review_id,
             visibleMatchPreview.review.nonce,
         );
-        if (seq !== previewRequestSeqRef.current) return;
-        setGatedBusy(false);
+        if (seq === previewRequestSeqRef.current) {
+            setGatedBusy(false);
+        }
         if (result.error) {
-            setGatedError(result.error);
+            if (seq === previewRequestSeqRef.current) {
+                setGatedError(result.error);
+            }
             return;
         }
         if (result.receipt) {
             const receipt = result.receipt;
             updateReceipts((prev) => ({ ...prev, [receipt.statement_line_id]: receipt }));
-            setMatchPreview(null);
-            setLastUnmatchReceipt(null);
+            if (seq === previewRequestSeqRef.current) {
+                setMatchPreview(null);
+                setLastUnmatchReceipt(null);
+            }
             onGatedMatchMutated?.();
         }
     }
@@ -303,10 +308,13 @@ export default function ReconciliationMatchPanel({
             visibleUnmatchPreview.review.review_id,
             visibleUnmatchPreview.review.nonce,
         );
-        if (seq !== previewRequestSeqRef.current) return;
-        setGatedBusy(false);
+        if (seq === previewRequestSeqRef.current) {
+            setGatedBusy(false);
+        }
         if (result.error) {
-            setGatedError(result.error);
+            if (seq === previewRequestSeqRef.current) {
+                setGatedError(result.error);
+            }
             return;
         }
         if (result.receipt) {
@@ -316,8 +324,10 @@ export default function ReconciliationMatchPanel({
                 delete next[receipt.statement_line_id];
                 return next;
             });
-            setUnmatchPreview(null);
-            setLastUnmatchReceipt(receipt);
+            if (seq === previewRequestSeqRef.current) {
+                setUnmatchPreview(null);
+                setLastUnmatchReceipt(receipt);
+            }
             onGatedMatchMutated?.();
         }
     }
