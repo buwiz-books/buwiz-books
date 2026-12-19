@@ -976,7 +976,6 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
         .await
         .assert_status(200);
 
-    // Deleting conn_a cascades its models and must prune them from both capability defaults and task overrides.
     let del_resp = app
         .delete(format!("/w/ai-conn-prune/ai/connections/{conn_a}"))
         .acting_as(&owner)
