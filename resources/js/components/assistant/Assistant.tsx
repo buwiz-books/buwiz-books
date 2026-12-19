@@ -595,9 +595,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const box = useRef<HTMLElement>(null);
     const full = reading === 'full';
-    const scrollRegion = sources.find((source) => source.scrollRegion)?.scrollRegion;
-    const [tooShort, setTooShort] = useState(false);
-    const modal = palette || full || (island && tooShort && !picking);
+    const modal = palette || full;
     const visible = island || modal;
     const expanded = reading !== 'mini';
     const running = threads.filter((t) => t.queue.length && !waitingForApproval(t)).length;
@@ -857,7 +855,6 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }, [bgRunning, refreshBackgroundRuns]);
 
     function open(value: Panel) {
-        setTooShort(false);
         if (value !== 'approval') setPending(undefined);
         setPanel(value);
         setFilter('');
@@ -1253,45 +1250,6 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         if (panel === 'context' || panel === 'commands') search.current?.focus();
     }, [visible, modal, panel, palette]);
 
-    useLayoutEffect(() => {
-        setTooShort(false);
-    }, [scrollRegion]);
-
-    useEffect(() => {
-        if (!tooShort) return;
-        const retryInline = () => setTooShort(false);
-        window.addEventListener('resize', retryInline);
-        return () => window.removeEventListener('resize', retryInline);
-    }, [tooShort]);
-
-    useLayoutEffect(() => {
-        const root = document.documentElement;
-        const assistant = box.current;
-        if (modal || !visible || !assistant) return;
-        const rows = scrollRegion?.current;
-        const measure = () => {
-            const clearance = Math.ceil(window.innerHeight - assistant.getBoundingClientRect().top) + 8;
-            root.style.setProperty('--assistant-space', `${clearance}px`);
-            // Keep at least one mobile transaction visible, or switch to a dismissible dialog.
-            if (rows && rows.clientHeight < 96) setTooShort(true);
-        };
-        let frame = 0;
-        const resize = new ResizeObserver(() => {
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(measure);
-        });
-        measure();
-        resize.observe(assistant);
-        if (rows) resize.observe(rows);
-        window.addEventListener('resize', measure);
-        return () => {
-            cancelAnimationFrame(frame);
-            window.removeEventListener('resize', measure);
-            resize.disconnect();
-            root.style.removeProperty('--assistant-space');
-        };
-    }, [visible, modal, scrollRegion]);
-
     const keyDown = useEffectEvent((event: KeyboardEvent) => {
         if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('.ba-guided')) return;
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -1302,7 +1260,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         } else if (event.key === 'Escape' && (modal || picking || box.current?.contains(event.target as Node))) {
             event.preventDefault();
             event.stopPropagation();
-            if (panel && !tooShort && !(palette && panel === 'commands')) open(null);
+            if (panel && !(palette && panel === 'commands')) open(null);
             else close();
         }
     });
