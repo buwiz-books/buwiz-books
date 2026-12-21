@@ -19,6 +19,7 @@ use crate::accounting::{
     detect_statement_metadata, parse_strict_decimal,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::http::json::wants_inertia_or_html;
 use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
@@ -262,17 +263,6 @@ pub async fn financial_accounts_update(
 
     let updated = map_domain_err(res)?;
     Ok(Json(json!({ "financial_account": updated })))
-}
-
-fn wants_inertia_or_html(request: &Request) -> bool {
-    if request.headers().contains_key("x-inertia") {
-        return true;
-    }
-    request
-        .headers()
-        .get(laravel::http::header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"))
 }
 
 pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Response> {

@@ -1,4 +1,6 @@
-use laravel::http::{Request, StatusCode, header};
+use laravel::errors::Errors;
+use laravel::http::{IntoResponse, Redirect, Request, Response, StatusCode, header};
+use laravel::validation::InvalidInput;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -55,4 +57,46 @@ pub(crate) fn parse_json<T: DeserializeOwned>(request: &Request) -> laravel::Res
         Ok(value) => Ok(value),
         Err(error) => laravel::abort!(422, "Invalid request payload: {error}"),
     }
+}
+
+pub(crate) fn is_inertia(request: &Request) -> bool {
+    request.headers().contains_key("x-inertia")
+}
+
+pub(crate) fn wants_inertia_or_html(request: &Request) -> bool {
+    is_inertia(request)
+        || request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"))
+}
+
+/// Inertia shows any other response to a save in an error dialog, so the browser needs a redirect.
+pub(crate) fn saved(is_inertia: bool, next_page: Redirect, api_response: impl IntoResponse) -> Response {
+    if is_inertia {
+        next_page.into_response()
+    } else {
+        api_response.into_response()
+    }
+}
+
+/// Returns a refused workspace save to its form with the reason under `errors.form`. The default
+/// error page would replace the form and lose what the user typed.
+pub(crate) fn return_refused_saves_to_form(errors: &mut Errors) {
+    errors.respond(|response, error, request| {
+        let refused = matches!(
+            response.status(),
+            StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let workspace_save =
+            is_inertia(request) && !request.method().is_safe() && request.uri().path().starts_with("/w/");
+        if !refused || !workspace_save {
+            return response;
+        }
+
+        Redirect::back()
+            .with_errors(InvalidInput::new().with("form", error.to_string()))
+            .into_response()
+    });
 }

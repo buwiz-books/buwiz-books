@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounting::{ReportService, TaxExportService, mtd_range_in_timezone};
-use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props, wants_inertia_or_html};
+use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::http::json::wants_inertia_or_html;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 use crate::webhooks::WorkspaceApiTokenService;

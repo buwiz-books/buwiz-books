@@ -39,6 +39,7 @@ import {
     type TaxCodeOption,
     type TransactionType,
 } from '@/types/books';
+import { saveError } from '@/lib/saveError';
 
 interface TransactionsCreateProps {
     accounts?: AccountItem[];
@@ -119,6 +120,7 @@ export default function TransactionsCreate({
     const [description, setDescription] = useState(() => urlPrefill?.description ?? '');
     const [currencyCode, setCurrencyCode] = useState(initialCurrency);
     const [exchangeRate, setExchangeRate] = useState(() => (initialCurrency === functionalCurrency ? '1' : ''));
+    const [entryKey] = useState(() => crypto.randomUUID());
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     const currencyOptions = useMemo(() => {
@@ -453,6 +455,7 @@ export default function TransactionsCreate({
         router.post(
             workspacePath(slug, '/transactions'),
             {
+                idempotency_key: entryKey,
                 entry_date: entryDate,
                 transaction_type: activeTab,
                 post: status === 'posted',
@@ -470,8 +473,8 @@ export default function TransactionsCreate({
                         icon: 'success',
                     });
                 },
-                onError: () => {
-                    showToast('Could not save transaction', { icon: 'error' });
+                onError: (errors) => {
+                    showToast(saveError(errors, 'Could not save transaction'), { icon: 'error' });
                 },
                 onFinish: () => setIsSubmitting(false),
             },

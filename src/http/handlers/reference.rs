@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::accounting::{ExchangeRateService, parse_strict_decimal};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::http::json::wants_inertia_or_html;
 use crate::lock_order::lock_party_reference_creation;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Dimension, ExchangeRate, Party, User, WorkspacePolicy};
@@ -63,17 +64,6 @@ pub struct UpsertExchangeRatePayload {
 pub struct ReferencePageQuery {
     #[serde(default)]
     pub tab: Option<String>,
-}
-
-fn wants_inertia_or_html(request: &Request) -> bool {
-    if request.headers().contains_key("x-inertia") {
-        return true;
-    }
-    request
-        .headers()
-        .get(laravel::http::header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"))
 }
 
 pub async fn page(

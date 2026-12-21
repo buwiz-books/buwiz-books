@@ -15,7 +15,8 @@ use crate::accounting::{
     CategorySummary, CategoryTransactionRow, ChildCategoryMonthPoint, ChildCategoryStat, build_children_tree,
     default_category_date_range,
 };
-use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props, wants_inertia_or_html};
+use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::http::json::wants_inertia_or_html;
 use crate::models::{Account, User, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 

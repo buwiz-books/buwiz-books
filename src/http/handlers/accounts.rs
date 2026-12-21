@@ -14,7 +14,8 @@ use crate::accounting::{
     AccountService, CategoryMappingService, CoaPreset, CreateAccountInput, ImportAccountRowInput, UpdateAccountInput,
     apply_coa_preset_with_options, preset_catalog, preview_coa_preset,
 };
-use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props, wants_inertia_or_html};
+use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -199,11 +200,12 @@ pub async fn update(
     auth: Auth<User>,
     Params(WorkspaceItemParam { id, .. }): Params<WorkspaceItemParam>,
     input: ValidRequest<UpdateAccountPayload>,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     user.authorize(WorkspacePolicy::manage_coa, &current.workspace).await?;
 
     let ws_id = current.workspace.id;
@@ -229,18 +231,19 @@ pub async fn update(
         Err(err) => laravel::abort!(422, "{err}"),
     };
 
-    Ok(Json(json!({ "account": account })))
+    Ok(saved(is_inertia, Redirect::back(), Json(json!({ "account": account }))))
 }
 
 pub async fn destroy(
     auth: Auth<User>,
     Params(WorkspaceItemParam { id, .. }): Params<WorkspaceItemParam>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
     user.authorize(WorkspacePolicy::manage_coa, &current.workspace).await?;
 
     let ws_id = current.workspace.id;
@@ -255,7 +258,7 @@ pub async fn destroy(
         Err(err) => laravel::abort!(422, "{err}"),
     };
 
-    Ok(Json(json!({ "account": account })))
+    Ok(saved(is_inertia, Redirect::back(), Json(json!({ "account": account }))))
 }
 
 pub async fn mappings_index(auth: Auth<User>, request: Request) -> laravel::Result<Json<Value>> {

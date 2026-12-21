@@ -36,6 +36,7 @@ pub fn configure() -> ApplicationBuilder {
                     .append(example_middleware);
             });
         })
+        .with_errors(|errors, _| crate::http::json::return_refused_saves_to_form(errors))
 }
 
 pub fn create() -> Application {

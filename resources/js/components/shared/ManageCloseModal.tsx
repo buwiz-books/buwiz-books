@@ -6,6 +6,7 @@ import { todayInTimezone } from '@/components/transactions/helpers';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { canClosePeriod, canReopenPeriod, workspacePath, type SharedProps } from '@/types/books';
+import { saveError } from '@/lib/saveError';
 
 interface ManageCloseModalProps {
     open: boolean;
@@ -62,7 +63,8 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                     showToast(`Books closed through ${closedThrough}`, { icon: 'success' });
                     onClose();
                 },
-                onError: () => showToast('Could not close accounting period', { icon: 'error' }),
+                onError: (errors) =>
+                    showToast(saveError(errors, 'Could not close accounting period'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );
@@ -90,7 +92,8 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                     setReopenReason('');
                     onClose();
                 },
-                onError: () => showToast('Could not reopen accounting period', { icon: 'error' }),
+                onError: (errors) =>
+                    showToast(saveError(errors, 'Could not reopen accounting period'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );

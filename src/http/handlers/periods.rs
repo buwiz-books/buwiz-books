@@ -1,12 +1,13 @@
 use laravel::auth::{Auth, Authorizable};
-use laravel::http::Json;
+use laravel::http::{Json, Redirect, Response};
 use laravel::time::civil::Date;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::accounting::PeriodCloseService;
 use crate::http::handlers::workspaces::current_workspace;
+use crate::http::json::{is_inertia, saved};
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -26,11 +27,12 @@ pub struct ReopenPeriodPayload {
     pub reason: String,
 }
 
-pub async fn close(auth: Auth<User>, input: ValidRequest<ClosePeriodPayload>) -> laravel::Result<Json<Value>> {
+pub async fn close(auth: Auth<User>, input: ValidRequest<ClosePeriodPayload>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     user.authorize(WorkspacePolicy::close_periods, &current.workspace)
         .await?;
 
@@ -51,14 +53,19 @@ pub async fn close(auth: Auth<User>, input: ValidRequest<ClosePeriodPayload>) ->
         Err(err) => laravel::abort!(422, "{err}"),
     };
 
-    Ok(Json(json!({ "books_closed_through": date })))
+    Ok(saved(
+        is_inertia,
+        Redirect::back(),
+        Json(json!({ "books_closed_through": date })),
+    ))
 }
 
-pub async fn reopen(auth: Auth<User>, input: ValidRequest<ReopenPeriodPayload>) -> laravel::Result<Json<Value>> {
+pub async fn reopen(auth: Auth<User>, input: ValidRequest<ReopenPeriodPayload>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     // Reopening a closed period is owner-only per v1 RBAC & review-spec §A4.
     user.authorize(WorkspacePolicy::manage_owners, &current.workspace)
         .await?;
@@ -84,5 +91,9 @@ pub async fn reopen(auth: Auth<User>, input: ValidRequest<ReopenPeriodPayload>) 
         Err(err) => laravel::abort!(422, "{err}"),
     };
 
-    Ok(Json(json!({ "books_closed_through": updated })))
+    Ok(saved(
+        is_inertia,
+        Redirect::back(),
+        Json(json!({ "books_closed_through": updated })),
+    ))
 }

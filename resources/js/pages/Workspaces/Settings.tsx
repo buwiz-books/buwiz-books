@@ -42,6 +42,7 @@ import type {
     WorkspaceMember,
     WorkspaceRole,
 } from '@/types/books';
+import { saveError } from '@/lib/saveError';
 
 export type SettingsTab = 'general' | 'members' | 'mappings' | 'webhooks' | 'tokens' | 'ai';
 
@@ -268,6 +269,7 @@ export default function WorkspaceSettings({
         generalForm.patch(workspacePath(slug, '/settings'), {
             preserveScroll: true,
             onSuccess: () => showToast('Workspace settings saved', { icon: 'success' }),
+            onError: (errors) => showToast(saveError(errors, 'Could not save workspace settings'), { icon: 'error' }),
         });
     };
 
@@ -281,6 +283,7 @@ export default function WorkspaceSettings({
                 setInviteModalOpen(false);
                 showToast('Invitation sent', { icon: 'send' });
             },
+            onError: (errors) => showToast(saveError(errors, 'Could not send the invitation'), { icon: 'error' }),
         });
     };
 
@@ -292,6 +295,7 @@ export default function WorkspaceSettings({
             {
                 preserveScroll: true,
                 onSuccess: () => showToast(`Updated ${member.name}'s role`, { icon: 'success' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not change the role'), { icon: 'error' }),
             },
         );
     };
@@ -304,6 +308,7 @@ export default function WorkspaceSettings({
                 setMemberToRemove(null);
                 showToast('Member removed from workspace', { icon: 'info' });
             },
+            onError: (errors) => showToast(saveError(errors, 'Could not remove the member'), { icon: 'error' }),
         });
     };
 

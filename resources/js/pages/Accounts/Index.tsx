@@ -21,6 +21,7 @@ import {
     type CoaPresetCatalog,
     type SharedProps,
 } from '@/types/books';
+import { saveError } from '@/lib/saveError';
 
 interface AccountsIndexProps {
     accounts?: AccountItem[];
@@ -440,8 +441,8 @@ export default function AccountsIndex({
                         true,
                     );
                 },
-                onError: () => {
-                    showToast('Could not create category', { icon: 'error' });
+                onError: (errors) => {
+                    showToast(saveError(errors, 'Could not create category'), { icon: 'error' });
                 },
                 onFinish: () => setIsSubmitting(false),
             },
@@ -473,8 +474,8 @@ export default function AccountsIndex({
                     showToast('Category updated', { icon: 'success' });
                     updateListState({ panelMode: 'view' }, true);
                 },
-                onError: () => {
-                    showToast('Could not update category', { icon: 'error' });
+                onError: (errors) => {
+                    showToast(saveError(errors, 'Could not update category'), { icon: 'error' });
                 },
                 onFinish: () => setIsSubmitting(false),
             },
@@ -500,8 +501,8 @@ export default function AccountsIndex({
                     });
                     updateListState({ panelMode: 'view' }, true);
                 },
-                onError: () => {
-                    showToast('Could not update category status', { icon: 'error' });
+                onError: (errors) => {
+                    showToast(saveError(errors, 'Could not update category status'), { icon: 'error' });
                 },
                 onFinish: () => setIsSubmitting(false),
             },
@@ -521,8 +522,8 @@ export default function AccountsIndex({
                 }
                 setDeleteTarget(null);
             },
-            onError: () => {
-                showToast('Could not delete category', { icon: 'error' });
+            onError: (errors) => {
+                showToast(saveError(errors, 'Could not delete category'), { icon: 'error' });
             },
             onFinish: () => setIsSubmitting(false),
         });
