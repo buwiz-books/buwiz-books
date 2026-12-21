@@ -29,6 +29,7 @@ struct Books {
     bank: Uuid,
     second_bank: Uuid,
     card: Uuid,
+    bank_fees: Uuid,
     utilities: Uuid,
     rent: Uuid,
 }
@@ -138,6 +139,7 @@ async fn books(app: &Application) -> Books {
             ("BPI Checking", "asset", "bank_accounts"),
             ("BDO Savings", "asset", "bank_accounts"),
             ("Visa", "liability", "credit_cards"),
+            ("Bank Fees", "expense", "bank_accounts"),
         ] {
             let input = CreateAccountInput {
                 parent_id: None,
@@ -155,7 +157,7 @@ async fn books(app: &Application) -> Books {
             ids.push(AccountService::create(ws_id, "PHP", input).await?.id);
         }
         let accounts = AccountService::list(ws_id).await?;
-        for number in ["60400", "60300"] {
+        for number in ["60400", "60200"] {
             ids.push(
                 accounts
                     .iter()
@@ -175,8 +177,9 @@ async fn books(app: &Application) -> Books {
         bank: ids[0],
         second_bank: ids[1],
         card: ids[2],
-        utilities: ids[3],
-        rent: ids[4],
+        bank_fees: ids[3],
+        utilities: ids[4],
+        rent: ids[5],
     }
 }
 
@@ -258,17 +261,20 @@ async fn dashboard_cash_equals_cash_flow_ending_cash(app: Application) {
     let books = books(&app).await;
     books.entry(books.utilities, books.bank, true).await;
     books.entry(books.utilities, books.card, true).await;
+    books.entry(books.bank_fees, books.bank, true).await;
 
     let ws_id = books.ws_id;
-    let (dashboard, cash_flow) = books
-        .within(move || async move {
-            let dashboard = ReportService::dashboard_summary(ws_id, dt("2026-11-30")).await?;
-            let cash_flow = ReportService::cash_flow(ws_id, dt("2026-11-01"), dt("2026-11-30")).await?;
-            Ok((dashboard.cash_on_hand, cash_flow.ending_cash))
-        })
-        .await;
-    assert_eq!(dashboard, d("-2500.00"));
-    assert_eq!(dashboard, cash_flow);
+    for (from, to) in [("2026-11-01", "2026-11-30"), ("2026-12-01", "2026-12-31")] {
+        let (dashboard, cash_flow) = books
+            .within(move || async move {
+                let dashboard = ReportService::dashboard_summary(ws_id, dt(to)).await?;
+                let cash_flow = ReportService::cash_flow(ws_id, dt(from), dt(to)).await?;
+                Ok((dashboard.cash_on_hand, cash_flow.ending_cash))
+            })
+            .await;
+        assert_eq!(dashboard, d("-5000.00"), "{from}");
+        assert_eq!(dashboard, cash_flow, "{from}");
+    }
 }
 
 #[laravel::test]

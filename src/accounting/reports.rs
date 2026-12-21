@@ -1132,6 +1132,7 @@ impl ReportService {
              WHERE a.workspace_id = {workspace_id}
                AND jh.status = 'posted'
                AND jh.entry_date < {from}
+               AND a.account_type IN ('asset', 'liability', 'equity')
              GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype, a.normal_balance"
         )
         .select_as()
@@ -1521,6 +1522,7 @@ impl ReportService {
                AND jh.status = 'posted'
                AND jh.entry_date <= {as_of}
                AND a.subtype IS NOT NULL
+               AND a.account_type IN ('asset', 'liability', 'equity')
              GROUP BY a.subtype"
         )
         .select_as()
