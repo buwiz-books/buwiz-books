@@ -120,7 +120,8 @@ export default function TransactionsCreate({
     const [description, setDescription] = useState(() => urlPrefill?.description ?? '');
     const [currencyCode, setCurrencyCode] = useState(initialCurrency);
     const [exchangeRate, setExchangeRate] = useState(() => (initialCurrency === functionalCurrency ? '1' : ''));
-    const [entryKey] = useState(() => crypto.randomUUID());
+    // crypto.randomUUID is missing on plain http, where a self-hosted workspace can run.
+    const [entryKey] = useState(() => `entry-${crypto.getRandomValues(new Uint32Array(4)).join('-')}`);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     const currencyOptions = useMemo(() => {

@@ -82,6 +82,7 @@ async fn browser_save(
         .header("X-Requested-With", "XMLHttpRequest")
         .from(page)
         .json(body)
+        .header("Accept", "text/html, application/xhtml+xml")
         .await
 }
 
@@ -289,6 +290,37 @@ async fn a_refused_save_returns_to_the_form_with_the_reason(app: Application) {
         .await
         .assert_status(422);
     assert_eq!(journal_count(&app, &books).await, 0);
+}
+
+#[laravel::test]
+async fn a_corrected_form_saves_after_a_refusal(app: Application) {
+    let books = books(&app).await;
+    let (form, ledger) = (path("/transactions/create"), path("/transactions"));
+    for (credit, next_page) in [("700.00", &form), ("800.00", &ledger)] {
+        let mut body = entry(&books, true, credit);
+        body["idempotency_key"] = json!("form-1");
+        browser_save(&app, &books.owner, Method::POST, &form, &ledger, body)
+            .await
+            .assert_redirect_to(next_page);
+    }
+    assert_eq!(journal_count(&app, &books).await, 1);
+}
+
+#[laravel::test]
+async fn an_invalid_field_keeps_its_own_message(app: Application) {
+    let books = books(&app).await;
+    let ledger = path("/transactions");
+    browser_save(
+        &app,
+        &books.owner,
+        Method::POST,
+        &ledger,
+        &path("/periods/close"),
+        json!({ "closed_through": "" }),
+    )
+    .await
+    .assert_redirect_to(&ledger)
+    .assert_invalid(&["closed_through"]);
 }
 
 #[laravel::test]
