@@ -9,10 +9,13 @@ use serde_json::json;
 use crate::accounting::{
     AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
     LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, PostedLineMetadataUpdate, TransactionKind,
-    UpdateDraftInput, UpdatePostedMetadataInput,
+    UpdateDraftInput, UpdatePostedMetadataInput, is_cash_subtype,
 };
 use crate::migration::write_authority::assert_operational_write_allowed;
-use crate::models::{Account, WorkspaceRole};
+use crate::models::WorkspaceRole;
+
+/// The ledger lets only a posted journal become void.
+const DRAFT_DUPLICATE: &str = "The duplicate is a draft; delete it or post it first";
 
 fn deserialize_optional_nullable_uuid<'de, D>(deserializer: D) -> Result<Option<Option<Uuid>>, D::Error>
 where
@@ -122,8 +125,7 @@ impl LedgerBatchService {
         assert_operational_write_allowed(ws_id).await?;
         Self::validate_update_references(ws_id, &req.updates).await?;
 
-        let accounts: Vec<Account> = crate::accounting::AccountService::list(ws_id).await?;
-        let accounts_by_id: HashMap<Uuid, &Account> = accounts.iter().map(|a| (a.id, a)).collect();
+        let money_account_ids = Self::load_money_account_ids(ws_id).await?;
 
         let mut seen = HashSet::new();
         let mut updated_count = 0usize;
@@ -135,7 +137,7 @@ impl LedgerBatchService {
                 continue;
             }
             db::query!("SAVEPOINT ledger_batch_item").statement().await?;
-            match Self::apply_single_update(&req, journal_id, &accounts_by_id).await {
+            match Self::apply_single_update(&req, journal_id, &money_account_ids).await {
                 Ok(()) => {
                     db::query!("RELEASE SAVEPOINT ledger_batch_item").statement().await?;
                     updated_count += 1;
@@ -234,53 +236,96 @@ impl LedgerBatchService {
         Ok(rows.into_iter().map(|r| (r.id, r.location_dimension_id)).collect())
     }
 
+    /// Accounts whose lines record money in a bank, cash or card account, so they are never a category.
+    async fn load_money_account_ids(ws_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
+        #[derive(FromRow)]
+        struct AccountRow {
+            id: Uuid,
+            subtype: Option<String>,
+            is_financial_account: bool,
+        }
+        let rows: Vec<AccountRow> = db::query!(
+            "SELECT a.id, a.subtype,
+                    EXISTS (
+                        SELECT 1 FROM financial_accounts fa
+                        WHERE fa.workspace_id = a.workspace_id AND fa.account_id = a.id
+                    ) AS is_financial_account
+             FROM accounts a
+             WHERE a.workspace_id = {ws_id}"
+        )
+        .select_as()
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|a| {
+                a.is_financial_account
+                    || a.subtype
+                        .as_deref()
+                        .is_some_and(|s| is_cash_subtype(s) || matches!(s, "credit_card" | "credit_cards"))
+            })
+            .map(|a| a.id)
+            .collect())
+    }
+
+    /// Finds the lines that move to `new_account_id`. The ledger shows the other side of the entry as
+    /// the category of the viewed account (`line_account_id`), so that side moves. The exception is a
+    /// money line, which only another money account can replace.
     fn resolve_reclassification_target(
         jwl: &JournalWithLines,
+        new_account_id: Uuid,
         line_account_id: Option<Uuid>,
-        accounts_by_id: &HashMap<Uuid, &Account>,
+        money_account_ids: &HashSet<Uuid>,
     ) -> laravel::Result<Vec<Uuid>> {
-        if let Some(anchor_acct) = line_account_id {
-            let counter_lines: Vec<&crate::models::JournalLine> =
-                jwl.lines.iter().filter(|l| l.account_id != anchor_acct).collect();
-            let distinct_counter_accts: HashSet<Uuid> = counter_lines.iter().map(|l| l.account_id).collect();
-            if distinct_counter_accts.len() == 1 {
-                return Ok(counter_lines.into_iter().map(|l| l.id).collect());
-            }
-            if distinct_counter_accts.len() > 1 {
+        let account_ids: HashSet<Uuid> = jwl.lines.iter().map(|l| l.account_id).collect();
+        let lines_on = |account_id: Uuid| {
+            jwl.lines
+                .iter()
+                .filter(|l| l.account_id == account_id)
+                .map(|l| l.id)
+                .collect::<Vec<_>>()
+        };
+
+        // A viewed parent account is not on the entry itself.
+        if let Some(anchor) = line_account_id.filter(|id| account_ids.contains(id)) {
+            let counter_ids: Vec<Uuid> = account_ids.iter().copied().filter(|id| *id != anchor).collect();
+            if counter_ids.len() > 1 {
                 return Err(laravel::Error::msg(
                     "Cannot reclassify a split journal in batch edit; open the journal to edit lines",
                 ));
             }
-            return Ok(jwl.lines.iter().map(|l| l.id).collect());
+            let moves_money = money_account_ids.contains(&new_account_id);
+            let target = counter_ids
+                .into_iter()
+                .chain([anchor])
+                .find(|id| moves_money || !money_account_ids.contains(id));
+            return target.map(lines_on).ok_or_else(|| {
+                laravel::Error::msg("This entry only moves money between bank, cash or card accounts; open it to edit")
+            });
         }
 
-        if jwl.lines.len() == 2 {
-            let is_cash_like = |acct_id: Uuid| {
-                accounts_by_id
-                    .get(&acct_id)
-                    .and_then(|a| a.subtype.as_deref())
-                    .is_some_and(|s| matches!(s, "cash" | "bank" | "credit_card"))
-            };
-            let l0_cash = is_cash_like(jwl.lines[0].account_id);
-            let l1_cash = is_cash_like(jwl.lines[1].account_id);
-            if l0_cash && !l1_cash {
-                return Ok(vec![jwl.lines[1].id]);
-            }
-            if l1_cash && !l0_cash {
-                return Ok(vec![jwl.lines[0].id]);
-            }
-            return Ok(vec![jwl.lines[1].id]);
+        if jwl.lines.len() != 2 {
+            return Err(laravel::Error::msg(
+                "Cannot reclassify a split journal in batch edit; open the journal to edit lines",
+            ));
         }
-
-        Err(laravel::Error::msg(
-            "Specify line_account_id to reclassify a multi-line journal in batch edit",
-        ))
+        let category_ids: Vec<Uuid> = jwl
+            .lines
+            .iter()
+            .filter(|l| !money_account_ids.contains(&l.account_id))
+            .map(|l| l.id)
+            .collect();
+        if category_ids.len() != 1 {
+            return Err(laravel::Error::msg(
+                "Batch edit cannot tell which line is the category; open the entry to change it",
+            ));
+        }
+        Ok(category_ids)
     }
 
     async fn apply_single_update(
         req: &BatchUpdateRequest,
         journal_id: Uuid,
-        accounts_by_id: &HashMap<Uuid, &Account>,
+        money_account_ids: &HashSet<Uuid>,
     ) -> laravel::Result<()> {
         let ws_id = req.workspace_id;
         assert_operational_write_allowed(ws_id).await?;
@@ -298,8 +343,8 @@ impl LedgerBatchService {
 
         PeriodCloseService::assert_date_open(ws_id, header.entry_date).await?;
 
-        let target_line_ids: HashSet<Uuid> = if req.updates.account_id.is_some() {
-            Self::resolve_reclassification_target(&jwl, req.line_account_id, accounts_by_id)?
+        let target_line_ids: HashSet<Uuid> = if let Some(new_account_id) = req.updates.account_id {
+            Self::resolve_reclassification_target(&jwl, new_account_id, req.line_account_id, money_account_ids)?
                 .into_iter()
                 .collect()
         } else {
@@ -705,6 +750,10 @@ impl LedgerBatchService {
             can_merge = false;
             warnings.push("Cannot supersede a reversal journal".to_string());
         }
+        if duplicate_jwl.header.status == "draft" {
+            can_merge = false;
+            warnings.push(DRAFT_DUPLICATE.to_string());
+        }
         if canonical_jwl.header.status == "draft" && duplicate_jwl.header.status == "posted" {
             can_merge = false;
             warnings.push(
@@ -821,6 +870,9 @@ impl LedgerBatchService {
         if duplicate.header.reverses_journal_id.is_some() {
             return Err(laravel::Error::msg("Cannot supersede a reversal journal"));
         }
+        if duplicate.header.status == "draft" {
+            return Err(laravel::Error::msg(DRAFT_DUPLICATE));
+        }
         if canonical.header.status == "draft" && duplicate.header.status == "posted" {
             return Err(laravel::Error::msg(
                 "Cannot keep a draft as canonical while superseding a posted journal; pick the posted entry as canonical or post the draft first",
@@ -834,28 +886,12 @@ impl LedgerBatchService {
             ));
         }
 
-        if duplicate.header.status == "posted" {
-            if !role.can_void_or_reverse_journals() {
-                return Err(laravel::Error::msg(
-                    "Void/reverse permission is required to supersede a posted duplicate journal",
-                ));
-            }
-            JournalService::void_journal(workspace_id, actor_user_id, duplicate_id).await?;
-        } else {
-            if !role.can_draft_journals() {
-                return Err(laravel::Error::msg(
-                    "Draft permission is required to supersede a draft duplicate journal",
-                ));
-            }
-            // Mark draft as void without deleting it so audit trail links canonical <-> duplicate
-            db::query!(
-                "UPDATE journal_headers
-                 SET status = 'void', voided_at = now(), voided_by = {actor_user_id}, updated_at = now()
-                 WHERE id = {duplicate_id} AND workspace_id = {workspace_id} AND status = 'draft'"
-            )
-            .update()
-            .await?;
+        if !role.can_void_or_reverse_journals() {
+            return Err(laravel::Error::msg(
+                "Void/reverse permission is required to supersede a posted duplicate journal",
+            ));
         }
+        JournalService::void_journal(workspace_id, actor_user_id, duplicate_id).await?;
 
         let log_id = laravel::str::uuid();
         let meta = json!({

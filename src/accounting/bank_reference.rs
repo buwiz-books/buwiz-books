@@ -3,6 +3,8 @@ use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
 
+use crate::accounting::is_cash_subtype;
+
 /// Canonicalizes a bank reference for identity comparisons: trim, retain ASCII
 /// alphanumeric characters only, and lowercase. Punctuation, separators, spaces,
 /// and non-ASCII characters never affect identity.
@@ -191,7 +193,7 @@ pub async fn find_bank_reference_match(
         let looks_like_bank_transaction = matches!(header.transaction_type.as_str(), "pay_in" | "pay_out" | "transfer")
             || lines
                 .iter()
-                .any(|line| line.is_financial_account || matches!(line.subtype.as_deref(), Some("bank" | "cash")));
+                .any(|line| line.is_financial_account || line.subtype.as_deref().is_some_and(is_cash_subtype));
         if bank_lines.is_empty() && !looks_like_bank_transaction {
             continue;
         }

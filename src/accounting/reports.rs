@@ -231,6 +231,13 @@ pub fn classify_cash_flow_section(account_type: &str, subtype: Option<&str>) -> 
     }
 }
 
+/// Whether an account with this subtype holds cash, by the Cash Flow statement's rule.
+pub fn is_cash_subtype(subtype: &str) -> bool {
+    subtype
+        .parse::<CanonicalSubtype>()
+        .is_ok_and(|parsed| parsed.cash_flow_section() == CashFlowSection::Cash)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TrialBalanceRow {
     pub account_id: Uuid,
@@ -1496,14 +1503,16 @@ impl ReportService {
         let month_start = Date::new(as_of.year(), as_of.month(), 1)
             .map_err(|e| laravel::Error::msg(format!("Invalid month start date: {e}")))?;
 
-        // Posted cash balance across cash/bank/e-wallet/petty-cash accounts up to as_of
+        // Posted cash balance up to as_of, over the same accounts as the Cash Flow statement
         #[derive(db::FromRow)]
         struct CashRow {
+            subtype: String,
             total_debit: Decimal,
             total_credit: Decimal,
         }
         let cash_rows: Vec<CashRow> = db::query!(
-            "SELECT COALESCE(SUM(jl.debit), 0) AS total_debit,
+            "SELECT a.subtype,
+                    COALESCE(SUM(jl.debit), 0) AS total_debit,
                     COALESCE(SUM(jl.credit), 0) AS total_credit
              FROM accounts a
              INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
@@ -1511,12 +1520,14 @@ impl ReportService {
              WHERE a.workspace_id = {workspace_id}
                AND jh.status = 'posted'
                AND jh.entry_date <= {as_of}
-               AND a.subtype IN ('cash', 'bank', 'e_wallet', 'cash_and_bank', 'petty_cash', 'cash_equivalents')"
+               AND a.subtype IS NOT NULL
+             GROUP BY a.subtype"
         )
         .select_as()
         .await?;
         let cash_on_hand = cash_rows
             .into_iter()
+            .filter(|r| is_cash_subtype(&r.subtype))
             .fold(Decimal::from(0), |acc, r| acc + (r.total_debit - r.total_credit));
 
         // MTD Profit & Loss (posted-only)
