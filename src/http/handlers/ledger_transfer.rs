@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use laravel::auth::{Auth, Authorizable};
 use laravel::db;
 use laravel::http::{HeaderValue, IntoResponse, Json, Query, Request, Response, StatusCode, header};
@@ -14,6 +16,12 @@ use crate::http::handlers::transactions::{TransactionsIndexQuery, build_ledger_q
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{Account, Dimension, Party, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
+
+/// Leaves time to answer before the framework's 30-second handler timeout discards the preview.
+const BANK_IMPORT_CLASSIFICATION_TIME: Duration = Duration::from_secs(20);
+
+/// The most rows a direct import can hold, so that a commit finishes within its route's timeout.
+const MAX_BANK_IMPORT_ROWS: usize = 1000;
 
 fn default_true() -> bool {
     true
@@ -210,11 +218,24 @@ pub async fn financial_package(
     }
 }
 
+fn bank_import_rows(rows: &Value) -> Result<Vec<BankImportRowInput>, String> {
+    let rows: Vec<BankImportRowInput> =
+        serde_json::from_value(rows.clone()).map_err(|err| format!("Invalid bank import rows: {err}"))?;
+    if rows.len() > MAX_BANK_IMPORT_ROWS {
+        return Err(format!(
+            "This import has {} rows. The limit is {MAX_BANK_IMPORT_ROWS}. Split the file and import each part.",
+            rows.len()
+        ));
+    }
+    Ok(rows)
+}
+
 /// `POST /w/{slug}/transactions/import/bank/validate`
 pub async fn bank_import_validate(
     auth: Auth<User>,
     input: ValidRequest<BankImportPayload>,
 ) -> laravel::Result<Response> {
+    let deadline = Instant::now() + BANK_IMPORT_CLASSIFICATION_TIME;
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
@@ -222,14 +243,10 @@ pub async fn bank_import_validate(
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
 
-    let rows: Vec<BankImportRowInput> = match serde_json::from_value(input.rows.clone()) {
-        Ok(r) => r,
-        Err(err) => {
-            return Ok((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({ "message": format!("Invalid bank import rows: {err}") })),
-            )
-                .into_response());
+    let rows = match bank_import_rows(&input.rows) {
+        Ok(rows) => rows,
+        Err(message) => {
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": message }))).into_response());
         }
     };
 
@@ -270,6 +287,7 @@ pub async fn bank_import_validate(
             bank_account_id,
             &plan.accounts,
             &plan.classification_rows,
+            deadline,
         )
         .await;
         for row in &mut plan.result.rows {
@@ -295,14 +313,10 @@ pub async fn bank_import_commit(auth: Auth<User>, input: ValidRequest<BankImport
             .await?;
     }
 
-    let rows: Vec<BankImportRowInput> = match serde_json::from_value(input.rows.clone()) {
-        Ok(r) => r,
-        Err(err) => {
-            return Ok((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({ "message": format!("Invalid bank import rows: {err}") })),
-            )
-                .into_response());
+    let rows = match bank_import_rows(&input.rows) {
+        Ok(rows) => rows,
+        Err(message) => {
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": message }))).into_response());
         }
     };
 

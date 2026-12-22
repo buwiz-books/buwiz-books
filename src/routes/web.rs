@@ -1,5 +1,5 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::Throttle;
+use laravel::http::middleware::{Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
@@ -387,7 +387,9 @@ pub fn routes(route: &mut Router) {
                     migration_verification::store_acceptance,
                 )
                 .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route.post("/ingestion/bank-import-commits", ingestion::store_bank_import_commit);
+            route
+                .post("/ingestion/bank-import-commits", ingestion::store_bank_import_commit)
+                .middleware(Timeout::after(2.minutes()));
             route.post(
                 "/ingestion/reconciliation-commits",
                 ingestion::store_reconciliation_commit,
@@ -415,7 +417,9 @@ pub fn routes(route: &mut Router) {
                 "/transactions/import/bank/validate",
                 ledger_transfer::bank_import_validate,
             );
-            route.post("/transactions/import/bank/commit", ledger_transfer::bank_import_commit);
+            route
+                .post("/transactions/import/bank/commit", ledger_transfer::bank_import_commit)
+                .middleware(Timeout::after(2.minutes()));
             route.post(
                 "/transactions/import/journals/validate",
                 ledger_transfer::journal_import_validate,
