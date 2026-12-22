@@ -290,6 +290,22 @@ async fn a_refused_save_returns_to_the_form_with_the_reason(app: Application) {
         .await
         .assert_status(422);
     assert_eq!(journal_count(&app, &books).await, 0);
+
+    // Browsers repeat a PUT after a 302, so a refused edit needs a 303.
+    let posted = api_entry(&app, &books, true).await;
+    let posted_page = path(&format!("/transactions/{posted}"));
+    browser_save(
+        &app,
+        &books.owner,
+        Method::PUT,
+        &posted_page,
+        &posted_page,
+        entry(&books, true, "700.00"),
+    )
+    .await
+    .assert_status(303)
+    .assert_redirect_to(&posted_page)
+    .assert_invalid(&["form"]);
 }
 
 #[laravel::test]
