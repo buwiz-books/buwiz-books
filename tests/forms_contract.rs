@@ -186,6 +186,15 @@ async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Ap
 
     let (ws_id, user_id) = (books.ws_id, books.user_id);
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        // 300.25 of income less 300.254 is below zero, but it is 0.00 in centavos.
+        post(ws_id, user_id, "40200", "10200", "300.254").await
+    })
+    .await?;
+    let (status, body) = export(&app, &books, REQUEST).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["income_sources"][0]["gross_amount"], json!(0.0));
+
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         post(ws_id, user_id, "40200", "10200", "500").await?;
         post(ws_id, user_id, "10200", "12100", "30").await
     })

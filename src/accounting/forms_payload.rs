@@ -108,13 +108,17 @@ impl FormsPayload {
         if end < start || (end.year(), end.month(), end.day()) >= next_year {
             problems.push(problem("period", "Choose a period of 12 months or less."));
         }
-        if report.income_sources.iter().any(|source| source.gross_amount < zero) {
+        if report
+            .income_sources
+            .iter()
+            .any(|source| source.gross_amount.round(2) < zero)
+        {
             problems.push(problem(
                 "negative_income",
                 "One kind of income is below zero for this period. Buwiz Forms reads only amounts of zero or more.",
             ));
         }
-        if report.creditable_withholdings < zero {
+        if report.creditable_withholdings.round(2) < zero {
             problems.push(problem(
                 "negative_withholding",
                 "Creditable withholding tax is below zero for this period. Buwiz Forms reads only amounts of zero or more.",

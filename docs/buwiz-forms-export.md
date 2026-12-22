@@ -27,7 +27,8 @@ The VAT totals and the withheld tax to pay have no field in the format. They are
 
 ## When there is no export
 
-The API answers 422 with `message`, `problems` and `unlabelled_income`. The page shows the same reasons.
+For the reasons below, the API answers 422 with `message`, `problems` and `unlabelled_income`. The page shows the same
+reasons. A missing or wrong date in the request also gets 422, with only `message`.
 
 - The workspace has no TIN with its branch code (12 or 13 digits), or Forms asked for a different TIN.
 - An income account in the period has no tax labels.

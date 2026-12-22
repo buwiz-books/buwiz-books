@@ -219,11 +219,10 @@ async fn only_lines_on_tax_accounts_count_as_tax(_app: Application) -> laravel::
     .await
 }
 
-#[laravel::test]
-async fn preset_does_not_use_an_unrelated_account_for_withheld_tax(_app: Application) -> laravel::Result<()> {
+async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> laravel::Result<()> {
     let (_, user_id, ws_id) = blank_workspace().await?;
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
-        let prepaid = account_input("12100", "Prepaid rent", "asset", Some("prepaid_expenses"));
+        let prepaid = account_input("12100", "Prepaid rent", "asset", subtype);
         AccountService::create(ws_id, "PHP", prepaid).await?;
         let preview = preview_coa_preset(ws_id, CoaPreset::PhilippinesSmb, "renumber").await?;
         assert!(
@@ -242,9 +241,25 @@ async fn preset_does_not_use_an_unrelated_account_for_withheld_tax(_app: Applica
         .await?;
         let june = TaxExportService::tax_summary(ws_id, dt("2026-06-01"), dt("2026-06-30")).await?;
         assert_eq!(june.creditable_withholdings, d("0"));
+        let kept: Option<String> = db::query!(
+            "SELECT COALESCE(subtype, '') FROM accounts WHERE workspace_id = {ws_id} AND account_number = '12100'"
+        )
+        .scalar()
+        .await?;
+        assert_eq!(kept.as_deref(), Some(subtype.unwrap_or_default()));
         Ok(())
     })
     .await
+}
+
+#[laravel::test]
+async fn preset_does_not_use_an_unrelated_account_for_withheld_tax(_app: Application) -> laravel::Result<()> {
+    preset_leaves_prepaid_rent_alone(Some("prepaid_expenses")).await
+}
+
+#[laravel::test]
+async fn preset_does_not_use_an_unrelated_account_without_a_subtype(_app: Application) -> laravel::Result<()> {
+    preset_leaves_prepaid_rent_alone(None).await
 }
 
 #[laravel::test]
