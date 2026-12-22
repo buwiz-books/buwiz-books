@@ -204,7 +204,7 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
         )
         .await?;
 
-        // 2. 2026 posted entry on child_fiber, then amended -> original & reversal must be hidden, replacement shown
+        // 2. 2026 posted entry on child_fiber, then amended -> original, reversal and replacement each have a row
         let orig = JournalService::create_journal(
             ws_id,
             "PHP",
@@ -375,17 +375,30 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
         // Transactions on parent_exp (include_children=true)
         let txs =
             CategoryActivityService::transactions(ws_id, parent_exp, dt("2025-12-01"), dt("2026-03-31"), true).await?;
-        assert_eq!(txs.len(), 2, "expected only 2 effective non-zero posted entries");
-        assert_eq!(txs[0].description, "Mar 2026 Fiber Revised");
-        assert_eq!(txs[0].department_name.as_deref(), Some("Operations"));
-        assert_eq!(txs[0].source, "Journal");
-        assert_eq!(txs[0].creator_name.as_deref(), Some("Maria Santos"));
-        assert_eq!(txs[0].creator_initials.as_deref(), Some("MS"));
-        assert_eq!(d(&txs[0].total_amount), d("750.00"));
+        assert_eq!(txs.len(), 4, "every posted entry with an amount has a row");
+        let fiber: Vec<_> = txs
+            .iter()
+            .filter(|t| t.category_id == child_fiber.id)
+            .map(|t| d(&t.total_amount))
+            .collect();
+        assert_eq!(fiber.len(), 3);
+        for amount in ["500.00", "-500.00", "750.00"] {
+            assert!(fiber.contains(&d(amount)), "{amount} row");
+        }
+        let revised = txs
+            .iter()
+            .find(|t| t.description == "Mar 2026 Fiber Revised")
+            .expect("replacement row");
+        assert_eq!(revised.department_name.as_deref(), Some("Operations"));
+        assert_eq!(revised.source, "Journal");
+        assert_eq!(revised.creator_name.as_deref(), Some("Maria Santos"));
+        assert_eq!(revised.creator_initials.as_deref(), Some("MS"));
+        assert_eq!(d(&revised.total_amount), d("750.00"));
 
-        assert_eq!(txs[1].description, "Dec 2025 Power");
-        assert_eq!(txs[1].source, "Pay out");
-        assert_eq!(d(&txs[1].total_amount), d("1000.00"));
+        let power = txs.last().expect("oldest row");
+        assert_eq!(power.description, "Dec 2025 Power");
+        assert_eq!(power.source, "Pay out");
+        assert_eq!(d(&power.total_amount), d("1000.00"));
 
         // Child own-activity excludes sibling
         let child_txs =
@@ -398,7 +411,7 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
         let stats = CategoryActivityService::child_stats(ws_id, parent_exp, dt("2025-12-01"), dt("2026-03-31")).await?;
         assert_eq!(stats[&child_power.id.to_string()].count, 1);
         assert_eq!(d(&stats[&child_power.id.to_string()].balance), d("1000.00"));
-        assert_eq!(stats[&child_fiber.id.to_string()].count, 1);
+        assert_eq!(stats[&child_fiber.id.to_string()].count, 3);
         assert_eq!(d(&stats[&child_fiber.id.to_string()].balance), d("750.00"));
 
         let series =
@@ -660,10 +673,13 @@ async fn test_manila_trading_seed_populates_category_detail_demo_data(_app: Appl
             txs.iter().any(|t| t.reference.as_deref() == Some("UTIL-2026-11B-REV")),
             "revised amended entry must appear"
         );
-        assert!(
-            !txs.iter().any(|t| t.reference.as_deref() == Some("UTIL-2026-11B")),
-            "reversed original entry must be hidden"
-        );
+        let amended: Vec<_> = txs
+            .iter()
+            .filter(|t| t.reference.as_deref() == Some("UTIL-2026-11B"))
+            .map(|t| d(&t.total_amount))
+            .collect();
+        assert_eq!(amended.len(), 2, "the amended entry and its reversal");
+        assert_eq!(&amended[0] + &amended[1], d("0"));
         assert!(
             txs.iter().any(|t| t.department_name.as_deref() == Some("Operations")),
             "department_name must be populated"

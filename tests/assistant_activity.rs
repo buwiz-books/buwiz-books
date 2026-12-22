@@ -838,7 +838,7 @@ async fn compare_and_breakdown_run_on_verified_scope_and_explain_why_lower(app: 
 }
 
 #[laravel::test]
-async fn category_breakdown_excludes_reversals_and_zero_net_transfers(app: Application) -> laravel::Result<()> {
+async fn category_breakdown_nets_reversals_and_zero_net_transfers(app: Application) -> laravel::Result<()> {
     use app::accounting::{AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
     use app::tenancy::with_workspace_context;
     use laravel::str::Uuid;

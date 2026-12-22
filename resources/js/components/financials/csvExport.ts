@@ -8,7 +8,10 @@ import type {
 } from '@/types/books';
 
 function csvCell(value: string | number | null | undefined): string {
-    const raw = String(value ?? '');
+    const text = String(value ?? '');
+    // Spreadsheets run a cell that starts like a formula. Same rule as the server export.
+    const formula = /^[\t\r]|^[ \t]*[=+@]/.test(text) || (/^[ \t]*-/.test(text) && !/^\s*-\d+(\.\d+)?\s*$/.test(text));
+    const raw = formula ? `'${text}` : text;
     if (/[",\r\n]/.test(raw)) {
         return `"${raw.replace(/"/g, '""')}"`;
     }
@@ -47,6 +50,13 @@ export function buildReportCsv(params: {
             ['Gross Profit', '', '', profitLoss.gross_profit],
             ...profitLoss.operating_expenses.map((r) => ['Operating Expenses', r.code, r.name, r.amount]),
             ['Total Operating Expenses', '', '', profitLoss.total_operating_expenses],
+            ...(profitLoss.other_income_expense ?? []).map((r) => [
+                'Other Income / (Expense)',
+                r.code,
+                r.name,
+                r.amount,
+            ]),
+            ['Total Other Income / (Expense)', '', '', profitLoss.total_other ?? '0'],
             ['Net Income', '', '', profitLoss.net_income],
         ]);
     }

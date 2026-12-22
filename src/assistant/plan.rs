@@ -427,8 +427,10 @@ fn build_plan_request_for_mode(
             "date range or period in hints with field \"period\" and never mark query_plan unsupported for a ",
             "date or period; default currency_mode to \"functional\" unless the question asks for original ",
             "transaction currencies, and when currency_mode is \"original\", group_by MUST include \"currency\"; ",
-            "default exclude_reversals to true, order_by to \"measure_desc\", limit to 50, account_types to [], ",
-            "transaction_types to []). ",
+            "use measure \"net_activity\" for totals of what was earned, spent or moved; net_activity is debit minus credit, ",
+            "so income is negative and order_by \"measure_asc\" puts the largest income first; ",
+            "set exclude_reversals to true only when the question asks to leave out reversed entries, and to false otherwise; ",
+            "otherwise default order_by to \"measure_desc\", limit to 50, account_types to [], transaction_types to []). ",
             "For all other operations, clarify, or unsupported, set query_plan to null. ",
         ));
     }
@@ -1483,7 +1485,10 @@ pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
         "and account_types when restricting by account type. ",
         "Use currency_mode \"functional\" unless the question asks for original transaction currencies; ",
         "when currency_mode is \"original\", group_by MUST include \"currency\". ",
-        "Default exclude_reversals to true, order_by to \"measure_desc\", limit to 50, account_types to [], and transaction_types to []. ",
+        "Use measure \"net_activity\" for totals of what was earned, spent or moved. net_activity is debit minus credit, ",
+        "so income is negative and order_by \"measure_asc\" puts the largest income first. ",
+        "Set exclude_reversals to true only when the question asks to leave out reversed entries, and to false otherwise. ",
+        "Otherwise default order_by to \"measure_desc\", limit to 50, account_types to [], and transaction_types to []. ",
         "Reply with a single JSON object matching the schema and nothing else."
     );
     Some(

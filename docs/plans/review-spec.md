@@ -97,7 +97,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 
 ### A8. Financial Statement & Ledger Consistency
 - **Single source of truth:** Account balances, Trial Balance, P&L, Balance Sheet, and Cash Flow must all aggregate `status = 'posted'` journals only (unless a list view explicitly shows status badges).
-- **Point-in-time Balance Sheet:** A journal voided *after* the Balance Sheet `as_of` date still counted on `as_of` (consistent with point-in-time subledger tie-out); period reports (P&L, Trial Balance, Cash Flow) exclude voided journals. Document this explicitly.
+- **Voided journals:** A voided journal is not counted in any report, for any date. This includes a Balance Sheet for a date before the void, so that it agrees with the Trial Balance, P&L and Cash Flow for the same date. A void is only possible while the period is open; to correct a closed period, amend by reversal, which keeps the original on its own date.
 - **Self-checking reports:**
   - Trial Balance `is_balanced` is exact minor-unit equality (`total_debits == total_credits`).
   - Balance Sheet computes Retained Earnings + current-period Net Income properly and asserts `Assets == Liabilities + Equity` (failing loudly or surfacing an explicit out-of-balance banner if violated).

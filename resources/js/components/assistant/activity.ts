@@ -352,7 +352,7 @@ export async function runExploratoryQuery(
                         dataset: 'posted_ledger_lines',
                         measure: input.measure,
                         group_by: input.groupBy,
-                        filters: { exclude_reversals: input.excludeReversals ?? true },
+                        filters: { exclude_reversals: input.excludeReversals ?? false },
                         currency_mode: input.currencyMode ?? 'functional',
                         order_by: 'measure_desc',
                         limit: input.limit ?? 50,

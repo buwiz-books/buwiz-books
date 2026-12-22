@@ -785,9 +785,7 @@ impl ReportService {
         Ok((Self::build_profit_and_loss_report(from, to, raw_rows), count, journals))
     }
 
-    /// Point-in-time Balance Sheet as of `as_of`.
-    /// Journals voided strictly AFTER `as_of` (in workspace timezone) are still included
-    /// as of `as_of` for point-in-time subledger consistency.
+    /// Balance Sheet as of `as_of`, from posted journals only, like every other report.
     pub async fn balance_sheet(workspace_id: Uuid, as_of: Date) -> laravel::Result<BalanceSheetReport> {
         let raw_rows: Vec<AccountAggRow> = db::query!(
             "SELECT a.id AS account_id,
@@ -801,17 +799,9 @@ impl ReportService {
              FROM accounts a
              INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
              INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-             INNER JOIN workspaces w ON w.id = jh.workspace_id
              WHERE a.workspace_id = {workspace_id}
                AND jh.entry_date <= {as_of}
-               AND (
-                   jh.status = 'posted'
-                   OR (
-                       jh.status = 'void'
-                       AND jh.voided_at IS NOT NULL
-                       AND (jh.voided_at AT TIME ZONE w.timezone)::date > {as_of}
-                   )
-               )
+               AND jh.status = 'posted'
              GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype, a.normal_balance
              ORDER BY a.account_number ASC"
         )
@@ -880,7 +870,7 @@ impl ReportService {
         Ok(BalanceSheetReport {
             as_of,
             point_in_time_note:
-                "Point-in-time Balance Sheet: includes posted journals on or before as_of and journals voided strictly after as_of."
+                "Balance Sheet: includes posted journals on or before as_of. A voided journal is not counted on any date."
                     .into(),
             assets,
             liabilities,
