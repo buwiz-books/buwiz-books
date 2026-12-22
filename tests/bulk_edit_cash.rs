@@ -4,11 +4,12 @@ use app::accounting::{
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::with_workspace_context;
+use laravel::db;
 use laravel::foundation::Application;
 use laravel::hash::Password;
 use laravel::model::create;
 use laravel::numeric::Decimal;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
@@ -260,6 +261,58 @@ async fn an_expense_with_a_bank_subtype_is_a_category(app: Application) {
     assert_eq!(result["updated_count"], 1, "{result}");
     assert_eq!(books.balance(books.bank).await, d("-2500.00"));
     assert_eq!(books.balance(books.rent).await, d("2500.00"));
+}
+
+#[laravel::test]
+async fn a_department_change_applies_when_viewing_a_parent_account(app: Application) {
+    let books = books(&app).await;
+    let created = app
+        .post(format!("/w/{SLUG}/transactions"))
+        .acting_as(&books.owner)
+        .json(json!({
+            "entry_date": "2026-11-10",
+            "transaction_type": "journal",
+            "description": "Accrued electricity",
+            "post": true,
+            "lines": [
+                { "account_id": books.utilities, "debit": "2500.00", "credit": "0" },
+                { "account_id": books.bank, "debit": "0", "credit": "2500.00" },
+            ],
+        }))
+        .await;
+    created.assert_status(201);
+    let entry: Uuid = created.json()["transaction"]["header"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (ws_id, department) = (books.ws_id, str::uuid());
+    books
+        .within(move || async move {
+            db::query!(
+                "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name, is_active)
+                 VALUES ({department}, {ws_id}, 'department', 'OPS', 'Operations', TRUE)"
+            )
+            .insert()
+            .await
+        })
+        .await;
+
+    // An account that is not on the entry, as when a parent account is open.
+    app.patch(format!("/w/{SLUG}/transactions/batch"))
+        .acting_as(&books.owner)
+        .json(json!({
+            "ids": [entry],
+            "updates": { "department_id": department },
+            "line_account_id": books.rent,
+        }))
+        .await
+        .assert_status(200);
+
+    let saved = books
+        .within(move || async move { JournalService::get_journal(ws_id, entry).await })
+        .await;
+    assert!(saved.lines.iter().all(|line| line.dimension_id == Some(department)));
 }
 
 #[laravel::test]

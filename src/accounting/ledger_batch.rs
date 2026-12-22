@@ -286,8 +286,7 @@ impl LedgerBatchService {
                 .collect::<Vec<_>>()
         };
 
-        // A viewed parent account is not on the entry itself.
-        if let Some(anchor) = line_account_id.filter(|id| account_ids.contains(id)) {
+        if let Some(anchor) = line_account_id {
             let counter_ids: Vec<Uuid> = account_ids.iter().copied().filter(|id| *id != anchor).collect();
             if counter_ids.len() > 1 {
                 return Err(laravel::Error::msg(
@@ -344,9 +343,14 @@ impl LedgerBatchService {
 
         PeriodCloseService::assert_date_open(ws_id, header.entry_date).await?;
 
+        // A viewed parent account is not on the entry itself.
+        let viewed_account_id = req
+            .line_account_id
+            .filter(|id| jwl.lines.iter().any(|l| l.account_id == *id));
+
         let target_line_ids: HashSet<Uuid> = if let Some(new_account_id) = req.updates.account_id {
             let targets: HashSet<Uuid> =
-                Self::resolve_reclassification_target(&jwl, new_account_id, req.line_account_id, money_account_ids)?
+                Self::resolve_reclassification_target(&jwl, new_account_id, viewed_account_id, money_account_ids)?
                     .into_iter()
                     .collect();
             if jwl
@@ -369,7 +373,7 @@ impl LedgerBatchService {
         let line_matches_dim_scope = |line: &crate::models::JournalLine| -> bool {
             if kind.cascades_analytical_tags() {
                 true
-            } else if let Some(anchor_acct) = req.line_account_id {
+            } else if let Some(anchor_acct) = viewed_account_id {
                 line.account_id == anchor_acct
             } else {
                 true

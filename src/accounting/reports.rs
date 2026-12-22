@@ -231,8 +231,7 @@ pub fn classify_cash_flow_section(account_type: &str, subtype: Option<&str>) -> 
     }
 }
 
-/// Whether an account holds cash. An income or expense account can carry a bank subtype, but it
-/// never does.
+/// Whether an account holds cash. Income and expense accounts never do, even with a bank subtype.
 pub fn is_cash_account(account_type: &str, subtype: Option<&str>) -> bool {
     matches!(account_type, "asset" | "liability" | "equity")
         && classify_cash_flow_section(account_type, subtype) == CashFlowSection::Cash
