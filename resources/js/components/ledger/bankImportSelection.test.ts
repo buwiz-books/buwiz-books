@@ -4,7 +4,7 @@ import { isPossibleRepeat, selectedAfterValidation } from './bankImportSelection
 const repeat = { valid: true, possibleDuplicate: { entry_number: 'PO-000001' } };
 
 describe('bank import row selection', () => {
-    it('keeps a row clear after an edit and a new validation', () => {
+    it('does not select a row that the user cleared', () => {
         expect(selectedAfterValidation(repeat)).toBe(true);
         expect(selectedAfterValidation({ ...repeat, cleared: true })).toBe(false);
         expect(selectedAfterValidation({ ...repeat, cleared: false })).toBe(true);

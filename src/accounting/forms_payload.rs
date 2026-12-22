@@ -218,7 +218,12 @@ mod tests {
 
     #[test]
     fn amounts_have_at_most_two_decimal_places() {
-        for (raw, expected) in [("1000.50000000", "1000.5"), ("0.12600000", "0.13"), ("0", "0.0")] {
+        for (raw, expected) in [
+            ("1000.50000000", "1000.5"),
+            ("0.12600000", "0.13"),
+            ("0", "0.0"),
+            ("-0.004", "0.0"),
+        ] {
             assert_eq!(centavos(&raw.parse().expect("decimal")).to_string(), expected);
         }
     }
