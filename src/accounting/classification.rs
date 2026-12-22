@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use laravel::str::Uuid;
 use serde::{Deserialize, Serialize};
@@ -452,6 +453,13 @@ fn classify_structured_response(
         .collect()
 }
 
+fn out_of_time_suggestion() -> BankImportCategorySuggestion {
+    BankImportCategorySuggestion::unavailable(
+        "time_limit",
+        "The AI did not get to this row in time. Validate again, or import fewer rows at once.",
+    )
+}
+
 fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
     if error == &AiError::SchemaInvalid {
         return BankImportCategorySuggestion::abstained(
@@ -488,12 +496,14 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
 
 /// Classifies bank-import rows as advisory metadata only. All provider and telemetry failures are
 /// converted to per-row unavailable/abstained metadata so validation never depends on AI availability.
+/// Rows without an answer at `deadline` are unavailable too, so a slow model cannot hold up the preview.
 pub async fn classify_bank_import_rows(
     workspace_id: Uuid,
     user_id: Option<i64>,
     bank_account_id: Uuid,
     accounts: &[Account],
     rows: &[BankImportClassificationRow],
+    deadline: Instant,
 ) -> HashMap<usize, BankImportCategorySuggestion> {
     let candidates = candidates(workspace_id, bank_account_id, accounts);
     if rows.is_empty() {
@@ -521,10 +531,14 @@ pub async fn classify_bank_import_rows(
         .map(|candidate| (candidate.surrogate.clone(), &candidate.account))
         .collect();
     let criteria = criteria(&candidates);
-    let ai = Ai::for_workspace(workspace_id, user_id);
+    let ai = Ai::for_workspace(workspace_id, user_id).until(deadline);
     let mut suggestions = HashMap::new();
 
     for chunk in rows.chunks(MAX_ROWS_PER_DECISION) {
+        if ai.out_of_time() {
+            suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
+            continue;
+        }
         let request = decision_request(chunk, &criteria);
         match ai.decide(BANK_IMPORT_CLASSIFICATION, &request).await {
             Ok(Ok(outcome)) => {
@@ -549,6 +563,11 @@ pub async fn classify_bank_import_rows(
                     continue;
                 }
 
+                if ai.out_of_time() {
+                    suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
+                    continue;
+                }
+
                 let structured = structured_request(chunk, &criteria);
                 match ai
                     .json::<StructuredClassificationResponse>(BANK_IMPORT_CLASSIFICATION_STRUCTURED, &structured)
@@ -562,6 +581,9 @@ pub async fn classify_bank_import_rows(
                             outcome.invocation_id,
                             &outcome.model_label,
                         ));
+                    }
+                    Ok(Err(_)) if ai.out_of_time() => {
+                        suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
                     }
                     Ok(Err(structured_error)) => {
                         let error = if matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported) {

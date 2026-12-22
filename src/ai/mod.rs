@@ -154,11 +154,39 @@ struct ChainRow {
 pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
+    deadline: Option<Instant>,
 }
 
 impl Ai {
     pub fn for_workspace(workspace_id: Uuid, user_id: Option<i64>) -> Self {
-        Self { workspace_id, user_id }
+        Self {
+            workspace_id,
+            user_id,
+            deadline: None,
+        }
+    }
+
+    /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries and fallback
+    /// models. A stopped call is recorded as timed out, so it does not leave an open reservation.
+    pub fn until(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub fn out_of_time(&self) -> bool {
+        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    async fn before_deadline<T>(
+        &self,
+        call: impl Future<Output = laravel::Result<Result<T, AiError>>>,
+    ) -> laravel::Result<Result<T, AiError>> {
+        let Some(deadline) = self.deadline else {
+            return call.await;
+        };
+        tokio::time::timeout_at(deadline.into(), call)
+            .await
+            .unwrap_or(Ok(Err(AiError::Timeout)))
     }
 
     /// Returns true when `task` resolves to at least one usable model candidate via either its
@@ -358,13 +386,16 @@ impl Ai {
         for candidate in &candidates {
             let mut attempt_request = request.clone();
             for attempt in 0..2 {
+                if self.out_of_time() {
+                    return Ok(Err(AiError::Timeout));
+                }
                 let invocation_id = match self.reserve(task, capability, candidate).await? {
                     usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
                     usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
                 };
 
                 let started = Instant::now();
-                let reply = self.call(candidate, &attempt_request).await?;
+                let reply = self.before_deadline(self.call(candidate, &attempt_request)).await?;
                 let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let parsed = reply.as_ref().ok().map(|reply| (parse(reply), reply));
 
@@ -432,13 +463,16 @@ impl Ai {
 
         let mut last_error = AiError::Unconfigured(capability.as_str());
         for candidate in &candidates {
+            if self.out_of_time() {
+                return Ok(Err(AiError::Timeout));
+            }
             let invocation_id = match self.reserve(task, capability, candidate).await? {
                 usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
                 usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
             };
 
             let started = Instant::now();
-            let reply = self.call_decision(candidate, request).await?;
+            let reply = self.before_deadline(self.call_decision(candidate, request)).await?;
             let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
             match reply {
                 Ok(reply) => {

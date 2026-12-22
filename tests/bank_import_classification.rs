@@ -9,6 +9,9 @@ use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde_json::{Map, Value, json};
 
+#[path = "support/external_database.rs"]
+mod external_database;
+
 const SLUG: &str = "bank-import-ai";
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 
@@ -747,5 +750,166 @@ async fn validate_endpoint_retains_authorization_and_json_contract(app: Applicat
         Some("application/json"),
         "errors remain JSON content negotiated"
     );
+    Ok(())
+}
+
+/// Answers the first request, then keeps every later one waiting.
+fn stalling_provider(first_answer: Value) -> String {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut waiting = Vec::new();
+        for (index, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            if index > 0 {
+                waiting.push(stream);
+                continue;
+            }
+            let mut request = Vec::new();
+            let mut buffer = [0; 8192];
+            loop {
+                let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "the app closed the request early");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = json!({
+                "choices": [{ "message": { "role": "assistant", "content": first_answer.to_string() } }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 50 },
+            })
+            .to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    url
+}
+
+#[laravel::test]
+async fn a_stalled_provider_does_not_lose_the_preview() -> laravel::Result<()> {
+    let (_app, database) = external_database::migrated_app("bank_import_stalled").await?;
+    let url = external_database::database_url(&database)?;
+    // Only the local environment can call a provider on this machine.
+    let app = app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "local"),
+            ("BROADCAST_CONNECTION", "discard"),
+            ("CACHE_STORE", "memory"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("SESSION_DRIVER", "memory"),
+            ("DATABASE_URL", &url),
+            ("ADMIN_DATABASE_URL", &url),
+        ])
+        .create();
+    let result = app
+        .clone()
+        .scope(async move || {
+            let owner = make_user("bank-ai-stalled@example.com").await;
+            let ws_id = create_workspace(&app, &owner, "bank-ai-stalled").await;
+            let owner_id = owner.id as i64;
+            let bank_id = account_id(ws_id, owner_id, "10200").await;
+            let expense_id = account_id(ws_id, owner_id, "60100").await;
+            let target = ai_candidates(ws_id, owner_id, bank_id)
+                .await
+                .into_iter()
+                .find(|(_, id, _, _)| *id == expense_id)
+                .expect("expense candidate")
+                .0;
+            let answers: Vec<Value> = (1..=25)
+                .map(|row| {
+                    json!({ "row": row, "choice": target, "confidence": 0.95,
+                            "choice_probability": 0.95, "runner_up_probability": 0.02 })
+                })
+                .collect();
+            let url = stalling_provider(json!({ "answers": answers }));
+            let conn = connection(ws_id, "openai_compatible", Some(&url)).await?;
+            let text_model = model(ws_id, conn, "slow-model", json!(["text"])).await?;
+            set_default(ws_id, "text", &[text_model]).await?;
+
+            let rows = (1..=60).map(|index| row(index, "Office supplies")).collect::<Vec<_>>();
+            let started = std::time::Instant::now();
+            let response = app
+                .post("/w/bank-ai-stalled/transactions/import/bank/validate")
+                .acting_as(&owner)
+                .json(import_payload(bank_id, expense_id, Value::Array(rows)))
+                .await;
+            let elapsed = started.elapsed();
+
+            response.assert_status(200);
+            assert!(
+                elapsed < std::time::Duration::from_secs(28),
+                "the preview took {elapsed:?}"
+            );
+            let body: Value = response.json();
+            assert_eq!(body["valid_count"], 60);
+            let reasons: Vec<&str> = body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["category_suggestion"]["reason"].as_str().unwrap())
+                .collect();
+            assert_eq!(reasons[..25], ["suggested"; 25]);
+            assert_eq!(reasons[25..], ["time_limit"; 35]);
+
+            let calls: Option<String> = with_admin_context(async move || {
+                db::query!(
+                    "SELECT string_agg(status || ':' || COALESCE(error_class, ''), ' ' ORDER BY created_at) FROM ai_invocations
+                     WHERE workspace_id = {ws_id}"
+                )
+                .scalar()
+                .await
+            })
+            .await?;
+            assert_eq!(calls.as_deref(), Some("ok: error:timeout"),
+                "the stopped call must not stay reserved"
+            );
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    result
+}
+
+#[laravel::test]
+async fn an_import_over_the_row_limit_is_refused_with_the_limit(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-row-limit@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-row-limit").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let rows = (1..=1001)
+        .map(|index| row(index, "Office supplies"))
+        .collect::<Vec<_>>();
+    let payload = import_payload(bank_id, expense_id, Value::Array(rows));
+
+    for action in ["validate", "commit"] {
+        let response = app
+            .post(format!("/w/bank-row-limit/transactions/import/bank/{action}"))
+            .acting_as(&owner)
+            .json(payload.clone())
+            .await;
+        response.assert_status(422);
+        assert_eq!(
+            response.json()["message"],
+            "This import has 1001 rows. The limit is 1000. Split the file and import each part."
+        );
+    }
     Ok(())
 }
