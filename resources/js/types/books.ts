@@ -1488,6 +1488,20 @@ export interface TaxIncomeSource {
     gross_amount: string;
 }
 
+export interface UnlabelledIncome {
+    account_id: string;
+    account_number: string;
+    account_name: string;
+    missing: Array<'income_category' | 'vat_classification'>;
+    gross_amount: string;
+}
+
+export interface TaggedAccount {
+    account_id: string;
+    account_number: string;
+    account_name: string;
+}
+
 export interface TaxCodeAggregate {
     tax_code_id: string;
     code: string;
@@ -1515,7 +1529,9 @@ export interface TaxSummaryReport {
     period_start: string;
     period_end: string;
     income_sources: TaxIncomeSource[];
+    unlabelled_income: UnlabelledIncome[];
     tax_code_aggregates: TaxCodeAggregate[];
+    tagged_other_accounts: TaggedAccount[];
     creditable_withholdings: string;
     ewt_payable_total: string;
     output_vat_total: string;

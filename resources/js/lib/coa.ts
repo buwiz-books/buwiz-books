@@ -17,6 +17,7 @@ export const SUBTYPES_BY_TYPE = {
         'accrued_revenue',
         'asset_clearing',
         'bank_accounts',
+        'cwt_asset',
         'fixed_assets',
         'goodwill',
         'intangible_assets',
@@ -26,6 +27,7 @@ export const SUBTYPES_BY_TYPE = {
         'other_long_term_assets',
         'prepaid_expenses',
         'shareholder_loans',
+        'tax_asset',
         'uncategorized_assets',
     ],
     liability: [
@@ -40,6 +42,7 @@ export const SUBTYPES_BY_TYPE = {
         'other_long_term_liabilities',
         'payroll_liabilities',
         'short_term_debt',
+        'tax_liability',
     ],
     equity: [
         'additional_paid_in_capital',
@@ -93,6 +96,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     accrued_revenue: 'Accrued Revenue',
     asset_clearing: 'Asset Clearing',
     bank_accounts: 'Bank Accounts',
+    cwt_asset: 'Creditable Withholding Tax (2307)',
     fixed_assets: 'Fixed Assets',
     goodwill: 'Goodwill',
     intangible_assets: 'Intangible Assets',
@@ -102,6 +106,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     other_long_term_assets: 'Other Long-Term Assets',
     prepaid_expenses: 'Prepaid Expenses',
     shareholder_loans: 'Shareholder Loans',
+    tax_asset: 'Input VAT and Other Tax Assets',
     uncategorized_assets: 'Uncategorized Assets',
     // Liability
     accounts_payable: 'Accounts Payable',
@@ -115,6 +120,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     other_long_term_liabilities: 'Other Long-Term Liabilities',
     payroll_liabilities: 'Payroll Liabilities',
     short_term_debt: 'Short-Term Debt',
+    tax_liability: 'Taxes Payable',
     // Equity
     additional_paid_in_capital: 'Additional Paid-In Capital',
     common_stock: 'Common Stock',

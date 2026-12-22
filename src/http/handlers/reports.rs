@@ -296,12 +296,13 @@ pub async fn tax_summary(
 }
 
 /// Versioned API endpoint for `buwiz-forms` (`GET /api/v1/workspaces/{workspace}/tax-summary?from=...&to=...`),
-/// authenticated via workspace-scoped Bearer API token (`tax:read`).
+/// authenticated via workspace-scoped Bearer API token (`tax:read`). Refused while income in the period has no
+/// tax labels, because a form filled from it would be wrong.
 pub async fn api_tax_summary(
     Params(ApiWorkspaceParam { workspace }): Params<ApiWorkspaceParam>,
     Query(q): Query<PeriodQuery>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(bearer) = request.bearer_token() else {
         laravel::abort!(401, "Bearer API token required");
     };
@@ -319,10 +320,18 @@ pub async fn api_tax_summary(
     })
     .await;
 
-    match res {
-        Ok(report) => Ok(Json(json!(report))),
+    let report = match res {
+        Ok(report) => report,
         Err(e) => laravel::abort!(422, "{e}"),
+    };
+    if !report.unlabelled_income.is_empty() {
+        let body = json!({
+            "message": "Some income accounts have no tax labels. Label them in Books, then export again.",
+            "unlabelled_income": report.unlabelled_income,
+        });
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response());
     }
+    Ok(Json(json!(report)).into_response())
 }
 
 /// Unified Inertia/JSON Financials page (`GET /w/{slug}/financials`) matching frontend M5's
