@@ -83,6 +83,13 @@ interface BankImportCategorySuggestion {
     model_label?: string | null;
 }
 
+interface PossibleDuplicate {
+    journal_id: string;
+    entry_number: string;
+    status: string;
+    description: string;
+}
+
 interface EditableBankRow {
     row: number;
     date: string;
@@ -101,6 +108,7 @@ interface EditableBankRow {
     reviewOutcome?: BankImportRowOutcome;
     reviewMessage?: string | null;
     reviewWarnings?: string[];
+    possibleDuplicate?: PossibleDuplicate | null;
     categoryId?: string | null;
     aiSuggestion?: BankImportCategorySuggestion | null;
     aiSuggestionApplied?: boolean;
@@ -113,6 +121,7 @@ interface BankValidateRow extends BankImportResultMetadata {
     normalized_amount?: string | null;
     errors?: string[];
     category_suggestion?: BankImportCategorySuggestion | null;
+    possible_duplicate?: PossibleDuplicate | null;
 }
 
 interface BankValidateResponse {
@@ -308,6 +317,7 @@ function markEditableRowDirty(item: EditableBankRow, patch: Partial<EditableBank
         reviewOutcome: undefined,
         reviewMessage: undefined,
         reviewWarnings: undefined,
+        possibleDuplicate: undefined,
         categoryId: item.aiSuggestionApplied ? undefined : item.categoryId,
         aiSuggestion: undefined,
         aiSuggestionApplied: false,
@@ -383,7 +393,7 @@ function editableReviewRowClass(row: EditableBankRow): string {
     if (!row.valid || row.dirty || row.reviewOutcome === 'conflict' || row.reviewOutcome === 'failed') {
         return 'bg-rose-50/50 dark:bg-rose-950/20';
     }
-    if (row.reviewOutcome === 'duplicate' || (row.reviewWarnings?.length ?? 0) > 0) {
+    if (row.reviewOutcome === 'duplicate' || row.possibleDuplicate || (row.reviewWarnings?.length ?? 0) > 0) {
         return 'bg-amber-50/60 dark:bg-amber-950/20';
     }
     if (row.reviewOutcome === 'already_imported') return 'bg-sky-50/50 dark:bg-sky-950/20';
@@ -790,6 +800,7 @@ export default function ImportBankTransactionsModal({
                 const merged = rowsToValidate.map((r) => {
                     const v = byRow.get(r.row);
                     const valid = v?.valid ?? false;
+                    const clearedByUser = r.valid && !r.dirty && !r.selected;
                     const nonCreatingOutcome =
                         v?.outcome === 'already_imported' || v?.outcome === 'duplicate' || v?.outcome === 'conflict';
                     return {
@@ -798,11 +809,12 @@ export default function ImportBankTransactionsModal({
                         normalized_date: v?.normalized_date ?? null,
                         normalized_amount: v?.normalized_amount ?? null,
                         errors: v?.errors ?? [],
-                        selected: valid && !nonCreatingOutcome,
+                        selected: valid && !nonCreatingOutcome && !clearedByUser,
                         dirty: false,
                         reviewOutcome: v?.outcome,
                         reviewMessage: v?.duplicate?.message ?? v?.conflict?.message ?? v?.error ?? null,
                         reviewWarnings: v?.warnings ?? [],
+                        possibleDuplicate: v?.possible_duplicate ?? null,
                         aiSuggestion: valid
                             ? (v?.category_suggestion ??
                               (r.aiSuggestionApplied && r.categoryId ? (r.aiSuggestion ?? null) : null))
@@ -841,6 +853,17 @@ export default function ImportBankTransactionsModal({
         }));
         void runValidate(initial);
     }, [mapping, rawRows, runValidate]);
+
+    const repeatedRows = editableRows.filter((r) => r.valid && !r.dirty && r.possibleDuplicate);
+    const repeatsSelected = repeatedRows.some((r) => r.selected);
+    const toggleRepeatedRows = () =>
+        setEditableRows((prev) =>
+            prev.map((r) => (r.valid && !r.dirty && r.possibleDuplicate ? { ...r, selected: !repeatsSelected } : r)),
+        );
+    const repeatSummary =
+        repeatedRows.length === 1
+            ? '1 row may already be in this account.'
+            : `${repeatedRows.length} rows may already be in this account.`;
 
     const applyCategorySuggestion = useCallback((rowNumber: number) => {
         setEditableRows((prev) =>
@@ -1130,6 +1153,9 @@ export default function ImportBankTransactionsModal({
             <div data-testid="import-bank-modal" className="space-y-4">
                 <div role="status" aria-live="polite" className="sr-only">
                     {step === 'complete' && completionSummary ? completionSummary.liveText : ''}
+                    {step === 'review' && repeatedRows.length > 0
+                        ? `${repeatSummary} ${repeatsSelected ? 'They are selected.' : 'They are not selected.'}`
+                        : ''}
                 </div>
                 {/* Step indicators */}
                 <div className="flex items-center gap-2 text-xs">
@@ -1369,6 +1395,24 @@ export default function ImportBankTransactionsModal({
                             </div>
                         </div>
 
+                        {repeatedRows.length > 0 && (
+                            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <p className="min-w-0 flex-1">
+                                    <span className="font-semibold">{repeatSummary}</span> An entry with the same date
+                                    and amount exists. Clear the rows that you do not want twice.
+                                </p>
+                                <button
+                                    type="button"
+                                    disabled={isValidating || isCommitting}
+                                    onClick={toggleRepeatedRows}
+                                    className="shrink-0 cursor-pointer font-semibold underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    {repeatsSelected ? 'Clear' : 'Select'} {repeatedRows.length === 1 ? 'it' : 'them'}
+                                </button>
+                            </div>
+                        )}
+
                         <div className="flex items-start gap-2 rounded-lg border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-[11px] text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
                             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <p>
@@ -1522,6 +1566,32 @@ export default function ImportBankTransactionsModal({
                                                                 {r.reviewMessage}
                                                             </div>
                                                         )}
+                                                    </div>
+                                                ) : r.possibleDuplicate ? (
+                                                    <div className="min-w-0 text-amber-800 dark:text-amber-200">
+                                                        <span className="inline-flex items-center gap-1 font-medium">
+                                                            <AlertTriangle
+                                                                className="h-3.5 w-3.5 shrink-0"
+                                                                aria-hidden="true"
+                                                            />
+                                                            Possible repeat
+                                                        </span>
+                                                        <div className="break-words text-[11px]">
+                                                            Same date and amount as{' '}
+                                                            <a
+                                                                href={workspacePath(
+                                                                    slug,
+                                                                    `/transactions/${r.possibleDuplicate.journal_id}`,
+                                                                )}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="font-medium underline underline-offset-2"
+                                                            >
+                                                                {r.possibleDuplicate.entry_number}
+                                                                <span className="sr-only"> (opens in a new tab)</span>
+                                                            </a>{' '}
+                                                            “{r.possibleDuplicate.description}”
+                                                        </div>
                                                     </div>
                                                 ) : (
                                                     <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">

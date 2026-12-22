@@ -1,7 +1,10 @@
+use std::collections::{BTreeSet, HashMap};
+
 use laravel::db::{self, FromRow};
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
+use serde::Serialize;
 
 use crate::accounting::is_cash_account;
 
@@ -117,6 +120,120 @@ pub enum BankReferenceMatch {
         existing: BankReferenceExisting,
         mismatched_fields: Vec<&'static str>,
     },
+}
+
+/// An entry already in the bank account that a file row may repeat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PossibleDuplicate {
+    pub journal_id: Uuid,
+    pub entry_number: String,
+    pub status: String,
+    pub description: String,
+}
+
+/// One file row to compare. `signed_amount` is positive when money comes in.
+#[derive(Debug, Clone)]
+pub struct RepeatCandidate {
+    pub entry_date: Date,
+    pub signed_amount: Decimal,
+    pub description: String,
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct ExistingBankEntryRow {
+    id: Uuid,
+    entry_number: String,
+    status: String,
+    entry_date: Date,
+    description: String,
+    reference: Option<String>,
+    signed_amount: Decimal,
+}
+
+/// Pairs each file row with at most one entry of the same date and amount in the bank account, so three equal rows
+/// against two existing entries give two warnings. The same strong reference pairs first, then the same description.
+/// Two different strong references are two transactions. An entry counts once, with its net amount on the account.
+pub async fn find_possible_duplicates(
+    workspace_id: Uuid,
+    bank_account_id: Uuid,
+    rows: &[Option<RepeatCandidate>],
+) -> laravel::Result<Vec<Option<PossibleDuplicate>>> {
+    let mut found = vec![None; rows.len()];
+    let dates: BTreeSet<Date> = rows.iter().flatten().map(|row| row.entry_date).collect();
+    if dates.is_empty() {
+        return Ok(found);
+    }
+    let dates_csv = dates.iter().map(Date::to_string).collect::<Vec<_>>().join(",");
+    let entries: Vec<ExistingBankEntryRow> = db::query!(
+        "SELECT jh.id, jh.entry_number, jh.status, jh.entry_date, jh.description, jh.reference,
+                SUM(CASE WHEN jl.currency_code = a.currency_code AND jl.foreign_debit + jl.foreign_credit > 0
+                         THEN jl.foreign_debit - jl.foreign_credit
+                         ELSE jl.debit - jl.credit END) AS signed_amount
+         FROM journal_lines jl
+         INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+         INNER JOIN accounts a ON a.id = jl.account_id
+         WHERE jl.workspace_id = {workspace_id}
+           AND jl.account_id = {bank_account_id}
+           AND jh.status <> 'void'
+           AND jh.reversed_by_journal_id IS NULL
+           AND jh.reverses_journal_id IS NULL
+           AND jh.entry_date = ANY(string_to_array({dates_csv}, ',')::date[])
+         GROUP BY jh.id
+         ORDER BY jh.entry_date ASC, jh.created_at ASC, jh.entry_number ASC"
+    )
+    .select_as()
+    .await?;
+
+    let mut open: HashMap<(Date, Decimal), Vec<ExistingBankEntryRow>> = HashMap::new();
+    for entry in entries {
+        open.entry((entry.entry_date, entry.signed_amount.normalized()))
+            .or_default()
+            .push(entry);
+    }
+    for pass in [Pairing::Reference, Pairing::Description, Pairing::Amount] {
+        for (row, slot) in rows.iter().zip(&mut found) {
+            let (Some(row), None) = (row, &slot) else { continue };
+            let Some(entries) = open.get_mut(&(row.entry_date, row.signed_amount.normalized())) else {
+                continue;
+            };
+            let row_reference = row.reference.as_deref().and_then(strong_bank_reference);
+            let pair = entries.iter().position(|entry| {
+                let entry_reference = entry.reference.as_deref().and_then(strong_bank_reference);
+                match (&row_reference, &entry_reference) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => match pass {
+                        Pairing::Reference => false,
+                        Pairing::Description => same_text(&row.description, &entry.description),
+                        Pairing::Amount => true,
+                    },
+                }
+            });
+            if let Some(index) = pair {
+                let entry = entries.remove(index);
+                *slot = Some(PossibleDuplicate {
+                    journal_id: entry.id,
+                    entry_number: entry.entry_number,
+                    status: entry.status,
+                    description: entry.description,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[derive(Clone, Copy)]
+enum Pairing {
+    Reference,
+    Description,
+    Amount,
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    a.split_whitespace()
+        .map(str::to_lowercase)
+        .eq(b.split_whitespace().map(str::to_lowercase))
 }
 
 #[derive(Debug, FromRow)]
