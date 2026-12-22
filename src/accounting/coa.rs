@@ -403,10 +403,13 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
     },
 ];
 
+const CWT_ACCOUNT_NUMBER: &str = "12100";
+const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
+
 const PHILIPPINES_EXTRA_ACCOUNTS: &[AccountSpec] = &[
     AccountSpec {
-        number: "12100",
-        name: "Creditable Withholding Tax (Form 2307)",
+        number: CWT_ACCOUNT_NUMBER,
+        name: CWT_ACCOUNT_NAME,
         account_type: "asset",
         subtype: "cwt_asset",
         normal_balance: "debit",
@@ -507,7 +510,7 @@ const PHILIPPINES_TAX_MAPPINGS: &[MappingSpec] = &[
     MappingSpec {
         mapping_type: "tax",
         source_key: "cwt_receivable",
-        account_number: "12100",
+        account_number: CWT_ACCOUNT_NUMBER,
     },
 ];
 
@@ -650,7 +653,16 @@ fn allocate_non_conflicting_number(base: &str, used: &mut HashSet<String>) -> St
     }
 }
 
-/// The number 12100 can already belong to an unrelated asset account. Its movements must not become tax credits.
+/// The number 12100 can already belong to an unrelated asset account. Its movements must not become tax credits, so an
+/// account without a subtype counts only when it has the name from the preset.
+fn has_other_use(account: &ExistingAccountRow) -> bool {
+    match account.subtype.as_deref().map(str::trim) {
+        Some("cwt_asset") => false,
+        None | Some("") => !account.name.trim().eq_ignore_ascii_case(CWT_ACCOUNT_NAME),
+        Some(_) => true,
+    }
+}
+
 fn other_use_of_cwt_account<'a>(
     mapping: &MappingSpec,
     targets: &HashMap<&'static str, PlannedAccountTarget>,
@@ -665,11 +677,7 @@ fn other_use_of_cwt_account<'a>(
     existing
         .iter()
         .find(|a| a.id == *id)
-        .filter(|a| {
-            a.subtype
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty() && s != "cwt_asset")
-        })
+        .filter(|a| has_other_use(a))
         .map(|a| a.name.as_str())
 }
 
@@ -743,7 +751,10 @@ async fn build_preset_plan(
                     account_number: Some(existing.account_number.clone()),
                     matched_by: "number".into(),
                 });
-                if existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty()) && !spec.subtype.is_empty() {
+                if existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty())
+                    && !spec.subtype.is_empty()
+                    && !(spec.number == CWT_ACCOUNT_NUMBER && has_other_use(existing))
+                {
                     will_fill_subtype.push(CoaPresetPlannedFillSubtype {
                         name: existing.name.clone(),
                         subtype: spec.subtype.to_string(),
@@ -842,7 +853,7 @@ async fn build_preset_plan(
             keeps_existing_mappings += 1;
         } else if let Some(name) = other_use_of_cwt_account(mapping, &resolved_spec_accounts, &existing_accounts) {
             warnings.push(format!(
-                "Cannot set mapping {}:{} because account {} ({name}) has another subtype",
+                "Cannot set mapping {}:{} because account {} ({name}) is not marked as creditable withholding tax",
                 mapping.mapping_type, mapping.source_key, mapping.account_number
             ));
         } else if resolved_spec_accounts.contains_key(mapping.account_number) {

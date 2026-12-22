@@ -20,6 +20,7 @@ import { getJsonHeaders } from '@/lib/csrf';
 import { parseCsv, triggerBlobDownload } from '@/lib/csv';
 import type { AccountItem } from '@/types/books';
 import { workspacePath } from '@/types/books';
+import { isPossibleRepeat, selectedAfterValidation } from './bankImportSelection';
 
 interface ImportBankTransactionsModalProps {
     open: boolean;
@@ -104,6 +105,8 @@ interface EditableBankRow {
     normalized_amount?: string | null;
     errors: string[];
     selected: boolean;
+    /** The user unticked the row. */
+    cleared?: boolean;
     dirty?: boolean;
     reviewOutcome?: BankImportRowOutcome;
     reviewMessage?: string | null;
@@ -800,16 +803,13 @@ export default function ImportBankTransactionsModal({
                 const merged = rowsToValidate.map((r) => {
                     const v = byRow.get(r.row);
                     const valid = v?.valid ?? false;
-                    const clearedByUser = r.valid && !r.dirty && !r.selected;
-                    const nonCreatingOutcome =
-                        v?.outcome === 'already_imported' || v?.outcome === 'duplicate' || v?.outcome === 'conflict';
                     return {
                         ...r,
                         valid,
                         normalized_date: v?.normalized_date ?? null,
                         normalized_amount: v?.normalized_amount ?? null,
                         errors: v?.errors ?? [],
-                        selected: valid && !nonCreatingOutcome && !clearedByUser,
+                        selected: selectedAfterValidation({ valid, cleared: r.cleared, reviewOutcome: v?.outcome }),
                         dirty: false,
                         reviewOutcome: v?.outcome,
                         reviewMessage: v?.duplicate?.message ?? v?.conflict?.message ?? v?.error ?? null,
@@ -854,11 +854,11 @@ export default function ImportBankTransactionsModal({
         void runValidate(initial);
     }, [mapping, rawRows, runValidate]);
 
-    const repeatedRows = editableRows.filter((r) => r.valid && !r.dirty && r.possibleDuplicate);
+    const repeatedRows = editableRows.filter(isPossibleRepeat);
     const repeatsSelected = repeatedRows.some((r) => r.selected);
     const toggleRepeatedRows = () =>
         setEditableRows((prev) =>
-            prev.map((r) => (r.valid && !r.dirty && r.possibleDuplicate ? { ...r, selected: !repeatsSelected } : r)),
+            prev.map((r) => (isPossibleRepeat(r) ? { ...r, selected: !repeatsSelected, cleared: repeatsSelected } : r)),
         );
     const repeatSummary =
         repeatedRows.length === 1
@@ -1472,7 +1472,11 @@ export default function ImportBankTransactionsModal({
                                                         setEditableRows((prev) =>
                                                             prev.map((item) =>
                                                                 item.row === r.row
-                                                                    ? { ...item, selected: e.target.checked }
+                                                                    ? {
+                                                                          ...item,
+                                                                          selected: e.target.checked,
+                                                                          cleared: !e.target.checked,
+                                                                      }
                                                                     : item,
                                                             ),
                                                         )

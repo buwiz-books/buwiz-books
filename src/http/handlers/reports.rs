@@ -349,7 +349,7 @@ pub async fn api_tax_summary(
         laravel::abort!(401, "Invalid or revoked workspace API token");
     };
 
-    let given = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    let given = |value: Option<String>| value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let (Some(from), Some(to)) = (
         given(q.period_start).or(given(q.from)),
         given(q.period_end).or(given(q.to)),
