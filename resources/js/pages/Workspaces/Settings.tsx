@@ -211,7 +211,12 @@ export default function WorkspaceSettings({
         }
         setMappingDrafts(next);
     }, [categoryMappings]);
+    const pendingInvitations = invitations.filter((invite) => invite.status === 'pending');
     const [savingMappings, setSavingMappings] = useState(false);
+    const changedMappings = categoryMappings.flatMap((item) => {
+        const accountId = mappingDrafts[item.mapping_key];
+        return accountId && accountId !== item.account_id ? [{ id: item.id, account_id: accountId }] : [];
+    });
 
     const currencyOptions = useMemo(
         () =>
@@ -316,10 +321,9 @@ export default function WorkspaceSettings({
         if (!slug || !inviteToRevoke) return;
         router.delete(workspacePath(slug, `/invitations/${inviteToRevoke.id}`), {
             preserveScroll: true,
-            onSuccess: () => {
-                setInviteToRevoke(null);
-                showToast('Invitation revoked', { icon: 'info' });
-            },
+            onFinish: () => setInviteToRevoke(null),
+            onSuccess: () => showToast('Invitation revoked', { icon: 'info' }),
+            onError: (errors) => showToast(saveError(errors, 'Could not revoke the invitation'), { icon: 'error' }),
         });
     };
 
@@ -338,12 +342,13 @@ export default function WorkspaceSettings({
         if (!slug) return;
         setSavingMappings(true);
         router.put(
-            workspacePath(slug, '/settings/category-mappings'),
-            { mappings: mappingDrafts },
+            workspacePath(slug, '/category-mappings'),
+            { mappings: changedMappings },
             {
                 preserveScroll: true,
                 onFinish: () => setSavingMappings(false),
                 onSuccess: () => showToast('Category mappings saved', { icon: 'success' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not save the mappings'), { icon: 'error' }),
             },
         );
     };
@@ -889,16 +894,16 @@ export default function WorkspaceSettings({
                         <section className="rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-900">
                             <div className="border-b border-slate-100 px-6 py-4 dark:border-slate-800">
                                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                                    Pending Invitations ({invitations.length})
+                                    Pending Invitations ({pendingInvitations.length})
                                 </h3>
                             </div>
-                            {invitations.length === 0 ? (
+                            {pendingInvitations.length === 0 ? (
                                 <div className="px-6 py-8 text-center text-xs text-slate-400">
                                     No pending invitations.
                                 </div>
                             ) : (
                                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                                    {invitations.map((invite) => {
+                                    {pendingInvitations.map((invite) => {
                                         const meta = WORKSPACE_ROLE_META[invite.role];
                                         const inviteUrl =
                                             invite.invite_url ??
@@ -978,7 +983,7 @@ export default function WorkspaceSettings({
                             {canManage && (
                                 <button
                                     type="button"
-                                    disabled={savingMappings}
+                                    disabled={savingMappings || changedMappings.length === 0}
                                     onClick={handleSaveMappings}
                                     className="flex h-9 items-center gap-2 rounded-xl bg-[#2a9d8f] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#23867a] disabled:opacity-60"
                                 >

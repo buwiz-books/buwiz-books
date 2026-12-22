@@ -248,24 +248,124 @@ async fn an_accepted_invitation_opens_the_workspace(app: Application) {
     let books = books(&app).await;
     let staff = create_user("save-staff@example.com").await;
     let token = "browser-invitation-token";
-    let token_hash = app::http::handlers::auth::sha256_hex(token);
-    let (id, owner_id) = (str::uuid(), books.owner.id as i64);
-    with_admin_context(async move || {
-        db::query!(
-            "INSERT INTO workspace_invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at)
-             SELECT {id}, id, 'save-staff@example.com', 'viewer', {token_hash}, {owner_id}, now() + interval '1 day'
-             FROM workspaces WHERE slug = {SLUG}"
-        )
-        .insert()
-        .await
-    })
-    .await
-    .expect("invitation");
+    invite(&books, token, "viewer").await;
 
     let page = format!("/invitations/{token}");
     browser_save(&app, &staff, Method::POST, &page, &format!("{page}/accept"), json!({}))
         .await
         .assert_redirect_to(path("/transactions"));
+}
+
+#[laravel::test]
+async fn a_revoked_invitation_cannot_be_accepted(app: Application) {
+    let books = books(&app).await;
+    let staff = create_user("save-staff@example.com").await;
+    let invitation = invite(&books, "revoked-token", "viewer").await;
+    let team_page = path("/settings?tab=members");
+    let revoke = path(&format!("/invitations/{invitation}"));
+
+    for _ in 0..2 {
+        browser_save(&app, &books.owner, Method::DELETE, &team_page, &revoke, json!({}))
+            .await
+            .assert_status(303)
+            .assert_redirect_to(&team_page);
+    }
+    app.post("/invitations/revoked-token/accept")
+        .acting_as(&staff)
+        .json(json!({}))
+        .await
+        .assert_status(410);
+
+    let logged: Option<i64> = with_admin_context(async move || {
+        db::query!(
+            "SELECT COUNT(*) FROM activity_logs WHERE action = 'invitation.revoked' AND entity_id = {invitation}"
+        )
+        .scalar()
+        .await
+    })
+    .await
+    .expect("activity");
+    assert_eq!(logged, Some(1));
+}
+
+#[laravel::test]
+async fn an_accepted_invitation_cannot_be_revoked(app: Application) {
+    let books = books(&app).await;
+    let staff = create_user("save-staff@example.com").await;
+    let invitation = invite(&books, "accepted-token", "viewer").await;
+    app.post("/invitations/accepted-token/accept")
+        .acting_as(&staff)
+        .json(json!({}))
+        .await
+        .assert_status(200);
+
+    let team_page = path("/settings?tab=members");
+    let revoke = path(&format!("/invitations/{invitation}"));
+    browser_save(&app, &books.owner, Method::DELETE, &team_page, &revoke, json!({}))
+        .await
+        .assert_redirect_to(&team_page)
+        .assert_invalid(&["form"]);
+}
+
+#[laravel::test]
+async fn only_someone_who_can_send_an_invitation_can_revoke_it(app: Application) {
+    let books = books(&app).await;
+    let staff = create_user("save-staff@example.com").await;
+    let member = add_member(&staff).await;
+    let viewer_invite = invite(&books, "viewer-token", "viewer").await;
+    let owner_invite = invite(&books, "owner-token", "owner").await;
+    let revoke = |id: Uuid| app.delete(path(&format!("/invitations/{id}"))).acting_as(&staff);
+
+    revoke(viewer_invite).await.assert_status(403);
+    app.patch(path(&format!("/members/{member}")))
+        .acting_as(&books.owner)
+        .json(json!({ "role": "admin" }))
+        .await
+        .assert_status(200);
+    revoke(owner_invite).await.assert_status(403);
+    revoke(viewer_invite).await.assert_status(200);
+    revoke(str::uuid()).await.assert_status(404);
+}
+
+#[laravel::test]
+async fn category_mappings_save_together_or_not_at_all(app: Application) {
+    let books = books(&app).await;
+    let owner = &books.owner;
+    let created = app
+        .post(path("/accounts"))
+        .acting_as(owner)
+        .json(json!({ "name": "Store float", "account_type": "asset", "subtype": "cash" }))
+        .await;
+    created.assert_status(201);
+    let float = created.json()["account"]["id"].as_str().expect("account").to_string();
+    let before = mappings(&app, owner).await;
+    let id_of = |key: &str| before.iter().find(|m| m["source_key"] == key).expect("mapping")["id"].clone();
+    let (cash, bank) = (id_of("default_cash"), id_of("default_bank"));
+
+    let page = path("/settings?tab=mappings");
+    let to = path("/category-mappings");
+    let refused = json!({ "mappings": [
+        { "id": cash, "account_id": float },
+        { "id": bank, "account_id": books.revenue },
+    ] });
+    browser_save(&app, owner, Method::PUT, &page, &to, refused)
+        .await
+        .assert_redirect_to(&page)
+        .assert_invalid(&["form"]);
+    assert_eq!(mappings(&app, owner).await, before);
+
+    let accepted = json!({ "mappings": [
+        { "id": cash, "account_id": float },
+        { "id": bank, "account_id": float },
+    ] });
+    browser_save(&app, owner, Method::PUT, &page, &to, accepted)
+        .await
+        .assert_status(303)
+        .assert_redirect_to(&page);
+    for mapping in mappings(&app, owner).await {
+        let moved = mapping["id"] == cash || mapping["id"] == bank;
+        assert_eq!(mapping["account_id"] == float.as_str(), moved, "{mapping}");
+    }
 }
 
 #[laravel::test]
@@ -371,5 +471,29 @@ async fn add_member(user: &User) -> Uuid {
     })
     .await
     .expect("add member");
+    id
+}
+
+async fn mappings(app: &Application, user: &User) -> Vec<Value> {
+    app.get(path("/category-mappings")).acting_as(user).await.json()["category_mappings"]
+        .as_array()
+        .expect("mappings")
+        .clone()
+}
+
+async fn invite(books: &Books, token: &str, role: &'static str) -> Uuid {
+    let token_hash = app::http::handlers::auth::sha256_hex(token);
+    let (id, owner_id) = (str::uuid(), books.owner.id as i64);
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO workspace_invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at)
+             SELECT {id}, id, 'save-staff@example.com', {role}, {token_hash}, {owner_id}, now() + interval '1 day'
+             FROM workspaces WHERE slug = {SLUG}"
+        )
+        .insert()
+        .await
+    })
+    .await
+    .expect("invitation");
     id
 }
