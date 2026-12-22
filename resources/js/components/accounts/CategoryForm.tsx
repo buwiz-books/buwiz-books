@@ -756,8 +756,10 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
     );
     const [isVatExempt, setIsVatExempt] = useState(Boolean(initialData?.is_vat_exempt));
     const [defaultAtcCode, setDefaultAtcCode] = useState(initialData?.default_atc_code ?? '');
+    const isIncome = accountType === 'revenue' || accountType === 'other_income';
     const [showBirSection, setShowBirSection] = useState(() =>
         Boolean(
+            (isEditMode && isIncome) ||
             initialData?.bir_income_category ||
             initialData?.vat_classification ||
             initialData?.is_vat_exempt ||
@@ -780,6 +782,8 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
             setDefaultAtcCode(initialData.default_atc_code ?? '');
             setShowBirSection(
                 Boolean(
+                    initialData.accountType === 'revenue' ||
+                    initialData.accountType === 'other_income' ||
                     initialData.bir_income_category ||
                     initialData.vat_classification ||
                     initialData.is_vat_exempt ||
@@ -944,7 +948,11 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                                 <span className="inline-flex h-5 items-center rounded bg-teal-100 px-1.5 text-[10px] font-bold uppercase tracking-wide text-teal-800 dark:bg-teal-900/50 dark:text-teal-300">
                                     BIR
                                 </span>
-                                <span>Tax / BIR Metadata (Optional)</span>
+                                <span>
+                                    {isIncome
+                                        ? 'Tax labels (needed for the tax export)'
+                                        : 'Tax / BIR Metadata (Optional)'}
+                                </span>
                             </span>
                             <svg
                                 width="14"
@@ -997,7 +1005,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                                         }}
                                         className={inputClass}
                                     >
-                                        <option value="">None / Inherit</option>
+                                        <option value="">Not classified</option>
                                         {VAT_CLASSIFICATION_OPTIONS.map((opt) => (
                                             <option key={opt.value} value={opt.value}>
                                                 {opt.label}

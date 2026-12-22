@@ -373,6 +373,25 @@ pub struct TaxIncomeSource {
     pub gross_amount: Decimal,
 }
 
+/// Income on an account without the labels that a tax form needs. It is listed instead of guessed.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnlabelledIncome {
+    pub account_id: Uuid,
+    pub account_number: String,
+    pub account_name: String,
+    pub missing: Vec<&'static str>,
+    pub gross_amount: Decimal,
+}
+
+/// An asset or liability account that has lines with a tax code but is not a tax account. Its lines count as the
+/// taxed amount, so it is reported in case it holds the tax itself.
+#[derive(Debug, Clone, Serialize)]
+pub struct TaggedAccount {
+    pub account_id: Uuid,
+    pub account_number: String,
+    pub account_name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TaxCodeAggregate {
     pub tax_code_id: Uuid,
@@ -403,7 +422,9 @@ pub struct TaxSummaryReport {
     pub period_start: Date,
     pub period_end: Date,
     pub income_sources: Vec<TaxIncomeSource>,
+    pub unlabelled_income: Vec<UnlabelledIncome>,
     pub tax_code_aggregates: Vec<TaxCodeAggregate>,
+    pub tagged_other_accounts: Vec<TaggedAccount>,
     pub creditable_withholdings: Decimal,
     pub ewt_payable_total: Decimal,
     pub output_vat_total: Decimal,
@@ -1268,7 +1289,10 @@ impl TaxExportService {
         .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
 
         #[derive(db::FromRow)]
-        struct IncomeSourceRow {
+        struct IncomeAccountRow {
+            account_id: Uuid,
+            account_number: String,
+            account_name: String,
             bir_income_category: Option<String>,
             vat_classification: Option<String>,
             is_vat_exempt: bool,
@@ -1277,9 +1301,13 @@ impl TaxExportService {
             total_credit: Decimal,
         }
 
-        let income_rows: Vec<IncomeSourceRow> = db::query!(
-            "SELECT a.bir_income_category,
-                    a.vat_classification,
+        let income_rows: Vec<IncomeAccountRow> = db::query!(
+            "SELECT a.id AS account_id,
+                    a.account_number,
+                    a.name AS account_name,
+                    a.bir_income_category,
+                    CASE WHEN a.is_vat_exempt THEN COALESCE(a.vat_classification, 'vat_exempt')
+                         ELSE a.vat_classification END AS vat_classification,
                     a.is_vat_exempt,
                     a.default_atc_code,
                     COALESCE(SUM(jl.debit), 0) AS total_debit,
@@ -1292,28 +1320,55 @@ impl TaxExportService {
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
                AND a.account_type IN ('revenue', 'other_income')
-             GROUP BY a.bir_income_category, a.vat_classification, a.is_vat_exempt, a.default_atc_code
-             ORDER BY a.bir_income_category NULLS LAST, a.vat_classification NULLS LAST"
+             GROUP BY a.id
+             ORDER BY a.bir_income_category NULLS LAST, a.vat_classification NULLS LAST, a.account_number"
         )
         .select_as()
         .await?;
 
-        let income_sources: Vec<TaxIncomeSource> = income_rows
-            .into_iter()
-            .filter_map(|r| {
-                let gross = r.total_credit - r.total_debit;
-                if gross == Decimal::from(0) {
-                    return None;
+        let mut income_sources: Vec<TaxIncomeSource> = Vec::new();
+        let mut unlabelled_income = Vec::new();
+        for r in income_rows {
+            let gross = r.total_credit - r.total_debit;
+            if gross == Decimal::from(0) {
+                continue;
+            }
+            match (r.bir_income_category, r.vat_classification) {
+                (Some(bir_income_category), Some(vat_classification)) => {
+                    let same_labels = income_sources.iter_mut().find(|s| {
+                        s.bir_income_category == bir_income_category
+                            && s.vat_classification == vat_classification
+                            && s.is_vat_exempt == r.is_vat_exempt
+                            && s.atc_code == r.default_atc_code
+                    });
+                    if let Some(source) = same_labels {
+                        source.gross_amount += gross;
+                    } else {
+                        income_sources.push(TaxIncomeSource {
+                            bir_income_category,
+                            vat_classification,
+                            is_vat_exempt: r.is_vat_exempt,
+                            atc_code: r.default_atc_code,
+                            gross_amount: gross,
+                        });
+                    }
                 }
-                Some(TaxIncomeSource {
-                    bir_income_category: r.bir_income_category.unwrap_or_else(|| "BusinessVat".into()),
-                    vat_classification: r.vat_classification.unwrap_or_else(|| "vatable".into()),
-                    is_vat_exempt: r.is_vat_exempt,
-                    atc_code: r.default_atc_code,
-                    gross_amount: gross,
-                })
-            })
-            .collect();
+                (category, vat) => {
+                    let missing = [
+                        ("income_category", category.is_none()),
+                        ("vat_classification", vat.is_none()),
+                    ];
+                    unlabelled_income.push(UnlabelledIncome {
+                        account_id: r.account_id,
+                        account_number: r.account_number,
+                        account_name: r.account_name,
+                        missing: missing.into_iter().filter(|m| m.1).map(|m| m.0).collect(),
+                        gross_amount: gross,
+                    });
+                }
+            }
+        }
+        income_sources.retain(|s| s.gross_amount != Decimal::from(0));
 
         #[derive(db::FromRow)]
         struct TaxLineAggRow {
@@ -1321,7 +1376,11 @@ impl TaxExportService {
             code: String,
             name: String,
             tax_type: String,
+            account_id: Uuid,
+            account_number: String,
+            account_name: String,
             account_type: String,
+            is_tax_account: bool,
             atc_code: Option<String>,
             rate: Decimal,
             party_tin: Option<String>,
@@ -1334,7 +1393,19 @@ impl TaxExportService {
                     tc.code,
                     tc.name,
                     tc.tax_type,
+                    a.id AS account_id,
+                    a.account_number,
+                    a.name AS account_name,
                     a.account_type,
+                    (a.account_type IN ('asset', 'liability')
+                     AND (a.subtype IN ('tax_asset', 'cwt_asset', 'tax_liability')
+                          OR a.id = tc.account_id
+                          OR EXISTS (
+                              SELECT 1 FROM category_mappings cm
+                              WHERE cm.workspace_id = {workspace_id}
+                                AND cm.mapping_type = 'tax'
+                                AND cm.account_id = a.id
+                          ))) IS TRUE AS is_tax_account,
                     tc.atc_code,
                     tc.rate,
                     p.tax_id AS party_tin,
@@ -1349,41 +1420,54 @@ impl TaxExportService {
                AND jh.status = 'posted'
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
-             GROUP BY tc.id, tc.code, tc.name, tc.tax_type, a.account_type, tc.atc_code, tc.rate, p.tax_id
-             ORDER BY tc.tax_type ASC, tc.code ASC, p.tax_id NULLS LAST"
+             GROUP BY tc.id, a.id, p.tax_id
+             ORDER BY tc.tax_type ASC, tc.code ASC, p.tax_id NULLS LAST, a.account_type ASC, a.account_number ASC"
         )
         .select_as()
         .await?;
 
-        let mut creditable_withholdings = Decimal::from(0);
         let mut ewt_payable_total = Decimal::from(0);
         let mut output_vat_total = Decimal::from(0);
         let mut input_vat_total = Decimal::from(0);
-        let mut tax_code_aggregates = Vec::with_capacity(tax_rows.len());
+        let mut tax_code_aggregates: Vec<TaxCodeAggregate> = Vec::with_capacity(tax_rows.len());
+        let mut last_key = None;
+        let mut tagged_other_accounts = BTreeMap::new();
 
         for r in tax_rows {
-            if r.tax_type == "vat" && r.account_type != "asset" && r.account_type != "liability" {
-                // Only balance-sheet VAT tax accounts (asset = Input VAT, liability = Output VAT)
-                // represent actual VAT amounts; revenue/expense lines tagged with a VAT code carry
-                // the taxable base, not tax.
+            if !r.is_tax_account {
+                // A tax code on any other account marks the taxable base, not tax.
+                if matches!(r.account_type.as_str(), "asset" | "liability") {
+                    tagged_other_accounts.insert(
+                        r.account_number.clone(),
+                        TaggedAccount {
+                            account_id: r.account_id,
+                            account_number: r.account_number,
+                            account_name: r.account_name,
+                        },
+                    );
+                }
                 continue;
             }
-            let is_input_vat = r.tax_type == "vat" && r.account_type == "asset";
-            let is_output_vat = r.tax_type == "vat" && r.account_type == "liability";
-            let net_tax = if is_input_vat || r.tax_type == "cwt" {
+            let is_asset = r.account_type == "asset";
+            let net_tax = if is_asset {
                 r.total_debit - r.total_credit
             } else {
                 r.total_credit - r.total_debit
             };
-            if is_input_vat {
-                input_vat_total += net_tax.clone();
-            } else if is_output_vat {
-                output_vat_total += net_tax.clone();
-            } else if r.tax_type == "cwt" {
-                creditable_withholdings += net_tax.clone();
-            } else if r.tax_type == "ewt" {
-                ewt_payable_total += net_tax.clone();
+            match (r.tax_type.as_str(), is_asset) {
+                ("vat", true) => input_vat_total += net_tax.clone(),
+                ("vat", false) => output_vat_total += net_tax.clone(),
+                ("ewt", false) => ewt_payable_total += net_tax.clone(),
+                _ => {}
             }
+            let key = Some((r.tax_code_id, r.party_tin.clone(), is_asset));
+            if key == last_key
+                && let Some(aggregate) = tax_code_aggregates.last_mut()
+            {
+                aggregate.net_tax_amount += net_tax;
+                continue;
+            }
+            last_key = key;
             tax_code_aggregates.push(TaxCodeAggregate {
                 tax_code_id: r.tax_code_id,
                 code: r.code,
@@ -1441,6 +1525,29 @@ impl TaxExportService {
             })
             .collect();
 
+        let creditable_withholdings: Option<Decimal> = db::query!(
+            "SELECT COALESCE(SUM(jl.debit - jl.credit), 0)
+             FROM journal_lines jl
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             INNER JOIN accounts a ON a.id = jl.account_id
+             WHERE jl.workspace_id = {workspace_id}
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND a.account_type = 'asset'
+               AND (a.subtype = 'cwt_asset'
+                    OR EXISTS (
+                        SELECT 1 FROM category_mappings cm
+                        WHERE cm.workspace_id = {workspace_id}
+                          AND cm.mapping_type = 'tax'
+                          AND cm.source_key IN ('cwt_receivable', 'withholding_tax_receivable')
+                          AND cm.account_id = a.id
+                    ))"
+        )
+        .scalar()
+        .await?;
+        let creditable_withholdings = creditable_withholdings.unwrap_or_else(|| Decimal::from(0));
+
         let net_vat_payable = output_vat_total.clone() - input_vat_total.clone();
         Ok(TaxSummaryReport {
             workspace_id,
@@ -1450,7 +1557,9 @@ impl TaxExportService {
             period_start: from,
             period_end: to,
             income_sources,
+            unlabelled_income,
             tax_code_aggregates,
+            tagged_other_accounts: tagged_other_accounts.into_values().collect(),
             creditable_withholdings,
             ewt_payable_total,
             output_vat_total,

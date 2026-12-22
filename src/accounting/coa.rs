@@ -504,6 +504,11 @@ const PHILIPPINES_TAX_MAPPINGS: &[MappingSpec] = &[
         source_key: "withholding_tax_payable",
         account_number: "21200",
     },
+    MappingSpec {
+        mapping_type: "tax",
+        source_key: "cwt_receivable",
+        account_number: "12100",
+    },
 ];
 
 /// Applies a COA preset idempotently without deleting existing workspace accounts.
@@ -643,6 +648,29 @@ fn allocate_non_conflicting_number(base: &str, used: &mut HashSet<String>) -> St
         }
         suffix += 1;
     }
+}
+
+/// The number 12100 can already belong to an unrelated asset account. Its movements must not become tax credits.
+fn other_use_of_cwt_account<'a>(
+    mapping: &MappingSpec,
+    targets: &HashMap<&'static str, PlannedAccountTarget>,
+    existing: &'a [ExistingAccountRow],
+) -> Option<&'a str> {
+    if mapping.source_key != "cwt_receivable" {
+        return None;
+    }
+    let Some(PlannedAccountTarget::Existing(id)) = targets.get(mapping.account_number) else {
+        return None;
+    };
+    existing
+        .iter()
+        .find(|a| a.id == *id)
+        .filter(|a| {
+            a.subtype
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty() && s != "cwt_asset")
+        })
+        .map(|a| a.name.as_str())
 }
 
 async fn build_preset_plan(
@@ -812,6 +840,11 @@ async fn build_preset_plan(
     for mapping in mappings {
         if existing_mapping_set.contains(&(mapping.mapping_type.to_string(), mapping.source_key.to_string())) {
             keeps_existing_mappings += 1;
+        } else if let Some(name) = other_use_of_cwt_account(mapping, &resolved_spec_accounts, &existing_accounts) {
+            warnings.push(format!(
+                "Cannot set mapping {}:{} because account {} ({name}) has another subtype",
+                mapping.mapping_type, mapping.source_key, mapping.account_number
+            ));
         } else if resolved_spec_accounts.contains_key(mapping.account_number) {
             will_map.push(CoaPresetPlannedMap {
                 mapping_type: mapping.mapping_type.to_string(),

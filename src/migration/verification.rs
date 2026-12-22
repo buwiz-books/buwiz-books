@@ -10181,8 +10181,8 @@ async fn compare_tax_controls(
             ));
             continue;
         };
-        // Match TaxExportService semantics: non-balance-sheet VAT tags carry taxable base rather
-        // than tax amount, Input VAT and CWT are debit-normal, and other tax rows are credit-normal.
+        // Compare every tagged line, tax or taxable base, except VAT tags outside the balance sheet. Input VAT
+        // and CWT are debit-normal, and other rows are credit-normal.
         if tax_type == "vat" && account.account_type != "asset" && account.account_type != "liability" {
             continue;
         }
@@ -10223,7 +10223,7 @@ async fn compare_tax_controls(
                 "account_id": account_id,
                 "tax_type": tax_type,
                 "account_type": account.account_type,
-                "basis": "TaxExportService net_tax_amount semantics",
+                "basis": "net movement of lines with the tax code",
             }),
         );
         push_comparison_control(

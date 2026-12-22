@@ -1,4 +1,4 @@
-import { Head, usePage } from '@inertiajs/react';
+import { Head, Link, usePage } from '@inertiajs/react';
 import { Copy, Download, FileJson, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { inputClass } from '@/components/transactions/constants';
@@ -6,8 +6,14 @@ import { todayInTimezone } from '@/components/transactions/helpers';
 import { useToast } from '@/components/ui/Toast';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
+import { birIncomeCategoryLabel, vatClassificationLabel } from '@/lib/coa';
 import { formatMoney } from '@/lib/money';
-import { workspacePath, type SharedProps, type TaxSummaryReport } from '@/types/books';
+import { canManageAccounts, workspacePath, type SharedProps, type TaxSummaryReport } from '@/types/books';
+
+const MISSING_LABELS = {
+    income_category: 'an income category',
+    vat_classification: 'a VAT classification',
+} as const;
 
 interface TaxSummaryPageProps extends SharedProps {
     from?: string;
@@ -46,12 +52,24 @@ export default function TaxSummaryPage({
     }, [initialSummary]);
 
     useWorkspaceRealtime({
-        events: ['journal.posted', 'journal.voided', 'journal.amended', 'period.closed', 'period.reopened'],
+        events: [
+            'journal.posted',
+            'journal.voided',
+            'journal.amended',
+            'period.closed',
+            'period.reopened',
+            'account.updated',
+            'category_mapping.updated',
+        ],
         isDirty: false,
     });
 
     const dateRangeInvalid = Boolean(dateFrom && dateTo && dateFrom > dateTo);
     const isStalePeriod = Boolean(summary && (summary.period_start !== dateFrom || summary.period_end !== dateTo));
+
+    const unlabelled = summary?.unlabelled_income ?? [];
+    const taggedOther = summary?.tagged_other_accounts ?? [];
+    const canEditAccounts = canManageAccounts(workspace?.role);
 
     const fetchSummary = useCallback(
         async (from: string, to: string) => {
@@ -76,7 +94,8 @@ export default function TaxSummaryPage({
     );
 
     const handleDownloadJson = () => {
-        if (!summary || isStalePeriod || dateRangeInvalid || typeof window === 'undefined') return;
+        if (!summary || isStalePeriod || dateRangeInvalid || unlabelled.length > 0 || typeof window === 'undefined')
+            return;
         const blob = new Blob([JSON.stringify(summary, null, 2)], { type: 'application/json;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
@@ -156,9 +175,13 @@ export default function TaxSummaryPage({
                         </button>
                         <button
                             type="button"
-                            disabled={!summary || isStalePeriod || dateRangeInvalid}
+                            disabled={!summary || isStalePeriod || dateRangeInvalid || unlabelled.length > 0}
                             title={
-                                isStalePeriod ? 'Refresh to load the selected date range before exporting' : undefined
+                                isStalePeriod
+                                    ? 'Refresh to load the selected date range before exporting'
+                                    : unlabelled.length > 0
+                                      ? 'Label the income accounts below before exporting'
+                                      : undefined
                             }
                             onClick={handleDownloadJson}
                             className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--color-app-header-teal)] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#248f82] disabled:opacity-50"
@@ -197,6 +220,55 @@ export default function TaxSummaryPage({
                     </div>
                 ) : (
                     <div className="space-y-6">
+                        {unlabelled.length > 0 && (
+                            <section
+                                aria-labelledby="unlabelled-income"
+                                className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-100"
+                            >
+                                <h2 id="unlabelled-income" className="text-sm font-semibold">
+                                    Label {unlabelled.length === 1 ? 'this account' : 'these accounts'} to export
+                                </h2>
+                                <p className="mt-1">
+                                    This income has no tax label, so Books cannot tell which part of the tax form it
+                                    belongs to. It is not in the income list below.
+                                    {!canEditAccounts && ' An owner, admin or accountant can add the label.'}
+                                </p>
+                                <ul className="mt-3 divide-y divide-amber-200/70 dark:divide-amber-800/50">
+                                    {unlabelled.map((account) => (
+                                        <li
+                                            key={account.account_id}
+                                            className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2"
+                                        >
+                                            <span className="min-w-0 flex-1 font-medium">
+                                                <span className="mr-1.5 font-mono opacity-70">
+                                                    {account.account_number}
+                                                </span>
+                                                {account.account_name}
+                                            </span>
+                                            <span>
+                                                Needs {account.missing.map((m) => MISSING_LABELS[m]).join(' and ')}
+                                            </span>
+                                            <span className="tabular-figures font-mono font-semibold">
+                                                {formatMoney(account.gross_amount, currency)}
+                                            </span>
+                                            {canEditAccounts && (
+                                                <Link
+                                                    href={workspacePath(
+                                                        slug,
+                                                        `/accounts?selected=${account.account_id}&mode=edit`,
+                                                    )}
+                                                    className="font-semibold underline underline-offset-2"
+                                                >
+                                                    Add label
+                                                    <span className="sr-only"> to {account.account_name}</span>
+                                                </Link>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
+
                         {/* 5 Core VAT + EWT KPI Tiles */}
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800/80">
@@ -266,11 +338,13 @@ export default function TaxSummaryPage({
                                         summary.income_sources.map((src, idx) => (
                                             <tr key={`${src.bir_income_category}-${src.vat_classification}-${idx}`}>
                                                 <td className="px-5 py-2.5 font-medium text-slate-900 dark:text-white">
-                                                    {src.bir_income_category}
+                                                    {birIncomeCategoryLabel(src.bir_income_category)}
                                                 </td>
-                                                <td className="px-4 py-2.5 font-mono text-xs text-slate-600 dark:text-slate-300">
-                                                    {src.vat_classification}
-                                                    {src.is_vat_exempt ? ' (Exempt)' : ''}
+                                                <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                                                    {vatClassificationLabel(src.vat_classification)}
+                                                    {src.is_vat_exempt && src.vat_classification !== 'vat_exempt'
+                                                        ? ' (Exempt)'
+                                                        : ''}
                                                 </td>
                                                 <td className="px-4 py-2.5 font-mono text-xs text-slate-500 dark:text-slate-400">
                                                     {src.atc_code || '—'}
@@ -371,6 +445,25 @@ export default function TaxSummaryPage({
                                 </table>
                             </div>
                         </div>
+
+                        {taggedOther.length > 0 && (
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                                Lines with a tax code on {taggedOther.length === 1 ? 'this account' : 'these accounts'}{' '}
+                                count as the amount that was taxed, not as tax:{' '}
+                                {taggedOther.map((a, i) => (
+                                    <span key={a.account_id}>
+                                        {i > 0 && ', '}
+                                        <Link
+                                            href={workspacePath(slug, `/accounts?selected=${a.account_id}`)}
+                                            className="font-medium underline underline-offset-2"
+                                        >
+                                            {a.account_number} {a.account_name}
+                                        </Link>
+                                    </span>
+                                ))}
+                                . If one of them holds the tax itself, give it a tax subtype.
+                            </p>
+                        )}
                     </div>
                 )}
             </div>
