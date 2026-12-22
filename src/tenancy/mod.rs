@@ -19,6 +19,22 @@ pub struct CurrentWorkspace {
     pub role: WorkspaceRole,
 }
 
+/// Fails when the `DATABASE_URL` login is a superuser or has `BYPASSRLS`, because PostgreSQL
+/// then skips the workspace policies for any query outside a workspace context.
+pub async fn require_rls_login() -> laravel::Result<()> {
+    let skips_rls = db::query!("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = session_user")
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(true);
+    if skips_rls {
+        return Err(laravel::Error::msg(
+            "The DATABASE_URL login is a superuser or has BYPASSRLS. In production, use a login without either, \
+             as the README describes under \"Configure PostgreSQL with strict RLS\".",
+        ));
+    }
+    Ok(())
+}
+
 /// Runs `f` inside a PostgreSQL transaction under the non-owner `app_runtime` role
 /// with transaction-scoped (`is_local = true`) RLS context variables set.
 pub async fn with_workspace_context<T, F, Fut>(

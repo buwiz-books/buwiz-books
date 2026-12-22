@@ -79,9 +79,10 @@ cargo run -- migrate
 npm run dev
 ```
 
-This runs three processes concurrently:
+This runs four processes concurrently:
 - **App server** (`cargo run`) at `http://localhost:8000`
-- **Queue worker** (`cargo run -- queue:work`)
+- **Queue worker** (`cargo run -- queue:work`, with every queue the app uses)
+- **Scheduler** (`cargo run -- schedule:work`)
 - **Vite Plus dev server** (`vp dev`)
 
 To enable live WebSocket updates locally, set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` in `.env` and start Reverb in a second terminal:
@@ -139,9 +140,14 @@ DATABASE_URL="postgres://<migrator>:<password>@<host>:5432/books" \
 ```sql
 CREATE ROLE books_app LOGIN PASSWORD '<strong-password>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 GRANT app_runtime TO books_app;
+GRANT app_assistant_readonly TO books_app;
 ```
 
+   The second grant lets the assistant answer questions with read-only queries. On a server that already has `books_app`, run it once.
+
 3. Point `DATABASE_URL` at `books_app` so every workspace query is enforced by PostgreSQL RLS, and point `ADMIN_DATABASE_URL` at a dedicated privileged role used only for explicit context-free paths (auth lookups, workspace creation, invitation token checks).
+
+With `APP_ENV=production`, the HTTP server, the queue workers and the scheduler check the `DATABASE_URL` login when they start. They stop with a message if it is a superuser or has `BYPASSRLS`. Other commands, such as `migrate`, are not checked.
 
 ### 3. Production environment variables
 
@@ -172,12 +178,25 @@ Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `pub
 # HTTP server (listens on :8000 by default)
 ./target/release/books
 
-# Background queue worker (webhooks, AI reads, broadcasts, mail)
-./target/release/books queue:work --queue webhooks,ai,default
+# Queue worker for short jobs (webhooks, approved proposals, staging of read statements, broadcasts, mail)
+./target/release/books queue:work --queue webhooks,proposals,ingestion,default --concurrency 4
+
+# Queue worker for AI jobs (statement reads, assistant runs), which can take minutes each
+./target/release/books queue:work --queue ai
 
 # Realtime WebSocket server (or use a managed Reverb service)
 ./target/release/books reverb:start
 ```
+
+Keep the AI jobs in their own worker. An approved proposal has two minutes to start; the scheduler queues it again when it misses that, and marks it as failed after three tries.
+
+Run the scheduler every minute from cron, on one server only:
+
+```cron
+* * * * * cd /path/to/books && ./target/release/books schedule:run >> /dev/null 2>&1
+```
+
+It retries work that a stopped worker left behind, and removes expired statement files and assistant threads. Start both queue workers before you add it.
 
 ### 5. Reverse proxy & TLS
 
