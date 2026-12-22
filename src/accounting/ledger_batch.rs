@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::accounting::{
     AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
     LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, PostedLineMetadataUpdate, TransactionKind,
-    UpdateDraftInput, UpdatePostedMetadataInput, is_cash_subtype,
+    UpdateDraftInput, UpdatePostedMetadataInput, is_cash_account,
 };
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::WorkspaceRole;
@@ -241,11 +241,12 @@ impl LedgerBatchService {
         #[derive(FromRow)]
         struct AccountRow {
             id: Uuid,
+            account_type: String,
             subtype: Option<String>,
             is_financial_account: bool,
         }
         let rows: Vec<AccountRow> = db::query!(
-            "SELECT a.id, a.subtype,
+            "SELECT a.id, a.account_type, a.subtype,
                     EXISTS (
                         SELECT 1 FROM financial_accounts fa
                         WHERE fa.workspace_id = a.workspace_id AND fa.account_id = a.id
@@ -259,9 +260,9 @@ impl LedgerBatchService {
             .into_iter()
             .filter(|a| {
                 a.is_financial_account
-                    || a.subtype
-                        .as_deref()
-                        .is_some_and(|s| is_cash_subtype(s) || matches!(s, "credit_card" | "credit_cards"))
+                    || is_cash_account(&a.account_type, a.subtype.as_deref())
+                    || (a.account_type == "liability"
+                        && matches!(a.subtype.as_deref(), Some("credit_card" | "credit_cards")))
             })
             .map(|a| a.id)
             .collect())
@@ -344,9 +345,20 @@ impl LedgerBatchService {
         PeriodCloseService::assert_date_open(ws_id, header.entry_date).await?;
 
         let target_line_ids: HashSet<Uuid> = if let Some(new_account_id) = req.updates.account_id {
-            Self::resolve_reclassification_target(&jwl, new_account_id, req.line_account_id, money_account_ids)?
-                .into_iter()
-                .collect()
+            let targets: HashSet<Uuid> =
+                Self::resolve_reclassification_target(&jwl, new_account_id, req.line_account_id, money_account_ids)?
+                    .into_iter()
+                    .collect();
+            if jwl
+                .lines
+                .iter()
+                .any(|l| l.account_id == new_account_id && !targets.contains(&l.id))
+            {
+                return Err(laravel::Error::msg(
+                    "This account is already on the other side of the entry; pick a different one",
+                ));
+            }
+            targets
         } else {
             HashSet::new()
         };

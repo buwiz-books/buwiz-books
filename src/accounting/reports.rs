@@ -231,11 +231,11 @@ pub fn classify_cash_flow_section(account_type: &str, subtype: Option<&str>) -> 
     }
 }
 
-/// Whether an account with this subtype holds cash, by the Cash Flow statement's rule.
-pub fn is_cash_subtype(subtype: &str) -> bool {
-    subtype
-        .parse::<CanonicalSubtype>()
-        .is_ok_and(|parsed| parsed.cash_flow_section() == CashFlowSection::Cash)
+/// Whether an account holds cash. An income or expense account can carry a bank subtype, but it
+/// never does.
+pub fn is_cash_account(account_type: &str, subtype: Option<&str>) -> bool {
+    matches!(account_type, "asset" | "liability" | "equity")
+        && classify_cash_flow_section(account_type, subtype) == CashFlowSection::Cash
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1132,7 +1132,6 @@ impl ReportService {
              WHERE a.workspace_id = {workspace_id}
                AND jh.status = 'posted'
                AND jh.entry_date < {from}
-               AND a.account_type IN ('asset', 'liability', 'equity')
              GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype, a.normal_balance"
         )
         .select_as()
@@ -1140,7 +1139,7 @@ impl ReportService {
 
         let mut beginning_cash = Decimal::from(0);
         for r in prior_rows {
-            if classify_cash_flow_section(&r.account_type, r.subtype.as_deref()) == CashFlowSection::Cash {
+            if is_cash_account(&r.account_type, r.subtype.as_deref()) {
                 beginning_cash += r.total_debit - r.total_credit;
             }
         }
@@ -1507,12 +1506,14 @@ impl ReportService {
         // Posted cash balance up to as_of, over the same accounts as the Cash Flow statement
         #[derive(db::FromRow)]
         struct CashRow {
-            subtype: String,
+            account_type: String,
+            subtype: Option<String>,
             total_debit: Decimal,
             total_credit: Decimal,
         }
         let cash_rows: Vec<CashRow> = db::query!(
-            "SELECT a.subtype,
+            "SELECT a.account_type,
+                    a.subtype,
                     COALESCE(SUM(jl.debit), 0) AS total_debit,
                     COALESCE(SUM(jl.credit), 0) AS total_credit
              FROM accounts a
@@ -1521,15 +1522,13 @@ impl ReportService {
              WHERE a.workspace_id = {workspace_id}
                AND jh.status = 'posted'
                AND jh.entry_date <= {as_of}
-               AND a.subtype IS NOT NULL
-               AND a.account_type IN ('asset', 'liability', 'equity')
-             GROUP BY a.subtype"
+             GROUP BY a.account_type, a.subtype"
         )
         .select_as()
         .await?;
         let cash_on_hand = cash_rows
             .into_iter()
-            .filter(|r| is_cash_subtype(&r.subtype))
+            .filter(|r| is_cash_account(&r.account_type, r.subtype.as_deref()))
             .fold(Decimal::from(0), |acc, r| acc + (r.total_debit - r.total_credit));
 
         // MTD Profit & Loss (posted-only)

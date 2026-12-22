@@ -241,6 +241,28 @@ async fn an_account_that_is_not_on_the_entry_does_not_block_the_change(app: Appl
 }
 
 #[laravel::test]
+async fn an_account_cannot_be_on_both_sides_of_an_entry(app: Application) {
+    let books = books(&app).await;
+    let entry = books.entry(books.utilities, books.bank, true).await;
+    for viewing in [None, Some(books.bank)] {
+        let result = books.change_account(&app, entry, books.bank, viewing).await;
+        assert_eq!(result["updated_count"], 0, "viewing {viewing:?}: {result}");
+    }
+    assert_eq!(books.balance(books.bank).await, d("-2500.00"));
+    assert_eq!(books.balance(books.utilities).await, d("2500.00"));
+}
+
+#[laravel::test]
+async fn an_expense_with_a_bank_subtype_is_a_category(app: Application) {
+    let books = books(&app).await;
+    let entry = books.entry(books.bank_fees, books.bank, true).await;
+    let result = books.change_account(&app, entry, books.rent, None).await;
+    assert_eq!(result["updated_count"], 1, "{result}");
+    assert_eq!(books.balance(books.bank).await, d("-2500.00"));
+    assert_eq!(books.balance(books.rent).await, d("2500.00"));
+}
+
+#[laravel::test]
 async fn a_category_change_without_one_clear_category_is_refused(app: Application) {
     let books = books(&app).await;
     let transfer = books.entry(books.second_bank, books.bank, true).await;

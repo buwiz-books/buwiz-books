@@ -3,7 +3,7 @@ use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
 
-use crate::accounting::is_cash_subtype;
+use crate::accounting::is_cash_account;
 
 /// Canonicalizes a bank reference for identity comparisons: trim, retain ASCII
 /// alphanumeric characters only, and lowercase. Punctuation, separators, spaces,
@@ -133,6 +133,7 @@ struct BankLineRow {
     account_id: Uuid,
     debit: Decimal,
     credit: Decimal,
+    account_type: String,
     subtype: Option<String>,
     is_financial_account: bool,
 }
@@ -169,7 +170,7 @@ pub async fn find_bank_reference_match(
     for header in headers {
         let journal_header_id = header.id;
         let lines: Vec<BankLineRow> = db::query!(
-            "SELECT jl.account_id, jl.debit, jl.credit, a.subtype,
+            "SELECT jl.account_id, jl.debit, jl.credit, a.account_type, a.subtype,
                     EXISTS (
                         SELECT 1 FROM financial_accounts fa
                         WHERE fa.workspace_id = jl.workspace_id AND fa.account_id = jl.account_id
@@ -193,7 +194,7 @@ pub async fn find_bank_reference_match(
         let looks_like_bank_transaction = matches!(header.transaction_type.as_str(), "pay_in" | "pay_out" | "transfer")
             || lines
                 .iter()
-                .any(|line| line.is_financial_account || line.subtype.as_deref().is_some_and(is_cash_subtype));
+                .any(|line| line.is_financial_account || is_cash_account(&line.account_type, line.subtype.as_deref()));
         if bank_lines.is_empty() && !looks_like_bank_transaction {
             continue;
         }
