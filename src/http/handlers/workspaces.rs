@@ -5,12 +5,12 @@ use laravel::inertia::{Inertia, props};
 use laravel::prelude::{Params, Query};
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
-use laravel::validation::{ValidRequest, Validate};
+use laravel::validation::{Sometimes, ValidRequest, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounting::{
-    AccountService, CoaPreset, ReportService, apply_coa_preset, date_in_timezone, is_valid_timezone,
+    AccountService, CoaPreset, ReportService, apply_coa_preset, date_in_timezone, full_tin, is_valid_timezone,
     normalize_currency, seed_ph_bir_tax_codes,
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
@@ -54,6 +54,8 @@ pub struct UpdateWorkspaceSettingsInput {
     pub fiscal_year_start_month: Option<i16>,
     #[serde(default)]
     pub functional_currency: Option<String>,
+    #[serde(default)]
+    pub tax_id: Sometimes<Option<String>>,
 }
 
 #[laravel::query]
@@ -519,6 +521,7 @@ pub async fn settings(
         .collect();
 
     let fiscal_year_start_month = current.workspace.fiscal_year_start_month;
+    let tax_id = current.workspace.tax_id.clone();
 
     if is_inertia {
         let (ws_prop, rt_prop) = shared_workspace_props(&current);
@@ -531,6 +534,7 @@ pub async fn settings(
                     initialTab => initial_tab,
                     hasPostedJournals => has_posted,
                     fiscalYearStartMonth => fiscal_year_start_month,
+                    taxId => tax_id,
                     members => member_items,
                     invitations => invitation_items,
                     categoryMappings => mapping_items,
@@ -546,6 +550,7 @@ pub async fn settings(
         "initialTab": initial_tab,
         "hasPostedJournals": has_posted,
         "fiscalYearStartMonth": fiscal_year_start_month,
+        "taxId": tax_id,
         "members": member_items,
         "invitations": invitation_items,
         "categoryMappings": mapping_items,
@@ -608,6 +613,18 @@ pub async fn update_settings(
         None => None,
     };
 
+    let next_tax_id: Option<String> = match &input.tax_id {
+        Sometimes::Missing => None,
+        Sometimes::Present(None) => Some(String::new()),
+        Sometimes::Present(Some(raw)) if full_tin(raw).is_some() => Some(raw.trim().to_string()),
+        Sometimes::Present(Some(_)) => {
+            laravel::abort!(
+                422,
+                "Enter the TIN with a branch code of 3 or 4 digits, for example 123-456-789-000"
+            );
+        }
+    };
+
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
@@ -646,6 +663,7 @@ pub async fn update_settings(
                      timezone = COALESCE({next_timezone}, timezone),
                      fiscal_year_start_month = COALESCE({next_fiscal_year_start_month}, fiscal_year_start_month),
                      functional_currency = COALESCE({next_currency}, functional_currency),
+                     tax_id = NULLIF(COALESCE({next_tax_id}, tax_id), ''),
                      updated_at = now()
                  WHERE id = {ws_id}
                  RETURNING id, name, slug, functional_currency, timezone, fiscal_year_start_month,

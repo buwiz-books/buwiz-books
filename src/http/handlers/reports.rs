@@ -4,10 +4,12 @@ use laravel::inertia::{Inertia, props};
 use laravel::prelude::{Params, Query};
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, civil::Date};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounting::{ReportService, TaxExportService, mtd_range_in_timezone};
+use crate::accounting::{
+    ExportProblem, FormsPayload, ReportService, TaxExportService, TaxSummaryReport, full_tin, mtd_range_in_timezone,
+};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::wants_inertia_or_html;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
@@ -236,6 +238,15 @@ pub async fn cash_flow(
     }
 }
 
+/// The tax page: the report, and either the file for Buwiz Forms or the reasons why there is none.
+#[derive(Serialize)]
+struct TaxSummaryPage {
+    #[serde(flatten)]
+    report: TaxSummaryReport,
+    forms_payload: Option<FormsPayload>,
+    export_problems: Vec<ExportProblem>,
+}
+
 pub async fn tax_summary(
     auth: Auth<User>,
     inertia: Inertia,
@@ -274,6 +285,16 @@ pub async fn tax_summary(
         Err(e) => laravel::abort!(422, "{e}"),
     };
 
+    let (forms_payload, export_problems) = match FormsPayload::from_summary(&report) {
+        Ok(payload) => (Some(payload), Vec::new()),
+        Err(problems) => (None, problems),
+    };
+    let page = TaxSummaryPage {
+        report,
+        forms_payload,
+        export_problems,
+    };
+
     if is_inertia {
         let (ws_prop, rt_prop) = shared_workspace_props(&current);
         let from_str = from.to_string();
@@ -286,21 +307,37 @@ pub async fn tax_summary(
                     realtime => rt_prop,
                     from => from_str,
                     to => to_str,
-                    taxSummary => report,
+                    taxSummary => page,
                 },
             )
             .into_response());
     }
 
-    Ok(Json(json!(report)).into_response())
+    Ok(Json(page).into_response())
 }
 
-/// Versioned API endpoint for `buwiz-forms` (`GET /api/v1/workspaces/{workspace}/tax-summary?from=...&to=...`),
-/// authenticated via workspace-scoped Bearer API token (`tax:read`). Refused while income in the period has no
-/// tax labels, because a form filled from it would be wrong.
+/// Buwiz Forms sends `period_start`, `period_end`, `tin` and `target_form`. `from` and `to` also work.
+#[laravel::query]
+pub struct FormsExportQuery {
+    #[serde(default)]
+    pub period_start: Option<String>,
+    #[serde(default)]
+    pub period_end: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub tin: Option<String>,
+    #[serde(default)]
+    pub target_form: Option<String>,
+}
+
+/// The export for Buwiz Forms (`GET /api/v1/workspaces/{workspace}/tax-summary`), authenticated with a workspace API
+/// token (`tax:read`). It answers 422 with the reasons when Forms could not use the figures.
 pub async fn api_tax_summary(
     Params(ApiWorkspaceParam { workspace }): Params<ApiWorkspaceParam>,
-    Query(q): Query<PeriodQuery>,
+    Query(q): Query<FormsExportQuery>,
     request: Request,
 ) -> laravel::Result<Response> {
     let Some(bearer) = request.bearer_token() else {
@@ -312,8 +349,15 @@ pub async fn api_tax_summary(
         laravel::abort!(401, "Invalid or revoked workspace API token");
     };
 
-    let from = parse_date(&q.from, "from")?;
-    let to = parse_date(&q.to, "to")?;
+    let given = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    let (Some(from), Some(to)) = (
+        given(q.period_start).or(given(q.from)),
+        given(q.period_end).or(given(q.to)),
+    ) else {
+        laravel::abort!(422, "Give period_start and period_end");
+    };
+    let from = parse_date(&from, "period_start")?;
+    let to = parse_date(&to, "period_end")?;
 
     let res = with_workspace_context(ws_id, None, WorkspaceRole::Viewer, async move |_ctx| {
         TaxExportService::tax_summary(ws_id, from, to).await
@@ -324,14 +368,33 @@ pub async fn api_tax_summary(
         Ok(report) => report,
         Err(e) => laravel::abort!(422, "{e}"),
     };
-    if !report.unlabelled_income.is_empty() {
+    let refuse = |problems: &[ExportProblem]| {
+        let message = problems
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         let body = json!({
-            "message": "Some income accounts have no tax labels. Label them in Books, then export again.",
+            "message": message,
+            "problems": problems,
             "unlabelled_income": report.unlabelled_income,
         });
-        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response());
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    };
+    let mut payload = match FormsPayload::from_summary(&report) {
+        Ok(payload) => payload,
+        Err(problems) => return Ok(refuse(&problems)),
+    };
+    if let Some(tin) = given(q.tin)
+        && full_tin(&tin).as_ref() != Some(&payload.tin)
+    {
+        return Ok(refuse(&[ExportProblem {
+            code: "tin_mismatch",
+            message: "This workspace has a different TIN from the one that was asked for.".into(),
+        }]));
     }
-    Ok(Json(json!(report)).into_response())
+    payload.target_form = given(q.target_form);
+    Ok(Json(payload).into_response())
 }
 
 /// Unified Inertia/JSON Financials page (`GET /w/{slug}/financials`) matching frontend M5's

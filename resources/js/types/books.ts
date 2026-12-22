@@ -1538,6 +1538,9 @@ export interface TaxSummaryReport {
     input_vat_total: string;
     net_vat_payable: string;
     control_account_deltas: TaxControlDelta[];
+    /** The file that Buwiz Forms reads, or null when `export_problems` says why there is none. */
+    forms_payload: Record<string, unknown> | null;
+    export_problems: { code: string; message: string }[];
 }
 
 export interface WorkspaceApiTokenItem {

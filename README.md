@@ -13,7 +13,7 @@ Multi-workspace double-entry accounting built with **Laravel for Rust**, **Inert
 - **Exact decimal-string ledger** (`NUMERIC(20,8)` / BigInt minor units): Pay In, Pay Out, Transfer, Journal Entry, Draft/Post, Amend, Void, and multi-currency FX
 - **Bank reconciliation & period close** with CSV statement import, side-by-side matching, ignore/restore, finalize/reopen, and timezone-aware period locks
 - **Core financial reports** (Trial Balance, Profit & Loss, Balance Sheet, General Ledger, Cash Flow) with CSV export and print view
-- **Tax export, webhooks & realtime**: `buwiz-forms` BIR tax summary export, scoped `tax:read` API tokens, signed outbound webhooks with delivery log & replay, and private Reverb realtime updates
+- **Tax export, webhooks & realtime**: `buwiz-forms` BIR tax summary export ([format](docs/buwiz-forms-export.md)), scoped `tax:read` API tokens, signed outbound webhooks with delivery log & replay, and private Reverb realtime updates
 
 ---
 

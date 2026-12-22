@@ -68,6 +68,8 @@ export default function TaxSummaryPage({
     const isStalePeriod = Boolean(summary && (summary.period_start !== dateFrom || summary.period_end !== dateTo));
 
     const unlabelled = summary?.unlabelled_income ?? [];
+    const payload = summary?.forms_payload ?? null;
+    const otherProblems = (summary?.export_problems ?? []).filter((p) => p.code !== 'unlabelled_income');
     const taggedOther = summary?.tagged_other_accounts ?? [];
     const canEditAccounts = canManageAccounts(workspace?.role);
 
@@ -94,9 +96,8 @@ export default function TaxSummaryPage({
     );
 
     const handleDownloadJson = () => {
-        if (!summary || isStalePeriod || dateRangeInvalid || unlabelled.length > 0 || typeof window === 'undefined')
-            return;
-        const blob = new Blob([JSON.stringify(summary, null, 2)], { type: 'application/json;charset=utf-8;' });
+        if (!summary || !payload || isStalePeriod || dateRangeInvalid || typeof window === 'undefined') return;
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -110,7 +111,7 @@ export default function TaxSummaryPage({
 
     const handleCopyApiUrl = async () => {
         if (typeof window === 'undefined' || !navigator.clipboard) return;
-        const apiUrl = `${window.location.origin}/api/v1/workspaces/${slug}/tax-summary?from=${dateFrom}&to=${dateTo}`;
+        const apiUrl = `${window.location.origin}/api/v1/workspaces/${slug}/tax-summary?period_start=${dateFrom}&period_end=${dateTo}`;
         try {
             await navigator.clipboard.writeText(apiUrl);
             showToast('Copied buwiz-forms API endpoint URL', { icon: 'success' });
@@ -175,7 +176,7 @@ export default function TaxSummaryPage({
                         </button>
                         <button
                             type="button"
-                            disabled={!summary || isStalePeriod || dateRangeInvalid || unlabelled.length > 0}
+                            disabled={!payload || isStalePeriod || dateRangeInvalid}
                             title={
                                 isStalePeriod
                                     ? 'Refresh to load the selected date range before exporting'
@@ -220,6 +221,32 @@ export default function TaxSummaryPage({
                     </div>
                 ) : (
                     <div className="space-y-6">
+                        {otherProblems.length > 0 && (
+                            <section
+                                aria-labelledby="export-problems"
+                                className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-100"
+                            >
+                                <h2 id="export-problems" className="text-sm font-semibold">
+                                    Buwiz Forms cannot use this summary yet
+                                </h2>
+                                <ul className="mt-1 space-y-1">
+                                    {otherProblems.map((problem) => (
+                                        <li key={problem.code}>
+                                            {problem.message}
+                                            {problem.code === 'tin' && (
+                                                <Link
+                                                    href={workspacePath(slug, '/settings')}
+                                                    className="ml-1.5 font-semibold underline underline-offset-2"
+                                                >
+                                                    Open settings
+                                                </Link>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
+
                         {unlabelled.length > 0 && (
                             <section
                                 aria-labelledby="unlabelled-income"
