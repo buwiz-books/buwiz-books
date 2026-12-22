@@ -1,6 +1,6 @@
 use laravel::auth::{Auth, Authorizable};
 use laravel::db;
-use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
 use laravel::inertia::{Inertia, props};
 use laravel::prelude::{Params, Query};
 use laravel::str::{self, Uuid};
@@ -13,6 +13,7 @@ use crate::accounting::{
     AccountService, CoaPreset, ReportService, apply_coa_preset, date_in_timezone, is_valid_timezone,
     normalize_currency, seed_ph_bir_tax_codes,
 };
+use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_admin_context, with_workspace_context};
@@ -200,17 +201,6 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         })),
     )
         .into_response())
-}
-
-pub fn wants_inertia_or_html(request: &Request) -> bool {
-    if request.headers().contains_key("x-inertia") {
-        return true;
-    }
-    request
-        .headers()
-        .get(laravel::http::header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/html"))
 }
 
 pub async fn create(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Response> {
@@ -711,11 +701,12 @@ pub async fn members_update_role(
     auth: Auth<User>,
     Params((_slug, member_id)): Params<(String, Uuid)>,
     input: ValidRequest<UpdateMemberRoleInput>,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     user.authorize(WorkspacePolicy::manage_members, &current.workspace)
         .await?;
 
@@ -780,18 +771,19 @@ pub async fn members_update_role(
     })
     .await?;
 
-    Ok(Json(json!({ "member": updated })))
+    Ok(saved(is_inertia, Redirect::back(), Json(json!({ "member": updated }))))
 }
 
 pub async fn members_destroy(
     auth: Auth<User>,
     Params((_slug, member_id)): Params<(String, Uuid)>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
     user.authorize(WorkspacePolicy::manage_members, &current.workspace)
         .await?;
 
@@ -844,7 +836,7 @@ pub async fn members_destroy(
     })
     .await?;
 
-    Ok(Json(json!({ "deleted": true })))
+    Ok(saved(is_inertia, Redirect::back(), Json(json!({ "deleted": true }))))
 }
 
 pub fn current_workspace(request: &Request) -> laravel::Result<CurrentWorkspace> {

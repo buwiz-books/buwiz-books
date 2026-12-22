@@ -36,6 +36,7 @@ import {
     type SharedProps,
     type TaxCodeOption,
 } from '@/types/books';
+import { saveError } from '@/lib/saveError';
 
 interface TransactionsShowProps {
     entry: JournalEntryDetail;
@@ -146,7 +147,7 @@ export default function TransactionsShow({
                     setIsDirty(false);
                     showToast('Draft updated', { icon: 'success' });
                 },
-                onError: () => showToast('Could not update draft', { icon: 'error' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not update draft'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );
@@ -161,7 +162,7 @@ export default function TransactionsShow({
             {
                 preserveScroll: true,
                 onSuccess: () => showToast('Entry posted to ledger', { icon: 'success' }),
-                onError: () => showToast('Could not post entry', { icon: 'error' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not post entry'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );
@@ -184,7 +185,7 @@ export default function TransactionsShow({
                     setAmendReason('');
                     showToast('Amendment / reversing entry created', { icon: 'success' });
                 },
-                onError: () => showToast('Could not amend entry', { icon: 'error' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not amend entry'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );
@@ -201,7 +202,7 @@ export default function TransactionsShow({
         if (confirmAction === 'delete') {
             router.delete(workspacePath(slug, `/transactions/${entry.id}`), {
                 onSuccess: () => showToast('Draft deleted', { icon: 'success' }),
-                onError: () => showToast('Could not delete draft', { icon: 'error' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not delete draft'), { icon: 'error' }),
                 onFinish,
             });
             return;
@@ -213,7 +214,7 @@ export default function TransactionsShow({
             {
                 preserveScroll: true,
                 onSuccess: () => showToast('Entry voided', { icon: 'success' }),
-                onError: () => showToast('Could not void entry', { icon: 'error' }),
+                onError: (errors) => showToast(saveError(errors, 'Could not void entry'), { icon: 'error' }),
                 onFinish,
             },
         );

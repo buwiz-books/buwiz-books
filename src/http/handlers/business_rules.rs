@@ -14,8 +14,9 @@ use crate::business_rules::{
     BusinessRuleService, BusinessRuleStatus, EditBusinessRuleInput, NewBusinessRuleInput, NewRuleSimulationInput,
     SimulationFreshness, TransitionBusinessRuleInput,
 };
-use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props, wants_inertia_or_html};
+use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::parse_json;
+use crate::http::json::wants_inertia_or_html;
 use crate::ingestion::IngestionActor;
 use crate::models::{
     Account, BusinessRule, BusinessRuleEvent, BusinessRuleVersion, BusinessRuleVersionApproval, FinancialAccount,

@@ -39,6 +39,7 @@ import {
     type TaxCodeOption,
     type TransactionType,
 } from '@/types/books';
+import { saveError } from '@/lib/saveError';
 
 interface TransactionsCreateProps {
     accounts?: AccountItem[];
@@ -119,6 +120,8 @@ export default function TransactionsCreate({
     const [description, setDescription] = useState(() => urlPrefill?.description ?? '');
     const [currencyCode, setCurrencyCode] = useState(initialCurrency);
     const [exchangeRate, setExchangeRate] = useState(() => (initialCurrency === functionalCurrency ? '1' : ''));
+    // crypto.randomUUID is missing on plain http, where a self-hosted workspace can run.
+    const [entryKey] = useState(() => `entry-${crypto.getRandomValues(new Uint32Array(4)).join('-')}`);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     const currencyOptions = useMemo(() => {
@@ -453,6 +456,7 @@ export default function TransactionsCreate({
         router.post(
             workspacePath(slug, '/transactions'),
             {
+                idempotency_key: entryKey,
                 entry_date: entryDate,
                 transaction_type: activeTab,
                 post: status === 'posted',
@@ -470,8 +474,8 @@ export default function TransactionsCreate({
                         icon: 'success',
                     });
                 },
-                onError: () => {
-                    showToast('Could not save transaction', { icon: 'error' });
+                onError: (errors) => {
+                    showToast(saveError(errors, 'Could not save transaction'), { icon: 'error' });
                 },
                 onFinish: () => setIsSubmitting(false),
             },

@@ -1,6 +1,6 @@
 use laravel::auth::{Auth, Authorizable};
 use laravel::db;
-use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
 use laravel::inertia::{Inertia, props};
 use laravel::mail;
 use laravel::prelude::Params;
@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::handlers::auth::sha256_hex;
-use crate::http::handlers::workspaces::{current_workspace, wants_inertia_or_html};
+use crate::http::handlers::workspaces::current_workspace;
+use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::mail::WorkspaceInvitationMailable;
 use crate::models::{User, WorkspaceInvitation, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
@@ -42,14 +43,12 @@ struct InvitationDetailsRow {
     revoked_at: Option<Timestamp>,
 }
 
-pub async fn store(
-    auth: Auth<User>,
-    input: ValidRequest<CreateInvitationInput>,
-) -> laravel::Result<(StatusCode, Json<Value>)> {
+pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     user.authorize(WorkspacePolicy::manage_members, &current.workspace)
         .await?;
 
@@ -132,17 +131,21 @@ pub async fn store(
     };
     mail::to(&invitation.email).send(mailable).await?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "invitation": {
-                "id": invitation.id,
-                "workspace_id": invitation.workspace_id,
-                "email": invitation.email,
-                "role": invitation.role,
-                "expires_at": invitation.expires_at,
-            }
-        })),
+    Ok(saved(
+        is_inertia,
+        Redirect::back(),
+        (
+            StatusCode::CREATED,
+            Json(json!({
+                "invitation": {
+                    "id": invitation.id,
+                    "workspace_id": invitation.workspace_id,
+                    "email": invitation.email,
+                    "role": invitation.role,
+                    "expires_at": invitation.expires_at,
+                }
+            })),
+        ),
     ))
 }
 
@@ -231,7 +234,7 @@ pub async fn show(inertia: Inertia, Params(token): Params<String>, request: Requ
     .into_response())
 }
 
-pub async fn accept(auth: Auth<User>, Params(token): Params<String>) -> laravel::Result<Json<Value>> {
+pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Request) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
@@ -323,9 +326,13 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>) -> laravel:
         Err((_, msg)) => laravel::abort!(400, "{msg}"),
     };
 
-    Ok(Json(json!({
-        "accepted": true,
-        "workspace_slug": workspace_slug,
-        "role": role,
-    })))
+    Ok(saved(
+        is_inertia(&request),
+        Redirect::to(format!("/w/{workspace_slug}/transactions")),
+        Json(json!({
+            "accepted": true,
+            "workspace_slug": workspace_slug,
+            "role": role,
+        })),
+    ))
 }

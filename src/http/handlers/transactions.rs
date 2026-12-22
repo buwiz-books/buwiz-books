@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use laravel::auth::{Auth, Authorizable};
 use laravel::db;
-use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
 use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::{Params, Query};
@@ -18,7 +18,8 @@ use crate::accounting::{
     PostedLineMetadataUpdate, TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput, parse_csv_strings,
     parse_csv_uuids, parse_optional_date, parse_optional_decimal as parse_query_decimal, parse_strict_decimal,
 };
-use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props, wants_inertia_or_html};
+use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::models::{Account, Dimension, JournalLine, Party, TaxCode, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -761,14 +762,12 @@ pub async fn batch(
     Ok((StatusCode::CREATED, Json(json!({ "transactions": created }))))
 }
 
-pub async fn store(
-    auth: Auth<User>,
-    input: ValidRequest<CreateTransactionPayload>,
-) -> laravel::Result<(StatusCode, Json<Value>)> {
+pub async fn store(auth: Auth<User>, input: ValidRequest<CreateTransactionPayload>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     if input.post {
         user.authorize(WorkspacePolicy::post_journals, &current.workspace)
             .await?;
@@ -812,25 +811,38 @@ pub async fn store(
     })
     .await;
 
+    if is_inertia
+        && let Err(ref err) = res
+        && err.to_string().contains("Idempotency key conflict")
+    {
+        laravel::abort!(409, "This entry is already saved. Open the ledger to see it.");
+    }
     let created = map_domain_err(res)?;
-    Ok((StatusCode::CREATED, Json(json!({ "transaction": created }))))
+    let ledger = Redirect::to(format!("/w/{}/transactions", current.workspace.slug));
+    Ok(saved(
+        is_inertia,
+        ledger,
+        (StatusCode::CREATED, Json(json!({ "transaction": created }))),
+    ))
 }
 
 pub async fn update(
     auth: Auth<User>,
     Params(WorkspaceTransactionParam { id, .. }): Params<WorkspaceTransactionParam>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
     crate::http::json::require_json_content_type(&request)?;
     let raw: Value = request.json()?;
     let input: UpdateTransactionPayload = match serde_json::from_value(raw) {
         Ok(parsed) => parsed,
         Err(e) => laravel::abort!(422, "Invalid transaction update payload: {e}"),
     };
+    let entry_page = Redirect::to(format!("/w/{}/transactions/{id}", current.workspace.slug));
     let ws_id = current.workspace.id;
     let func_ccy = current.workspace.functional_currency.clone();
     let actor_id = user.id as i64;
@@ -865,7 +877,7 @@ pub async fn update(
         })
         .await;
         let updated = map_domain_err(res)?;
-        return Ok(Json(json!({ "transaction": updated })));
+        return Ok(saved(is_inertia, entry_page, Json(json!({ "transaction": updated }))));
     }
 
     if current_status != "draft" {
@@ -906,18 +918,19 @@ pub async fn update(
     .await;
 
     let updated = map_domain_err(res)?;
-    Ok(Json(json!({ "transaction": updated })))
+    Ok(saved(is_inertia, entry_page, Json(json!({ "transaction": updated }))))
 }
 
 pub async fn destroy(
     auth: Auth<User>,
     Params(WorkspaceTransactionParam { id, .. }): Params<WorkspaceTransactionParam>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
 
@@ -929,18 +942,23 @@ pub async fn destroy(
     .await;
 
     map_domain_err(res)?;
-    Ok(Json(json!({ "deleted": true })))
+    Ok(saved(
+        is_inertia,
+        Redirect::to(format!("/w/{}/transactions", current.workspace.slug)),
+        Json(json!({ "deleted": true })),
+    ))
 }
 
 pub async fn post(
     auth: Auth<User>,
     Params(WorkspaceTransactionParam { id, .. }): Params<WorkspaceTransactionParam>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
     user.authorize(WorkspacePolicy::post_journals, &current.workspace)
         .await?;
 
@@ -952,18 +970,23 @@ pub async fn post(
     .await;
 
     let posted = map_domain_err(res)?;
-    Ok(Json(json!({ "transaction": posted })))
+    Ok(saved(
+        is_inertia,
+        Redirect::to(format!("/w/{}/transactions/{id}", current.workspace.slug)),
+        Json(json!({ "transaction": posted })),
+    ))
 }
 
 pub async fn void(
     auth: Auth<User>,
     Params(WorkspaceTransactionParam { id, .. }): Params<WorkspaceTransactionParam>,
     request: Request,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
     user.authorize(WorkspacePolicy::void_or_reverse_journals, &current.workspace)
         .await?;
 
@@ -975,18 +998,23 @@ pub async fn void(
     .await;
 
     let voided = map_domain_err(res)?;
-    Ok(Json(json!({ "transaction": voided })))
+    Ok(saved(
+        is_inertia,
+        Redirect::to(format!("/w/{}/transactions/{id}", current.workspace.slug)),
+        Json(json!({ "transaction": voided })),
+    ))
 }
 
 pub async fn amend(
     auth: Auth<User>,
     Params(WorkspaceTransactionParam { id, .. }): Params<WorkspaceTransactionParam>,
     input: ValidRequest<AmendTransactionPayload>,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     user.authorize(WorkspacePolicy::void_or_reverse_journals, &current.workspace)
         .await?;
 
@@ -1033,7 +1061,11 @@ pub async fn amend(
     .await;
 
     let result = map_domain_err(res)?;
-    Ok(Json(json!({ "amendment": result })))
+    Ok(saved(
+        is_inertia,
+        Redirect::to(format!("/w/{}/transactions/{id}", current.workspace.slug)),
+        Json(json!({ "amendment": result })),
+    ))
 }
 
 fn parse_date(raw: &str) -> laravel::Result<Date> {
