@@ -1,0 +1,30 @@
+{
+    "tin": "123456789000",
+    "target_form": "2551Q",
+    "period_start": "2026-04-01",
+    "period_end": "2026-06-30",
+    "is_amended": false,
+    "income_sources": [
+        {
+            "category": "ProfessionalServices",
+            "gross_amount": 300.25,
+            "is_vat_exempt": false,
+            "atc_code_override": "PT010"
+        },
+        {
+            "category": "BusinessNonVat",
+            "gross_amount": 1000.5,
+            "is_vat_exempt": false,
+            "atc_code_override": "PT010"
+        }
+    ],
+    "creditable_withholdings": 20.0,
+    "previous_tax_paid": 0.0,
+    "metadata": {
+        "source": "buwiz-books",
+        "output_vat_total": "0.00",
+        "input_vat_total": "0.00",
+        "net_vat_payable": "0.00",
+        "ewt_payable_total": "0.00"
+    }
+}

@@ -636,7 +636,7 @@ async fn financial_reports_balance_sheet_cash_flow_exhaustiveness_and_tax_summar
         .await;
     authed.assert_status(200);
     let body: serde_json::Value = authed.json();
-    assert_eq!(body["output_vat_total"], "1200.00000000");
+    assert_eq!(body["metadata"]["output_vat_total"], "1200.00");
 
     // Revoke token -> subsequent call returns 401
     let tok_id = api_token.token.id;

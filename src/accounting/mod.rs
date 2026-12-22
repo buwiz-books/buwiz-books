@@ -5,6 +5,7 @@ pub mod category_resolver;
 pub mod classification;
 pub mod coa;
 pub mod exchange_rate;
+pub mod forms_payload;
 pub mod journal;
 pub mod ledger_batch;
 pub mod ledger_read;
@@ -36,6 +37,7 @@ pub use coa::{
     apply_coa_preset_with_options, preset_catalog, preview_coa_preset, seed_ph_bir_tax_codes,
 };
 pub use exchange_rate::{ConvertedAmount, ExchangeRateService};
+pub use forms_payload::{ExportProblem, FormsPayload, full_tin};
 pub use journal::{
     AmendJournalInput, AmendJournalResult, CreateJournalInput, JournalLineInput, JournalListFilter, JournalService,
     JournalWithLines, PostedLineMetadataUpdate, SugarLine, TransactionKind, UpdateDraftInput,

@@ -198,11 +198,19 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
 };
 
 export const BIR_INCOME_CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+    { value: 'sales_of_goods_and_services', label: 'Sales of Goods and Services' },
     { value: 'gross_sales_goods', label: 'Gross Sales — Goods' },
     { value: 'gross_receipts_services', label: 'Gross Receipts — Services' },
+    { value: 'professional_and_service_fees', label: 'Professional and Service Fees' },
+    { value: 'exempt_sales', label: 'Exempt Sales' },
     { value: 'other_taxable_income', label: 'Other Taxable Income' },
     { value: 'exempt_income', label: 'Tax-Exempt Income' },
     { value: 'cost_of_sales', label: 'Cost of Sales / Services' },
+    { value: 'operating_expenses', label: 'Operating Expenses' },
+    { value: 'rent_expense', label: 'Rent Expense' },
+    { value: 'professional_fees', label: 'Professional Fees Paid' },
+    { value: 'utilities_expense', label: 'Utilities Expense' },
+    { value: 'other_deductible_expense', label: 'Other Deductible Expense' },
     { value: 'operating_expense_deductible', label: 'Allowable Itemized Deduction' },
     { value: 'non_deductible_expense', label: 'Non-Deductible Expense' },
     { value: 'capital_asset', label: 'Capital / Depreciable Asset' },
