@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use laravel::numeric::Decimal;
 use laravel::time::civil::Date;
 use serde::Serialize;
+use serde_json::Number;
 
 use crate::accounting::TaxSummaryReport;
 
@@ -38,7 +39,7 @@ impl FormsIncomeCategory {
 #[derive(Debug, Clone, Serialize)]
 pub struct FormsIncomeSource {
     pub category: FormsIncomeCategory,
-    pub gross_amount: f64,
+    pub gross_amount: Number,
     pub is_vat_exempt: bool,
     pub atc_code_override: Option<String>,
 }
@@ -51,8 +52,8 @@ pub struct FormsPayload {
     pub period_end: Date,
     pub is_amended: bool,
     pub income_sources: Vec<FormsIncomeSource>,
-    pub creditable_withholdings: f64,
-    pub previous_tax_paid: f64,
+    pub creditable_withholdings: Number,
+    pub previous_tax_paid: Number,
     pub metadata: BTreeMap<&'static str, String>,
 }
 
@@ -141,7 +142,7 @@ impl FormsPayload {
                 })
                 .collect(),
             creditable_withholdings: centavos(&report.creditable_withholdings),
-            previous_tax_paid: 0.0,
+            previous_tax_paid: centavos(&zero),
             metadata: BTreeMap::from([
                 ("source", "buwiz-books".to_string()),
                 ("output_vat_total", text(&report.output_vat_total)),
@@ -154,7 +155,7 @@ impl FormsPayload {
 }
 
 /// Forms reads JSON numbers with at most two decimal places.
-fn centavos(amount: &Decimal) -> f64 {
+fn centavos(amount: &Decimal) -> Number {
     amount
         .round(2)
         .to_string()
@@ -213,8 +214,8 @@ mod tests {
 
     #[test]
     fn amounts_have_at_most_two_decimal_places() {
-        for (raw, expected) in [("1000.50000000", 1000.5), ("0.12600000", 0.13), ("0", 0.0)] {
-            assert_eq!(centavos(&raw.parse().expect("decimal")), expected);
+        for (raw, expected) in [("1000.50000000", "1000.5"), ("0.12600000", "0.13"), ("0", "0.0")] {
+            assert_eq!(centavos(&raw.parse().expect("decimal")).to_string(), expected);
         }
     }
 }
