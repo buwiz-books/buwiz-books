@@ -149,6 +149,79 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
     ))
 }
 
+pub async fn destroy(
+    auth: Auth<User>,
+    Params((_slug, invitation_id)): Params<(String, Uuid)>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    let is_inertia = is_inertia(&request);
+    user.authorize(WorkspacePolicy::manage_members, &current.workspace)
+        .await?;
+
+    let ws_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role: Option<String> = with_workspace_context(ws_id, Some(actor_user_id), current.role, async move |_ctx| {
+        db::query!("SELECT role FROM workspace_invitations WHERE id = {invitation_id} AND workspace_id = {ws_id}")
+            .scalar()
+            .await
+    })
+    .await?;
+    let Some(role) = role else {
+        laravel::abort!(404, "Invitation not found");
+    };
+    if role == WorkspaceRole::Owner.as_str() {
+        user.authorize(WorkspacePolicy::manage_owners, &current.workspace)
+            .await?;
+    }
+
+    let already_accepted = with_workspace_context(ws_id, Some(actor_user_id), current.role, async move |_ctx| {
+        // The lock settles a revoke against an accept of the same invitation.
+        let invitation: WorkspaceInvitation = db::query!(
+            "SELECT id, workspace_id, email, role, token_hash, invited_by,
+                    expires_at, accepted_at, revoked_at, created_at, updated_at
+             FROM workspace_invitations
+             WHERE id = {invitation_id} AND workspace_id = {ws_id}
+             FOR UPDATE"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("Invitation not found"))?;
+        if invitation.accepted_at.is_some() {
+            return Ok(true);
+        }
+        if invitation.revoked_at.is_some() {
+            return Ok(false);
+        }
+
+        db::query!(
+            "UPDATE workspace_invitations
+             SET revoked_at = now(), updated_at = now()
+             WHERE id = {invitation_id} AND workspace_id = {ws_id}"
+        )
+        .update()
+        .await?;
+
+        let (log_id, meta) = (str::uuid(), json!({ "role": invitation.role }));
+        db::query!(
+            "INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+             VALUES ({log_id}, {ws_id}, {actor_user_id}, 'invitation.revoked', 'workspace_invitation', {invitation_id}, {meta})"
+        )
+        .insert()
+        .await?;
+        Ok(false)
+    })
+    .await?;
+    if already_accepted {
+        laravel::abort!(409, "This invitation was already accepted. Remove the member instead.");
+    }
+
+    Ok(saved(is_inertia, Redirect::back(), Json(json!({ "revoked": true }))))
+}
+
 pub async fn show(inertia: Inertia, Params(token): Params<String>, request: Request) -> laravel::Result<Response> {
     let is_inertia = wants_inertia_or_html(&request);
     let raw_token = token.trim().to_string();

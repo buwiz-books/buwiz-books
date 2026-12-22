@@ -630,7 +630,7 @@ export default function AccountsIndex({
             <Head title="Chart of Accounts" />
             <div className="h-[calc(100dvh-3.5rem)]">
                 <CategoryManagerLayout
-                    backHref={workspacePath(slug, '/dashboard')}
+                    backHref={workspacePath(slug)}
                     sidePanel={sidePanel}
                     sidePanelMode={layoutSideMode}
                     onMobilePanelClose={() => {

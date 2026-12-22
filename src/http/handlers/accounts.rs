@@ -115,6 +115,18 @@ pub struct UpdateCategoryMappingPayload {
     pub tax_code_id: Option<Uuid>,
 }
 
+#[derive(Deserialize, Validate)]
+#[validate(authenticated)]
+pub struct UpdateCategoryMappingsPayload {
+    pub mappings: Vec<CategoryMappingAccount>,
+}
+
+#[derive(Deserialize, Validate)]
+pub struct CategoryMappingAccount {
+    pub id: Uuid,
+    pub account_id: Uuid,
+}
+
 pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
@@ -304,6 +316,37 @@ pub async fn mappings_update(
     };
 
     Ok(Json(json!({ "category_mapping": mapping })))
+}
+
+/// Saves several mappings together, or none of them.
+pub async fn mappings_update_many(
+    auth: Auth<User>,
+    input: ValidRequest<UpdateCategoryMappingsPayload>,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
+    user.authorize(WorkspacePolicy::manage_coa, &current.workspace).await?;
+
+    let ws_id = current.workspace.id;
+    let changes: Vec<(Uuid, Uuid)> = input.mappings.iter().map(|m| (m.id, m.account_id)).collect();
+    let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
+        CategoryMappingService::update_accounts(ws_id, changes).await
+    })
+    .await;
+
+    let mappings = match res {
+        Ok(m) => m,
+        Err(err) => laravel::abort!(422, "{err}"),
+    };
+
+    Ok(saved(
+        is_inertia,
+        Redirect::back(),
+        Json(json!({ "category_mappings": mappings })),
+    ))
 }
 
 pub async fn presets_index(auth: Auth<User>, request: Request) -> laravel::Result<Json<Value>> {

@@ -729,6 +729,22 @@ impl CategoryMappingService {
         .await
     }
 
+    /// Points each mapping at its new account and keeps its tax code.
+    pub async fn update_accounts(
+        workspace_id: Uuid,
+        changes: Vec<(Uuid, Uuid)>,
+    ) -> laravel::Result<Vec<CategoryMapping>> {
+        let current = Self::list(workspace_id).await?;
+        let mut updated = Vec::with_capacity(changes.len());
+        for (mapping_id, account_id) in changes {
+            let Some(mapping) = current.iter().find(|m| m.id == mapping_id) else {
+                return Err(laravel::Error::msg("Category mapping not found"));
+            };
+            updated.push(Self::update_mapping(workspace_id, mapping_id, account_id, mapping.tax_code_id).await?);
+        }
+        Ok(updated)
+    }
+
     pub async fn update_mapping(
         workspace_id: Uuid,
         mapping_id: Uuid,
@@ -775,8 +791,10 @@ impl CategoryMappingService {
             && target.account_type != expected_type
         {
             return Err(laravel::Error::msg(format!(
-                "Mapping '{}.{}' requires account_type '{}', got '{}'",
-                existing.mapping_type, existing.source_key, expected_type, target.account_type
+                "'{}' needs an account of type '{}', but the chosen account is '{}'",
+                existing.source_key.replace('_', " "),
+                expected_type.replace('_', " "),
+                target.account_type.replace('_', " ")
             )));
         }
 

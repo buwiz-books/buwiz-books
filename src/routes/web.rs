@@ -193,6 +193,7 @@ pub fn routes(route: &mut Router) {
             route.patch("/members/{member_id}", workspaces::members_update_role);
             route.delete("/members/{member_id}", workspaces::members_destroy);
             route.post("/invitations", invitations::store);
+            route.delete("/invitations/{invitation_id}", invitations::destroy);
 
             route.get("/review", proposals::approval_center_page);
             route.get("/review/transactions", ingestion::review_transactions_page);
@@ -456,6 +457,7 @@ pub fn routes(route: &mut Router) {
             route.delete("/accounts/{id}", accounts::destroy);
 
             route.get("/category-mappings", accounts::mappings_index);
+            route.put("/category-mappings", accounts::mappings_update_many);
             route.put("/category-mappings/{id}", accounts::mappings_update);
 
             route.post("/periods/close", periods::close);
