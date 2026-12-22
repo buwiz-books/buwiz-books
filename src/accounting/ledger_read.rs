@@ -1165,8 +1165,6 @@ impl LedgerReadService {
                  INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = {ws}
                  WHERE jl.workspace_id = {ws}
                    AND jh.status = 'posted'
-                   AND jh.reversed_by_journal_id IS NULL
-                   AND jh.reverses_journal_id IS NULL
                    AND jh.entry_date >= {from}
                    AND jh.entry_date <= {to}
                  GROUP BY jh.id, a.account_type
@@ -1189,8 +1187,6 @@ impl LedgerReadService {
              INNER JOIN eligible_journals ej ON ej.journal_id = jh.id AND ej.account_type = a.account_type
              WHERE jl.workspace_id = {ws}
                AND jh.status = 'posted'
-               AND jh.reversed_by_journal_id IS NULL
-               AND jh.reverses_journal_id IS NULL
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
              GROUP BY a.id, a.account_number, a.name, a.account_type, jh.id, jh.entry_number, jh.entry_date"
@@ -1431,7 +1427,7 @@ impl LedgerReadService {
     }
 
     /// Single-snapshot comparison of a category subtree across `[from, to]` and `[prev_from, prev_to]`,
-    /// using the exact exclusion and sign rules of `CategoryActivityService::summary_with_refs`.
+    /// using the same posted-only and sign rules as `CategoryActivityService::summary_with_refs`.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub async fn compare_category(
         ws: Uuid,
@@ -1477,8 +1473,6 @@ impl LedgerReadService {
              WHERE jh.workspace_id = {ws}
                AND jl.workspace_id = {ws}
                AND jh.status = 'posted'
-               AND jh.reversed_by_journal_id IS NULL
-               AND jh.reverses_journal_id IS NULL
                AND ((jh.entry_date >= {from} AND jh.entry_date <= {to})
                  OR (jh.entry_date >= {prev_from} AND jh.entry_date <= {prev_to}))
              GROUP BY jh.entry_date, jh.id, jh.entry_number, a.account_type

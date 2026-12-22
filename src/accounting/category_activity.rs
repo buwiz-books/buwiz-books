@@ -425,8 +425,6 @@ impl CategoryActivityService {
              WHERE jh.workspace_id = {workspace_id}
                AND jl.workspace_id = {workspace_id}
                AND jh.status = 'posted'
-               AND jh.reversed_by_journal_id IS NULL
-               AND jh.reverses_journal_id IS NULL
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
              GROUP BY jh.entry_date, jh.id, jh.entry_number, a.account_type
@@ -543,8 +541,6 @@ impl CategoryActivityService {
              WHERE jh.workspace_id = {workspace_id}
                AND jl.workspace_id = {workspace_id}
                AND jh.status = 'posted'
-               AND jh.reversed_by_journal_id IS NULL
-               AND jh.reverses_journal_id IS NULL
                AND jh.entry_date >= {from}
                AND jh.entry_date <= {to}
              GROUP BY jh.id, jl.account_id, jh.entry_date, jh.entry_number, jh.description,
@@ -628,8 +624,6 @@ impl CategoryActivityService {
                  WHERE jh.workspace_id = {workspace_id}
                    AND jl.workspace_id = {workspace_id}
                    AND jh.status = 'posted'
-                   AND jh.reversed_by_journal_id IS NULL
-                   AND jh.reverses_journal_id IS NULL
                    AND jh.entry_date >= {from}
                    AND jh.entry_date <= {to}
                  GROUP BY jl.account_id, a.account_type, jh.id
@@ -720,8 +714,6 @@ impl CategoryActivityService {
                  WHERE jh.workspace_id = {workspace_id}
                    AND jl.workspace_id = {workspace_id}
                    AND jh.status = 'posted'
-                   AND jh.reversed_by_journal_id IS NULL
-                   AND jh.reverses_journal_id IS NULL
                    AND jh.entry_date >= {from}
                    AND jh.entry_date <= {to}
                  GROUP BY jl.account_id, a.account_type,

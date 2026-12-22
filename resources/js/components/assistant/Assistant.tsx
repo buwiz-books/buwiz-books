@@ -611,11 +611,11 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         );
     const codemodeQueryAvailable = !loadingOperations && runnable.includes('codemode.query');
     const draftJournalAvailable = canDraftJournals(role);
-    const [queryMeasure, setQueryMeasure] = useState<QueryPlanMeasure>('total_debit');
+    const [queryMeasure, setQueryMeasure] = useState<QueryPlanMeasure>('net_activity');
     const [queryGroupBy, setQueryGroupBy] = useState<QueryPlanDimension>('account_type');
     const [queryFrom, setQueryFrom] = useState('2026-12-01');
     const [queryTo, setQueryTo] = useState('2026-12-31');
-    const [queryExcludeReversals, setQueryExcludeReversals] = useState(true);
+    const [queryExcludeReversals, setQueryExcludeReversals] = useState(false);
     const [queryBusy, setQueryBusy] = useState(false);
 
     const [draftAccountsSlug, setDraftAccountsSlug] = useState<string | null>(null);

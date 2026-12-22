@@ -81,10 +81,10 @@ export function CategoryAreaChart({ buckets, currency }: CategoryAreaChartProps)
     }));
 
     const linePath = activePoints.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
-    const chartBottom = padT + plotH;
+    const zeroLine = toY(0);
     const areaPath =
         activePoints.length > 0
-            ? `${linePath} L${activePoints[activePoints.length - 1].x},${chartBottom} L${activePoints[0].x},${chartBottom} Z`
+            ? `${linePath} L${activePoints[activePoints.length - 1].x},${zeroLine} L${activePoints[0].x},${zeroLine} Z`
             : '';
 
     return (

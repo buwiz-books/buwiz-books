@@ -33,7 +33,7 @@ function buildMonthlySeries(data: ChildCategoryMonthPoint[], dateFrom?: string, 
         ) {
             const byKey = new Map<string, number>();
             for (const pt of data) {
-                byKey.set(`${pt.year}-${pt.month}`, Number(pt.value) || 0);
+                byKey.set(`${pt.year}-${pt.month}`, Number(pt.signed_value) || 0);
             }
             const totalMonths = (endYear - startYear) * 12 + (endMonth - startMonth) + 1;
             if (totalMonths >= 2 && totalMonths <= 60) {
@@ -51,7 +51,7 @@ function buildMonthlySeries(data: ChildCategoryMonthPoint[], dateFrom?: string, 
         }
     }
 
-    return data.map((d) => Number(d.value) || 0);
+    return data.map((d) => Number(d.signed_value) || 0);
 }
 
 function Sparkline({
@@ -153,7 +153,7 @@ export function NestedSubcategoryTree({
                 const isExpanded = expandedIds.has(node.id);
                 const hasChildren = (node.children?.length ?? 0) > 0;
                 const sparklineData = timeSeriesData[node.id] ?? [];
-                const absBalance = stats.balance.startsWith('-') ? stats.balance.slice(1) : stats.balance;
+                const isNegative = stats.balance.startsWith('-');
 
                 return (
                     <div key={node.id}>
@@ -198,8 +198,12 @@ export function NestedSubcategoryTree({
                                     <Sparkline data={sparklineData} dateFrom={dateFrom} dateTo={dateTo} />
                                 </div>
 
-                                <span className="tabular-figures ml-auto w-20 shrink-0 text-right text-sm font-semibold text-[#1e293b] sm:ml-0 sm:w-28 dark:text-white">
-                                    {formatMoney(absBalance, currency)}
+                                <span
+                                    className={`tabular-figures ml-auto w-20 shrink-0 text-right text-sm font-semibold sm:ml-0 sm:w-28 ${
+                                        isNegative ? 'text-red-600 dark:text-red-400' : 'text-[#1e293b] dark:text-white'
+                                    }`}
+                                >
+                                    {formatMoney(stats.balance, currency)}
                                 </span>
 
                                 <span className="shrink-0 rounded-full bg-[#f1f5f9] px-1.5 py-0.5 text-[10px] font-medium text-[#94a3b8] dark:bg-slate-700">

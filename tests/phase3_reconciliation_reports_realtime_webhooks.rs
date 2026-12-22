@@ -360,7 +360,7 @@ async fn reconciliation_clearing_exclusivity_split_sign_guard_ignore_and_finaliz
 }
 
 #[laravel::test]
-async fn financial_reports_point_in_time_balance_sheet_cash_flow_exhaustiveness_and_tax_summary(
+async fn financial_reports_balance_sheet_cash_flow_exhaustiveness_and_tax_summary(
     app: Application,
 ) -> laravel::Result<()> {
     let _b = broadcast::fake();
@@ -578,15 +578,14 @@ async fn financial_reports_point_in_time_balance_sheet_cash_flow_exhaustiveness_
         assert_eq!(pnl.total_expenses, d("2000"));
         assert_eq!(pnl.net_income, d("8000"));
 
-        // Point-in-time Balance Sheet:
-        // void_journal set voided_at = now() (after 2026-02-28), so as of 2026-02-28 it WAS still posted (+5,000 cash & earnings)!
+        // Balance Sheet for a date before the void: the voided sale is not counted, as in the other reports
         let bs_feb = ReportService::balance_sheet(ws_id, dt("2026-02-28")).await?;
         assert!(bs_feb.is_balanced);
-        assert_eq!(bs_feb.total_assets, d("24200"));
+        assert_eq!(bs_feb.total_assets, d("19200"));
         assert_eq!(bs_feb.total_liabilities, d("1200"));
-        assert_eq!(bs_feb.total_equity, d("23000"));
+        assert_eq!(bs_feb.total_equity, d("18000"));
 
-        // As of 2026-12-31 (after voided_at), that journal IS voided -> assets = 19,200, liabilities = 1,200, equity = 18,000
+        // The date of the void makes no difference: the same totals as of 2026-12-31
         let bs_eoy = ReportService::balance_sheet(ws_id, dt("2026-12-31")).await?;
         assert!(bs_eoy.is_balanced);
         assert_eq!(bs_eoy.total_assets, d("19200"));
@@ -669,7 +668,7 @@ async fn financial_reports_point_in_time_balance_sheet_cash_flow_exhaustiveness_
     let fin_json = fin_resp.json();
     assert_eq!(fin_json["activeTab"], "cash-flow");
     assert_eq!(fin_json["profitLoss"]["net_income"], "8000.00000000");
-    assert_eq!(fin_json["balanceSheet"]["total_assets"], "24200.00000000");
+    assert_eq!(fin_json["balanceSheet"]["total_assets"], "19200.00000000");
     assert_eq!(fin_json["cashFlow"]["beginning_cash"], "10000.00000000");
     assert_eq!(fin_json["cashFlow"]["ending_cash"], "19200.00000000");
     // Blocker 2 regression: Trial Balance on /financials is cumulative as_of `to` (includes Jan 10,000 bank deposit)

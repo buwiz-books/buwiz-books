@@ -187,7 +187,7 @@ impl OrderBy {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryFilters {
     #[serde(default)]
@@ -198,24 +198,8 @@ pub struct QueryFilters {
     pub dimension_ids: Vec<Uuid>,
     #[serde(default)]
     pub transaction_types: Vec<TransactionTypeFilter>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub exclude_reversals: bool,
-}
-
-impl Default for QueryFilters {
-    fn default() -> Self {
-        Self {
-            account_types: Vec::new(),
-            account_ids: Vec::new(),
-            dimension_ids: Vec::new(),
-            transaction_types: Vec::new(),
-            exclude_reversals: true,
-        }
-    }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_limit() -> u16 {

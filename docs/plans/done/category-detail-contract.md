@@ -9,9 +9,9 @@ Agreed backend–frontend contract for porting the Category Detail page, categor
 - **Tenant isolation**: All queries and mutations run inside `with_workspace_context` under PostgreSQL `FORCE ROW LEVEL SECURITY`. The new `account_comments` table includes `workspace_id`, `GRANT ... TO app_runtime`, `ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY`, and a strict `workspace_id = current_workspace_id()` policy.
 - **Exact decimals**: All monetary totals, bucket values, transaction amounts, and child balances are summed in SQL as `NUMERIC` / computed with `laravel::numeric::Decimal` and serialized as exact decimal strings (no floating-point arithmetic).
 - **Multi-currency**: Uses base functional-currency `journal_lines.debit` / `journal_lines.credit`, not foreign amounts.
-- **Effective posted journals only**:
-  - `jh.status = 'posted' AND jh.reversed_by_journal_id IS NULL AND jh.reverses_journal_id IS NULL`
-  - Excludes drafts, voided journals, and amended-original / reversal pairs while including replacement journals (totals still equal the general ledger).
+- **Posted journals only**:
+  - `jh.status = 'posted'`, the same rule as the financial reports, so totals, buckets and child balances equal the general ledger for any date range.
+  - Excludes drafts and voided journals. An amended original, its reversal and its replacement each count on their own date, and each has its own row.
 - **Normal-balance sign convention (DEA-LER)**:
   - Debit-normal (`debit - credit`): `asset`, `cost_of_revenue`, `expense`, `other_expense`.
   - Credit-normal (`credit - debit`): `liability`, `equity`, `revenue`, `other_income`.
@@ -99,8 +99,8 @@ export interface ChildCategoryStat {
 export interface ChildCategoryMonthPoint {
   year: number;
   month: number;            // 1..12
-  value: string;            // exact decimal string (abs(signed_value) for sparkline magnitude)
-  signed_value: string;     // exact decimal string (signed monthly normal balance)
+  value: string;            // exact decimal string (abs(signed_value))
+  signed_value: string;     // exact decimal string (signed monthly normal balance; the sparkline plots this)
   count: number;
 }
 
