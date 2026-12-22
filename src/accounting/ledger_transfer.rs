@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::accounting::bank_reference::{BankReferenceMatch, find_bank_reference_match, strong_bank_reference};
+use crate::accounting::bank_reference::{
+    BankReferenceMatch, PossibleDuplicate, RepeatCandidate, find_bank_reference_match, find_possible_duplicates,
+    strong_bank_reference,
+};
 use crate::accounting::{
     CreateJournalInput, JournalLineInput, JournalService, LedgerQueryFilter, LedgerReadContext, LedgerReadService,
     LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
@@ -87,6 +90,9 @@ pub struct BankImportRowValidation {
     /// Absent for invalid rows and rows that already carry an explicit category.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category_suggestion: Option<crate::accounting::BankImportCategorySuggestion>,
+    /// An entry already in the bank account with the same date and amount. Advisory: the row can still be imported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub possible_duplicate: Option<PossibleDuplicate>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1119,6 +1125,7 @@ impl LedgerTransferService {
 
         let mut rows = Vec::with_capacity(req.rows.len());
         let mut classification_rows = Vec::new();
+        let mut repeat_candidates = Vec::with_capacity(req.rows.len());
         let mut valid_count = 0usize;
         let mut invalid_count = 0usize;
 
@@ -1181,6 +1188,16 @@ impl LedgerTransferService {
                 invalid_count += 1;
             }
 
+            repeat_candidates.push(match (valid, parsed_date, &signed_amount) {
+                (true, Some(entry_date), Some(signed)) => Some(RepeatCandidate {
+                    entry_date,
+                    signed_amount: signed.clone(),
+                    description: row.description.clone(),
+                    reference: row.reference.clone(),
+                }),
+                _ => None,
+            });
+
             if valid
                 && row.category_id.is_none()
                 && let (Some(entry_date), Some(signed)) = (parsed_date, &signed_amount)
@@ -1215,7 +1232,13 @@ impl LedgerTransferService {
                 normalized_amount,
                 errors,
                 category_suggestion: None,
+                possible_duplicate: None,
             });
+        }
+
+        let repeats = find_possible_duplicates(ws_id, req.bank_account_id, &repeat_candidates).await?;
+        for (row, repeat) in rows.iter_mut().zip(repeats) {
+            row.possible_duplicate = repeat;
         }
 
         let accounts = lookups.accounts_by_id.values().cloned().collect();

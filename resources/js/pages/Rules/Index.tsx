@@ -19,6 +19,7 @@ import { ErrorPanel, Field, JsonDetails, shortHash, stateLabel } from '@/compone
 import { diffJson, formatDiffValue, parseAstDraft } from '@/components/rules/ast';
 import type { JsonObject } from '@/components/rules/ast';
 import { RuleFeedbackProvenancePanel } from '@/components/rules/RuleFeedbackProvenancePanel';
+import { RulesNotActiveNotice } from '@/components/rules/RulesNotActiveNotice';
 import type {
     BusinessRule,
     BusinessRuleVersion,
@@ -718,6 +719,12 @@ export default function RulesIndex() {
                         )}
                     </div>
                 </header>
+                <div className="mb-5">
+                    <RulesNotActiveNotice>
+                        You can write, test and enable rules, but this version does not apply them to imported
+                        transactions.
+                    </RulesNotActiveNotice>
+                </div>
                 {indexError && <ErrorPanel title="Could not load rules" message={indexError} />}
                 {!indexData && loadingIndex && <p role="status">Loading rules…</p>}
                 {indexData && (

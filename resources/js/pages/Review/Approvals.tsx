@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchWorkspaceJson, postWorkspaceJson } from '@/components/review/api';
 import { ErrorPanel, Field, JsonDetails, shortHash, stateLabel } from '@/components/review/ingestionUi';
+import { RulesNotActiveNotice } from '@/components/rules/RulesNotActiveNotice';
 import { AppLayout } from '@/layouts/AppLayout';
 import { formatMoney } from '@/lib/money';
 import type {
@@ -625,6 +626,10 @@ export default function ReviewApprovals({ can_approve: canApprove = false }: Rev
                         Refresh
                     </button>
                 </header>
+
+                <div className="mt-4">
+                    <RulesNotActiveNotice>Nothing arrives here for approval in this version.</RulesNotActiveNotice>
+                </div>
 
                 {!canApprove && (
                     <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 dark:border-amber-900/70 dark:bg-amber-950/35">
