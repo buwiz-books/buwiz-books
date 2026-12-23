@@ -1703,7 +1703,8 @@ export default function WorkspaceSettings({
                     memberToRemove ? (
                         <p>
                             Remove <strong>{memberToRemove.name}</strong> ({memberToRemove.email}) from{' '}
-                            <strong>{workspace?.name}</strong>? Their historical audit trail remains intact.
+                            <strong>{workspace?.name}</strong>? Their historical audit trail remains intact. Pending
+                            invitations that they sent will stop working.
                         </p>
                     ) : null
                 }

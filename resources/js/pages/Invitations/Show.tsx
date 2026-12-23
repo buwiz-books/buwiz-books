@@ -39,9 +39,7 @@ export default function InvitationShow({ invitation, error }: InvitationShowProp
                         <AlertCircle className="h-7 w-7" />
                     </div>
                     <h1 className="text-xl font-bold text-slate-900 dark:text-white">Invitation unavailable</h1>
-                    <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-                        {error ?? 'This invitation link is invalid, expired, or has already been revoked.'}
-                    </p>
+                    <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{error}</p>
                     <Link
                         href="/login"
                         className="mt-6 inline-flex h-10 items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-5 text-sm font-semibold text-white transition-opacity hover:opacity-95"

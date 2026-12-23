@@ -1,6 +1,7 @@
 use laravel::db;
 use laravel::mail::{self, Mailable};
 use laravel::model::model;
+use laravel::rate_limit::{self, Limit};
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
 use rand::RngExt;
@@ -22,9 +23,16 @@ pub struct EmailOtpCode {
 
 impl EmailOtpCode {
     pub const LIFETIME_MINUTES: i32 = 10;
+    pub const REFUSED: &str = "This code doesn't work. Use the newest code we sent, or ask for a new one.";
 
     /// Emails a new 6-digit code, which then replaces the one sent before. Only its hash is stored.
+    ///
+    /// The limits count every code for `email`, whoever asks for it. As each code allows five tries, they also limit
+    /// how often someone can guess.
     pub async fn send<M: Mailable>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
+        rate_limit::attempt(&format!("email-codes:hour:{email}"), Limit::per_hour(10)).await??;
+        rate_limit::attempt(&format!("email-codes:day:{email}"), Limit::per_day(30)).await??;
+
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let code_hash = hash_code(email, &code);
         mail::to(email).send(mailable(code)).await?;

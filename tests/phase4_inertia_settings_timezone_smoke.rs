@@ -747,7 +747,7 @@ async fn foreign_currency_inertia_roundtrip_otp_and_realtime_revocation(app: App
     let owner = make_user("FX Owner", "fx-owner@example.com").await?;
     let teammate = make_user("FX Teammate", "fx-teammate@example.com").await?;
 
-    // 1. Inertia OTP request re-renders Auth/Login with otpSent=true
+    // 1. Inertia OTP request goes to the code step
     let _mail_fake = laravel::mail::fake();
     let otp_inertia = app
         .post("/login/otp")
@@ -755,10 +755,7 @@ async fn foreign_currency_inertia_roundtrip_otp_and_realtime_revocation(app: App
         .header("X-Requested-With", "XMLHttpRequest")
         .json(json!({ "email": "fx-owner@example.com" }))
         .await;
-    otp_inertia.assert_status(200);
-    assert_eq!(otp_inertia.json()["component"], "Auth/Login");
-    assert_eq!(otp_inertia.json()["props"]["otpSent"], true);
-    assert_eq!(otp_inertia.json()["props"]["initialTab"], "otp");
+    otp_inertia.assert_redirect_to("/login/otp");
 
     // 2. Foreign-currency browser submission does not double-convert and Inertia totals match foreign currency
     let ws_resp = app

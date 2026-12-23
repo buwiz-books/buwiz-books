@@ -4,6 +4,7 @@ import { Head, Link, useForm } from '@inertiajs/react';
 import { ArrowLeft, BookOpen, Eye, EyeOff, KeyRound, Mail, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
+import { useCodeFailure } from '@/hooks/useCodeFailure';
 
 const AUTH_TABS = [
     { key: 'password', label: 'Email & Password', icon: KeyRound },
@@ -26,6 +27,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
     const [otpStep, setOtpStep] = useState<'email' | 'code'>(otpSent ? 'code' : 'email');
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendCooldown, setResendCooldown] = useState(otpSent ? 60 : 0);
+    const { failure, failInPlace } = useCodeFailure();
 
     const passwordForm = useForm({
         email: '',
@@ -55,14 +57,21 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         });
     };
 
+    const emptyCodeInput = () => {
+        otpVerifyForm.setData('code', '');
+        setCodeInputKey((key) => key + 1);
+    };
+
     const handleRequestOtp = (e: FormEvent) => {
         e.preventDefault();
         otpRequestForm.post('/login/otp', {
+            ...failInPlace('send'),
             preserveScroll: true,
             onSuccess: () => {
-                otpVerifyForm.setData({ email: otpRequestForm.data.email, code: '' });
+                otpVerifyForm.setData('email', otpRequestForm.data.email);
+                otpVerifyForm.clearErrors();
+                emptyCodeInput();
                 setOtpStep('code');
-                setCodeInputKey((key) => key + 1);
                 setResendCooldown(60);
             },
         });
@@ -70,8 +79,12 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
     const handleVerifyOtp = (e?: FormEvent) => {
         e?.preventDefault();
+        if (otpVerifyForm.processing) return;
         otpVerifyForm.post('/login/otp/verify', {
-            preserveScroll: true,
+            ...failInPlace('check'),
+            preserveScroll: 'errors',
+            replace: true,
+            onError: emptyCodeInput,
         });
     };
 
@@ -116,7 +129,12 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                     <p className="login-subtitle">Double-entry accounting for your workspaces</p>
                 </div>
 
-                {status && (
+                {failure && tab === 'otp' && (
+                    <p role="alert" className="mb-4 text-center text-xs text-red-600 dark:text-red-400">
+                        {failure}
+                    </p>
+                )}
+                {status && !failure && (
                     <div
                         role="status"
                         className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
@@ -329,10 +347,11 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 ) : (
                                     <button
                                         type="button"
+                                        disabled={otpRequestForm.processing || otpVerifyForm.processing}
                                         onClick={handleRequestOtp}
-                                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
+                                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline disabled:opacity-60 dark:text-teal-300"
                                     >
-                                        Resend verification code
+                                        {otpRequestForm.processing ? 'Sending code...' : 'Resend verification code'}
                                     </button>
                                 )}
                             </div>

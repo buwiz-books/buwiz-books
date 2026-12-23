@@ -314,7 +314,6 @@ async fn only_someone_who_can_send_an_invitation_can_revoke_it(app: Application)
     let staff = create_user("save-staff@example.com").await;
     let member = add_member(&staff).await;
     let viewer_invite = invite(&books, "viewer-token", "viewer").await;
-    let owner_invite = invite(&books, "owner-token", "owner").await;
     let revoke = |id: Uuid| app.delete(path(&format!("/invitations/{id}"))).acting_as(&staff);
 
     revoke(viewer_invite).await.assert_status(403);
@@ -323,8 +322,9 @@ async fn only_someone_who_can_send_an_invitation_can_revoke_it(app: Application)
         .json(json!({ "role": "admin" }))
         .await
         .assert_status(200);
-    revoke(owner_invite).await.assert_status(403);
     revoke(viewer_invite).await.assert_status(200);
+    let owner_invite = invite(&books, "owner-token", "owner").await;
+    revoke(owner_invite).await.assert_status(403);
     revoke(str::uuid()).await.assert_status(404);
 }
 

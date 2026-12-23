@@ -39,16 +39,17 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
 - **`workspace_members`**: `id UUIDv7 PK`, `workspace_id UUID FK -> workspaces`, `user_id UUID FK -> users`, `role VARCHAR(32) NOT NULL`, `joined_at TIMESTAMPTZ`, `UNIQUE(workspace_id, user_id)`.
   - Guardrail: DB trigger or transactional check prevents removing/demoting the last `owner` of a workspace.
 - **`workspace_invitations`**: `id UUIDv7 PK`, `workspace_id UUID FK`, `email VARCHAR(255)`, `role VARCHAR(32)`, `token_hash CHAR(64) UNIQUE` (SHA-256 of opaque token; raw token emailed once), `invited_by UUID FK -> users`, `status VARCHAR(16)` (`pending`, `accepted`, `revoked`, `expired`), `expires_at TIMESTAMPTZ`, `accepted_at TIMESTAMPTZ NULL`, `timestamps`.
-  - Partial unique index on `(workspace_id, lower(email)) WHERE status = 'pending'`.
+  - Partial unique index on `(workspace_id, lower(email))` for invitations that are neither accepted nor revoked.
 - **`workspace_secrets`**: Server-only table (`workspace_id PK`, encrypted `webhook_signing_secret`, future integration keys via `laravel::crypt`) — never serialized into Inertia shared props.
 
 ### 2.2 Invitation Flow
 
-1. `owner` or `admin` with a confirmed email creates invitation (`POST /w/{slug}/invitations`) -> generates a random 40-character token, stores `token_hash`, and emails the link during the request (`laravel::mail`).
+1. `owner` or `admin` with a confirmed email creates invitation (`POST /w/{slug}/invitations`) -> generates a random 40-character token, emails the link during the request (`laravel::mail`), and then stores `token_hash`. If the address already has an open invitation, the new one replaces it.
 2. Invitee opens `/invitations/{token}`:
    - If logged out -> registers or logs in (redirected back with token preserved).
    - If their email isn't confirmed yet -> enters the emailed 6-digit code on `/verify-email` first (redirected back to the invitation).
    - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies that the invitation isn't accepted, revoked or expired and that the email matches (case-insensitive), inserts `workspace_members`, and sets `accepted_at`.
+3. Removing a member revokes the open invitations to their address and the ones they sent.
 
 ### 2.3 RBAC Permission Matrix (`laravel::auth::policy`)
 
