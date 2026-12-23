@@ -195,14 +195,18 @@ async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Ap
     assert_eq!(body["income_sources"][0]["gross_amount"], json!(0.0));
 
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
-        post(ws_id, user_id, "40200", "10200", "500").await?;
-        post(ws_id, user_id, "10200", "12100", "30").await
+        db::query!(
+            "UPDATE accounts SET vat_classification = 'vatable' WHERE workspace_id = {ws_id} AND account_number = '40100'"
+        )
+        .update()
+        .await?;
+        post(ws_id, user_id, "40200", "10200", "500").await
     })
     .await?;
     let (status, body) = export(&app, &books, REQUEST).await;
     assert_eq!(
         (status, codes(&body)),
-        (422, vec!["negative_income", "negative_withholding"])
+        (422, vec!["negative_income", "percentage_tax_code"])
     );
 
     assert_eq!(save_tin(&app, &books, "").await, 200);
