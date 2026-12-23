@@ -7,7 +7,7 @@ const toDigits = (text: string) => Array.from({ length: LENGTH }, (_, index) => 
 interface CodeInputProps {
     error?: string;
     onChange: (code: string) => void;
-    onComplete: (code: string) => void;
+    onComplete: () => void;
 }
 
 /** A 6-digit code with one box per digit. A new `key` empties it. */
@@ -20,7 +20,7 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
         setDigits(next);
         const code = next.join('');
         onChange(code);
-        if (code.length === LENGTH) onComplete(code);
+        if (code.length === LENGTH) onComplete();
     };
 
     const handleChange = (index: number, raw: string) => {
@@ -67,8 +67,9 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
                         autoFocus={index === 0}
                         value={digit}
                         onFocus={(event) => event.currentTarget.select()}
-                        // The digit stays selected after a second click, so typing replaces it.
+                        // The digit stays selected after a second click or tap, so typing replaces it.
                         onMouseUp={(event) => event.preventDefault()}
+                        onClick={(event) => event.currentTarget.select()}
                         onChange={(event) => handleChange(index, event.target.value)}
                         onKeyDown={(event) => handleKeyDown(index, event)}
                         className="login-otp-input"

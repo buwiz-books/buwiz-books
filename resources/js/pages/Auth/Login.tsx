@@ -68,11 +68,8 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         });
     };
 
-    const handleVerifyOtp = (e?: FormEvent, explicitCode?: string) => {
-        if (e) e.preventDefault();
-        const code = explicitCode ?? otpVerifyForm.data.code;
-        if (code.length !== 6) return;
-        otpVerifyForm.transform((data) => ({ ...data, code }));
+    const handleVerifyOtp = (e?: FormEvent) => {
+        e?.preventDefault();
         otpVerifyForm.post('/login/otp/verify', {
             preserveScroll: true,
         });
@@ -315,7 +312,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 key={codeInputKey}
                                 error={otpVerifyForm.errors.code}
                                 onChange={(code) => otpVerifyForm.setData('code', code)}
-                                onComplete={(code) => handleVerifyOtp(undefined, code)}
+                                onComplete={handleVerifyOtp}
                             />
 
                             <button

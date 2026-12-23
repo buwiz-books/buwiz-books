@@ -45,7 +45,13 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                 codeForm.clearErrors();
                 setResendWait(RESEND_WAIT_SECONDS);
             },
-            onHttpException: () => {
+            onHttpException: (response) => {
+                // Trying again later doesn't help against other errors, such as an ended session.
+                const canTryLater = response.status === 429 || response.status >= 500;
+                setSendFailed(canTryLater);
+                return !canTryLater;
+            },
+            onNetworkError: () => {
                 setSendFailed(true);
                 return false;
             },
@@ -54,7 +60,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
 
     const confirm = () => {
         if (codeForm.processing) return;
-        codeForm.post('/verify-email', { preserveScroll: true, onError: emptyCodeInput });
+        codeForm.post('/verify-email', { preserveScroll: true, replace: true, onError: emptyCodeInput });
     };
 
     const handleSubmit = (event: FormEvent) => {
@@ -97,7 +103,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                         We couldn&apos;t send a code. Try again in a few minutes.
                     </p>
                 )}
-                {status && !sendFailed && (
+                {status && !sendFailed && !sendForm.processing && (
                     <div
                         role="status"
                         className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"

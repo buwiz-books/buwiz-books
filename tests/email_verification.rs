@@ -223,10 +223,27 @@ async fn new_codes_are_limited(app: Application) {
             .await
             .assert_ok();
     }
-    app.post("/verify-email/code")
-        .with_cookies_from(&session)
+    let refused = app.post("/verify-email/code").with_cookies_from(&session).await;
+    refused.assert_status(429);
+    let wait = refused.header("retry-after").and_then(|seconds| seconds.parse().ok());
+    assert!(wait > Some(60), "the limit is per hour, not per minute: {wait:?}");
+}
+
+#[laravel::test]
+async fn a_code_works_for_ten_minutes(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let session = sign_up(&app, "/register", "late@books.test").await;
+    db::query!("UPDATE email_otp_codes SET expires_at = expires_at - INTERVAL '10 minutes'")
+        .update()
+        .await?;
+
+    open_page(&app, &session, "/verify-email")
         .await
-        .assert_status(429);
+        .assert_inertia()
+        .equals("codeSent", false);
+    let code = last_code(&mail, "late@books.test");
+    confirm(&app, &session, &code).await.assert_invalid(&["code"]);
+    Ok(())
 }
 
 fn app_with_resend() -> Application {
@@ -247,7 +264,6 @@ async fn a_failed_email_does_not_undo_the_sign_up(app: Application) {
         .equals("codeSent", false);
 }
 
-/// Sends a code to `email` and returns it.
 async fn send_code(email: &str) -> laravel::Result<String> {
     let mut sent = String::new();
     EmailOtpCode::send(email, |code| {

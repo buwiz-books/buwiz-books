@@ -12,7 +12,6 @@ async fn user_count(email: String) -> laravel::Result<i64> {
     Ok(count.unwrap_or(0))
 }
 
-/// Confirms the email address of the person who just signed up in `session`.
 async fn confirm_email(app: &Application, session: &TestResponse, mail: &MailFake) {
     let sent = mail.sent::<EmailVerificationMailable>();
     let code = &sent.last().expect("a confirmation email").mailable().code;
@@ -21,6 +20,13 @@ async fn confirm_email(app: &Application, session: &TestResponse, mail: &MailFak
         .json(json!({ "code": code }))
         .await
         .assert_ok();
+}
+
+async fn create_workspace(app: &Application, session: &TestResponse, slug: &str) -> TestResponse {
+    app.post("/workspaces")
+        .with_cookies_from(session)
+        .json(json!({ "name": "New Co", "slug": slug }))
+        .await
 }
 
 #[laravel::test]
@@ -156,6 +162,7 @@ async fn email_otp_flow_is_hashed_single_use_and_expiring(app: Application) -> l
 
     // Session cookie from OTP verify authenticates /auth/me
     app.get("/auth/me").with_cookies_from(&verify).await.assert_ok();
+    create_workspace(&app, &verify, "code-co").await.assert_status(201);
 
     // Single-use: replaying the same code fails
     app.post("/auth/logout").with_cookies_from(&verify).await.assert_ok();
@@ -212,6 +219,7 @@ async fn first_sign_in_by_code_replaces_the_password_and_stays_signed_in(app: Ap
         .await;
     verified.assert_ok();
     app.get("/auth/me").with_cookies_from(&verified).await.assert_ok();
+    create_workspace(&app, &verified, "proved-co").await.assert_status(201);
 
     // The password chosen before the mailbox was proved no longer works, nor does the session it opened.
     app.get("/auth/me")

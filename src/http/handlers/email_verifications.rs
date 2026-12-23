@@ -7,7 +7,7 @@ use laravel::validation::{InvalidInput, ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::http::handlers::auth::{self, AuthPageQuery, stash_redirect, take_redirect};
+use crate::http::handlers::auth::{AuthPageQuery, stash_redirect, take_redirect};
 use crate::http::json::{is_inertia, saved};
 use crate::models::{EmailOtpCode, User};
 
@@ -66,5 +66,5 @@ pub async fn store(
 }
 
 fn next_page(request: &Request) -> Redirect {
-    take_redirect(request, None).map_or_else(|| Redirect::route(auth::home, ()), Redirect::to)
+    Redirect::to(take_redirect(request, None).unwrap_or_else(|| "/home".to_string()))
 }

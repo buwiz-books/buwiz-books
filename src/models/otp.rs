@@ -67,7 +67,7 @@ impl EmailOtpCode {
     pub async fn redeem(email: &str, code: &str) -> laravel::Result<bool> {
         let code_hash = hash_code(email, code);
         // One statement counts the try and compares the code, so tries sent at the same time can't pass the limit.
-        let tried = db::query!(
+        let matched: Option<bool> = db::query!(
             "UPDATE email_otp_codes
              SET attempts = attempts + 1,
                  consumed_at = CASE WHEN code_hash = {code_hash} THEN now() END
@@ -77,11 +77,11 @@ impl EmailOtpCode {
                AND consumed_at IS NULL
                AND expires_at > now()
                AND attempts < max_attempts
-             RETURNING consumed_at IS NOT NULL AS matched"
+             RETURNING consumed_at IS NOT NULL"
         )
-        .update_returning()
+        .update_returning_as()
         .await?;
-        tried.map_or(Ok(false), |row| row.try_get("matched"))
+        Ok(matched.unwrap_or(false))
     }
 }
 
