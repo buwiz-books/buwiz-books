@@ -99,9 +99,55 @@ async fn accounts_presets_and_import_enforce_manage_coa_rbac(app: Application) -
         cat.assert_status(200);
         let body: Value = cat.json();
         assert_eq!(body["recommended_preset_id"], "philippines_smb");
-        assert_eq!(body["presets"].as_array().unwrap().len(), 2);
+        assert_eq!(body["presets"].as_array().unwrap().len(), 3);
     }
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner Non VAT", "owner-non-vat@example.com").await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Non VAT Co", "slug": "non-vat-co", "coa_preset": "philippines_smb_non_vat" }))
+        .await
+        .assert_status(201);
+
+    let (wrong, tax_codes): (i64, i64) = with_admin_context(async move || {
+        let wrong: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+             WHERE w.slug = 'non-vat-co' AND a.account_number IN ('40100', '40200')
+               AND (a.vat_classification, a.default_atc_code) IS DISTINCT FROM ('non_vat', 'PT010')"
+        )
+        .scalar()
+        .await?;
+        let tax_codes: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM tax_codes t JOIN workspaces w ON w.id = t.workspace_id WHERE w.slug = 'non-vat-co'"
+        )
+        .scalar()
+        .await?;
+        Ok((wrong.unwrap_or(-1), tax_codes.unwrap_or(0)))
+    })
+    .await?;
+    assert_eq!(wrong, 0);
+    assert!(tax_codes > 0);
+
+    let preview: Value = app
+        .post("/w/non-vat-co/accounts/presets/preview")
+        .acting_as(&owner)
+        .json(json!({ "preset_id": "philippines_smb" }))
+        .await
+        .json();
+    let warnings = preview["warnings"].as_array().expect("warnings");
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.as_str().is_some_and(|w| w.contains("keeps its VAT label")))
+            .count(),
+        2,
+        "{preview}"
+    );
     Ok(())
 }
 

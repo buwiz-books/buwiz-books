@@ -51,10 +51,10 @@ async fn books() -> laravel::Result<Books> {
     })
     .await?;
     let token = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
-        apply_coa_preset(ws_id, "PHP", CoaPreset::PhilippinesSmb).await?;
+        apply_coa_preset(ws_id, "PHP", CoaPreset::PhilippinesSmbNonVat).await?;
         db::query!(
-            "UPDATE accounts SET vat_classification = 'non_vat', default_atc_code = ' pt010'
-             WHERE workspace_id = {ws_id} AND account_number IN ('40100', '40200')"
+            "UPDATE accounts SET default_atc_code = ' pt010'
+             WHERE workspace_id = {ws_id} AND account_number = '40100'"
         )
         .update()
         .await?;
@@ -200,6 +200,46 @@ async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Ap
     let (status, body) = export(&app, &books, REQUEST).await;
     assert_eq!((status, codes(&body)), (422, vec!["percentage_tax_code"]));
     exempt(false).await?;
+
+    let withheld = async move |debit: &str, credit: &str, amount: &str| {
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            post(ws_id, user_id, debit, credit, amount).await
+        })
+        .await
+    };
+    withheld("12200", "10200", "5.25").await?;
+    let (_, body) = export(&app, &books, REQUEST).await;
+    assert_eq!(body["creditable_withholdings"], json!(5.25));
+    assert_eq!(body["metadata"]["creditable_income_tax_withheld"], json!("20.00"));
+    withheld("10200", "12200", "6").await?;
+    let (status, body) = export(&app, &books, REQUEST).await;
+    assert_eq!((status, codes(&body)), (422, vec!["negative_withholding"]));
+    withheld("12200", "10200", "0.75").await?;
+
+    let category = async move |name: &str| {
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            db::query!(
+                "UPDATE accounts SET bir_income_category = {name} WHERE workspace_id = {ws_id} AND account_number = '40100'"
+            )
+            .update()
+            .await?;
+            Ok(())
+        })
+        .await
+    };
+    category("rental_income").await?;
+    let (_, body) = export(&app, &books, REQUEST).await;
+    let kinds: Vec<_> = body["income_sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .map(|s| &s["category"])
+        .collect();
+    assert!(kinds.contains(&&json!("BusinessNonVat")), "{body}");
+    category("income_under_final_tax").await?;
+    let (status, body) = export(&app, &books, REQUEST).await;
+    assert_eq!((status, codes(&body)), (422, vec!["percentage_tax_code"]));
+    category("sales_of_goods_and_services").await?;
 
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         // 300.25 of income less 300.254 is below zero, but it is 0.00 in centavos.

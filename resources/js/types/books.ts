@@ -1533,6 +1533,7 @@ export interface TaxSummaryReport {
     tax_code_aggregates: TaxCodeAggregate[];
     tagged_other_accounts: TaggedAccount[];
     creditable_withholdings: string;
+    percentage_tax_withheld: string;
     ewt_payable_total: string;
     output_vat_total: string;
     input_vat_total: string;

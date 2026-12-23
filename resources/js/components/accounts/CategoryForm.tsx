@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from '@/components/ThemeContext';
-import { BIR_INCOME_CATEGORY_OPTIONS, SUBTYPE_OPTIONS_BY_TYPE, VAT_CLASSIFICATION_OPTIONS } from '@/lib/coa';
+import { birCategoryOptions, SUBTYPE_OPTIONS_BY_TYPE, VAT_CLASSIFICATION_OPTIONS } from '@/lib/coa';
 import type { AccountType, BirTaxMetadata, VatClassification } from '@/types/books';
 import { ICON_NAMES, ICON_PATHS } from './icons';
 
@@ -981,7 +981,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                                         className={inputClass}
                                     >
                                         <option value="">Not classified</option>
-                                        {BIR_INCOME_CATEGORY_OPTIONS.map((opt) => (
+                                        {birCategoryOptions(isIncome, birIncomeCategory).map((opt) => (
                                             <option key={opt.value} value={opt.value}>
                                                 {opt.label}
                                             </option>

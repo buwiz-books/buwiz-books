@@ -27,6 +27,19 @@ function slugifyWorkspaceDraft(input: string): string {
         .slice(0, 48);
 }
 
+const VAT_REGISTRATION_OPTIONS = [
+    {
+        preset: 'philippines_smb',
+        label: 'Yes, VAT-registered',
+        hint: 'Sales accounts start as VATable (12%).',
+    },
+    {
+        preset: 'philippines_smb_non_vat',
+        label: 'No, Non-VAT',
+        hint: 'Sales accounts start as Non-VAT with the 3% tax code PT010. If the business uses the 8% income tax rate, remove that code from the accounts.',
+    },
+];
+
 export interface WorkspaceCreateProps {
     defaultCurrency?: string;
     defaultTimezone?: string;
@@ -45,7 +58,10 @@ export default function WorkspaceCreate({
         functional_currency: defaultCurrency,
         timezone: defaultTimezone,
         blank_for_migration: false,
+        coa_preset: '',
     });
+
+    const asksVat = form.data.functional_currency === 'PHP' && !form.data.blank_for_migration;
 
     const currencyOptions = useMemo(
         () =>
@@ -74,6 +90,7 @@ export default function WorkspaceCreate({
             ...data,
             name: data.name.trim(),
             slug: slugifyWorkspace(data.slug),
+            coa_preset: asksVat ? data.coa_preset : null,
         }));
         form.post('/workspaces');
     };
@@ -280,6 +297,43 @@ export default function WorkspaceCreate({
                         </div>
                     </fieldset>
 
+                    {asksVat && (
+                        <fieldset className="space-y-2">
+                            <legend className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                Is the business registered for VAT?
+                            </legend>
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                {VAT_REGISTRATION_OPTIONS.map((option) => (
+                                    <label
+                                        key={option.preset}
+                                        className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition-colors ${
+                                            form.data.coa_preset === option.preset
+                                                ? 'border-[#2a9d8f] bg-emerald-50/50 dark:border-[#2a9d8f] dark:bg-emerald-950/30'
+                                                : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950'
+                                        }`}
+                                    >
+                                        <input
+                                            type="radio"
+                                            name="vat_registration"
+                                            required
+                                            checked={form.data.coa_preset === option.preset}
+                                            onChange={() => form.setData('coa_preset', option.preset)}
+                                            className="mt-0.5 accent-[#2a9d8f]"
+                                        />
+                                        <div>
+                                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                                {option.label}
+                                            </div>
+                                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                                {option.hint}
+                                            </p>
+                                        </div>
+                                    </label>
+                                ))}
+                            </div>
+                        </fieldset>
+                    )}
+
                     <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/30">
                         <div className="flex items-start gap-3">
                             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#2a9d8f]" />
@@ -315,7 +369,12 @@ export default function WorkspaceCreate({
                         )}
                         <button
                             type="submit"
-                            disabled={form.processing || !form.data.name.trim() || !form.data.slug.trim()}
+                            disabled={
+                                form.processing ||
+                                !form.data.name.trim() ||
+                                !form.data.slug.trim() ||
+                                (asksVat && !form.data.coa_preset)
+                            }
                             className="flex h-10 items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] px-5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {form.processing ? 'Creating workspace...' : 'Create Workspace'}

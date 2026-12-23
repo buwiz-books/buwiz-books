@@ -173,7 +173,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
 
         if let Some(preset) = preset {
             apply_coa_preset(ws_id, &ws.functional_currency, preset).await?;
-            if preset == CoaPreset::PhilippinesSmb {
+            if preset.is_philippine() {
                 seed_ph_bir_tax_codes(ws_id).await?;
             }
         }
