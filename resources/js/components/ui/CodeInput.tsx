@@ -20,7 +20,8 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
         setDigits(next);
         const code = next.join('');
         onChange(code);
-        if (code.length === LENGTH) onComplete();
+        // Typing or pasting the same code again must not send it twice.
+        if (code.length === LENGTH && code !== digits.join('')) onComplete();
     };
 
     const handleInput = (index: number, raw: string) => {
