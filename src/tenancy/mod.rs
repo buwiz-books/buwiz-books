@@ -200,30 +200,26 @@ where
     }
 }
 
-/// Explicit admin-context transaction for context-free paths (workspace creation,
-/// auth lookups, invitation token validation, seeding).
+/// Runs `f` in a transaction that isn't limited to one workspace, for work such as finding or creating a workspace,
+/// checking an invitation or an API token, and scheduled sweeps.
 ///
-/// When `ADMIN_DATABASE_URL` is configured to a distinct `BYPASSRLS` connection,
-/// routes the transaction through the named `admin` connection; otherwise uses the
-/// default connection (preserving `refresh_database()` transaction visibility in tests).
+/// Every query in `f` uses the `admin` connection when `ADMIN_DATABASE_URL` names a login of its own, and the default
+/// connection otherwise. Tests rely on the default connection to see the rows of their `refresh_database()` transaction.
+///
+/// Don't call this inside [`with_workspace_context`]. On the `admin` connection, `f` can't see what that transaction
+/// has changed, and it waits forever for a row that the transaction has locked.
 pub async fn with_admin_context<T, F, Fut>(f: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
 {
-    let use_named_admin = match (
-        std::env::var("ADMIN_DATABASE_URL").ok(),
-        std::env::var("DATABASE_URL").ok(),
-    ) {
-        (Some(admin), Some(default)) => !admin.is_empty() && admin != default,
-        (Some(admin), None) => !admin.is_empty(),
-        _ => false,
-    };
+    // `db::transaction` picks its connection when it's called, so it has to be called inside `using_connection`.
+    // It's boxed because callers nest this future so deep that it would overflow a thread's stack.
+    let transaction = Box::pin(async move { db::transaction(async move |_tx| f().await).await });
 
-    if use_named_admin {
-        let admin = db::connection("admin")?;
-        admin.transaction(async move |_tx| f().await).await
+    if laravel::config().database.connections.contains_key("admin") {
+        db::using_connection("admin", transaction).await
     } else {
-        db::transaction(async move |_tx| f().await).await
+        transaction.await
     }
 }
