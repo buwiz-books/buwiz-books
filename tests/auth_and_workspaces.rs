@@ -1,14 +1,32 @@
 use laravel::testing::prelude::*;
 
-use app::mail::{EmailOtpMailable, WorkspaceInvitationMailable};
+use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use laravel::db;
-use laravel::mail;
+use laravel::mail::{self, MailFake};
+use laravel::testing::TestResponse;
 
 async fn user_count(email: String) -> laravel::Result<i64> {
     let count: Option<i64> = db::query!("SELECT COUNT(*)::BIGINT FROM users WHERE email = {email}")
         .scalar()
         .await?;
     Ok(count.unwrap_or(0))
+}
+
+async fn confirm_email(app: &Application, session: &TestResponse, mail: &MailFake) {
+    let sent = mail.sent::<EmailVerificationMailable>();
+    let code = &sent.last().expect("a confirmation email").mailable().code;
+    app.post("/verify-email")
+        .with_cookies_from(session)
+        .json(json!({ "code": code }))
+        .await
+        .assert_ok();
+}
+
+async fn create_workspace(app: &Application, session: &TestResponse, slug: &str) -> TestResponse {
+    app.post("/workspaces")
+        .with_cookies_from(session)
+        .json(json!({ "name": "New Co", "slug": slug }))
+        .await
 }
 
 #[laravel::test]
@@ -144,6 +162,7 @@ async fn email_otp_flow_is_hashed_single_use_and_expiring(app: Application) -> l
 
     // Session cookie from OTP verify authenticates /auth/me
     app.get("/auth/me").with_cookies_from(&verify).await.assert_ok();
+    create_workspace(&app, &verify, "code-co").await.assert_status(201);
 
     // Single-use: replaying the same code fails
     app.post("/auth/logout").with_cookies_from(&verify).await.assert_ok();
@@ -200,6 +219,7 @@ async fn first_sign_in_by_code_replaces_the_password_and_stays_signed_in(app: Ap
         .await;
     verified.assert_ok();
     app.get("/auth/me").with_cookies_from(&verified).await.assert_ok();
+    create_workspace(&app, &verified, "proved-co").await.assert_status(201);
 
     // The password chosen before the mailbox was proved no longer works, nor does the session it opened.
     app.get("/auth/me")
@@ -228,6 +248,7 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
         }))
         .await;
     owner_session.assert_status(201);
+    confirm_email(&app, &owner_session, &fake_mail).await;
 
     // Create PHP workspace (default) and USD workspace
     let ph_res = app
@@ -296,6 +317,7 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
         }))
         .await;
     invitee_session.assert_status(201);
+    confirm_email(&app, &invitee_session, &fake_mail).await;
 
     let accept = app
         .post(format!("/invitations/{token}/accept"))
@@ -326,6 +348,7 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
 
 #[laravel::test]
 async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Application) -> laravel::Result<()> {
+    let fake_mail = mail::fake();
     app.get("/login")
         .header("X-Inertia", "true")
         .header("X-Requested-With", "XMLHttpRequest")
@@ -353,6 +376,7 @@ async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Appli
         .await
         .assert_redirect_to("/workspaces/create");
 
+    confirm_email(&app, &session, &fake_mail).await;
     app.post("/workspaces")
         .with_cookies_from(&session)
         .json(json!({ "name": "Signed In Co", "slug": "signed-in-co" }))

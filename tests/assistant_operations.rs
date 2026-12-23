@@ -219,6 +219,7 @@ async fn workspace_with_owner(app: &Application, slug: &str) -> laravel::Result<
     let owner: User = create!(User {
         name: "TMP Owner",
         email: &email,
+        email_verified_at: laravel::now(),
         password: &pw,
     })
     .await?;
@@ -242,6 +243,7 @@ async fn add_member(workspace_id: Uuid, role: &str) -> laravel::Result<User> {
     let user: User = create!(User {
         name: format!("Member {role}"),
         email: &email,
+        email_verified_at: laravel::now(),
         password: &pw,
     })
     .await?;

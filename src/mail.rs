@@ -3,7 +3,7 @@ use laravel::mail::{Mailable, Message};
 #[derive(Debug, Clone)]
 pub struct EmailOtpMailable {
     pub code: String,
-    pub expires_in_minutes: i64,
+    pub expires_in_minutes: i32,
 }
 
 impl Mailable for EmailOtpMailable {
@@ -15,6 +15,24 @@ impl Mailable for EmailOtpMailable {
                 self.code, self.expires_in_minutes
             ))
             .tag("category", "auth_otp"))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EmailVerificationMailable {
+    pub code: String,
+    pub expires_in_minutes: i32,
+}
+
+impl Mailable for EmailVerificationMailable {
+    fn build(&self) -> laravel::Result<Message> {
+        Ok(Message::new()
+            .subject("Confirm your email for Books")
+            .text(format!(
+                "Enter this code in Books to confirm your email address: {}\n\nThis code expires in {} minutes and can only be used once.\n\nIf you didn't sign up for Books, ignore this email and don't share the code.",
+                self.code, self.expires_in_minutes
+            ))
+            .tag("category", "auth_email_verification"))
     }
 }
 

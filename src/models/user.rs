@@ -18,6 +18,12 @@ pub struct User {
     pub updated_at: Timestamp,
 }
 
+impl User {
+    pub fn has_verified_email(&self) -> bool {
+        self.email_verified_at.is_some()
+    }
+}
+
 #[factory(User)]
 pub struct UserFactory;
 

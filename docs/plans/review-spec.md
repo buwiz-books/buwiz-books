@@ -125,7 +125,8 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 ### T3. Invitation Security
 - Invite tokens are generated with >= 256 bits of CSPRNG entropy; store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).
 - Invitations are **single-use**, **time-limited** (e.g., 7 days), bound to `(workspace_id, invited_email, role)`, and revocable by Owner/Admin.
-- Acceptance runs inside a transaction with row lock (`FOR UPDATE`), verifies email match (case-insensitive normalized), checks expiration & unused status, inserts `workspace_members`, and marks `accepted_at`.
+- Only people with a confirmed email address can accept: the route's `require_verified_email` refuses everyone else.
+- Acceptance runs inside a transaction, verifies email match (case-insensitive normalized), checks expiration & unused status, marks `accepted_at` with a conditional `UPDATE` that only one request can win, and inserts `workspace_members`.
 - Inviting an existing member or creating duplicate pending invites for `(workspace_id, lower(email))` is prevented via partial unique index.
 
 ### T4. Real PostgreSQL RLS — Non-Owner Role, `FORCE RLS`, Zero `IS NULL` Bypass
@@ -235,7 +236,7 @@ Agent 1 (Backend Rust) and Agent 2 (Frontend Inertia/React) plans and PRs will b
    - Parent reassignment to foreign workspace, different `account_type`, self, or cycle fails.
 6. **Auth, RBAC, Invites & Revocation:**
    - 1 user belongs to Workspace A (`owner`) and Workspace B (`member`); Workspace B rejects admin actions (`403`), Workspace A allows them.
-   - Invite token: hashed at rest, wrong email rejected, expired rejected, second acceptance rejected.
+   - Invite token: hashed at rest, wrong email rejected, unconfirmed email rejected, expired rejected, second acceptance rejected.
    - Removing a member or demoting `admin -> member` takes effect on the **very next request** (no cookie grace window).
    - Cannot demote or remove the last `owner` of a workspace.
 7. **Concurrency, Sequences & Webhooks/Real-Time:**

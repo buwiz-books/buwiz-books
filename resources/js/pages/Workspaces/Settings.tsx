@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Head, router, useForm, usePage } from '@inertiajs/react';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     Building2,
     Check,
@@ -10,6 +10,7 @@ import {
     FolderGit2,
     History,
     KeyRound,
+    MailCheck,
     Plus,
     RefreshCw,
     RotateCcw,
@@ -854,7 +855,7 @@ export default function WorkspaceSettings({
                                         5 workspace roles: Owner, Admin, Accountant, Bookkeeper, and Viewer.
                                     </p>
                                 </div>
-                                {canManage && (
+                                {canManage && auth.user?.email_verified && (
                                     <button
                                         type="button"
                                         onClick={() => setInviteModalOpen(true)}
@@ -863,6 +864,15 @@ export default function WorkspaceSettings({
                                         <UserPlus className="h-4 w-4" />
                                         Invite Member
                                     </button>
+                                )}
+                                {canManage && !auth.user?.email_verified && (
+                                    <Link
+                                        href={`/verify-email?redirect=${encodeURIComponent(workspacePath(slug, '/settings?tab=members'))}`}
+                                        className="flex h-9 items-center gap-2 rounded-xl bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#23867a]"
+                                    >
+                                        <MailCheck className="h-4 w-4" />
+                                        Confirm your email to invite members
+                                    </Link>
                                 )}
                             </div>
 

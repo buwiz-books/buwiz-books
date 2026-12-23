@@ -20,6 +20,7 @@ impl<'a> Bank<'a> {
         let owner = create!(User {
             name: "Repeat Owner",
             email: "repeat@example.com",
+            email_verified_at: laravel::now(),
             password: &pw,
         })
         .await

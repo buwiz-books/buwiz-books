@@ -18,6 +18,8 @@ pub mod assistant_threads;
 pub mod assistant_tokens;
 pub mod auth;
 pub mod business_rules;
+pub mod email_verification_codes;
+pub mod email_verifications;
 pub mod ingestion;
 pub mod invitations;
 pub mod ledger_batch;

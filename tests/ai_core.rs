@@ -48,6 +48,7 @@ async fn workspace(app: &Application, slug: &str) -> laravel::Result<Uuid> {
     let owner: User = create!(User {
         name: "AI Core",
         email: &email,
+        email_verified_at: laravel::now(),
         password: &pw,
     })
     .await?;

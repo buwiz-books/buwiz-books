@@ -12,6 +12,7 @@ export interface AuthUser {
     id: string;
     name: string;
     email: string;
+    email_verified: boolean;
     avatar_url?: string | null;
 }
 

@@ -27,6 +27,7 @@ async fn fixture(app: &Application, slug: &str) -> laravel::Result<Fixture> {
     let owner = create!(User {
         name: "Owner",
         email: &email,
+        email_verified_at: laravel::now(),
         password: &password,
     })
     .await?;

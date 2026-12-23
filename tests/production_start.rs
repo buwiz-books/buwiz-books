@@ -3,6 +3,8 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use app::mail::EmailVerificationMailable;
+use laravel::mail;
 use laravel::str;
 use laravel::testing::prelude::*;
 
@@ -121,24 +123,34 @@ async fn production_runs_with_the_documented_logins_and_refuses_a_superuser() ->
     Ok(())
 }
 
-/// Signs up, creates a workspace and opens it, and returns the status of each response.
-async fn open_a_first_workspace(app: &Application) -> [u16; 3] {
-    let registered = app
-        .post("/auth/register")
-        .json(json!({
-            "name": "Workspace Owner",
-            "email": "founder@books.test",
-            "password": "password123",
-            "password_confirmation": "password123"
-        }))
-        .await;
-    let created = app
-        .post("/workspaces")
-        .with_cookies_from(&registered)
-        .json(json!({ "name": "First Workspace", "slug": "first-workspace" }))
-        .await;
-    let opened = app.get("/w/first-workspace").with_cookies_from(&registered).await;
-    [registered, created, opened].map(|response| response.status().as_u16())
+/// Signs up, confirms the email, creates a workspace and opens it, and returns the status of each response.
+async fn open_a_first_workspace(app: &Application) -> [u16; 4] {
+    app.scope(async || {
+        let mail = mail::fake();
+        let registered = app
+            .post("/auth/register")
+            .json(json!({
+                "name": "Workspace Owner",
+                "email": "founder@books.test",
+                "password": "password123",
+                "password_confirmation": "password123"
+            }))
+            .await;
+        let sent = mail.sent::<EmailVerificationMailable>();
+        let confirmed = app
+            .post("/verify-email")
+            .with_cookies_from(&registered)
+            .json(json!({ "code": sent.first().map(|email| &email.mailable().code) }))
+            .await;
+        let created = app
+            .post("/workspaces")
+            .with_cookies_from(&registered)
+            .json(json!({ "name": "First Workspace", "slug": "first-workspace" }))
+            .await;
+        let opened = app.get("/w/first-workspace").with_cookies_from(&registered).await;
+        [registered, confirmed, created, opened].map(|response| response.status().as_u16())
+    })
+    .await
 }
 
 /// Renames the workspace in admin work that then fails, and returns the name the workspace has afterwards.
@@ -151,7 +163,9 @@ async fn name_after_failed_admin_work(app: &Application) -> laravel::Result<Opti
             Err(laravel::Error::msg("the rest of the work failed"))
         })
         .await;
-        assert!(failed.is_err());
+        if failed.is_ok() {
+            return Err(laravel::Error::msg("failed admin work was reported as a success"));
+        }
 
         app::tenancy::with_admin_context(async || {
             laravel::db::query!("SELECT name FROM workspaces WHERE slug = 'first-workspace'")
@@ -164,7 +178,7 @@ async fn name_after_failed_admin_work(app: &Application) -> laravel::Result<Opti
 }
 
 /// Uses the app with the README's logins, and returns the results of the two helpers above.
-async fn use_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<([u16; 3], Option<String>)> {
+async fn use_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<([u16; 4], Option<String>)> {
     let (login_url, admin_url) = create_documented_logins(suffix, superuser_url).await?;
     let app = app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -183,7 +197,7 @@ async fn the_documented_logins_create_and_open_a_workspace() -> laravel::Result<
     external_database::drop_database(database).await?;
     drop_documented_logins(&suffix).await?;
     let (statuses, name) = outcome?;
-    assert_eq!(statuses, [201, 201, 200], "sign up, create and open");
+    assert_eq!(statuses, [201, 200, 201, 200], "sign up, confirm, create and open");
     assert_eq!(
         name.as_deref(),
         Some("First Workspace"),

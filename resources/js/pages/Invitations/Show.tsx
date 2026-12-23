@@ -55,6 +55,7 @@ export default function InvitationShow({ invitation, error }: InvitationShowProp
 
     const roleMeta = WORKSPACE_ROLE_META[invitation.role];
     const emailMismatch = Boolean(auth.user) && auth.user?.email.toLowerCase() !== invitation.email.toLowerCase();
+    const emailUnconfirmed = !emailMismatch && auth.user?.email_verified === false;
 
     return (
         <div className="login-page">
@@ -158,16 +159,25 @@ export default function InvitationShow({ invitation, error }: InvitationShowProp
                                 was sent to <strong className="break-all">{invitation.email}</strong>.
                             </div>
                         )}
-                        <button
-                            type="button"
-                            disabled={acceptForm.processing || emailMismatch}
-                            onClick={handleAccept}
-                            className="flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] px-4 py-2 text-center text-sm leading-tight font-semibold break-words text-white shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                            {acceptForm.processing
-                                ? 'Joining workspace...'
-                                : `Accept & join ${invitation.workspace_name}`}
-                        </button>
+                        {emailUnconfirmed ? (
+                            <Link
+                                href={`/verify-email?redirect=/invitations/${invitation.token}`}
+                                className="flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] px-4 py-2 text-center text-sm leading-tight font-semibold text-white shadow-sm transition-opacity hover:opacity-95"
+                            >
+                                Confirm your email to join
+                            </Link>
+                        ) : (
+                            <button
+                                type="button"
+                                disabled={acceptForm.processing || emailMismatch}
+                                onClick={handleAccept}
+                                className="flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] px-4 py-2 text-center text-sm leading-tight font-semibold break-words text-white shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                                {acceptForm.processing
+                                    ? 'Joining workspace...'
+                                    : `Accept & join ${invitation.workspace_name}`}
+                            </button>
+                        )}
                     </div>
                 )}
             </div>

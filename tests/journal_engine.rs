@@ -1076,6 +1076,9 @@ async fn coa_hierarchy_category_mapping_guards_and_http_rbac(app: Application) -
         }))
         .await;
     reg_owner.assert_status(201);
+    db::query!("UPDATE users SET email_verified_at = now() WHERE email = 'owner-http@phase2.test'")
+        .update()
+        .await?;
 
     let ws_resp = app
         .post("/workspaces")
