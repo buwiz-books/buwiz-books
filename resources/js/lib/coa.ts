@@ -108,7 +108,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     other_long_term_assets: 'Other Long-Term Assets',
     prepaid_expenses: 'Prepaid Expenses',
     shareholder_loans: 'Shareholder Loans',
-    tax_asset: 'Input Tax and Other Tax Assets',
+    tax_asset: 'Tax Assets (such as Input VAT)',
     uncategorized_assets: 'Uncategorized Assets',
     // Liability
     accounts_payable: 'Accounts Payable',

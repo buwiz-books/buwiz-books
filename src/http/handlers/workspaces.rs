@@ -116,10 +116,14 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     };
     let is_inertia = input.request().headers().contains_key("x-inertia");
 
-    let is_abroad = input
-        .country_code
-        .as_deref()
-        .is_some_and(|code| !code.trim().eq_ignore_ascii_case(PHILIPPINES));
+    let chosen_country: Option<String> = match input.country_code.as_deref() {
+        Some(raw) => match normalize_country(raw) {
+            Ok(code) => Some(code),
+            Err(err) => laravel::abort!(422, "{err}"),
+        },
+        None => None,
+    };
+    let is_abroad = chosen_country.as_deref().is_some_and(|code| code != PHILIPPINES);
     if is_abroad && input.functional_currency.is_none() {
         laravel::abort!(422, "Choose the currency of the business");
     }
@@ -156,13 +160,8 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         _ => None,
     };
     let wants_philippine_accounts = chosen_preset.is_some_and(CoaPreset::is_philippine);
-    let country: Option<String> = match input.country_code.as_deref() {
-        Some(raw) => match normalize_country(raw) {
-            Ok(code) => Some(code),
-            Err(err) => laravel::abort!(422, "{err}"),
-        },
-        None => (currency == "PHP" || wants_philippine_accounts).then(|| PHILIPPINES.to_string()),
-    };
+    let country =
+        chosen_country.or_else(|| (currency == "PHP" || wants_philippine_accounts).then(|| PHILIPPINES.to_string()));
     let is_philippine = country.as_deref() == Some(PHILIPPINES);
     if wants_philippine_accounts && !is_philippine {
         laravel::abort!(422, "This chart of accounts is only for a business in the Philippines");
