@@ -17,6 +17,7 @@ struct SharedWorkspaceRow {
     name: String,
     slug: String,
     functional_currency: String,
+    country_code: Option<String>,
     timezone: String,
     role: String,
     books_closed_through: Option<Date>,
@@ -42,7 +43,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             let uid = u.id as i64;
             let rows: Vec<SharedWorkspaceRow> = with_admin_context(async move || {
                 db::query!(
-                    "SELECT w.id, w.name, w.slug, w.functional_currency, w.timezone,
+                    "SELECT w.id, w.name, w.slug, w.functional_currency, w.country_code, w.timezone,
                             wm.role, w.books_closed_through,
                             EXISTS(SELECT 1 FROM accounts a WHERE a.workspace_id = w.id) AS has_accounts
                      FROM workspaces w
@@ -62,6 +63,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                         "name": r.name,
                         "slug": r.slug,
                         "functional_currency": r.functional_currency,
+                        "country_code": r.country_code,
                         "timezone": r.timezone,
                         "role": r.role,
                         "closed_through": r.books_closed_through,
@@ -85,6 +87,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 "name": cw.workspace.name,
                 "slug": cw.workspace.slug,
                 "functional_currency": cw.workspace.functional_currency,
+                "country_code": cw.workspace.country_code,
                 "timezone": cw.workspace.timezone,
                 "role": cw.role,
                 "closed_through": cw.workspace.books_closed_through,

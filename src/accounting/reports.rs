@@ -421,6 +421,7 @@ pub struct TaxControlDelta {
 pub struct TaxSummaryReport {
     pub workspace_id: Uuid,
     pub workspace_name: String,
+    pub country_code: Option<String>,
     pub tin: Option<String>,
     pub currency_code: String,
     pub period_start: Date,
@@ -1283,10 +1284,11 @@ impl TaxExportService {
             name: String,
             tax_id: Option<String>,
             functional_currency: String,
+            country_code: Option<String>,
         }
 
         let ws: WorkspaceTaxMeta = db::query!(
-            "SELECT name, tax_id, functional_currency
+            "SELECT name, tax_id, functional_currency, country_code
              FROM workspaces
              WHERE id = {workspace_id}"
         )
@@ -1574,6 +1576,7 @@ impl TaxExportService {
         Ok(TaxSummaryReport {
             workspace_id,
             workspace_name: ws.name,
+            country_code: ws.country_code,
             tin: ws.tax_id,
             currency_code: ws.functional_currency,
             period_start: from,

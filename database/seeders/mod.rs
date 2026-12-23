@@ -35,8 +35,15 @@ pub async fn seed_demo_workspaces() -> laravel::Result<()> {
         .unwrap_or_else(|| format!("demo-{}", str::uuid()));
     let owner_id = ensure_demo_user("Demo Owner", "demo@books.local", &demo_password).await?;
 
-    if let Some(ph_ws_id) =
-        ensure_demo_workspace("Manila Trading Co.", "manila-trading", "PHP", "Asia/Manila", owner_id).await?
+    if let Some(ph_ws_id) = ensure_demo_workspace(
+        "Manila Trading Co.",
+        "manila-trading",
+        "PHP",
+        "PH",
+        "Asia/Manila",
+        owner_id,
+    )
+    .await?
     {
         with_workspace_context(ph_ws_id, Some(owner_id), WorkspaceRole::Owner, |_| {
             seed_manila_trading(ph_ws_id, owner_id)
@@ -48,6 +55,7 @@ pub async fn seed_demo_workspaces() -> laravel::Result<()> {
         "Pacific Digital LLC",
         "pacific-digital",
         "USD",
+        "US",
         "America/Los_Angeles",
         owner_id,
     )
@@ -2716,6 +2724,7 @@ async fn ensure_demo_workspace(
     name: &str,
     slug: &str,
     functional_currency: &str,
+    country_code: &str,
     timezone: &str,
     owner_user_id: i64,
 ) -> laravel::Result<Option<Uuid>> {
@@ -2731,8 +2740,8 @@ async fn ensure_demo_workspace(
 
     let ws_id = str::uuid();
     db::query!(
-        "INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by)
-         VALUES ({ws_id}, {name}, {slug}, {functional_currency}, {timezone}, {owner_user_id})"
+        "INSERT INTO workspaces (id, name, slug, functional_currency, country_code, timezone, created_by)
+         VALUES ({ws_id}, {name}, {slug}, {functional_currency}, {country_code}, {timezone}, {owner_user_id})"
     )
     .insert()
     .await?;

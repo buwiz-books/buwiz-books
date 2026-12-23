@@ -26,7 +26,7 @@ pub async fn resolve_workspace(
     let user_id = user.id as i64;
     let resolved: Option<(Workspace, Option<WorkspaceMember>)> = with_admin_context(async move || {
         let workspace: Option<Workspace> = db::query!(
-            "SELECT id, name, slug, functional_currency, timezone, fiscal_year_start_month,
+            "SELECT id, name, slug, functional_currency, country_code, timezone, fiscal_year_start_month,
                     coa_preset, tax_id, books_closed_through, created_by, created_at, updated_at
              FROM workspaces
              WHERE slug = {slug}"

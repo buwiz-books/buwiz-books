@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from '@/components/ThemeContext';
-import { birCategoryOptions, SUBTYPE_OPTIONS_BY_TYPE, VAT_CLASSIFICATION_OPTIONS } from '@/lib/coa';
+import { birCategoryOptions, subtypeOptions, SUBTYPE_OPTIONS_BY_TYPE, VAT_CLASSIFICATION_OPTIONS } from '@/lib/coa';
 import type { AccountType, BirTaxMetadata, VatClassification } from '@/types/books';
 import { ICON_NAMES, ICON_PATHS } from './icons';
 
@@ -30,6 +30,8 @@ interface CategoryFormProps {
     onDeactivate?: () => void;
     isActive?: boolean;
     isLoading?: boolean;
+    /** The Philippine tax labels. Hidden values stay as they are when the category is saved. */
+    showTaxLabels: boolean;
 }
 
 interface IconDef {
@@ -738,6 +740,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
     onDeactivate,
     isActive = true,
     isLoading = false,
+    showTaxLabels,
 }) => {
     const isEditMode = !!initialData?.id;
     const isRootCategory = isEditMode && !initialData?.parentId;
@@ -793,7 +796,10 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
         }
     }, [initialData?.id, initialData?.parentId]);
 
-    const availableSubtypes = useMemo(() => subtypesByType[accountType], [accountType]);
+    const availableSubtypes = useMemo(
+        () => subtypeOptions(accountType, showTaxLabels, subtype),
+        [accountType, showTaxLabels, subtype],
+    );
 
     const filteredParents = useMemo(
         () =>
@@ -937,110 +943,112 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                     </div>
 
                     {/* Tax / BIR Metadata (aligned with buwiz-forms UniversalTaxPayload) */}
-                    <div className="rounded-xl border border-gray-200 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-900/40">
-                        <button
-                            type="button"
-                            onClick={() => setShowBirSection((s) => !s)}
-                            aria-expanded={showBirSection}
-                            className="flex w-full cursor-pointer items-center justify-between px-3 py-2.5 text-left text-xs font-semibold text-[var(--color-app-text-navy)] dark:text-slate-200"
-                        >
-                            <span className="flex items-center gap-2">
-                                <span className="inline-flex h-5 items-center rounded bg-teal-100 px-1.5 text-[10px] font-bold uppercase tracking-wide text-teal-800 dark:bg-teal-900/50 dark:text-teal-300">
-                                    BIR
-                                </span>
-                                <span>
-                                    {isIncome
-                                        ? 'Tax labels (needed for the tax export)'
-                                        : 'Tax / BIR Metadata (Optional)'}
-                                </span>
-                            </span>
-                            <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2.5"
-                                className="opacity-50 transition-transform"
-                                style={{ transform: showBirSection ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                    {showTaxLabels && (
+                        <div className="rounded-xl border border-gray-200 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-900/40">
+                            <button
+                                type="button"
+                                onClick={() => setShowBirSection((s) => !s)}
+                                aria-expanded={showBirSection}
+                                className="flex w-full cursor-pointer items-center justify-between px-3 py-2.5 text-left text-xs font-semibold text-[var(--color-app-text-navy)] dark:text-slate-200"
                             >
-                                <path d="M6 9l6 6 6-6" />
-                            </svg>
-                        </button>
+                                <span className="flex items-center gap-2">
+                                    <span className="inline-flex h-5 items-center rounded bg-teal-100 px-1.5 text-[10px] font-bold uppercase tracking-wide text-teal-800 dark:bg-teal-900/50 dark:text-teal-300">
+                                        BIR
+                                    </span>
+                                    <span>
+                                        {isIncome
+                                            ? 'Tax labels (needed for the tax export)'
+                                            : 'Tax / BIR Metadata (Optional)'}
+                                    </span>
+                                </span>
+                                <svg
+                                    width="14"
+                                    height="14"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.5"
+                                    className="opacity-50 transition-transform"
+                                    style={{ transform: showBirSection ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                                >
+                                    <path d="M6 9l6 6 6-6" />
+                                </svg>
+                            </button>
 
-                        {showBirSection && (
-                            <div className="flex flex-col gap-3 border-t border-gray-200 px-3 py-3 dark:border-slate-700">
-                                <div>
-                                    <label htmlFor="coa-bir-income-category" className={labelClass}>
-                                        BIR Income / Expense Category
+                            {showBirSection && (
+                                <div className="flex flex-col gap-3 border-t border-gray-200 px-3 py-3 dark:border-slate-700">
+                                    <div>
+                                        <label htmlFor="coa-bir-income-category" className={labelClass}>
+                                            BIR Income / Expense Category
+                                        </label>
+                                        <select
+                                            id="coa-bir-income-category"
+                                            value={birIncomeCategory}
+                                            onChange={(e) => setBirIncomeCategory(e.target.value)}
+                                            className={inputClass}
+                                        >
+                                            <option value="">Not classified</option>
+                                            {birCategoryOptions(isIncome, birIncomeCategory).map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                    {opt.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label htmlFor="coa-vat-classification" className={labelClass}>
+                                            VAT Classification
+                                        </label>
+                                        <select
+                                            id="coa-vat-classification"
+                                            value={vatClassification}
+                                            onChange={(e) => {
+                                                const val = e.target.value as VatClassification | '';
+                                                setVatClassification(val);
+                                                if (val === 'vat_exempt') {
+                                                    setIsVatExempt(true);
+                                                }
+                                            }}
+                                            className={inputClass}
+                                        >
+                                            <option value="">Not classified</option>
+                                            {VAT_CLASSIFICATION_OPTIONS.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                    {opt.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label htmlFor="coa-default-atc" className={labelClass}>
+                                            Default ATC Code
+                                        </label>
+                                        <input
+                                            id="coa-default-atc"
+                                            type="text"
+                                            value={defaultAtcCode}
+                                            onChange={(e) => setDefaultAtcCode(e.target.value)}
+                                            placeholder="e.g. WC158, WI010, PT010"
+                                            maxLength={16}
+                                            className={`${inputClass} font-mono uppercase`}
+                                        />
+                                    </div>
+
+                                    <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                                        <input
+                                            type="checkbox"
+                                            checked={isVatExempt}
+                                            onChange={(e) => setIsVatExempt(e.target.checked)}
+                                            className="h-4 w-4 cursor-pointer rounded accent-[#2a9d8f]"
+                                        />
+                                        <span>VAT-Exempt Account</span>
                                     </label>
-                                    <select
-                                        id="coa-bir-income-category"
-                                        value={birIncomeCategory}
-                                        onChange={(e) => setBirIncomeCategory(e.target.value)}
-                                        className={inputClass}
-                                    >
-                                        <option value="">Not classified</option>
-                                        {birCategoryOptions(isIncome, birIncomeCategory).map((opt) => (
-                                            <option key={opt.value} value={opt.value}>
-                                                {opt.label}
-                                            </option>
-                                        ))}
-                                    </select>
                                 </div>
-
-                                <div>
-                                    <label htmlFor="coa-vat-classification" className={labelClass}>
-                                        VAT Classification
-                                    </label>
-                                    <select
-                                        id="coa-vat-classification"
-                                        value={vatClassification}
-                                        onChange={(e) => {
-                                            const val = e.target.value as VatClassification | '';
-                                            setVatClassification(val);
-                                            if (val === 'vat_exempt') {
-                                                setIsVatExempt(true);
-                                            }
-                                        }}
-                                        className={inputClass}
-                                    >
-                                        <option value="">Not classified</option>
-                                        {VAT_CLASSIFICATION_OPTIONS.map((opt) => (
-                                            <option key={opt.value} value={opt.value}>
-                                                {opt.label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-
-                                <div>
-                                    <label htmlFor="coa-default-atc" className={labelClass}>
-                                        Default ATC Code
-                                    </label>
-                                    <input
-                                        id="coa-default-atc"
-                                        type="text"
-                                        value={defaultAtcCode}
-                                        onChange={(e) => setDefaultAtcCode(e.target.value)}
-                                        placeholder="e.g. WC158, WI010, PT010"
-                                        maxLength={16}
-                                        className={`${inputClass} font-mono uppercase`}
-                                    />
-                                </div>
-
-                                <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                                    <input
-                                        type="checkbox"
-                                        checked={isVatExempt}
-                                        onChange={(e) => setIsVatExempt(e.target.checked)}
-                                        className="h-4 w-4 cursor-pointer rounded accent-[#2a9d8f]"
-                                    />
-                                    <span>VAT-Exempt Account</span>
-                                </label>
-                            </div>
-                        )}
-                    </div>
+                            )}
+                        </div>
+                    )}
                 </div>
 
                 {isEditMode && onDeactivate && (

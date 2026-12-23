@@ -4,6 +4,7 @@ pub mod category_activity;
 pub mod category_resolver;
 pub mod classification;
 pub mod coa;
+pub mod country;
 pub mod exchange_rate;
 pub mod forms_payload;
 pub mod journal;
@@ -36,6 +37,7 @@ pub use coa::{
     CoaPreset, CoaPresetApplyResult, CoaPresetCatalog, CoaPresetPreview, apply_coa_preset,
     apply_coa_preset_with_options, preset_catalog, preview_coa_preset, seed_ph_bir_tax_codes, seed_preset_tax_codes,
 };
+pub use country::{COUNTRY_CODES, PHILIPPINES, normalize_country};
 pub use exchange_rate::{ConvertedAmount, ExchangeRateService};
 pub use forms_payload::{ExportProblem, FormsPayload, full_tin};
 pub use journal::{

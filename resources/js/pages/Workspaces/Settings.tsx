@@ -29,6 +29,7 @@ import { MultiCheckboxCombobox } from '@/components/ui/MultiCheckboxCombobox';
 import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
 import { COMMON_TIMEZONES, SUPPORTED_CURRENCIES, WEBHOOK_EVENT_OPTIONS, WORKSPACE_ROLE_META } from '@/lib/constants';
+import { countryOptions } from '@/lib/country';
 import { getCsrfHeaders } from '@/lib/csrf';
 import { WORKSPACE_ROLES, canManageWorkspace, workspacePath } from '@/types/books';
 import type {
@@ -51,6 +52,7 @@ export interface WorkspaceSettingsProps {
     hasPostedJournals?: boolean;
     fiscalYearStartMonth?: number;
     taxId?: string | null;
+    countryCodes: string[];
     members?: WorkspaceMember[];
     invitations?: WorkspaceInvitation[];
     categoryMappings?: CategoryMappingItem[];
@@ -112,6 +114,7 @@ export default function WorkspaceSettings({
     hasPostedJournals = false,
     fiscalYearStartMonth = 1,
     taxId = null,
+    countryCodes,
     members = EMPTY_MEMBERS,
     invitations = EMPTY_INVITATIONS,
     categoryMappings = EMPTY_MAPPINGS,
@@ -192,7 +195,10 @@ export default function WorkspaceSettings({
         timezone: workspace?.timezone ?? 'Asia/Manila',
         fiscal_year_start_month: String(fiscalYearStartMonth),
         tax_id: taxId ?? '',
+        country_code: workspace?.country_code ?? '',
     });
+    const countries = useMemo(() => countryOptions(countryCodes), [countryCodes]);
+    const isPhilippine = generalForm.data.country_code === 'PH';
 
     const inviteForm = useForm({
         email: '',
@@ -271,7 +277,10 @@ export default function WorkspaceSettings({
                 name: data.name,
                 functional_currency: data.functional_currency,
                 timezone: data.timezone,
-                ...(data.tax_id !== (taxId ?? '') ? { tax_id: data.tax_id } : {}),
+                ...(data.country_code === 'PH' && data.tax_id !== (taxId ?? '') ? { tax_id: data.tax_id } : {}),
+                ...(data.country_code && data.country_code !== workspace?.country_code
+                    ? { country_code: data.country_code }
+                    : {}),
                 ...(Number.isInteger(month) && month >= 1 && month <= 12 ? { fiscal_year_start_month: month } : {}),
             };
         });
@@ -723,28 +732,54 @@ export default function WorkspaceSettings({
 
                             <div>
                                 <label
-                                    htmlFor="settings-tax-id"
+                                    htmlFor="settings-country"
                                     className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
                                 >
-                                    TIN
+                                    Country of the Business
                                 </label>
-                                <input
-                                    id="settings-tax-id"
-                                    type="text"
+                                <Combobox
+                                    id="settings-country"
+                                    options={countries}
+                                    value={generalForm.data.country_code}
+                                    ariaLabel="Country of the business"
+                                    onChange={(val) => generalForm.setData('country_code', val)}
+                                    placeholder="Select country..."
+                                    searchPlaceholder="Search country..."
                                     disabled={!canManage}
-                                    value={generalForm.data.tax_id}
-                                    placeholder="123-456-789-00000"
-                                    aria-describedby="settings-tax-id-help"
-                                    onChange={(e) => generalForm.setData('tax_id', e.target.value)}
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none disabled:opacity-60 sm:max-w-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    className="sm:max-w-xs"
                                 />
-                                <p
-                                    id="settings-tax-id-help"
-                                    className="mt-1 text-[11px] text-slate-500 dark:text-slate-400"
-                                >
-                                    The BIR number of the business, with its branch code. Buwiz Forms needs it.
+                                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                    This changes only the tax screens that Books shows. Categories and entries stay the
+                                    same.
                                 </p>
                             </div>
+
+                            {isPhilippine && (
+                                <div>
+                                    <label
+                                        htmlFor="settings-tax-id"
+                                        className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                                    >
+                                        TIN
+                                    </label>
+                                    <input
+                                        id="settings-tax-id"
+                                        type="text"
+                                        disabled={!canManage}
+                                        value={generalForm.data.tax_id}
+                                        placeholder="123-456-789-00000"
+                                        aria-describedby="settings-tax-id-help"
+                                        onChange={(e) => generalForm.setData('tax_id', e.target.value)}
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none disabled:opacity-60 sm:max-w-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                    />
+                                    <p
+                                        id="settings-tax-id-help"
+                                        className="mt-1 text-[11px] text-slate-500 dark:text-slate-400"
+                                    >
+                                        The BIR number of the business, with its branch code. Buwiz Forms needs it.
+                                    </p>
+                                </div>
+                            )}
 
                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                                 <div>
