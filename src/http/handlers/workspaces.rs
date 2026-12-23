@@ -618,7 +618,7 @@ pub async fn update_settings(
         Sometimes::Present(Some(_)) => {
             laravel::abort!(
                 422,
-                "Enter the TIN with a branch code of 3 or 4 digits, for example 123-456-789-000"
+                "Enter the TIN with a branch code of 3 to 5 digits, for example 123-456-789-00000"
             );
         }
     };

@@ -77,10 +77,11 @@ fn problem(code: &'static str, message: impl Into<String>) -> ExportProblem {
     }
 }
 
-/// Forms matches a taxpayer by 12 digits, or 13 when the branch code has 4.
+/// The TIN with its branch code in 5 digits, as the BIR writes it now. Older ones have 3 or 4.
 pub fn full_tin(raw: &str) -> Option<String> {
     let digits: String = raw.chars().filter(|c| !matches!(c, '-' | ' ')).collect();
-    (matches!(digits.len(), 12 | 13) && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+    ((12..=14).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("{}{:0>5}", &digits[..9], &digits[9..]))
 }
 
 impl FormsPayload {
@@ -242,9 +243,11 @@ mod tests {
 
     #[test]
     fn a_tin_needs_its_branch_code() {
-        assert_eq!(full_tin("123-456-789-000").as_deref(), Some("123456789000"));
-        assert_eq!(full_tin("123 456 789 0000").as_deref(), Some("1234567890000"));
-        for raw in ["", "123-456-789", "123-456-789-00000", "123-456-789-00A"] {
+        assert_eq!(full_tin("123-456-789-000").as_deref(), Some("12345678900000"));
+        assert_eq!(full_tin("123-456-789-012").as_deref(), Some("12345678900012"));
+        assert_eq!(full_tin("123 456 789 0000").as_deref(), Some("12345678900000"));
+        assert_eq!(full_tin("123-456-789-00012").as_deref(), Some("12345678900012"));
+        for raw in ["", "123-456-789", "123-456-789-000000", "123-456-789-00A"] {
             assert_eq!(full_tin(raw), None, "{raw}");
         }
     }

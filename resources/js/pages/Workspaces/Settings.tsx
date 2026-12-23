@@ -733,7 +733,7 @@ export default function WorkspaceSettings({
                                     type="text"
                                     disabled={!canManage}
                                     value={generalForm.data.tax_id}
-                                    placeholder="123-456-789-000"
+                                    placeholder="123-456-789-00000"
                                     aria-describedby="settings-tax-id-help"
                                     onChange={(e) => generalForm.setData('tax_id', e.target.value)}
                                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none disabled:opacity-60 sm:max-w-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
