@@ -44,4 +44,4 @@ reasons. A missing or wrong date in the request also gets 422, with only `messag
 - An income account in the period has no tax labels.
 - The books are not in PHP, or the period is longer than 12 months.
 - One kind of income is below zero.
-- An income account has PT010, but its VAT label is not Non-VAT.
+- An income account has PT010, but its VAT label is not Non-VAT, or it is marked VAT-exempt.

@@ -53,7 +53,7 @@ async fn books() -> laravel::Result<Books> {
     let token = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         apply_coa_preset(ws_id, "PHP", CoaPreset::PhilippinesSmb).await?;
         db::query!(
-            "UPDATE accounts SET vat_classification = 'non_vat', default_atc_code = 'PT010'
+            "UPDATE accounts SET vat_classification = 'non_vat', default_atc_code = ' pt010'
              WHERE workspace_id = {ws_id} AND account_number IN ('40100', '40200')"
         )
         .update()
@@ -185,6 +185,22 @@ async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Ap
     assert_eq!(status, 422);
 
     let (ws_id, user_id) = (books.ws_id, books.user_id);
+    let exempt = async move |on: bool| {
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            db::query!(
+                "UPDATE accounts SET is_vat_exempt = {on} WHERE workspace_id = {ws_id} AND account_number = '40100'"
+            )
+            .update()
+            .await?;
+            Ok(())
+        })
+        .await
+    };
+    exempt(true).await?;
+    let (status, body) = export(&app, &books, REQUEST).await;
+    assert_eq!((status, codes(&body)), (422, vec!["percentage_tax_code"]));
+    exempt(false).await?;
+
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         // 300.25 of income less 300.254 is below zero, but it is 0.00 in centavos.
         post(ws_id, user_id, "40200", "10200", "300.254").await

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Number;
 
 use crate::accounting::TaxSummaryReport;
+use crate::accounting::reports::TaxIncomeSource;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum FormsIncomeCategory {
@@ -119,11 +120,12 @@ impl FormsPayload {
             ));
         }
         if report.income_sources.iter().any(|source| {
-            source.vat_classification != "non_vat" && is_non_vat_percentage_tax(source.atc_code.as_deref())
+            (source.is_vat_exempt || source.vat_classification != "non_vat") && atc(source).as_deref() == Some("PT010")
         }) {
             problems.push(problem(
+                // PT010 is the 3% tax of a seller who is not registered for VAT (Tax Code, section 116).
                 "percentage_tax_code",
-                "PT010 is only for income with the VAT label Non-VAT. Change the label or remove the code on the income account.",
+                "PT010 is only for income with the VAT label Non-VAT that is not VAT-exempt. Change the label or remove the code on the income account.",
             ));
         }
         let Some(tin) = tin.filter(|_| problems.is_empty()) else {
@@ -144,7 +146,7 @@ impl FormsPayload {
                     category: FormsIncomeCategory::from_labels(&source.bir_income_category, &source.vat_classification),
                     gross_amount: centavos(&source.gross_amount),
                     is_vat_exempt: source.is_vat_exempt || source.vat_classification == "vat_exempt",
-                    atc_code_override: source.atc_code.clone(),
+                    atc_code_override: atc(source),
                 })
                 .collect(),
             // Forms takes this amount from the percentage tax on Form 2551Q. The tax that Books records from Form 2307
@@ -163,9 +165,10 @@ impl FormsPayload {
     }
 }
 
-/// PT010 is the 3% tax of a seller who is not registered for VAT (Tax Code, section 116).
-fn is_non_vat_percentage_tax(atc: Option<&str>) -> bool {
-    atc.is_some_and(|code| code.trim().eq_ignore_ascii_case("PT010"))
+/// The code as the BIR writes it. Users type it by hand.
+fn atc(source: &TaxIncomeSource) -> Option<String> {
+    let code = source.atc_code.as_deref()?.trim().to_uppercase();
+    (!code.is_empty()).then_some(code)
 }
 
 /// Forms reads JSON numbers with at most two decimal places.
