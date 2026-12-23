@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Number;
 
 use crate::accounting::TaxSummaryReport;
+use crate::accounting::reports::TaxIncomeSource;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum FormsIncomeCategory {
@@ -118,10 +119,13 @@ impl FormsPayload {
                 "One kind of income is below zero for this period. Buwiz Forms reads only amounts of zero or more.",
             ));
         }
-        if report.creditable_withholdings.round(2) < zero {
+        if report.income_sources.iter().any(|source| {
+            (source.is_vat_exempt || source.vat_classification != "non_vat") && atc(source).as_deref() == Some("PT010")
+        }) {
             problems.push(problem(
-                "negative_withholding",
-                "Creditable withholding tax is below zero for this period. Buwiz Forms reads only amounts of zero or more.",
+                // PT010 is the 3% tax of a seller who is not registered for VAT (Tax Code, section 116).
+                "percentage_tax_code",
+                "PT010 is only for income with the VAT label Non-VAT that is not VAT-exempt. Change the label or remove the code on the income account.",
             ));
         }
         let Some(tin) = tin.filter(|_| problems.is_empty()) else {
@@ -142,10 +146,12 @@ impl FormsPayload {
                     category: FormsIncomeCategory::from_labels(&source.bir_income_category, &source.vat_classification),
                     gross_amount: centavos(&source.gross_amount),
                     is_vat_exempt: source.is_vat_exempt || source.vat_classification == "vat_exempt",
-                    atc_code_override: source.atc_code.clone(),
+                    atc_code_override: atc(source),
                 })
                 .collect(),
-            creditable_withholdings: centavos(&report.creditable_withholdings),
+            // Forms takes this amount from the percentage tax on Form 2551Q. The tax that Books records from Form 2307
+            // is income tax, which only an income tax return can use.
+            creditable_withholdings: centavos(&zero),
             previous_tax_paid: centavos(&zero),
             metadata: BTreeMap::from([
                 ("source", "buwiz-books".to_string()),
@@ -153,9 +159,16 @@ impl FormsPayload {
                 ("input_vat_total", text(&report.input_vat_total)),
                 ("net_vat_payable", text(&report.net_vat_payable)),
                 ("ewt_payable_total", text(&report.ewt_payable_total)),
+                ("creditable_income_tax_withheld", text(&report.creditable_withholdings)),
             ]),
         })
     }
+}
+
+/// The code as the BIR writes it. Users type it by hand.
+fn atc(source: &TaxIncomeSource) -> Option<String> {
+    let code = source.atc_code.as_deref()?.trim().to_uppercase();
+    (!code.is_empty()).then_some(code)
 }
 
 /// Forms reads JSON numbers with at most two decimal places.

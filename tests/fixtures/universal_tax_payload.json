@@ -18,13 +18,14 @@
             "atc_code_override": "PT010"
         }
     ],
-    "creditable_withholdings": 20.0,
+    "creditable_withholdings": 0.0,
     "previous_tax_paid": 0.0,
     "metadata": {
         "source": "buwiz-books",
         "output_vat_total": "0.00",
         "input_vat_total": "0.00",
         "net_vat_payable": "0.00",
-        "ewt_payable_total": "0.00"
+        "ewt_payable_total": "0.00",
+        "creditable_income_tax_withheld": "20.00"
     }
 }
