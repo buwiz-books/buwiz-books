@@ -65,7 +65,6 @@ pub async fn store(
     ))
 }
 
-/// The page the user wanted before they were asked to confirm, or else their home.
 fn next_page(request: &Request) -> Redirect {
     take_redirect(request, None).map_or_else(|| Redirect::route(auth::home, ()), Redirect::to)
 }

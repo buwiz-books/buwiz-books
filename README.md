@@ -190,7 +190,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `BROADCAST_CONNECTION` | `reverb` |
 | `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET` | Production Reverb credentials |
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
-| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP & workspace invitations). Without working email, new people can't create or join a workspace |
+| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP & workspace invitations). Without working email, new people can't create or join a workspace. `MAIL_MAILER` is `log` unless you set it, and then nobody gets an email |
 
 Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 

@@ -19,6 +19,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const { workspaces } = usePage<SharedProps>().props;
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendWait, setResendWait] = useState(codeSent ? RESEND_WAIT_SECONDS : 0);
+    const [sendFailed, setSendFailed] = useState(false);
 
     const sendForm = useForm({});
     const codeForm = useForm({ code: '' });
@@ -37,23 +38,28 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const sendCode = () => {
         sendForm.post('/verify-email/code', {
             preserveScroll: true,
+            replace: true,
+            onStart: () => setSendFailed(false),
             onSuccess: () => {
                 emptyCodeInput();
                 codeForm.clearErrors();
                 setResendWait(RESEND_WAIT_SECONDS);
             },
+            onHttpException: () => {
+                setSendFailed(true);
+                return false;
+            },
         });
     };
 
-    const confirm = (code: string) => {
-        if (codeForm.processing || code.length !== 6) return;
-        codeForm.transform(() => ({ code }));
+    const confirm = () => {
+        if (codeForm.processing) return;
         codeForm.post('/verify-email', { preserveScroll: true, onError: emptyCodeInput });
     };
 
     const handleSubmit = (event: FormEvent) => {
         event.preventDefault();
-        confirm(codeForm.data.code);
+        confirm();
     };
 
     const ThemeIcon = mode === 'dark' ? Moon : mode === 'system' ? Monitor : Sun;
@@ -79,17 +85,22 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     <h1 className="login-title">Confirm your email</h1>
                     <p className="login-subtitle">
                         {codeSent ? 'Enter the 6-digit code we sent to ' : "We'll send a 6-digit code to "}
-                        <strong className="font-semibold break-words text-slate-700 dark:text-slate-200">
+                        <strong className="font-semibold wrap-anywhere text-slate-700 dark:text-slate-200">
                             {email}
                         </strong>
                         . You need a confirmed email to create or join a workspace, and to invite people.
                     </p>
                 </div>
 
-                {status && (
+                {sendFailed && (
+                    <p role="alert" className="mb-4 text-center text-xs text-red-600 dark:text-red-400">
+                        We couldn&apos;t send a code. Try again in a few minutes.
+                    </p>
+                )}
+                {status && !sendFailed && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
                     >
                         {status}
                     </div>
@@ -147,26 +158,27 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     </div>
                 )}
 
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-slate-100 pt-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                    {workspaces.length > 0 && (
+                <div className="mt-6 border-t border-slate-100 pt-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    {workspaces.length > 0 ? (
                         <Link
                             href="/home"
                             className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
                         >
                             Not now, back to Books
                         </Link>
+                    ) : (
+                        <>
+                            Wrong address?{' '}
+                            <Link
+                                href="/logout"
+                                method="post"
+                                as="button"
+                                className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
+                            >
+                                Sign out
+                            </Link>
+                        </>
                     )}
-                    <span>
-                        Wrong address?{' '}
-                        <Link
-                            href="/logout"
-                            method="post"
-                            as="button"
-                            className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
-                        >
-                            Sign out
-                        </Link>
-                    </span>
                 </div>
             </div>
         </div>

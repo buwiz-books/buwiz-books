@@ -38,7 +38,7 @@ impl EmailOtpCode {
         .await?;
 
         let (id, lifetime) = (str::uuid(), Self::LIFETIME_MINUTES);
-        // Only the last code counts, and now() would be the same for every code sent in one transaction.
+        // Only the last code counts. Each test runs in one transaction, where now() never changes.
         db::query!(
             "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at, created_at)
              VALUES ({id}, {email}, (SELECT id FROM users WHERE email = {email}), {code_hash},

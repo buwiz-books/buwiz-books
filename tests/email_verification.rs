@@ -82,9 +82,7 @@ async fn a_new_person_confirms_their_email_before_creating_a_workspace(app: Appl
         .assert_status(403);
 
     let code = last_code(&mail, "new@books.test");
-    confirm(&app, &session, &code)
-        .await
-        .assert_redirect_to("/workspaces/create");
+    confirm(&app, &session, &code).await.assert_redirect_to("/home");
     app.post("/workspaces")
         .with_cookies_from(&session)
         .json(&workspace)
@@ -122,6 +120,12 @@ async fn an_invited_person_confirms_their_email_before_joining(app: Application)
     let session = sign_up(&app, &format!("/register?redirect={invitation}"), "invited@books.test").await;
     app.post(&accept).with_cookies_from(&session).await.assert_status(403);
     submit(&app, &session, &invitation, &accept, json!({}))
+        .await
+        .assert_redirect_to("/verify-email");
+    open_page(&app, &session, "/home")
+        .await
+        .assert_redirect_to("/workspaces/create");
+    open_page(&app, &session, "/workspaces/create")
         .await
         .assert_redirect_to("/verify-email");
 
@@ -164,20 +168,20 @@ async fn an_unconfirmed_member_keeps_working_but_cannot_invite(app: Application)
         .assert_redirect_to("/verify-email");
     mail.assert_nothing_sent();
 
-    open_page(&app, &session, "/workspaces/create")
-        .await
-        .assert_redirect_to("/verify-email");
-    open_page(&app, &session, "/verify-email")
-        .await
-        .assert_inertia()
-        .equals("codeSent", false);
+    let members = "/w/older-co/settings?tab=members";
+    open_page(
+        &app,
+        &session,
+        "/verify-email?redirect=%2Fw%2Folder-co%2Fsettings%3Ftab%3Dmembers",
+    )
+    .await
+    .assert_inertia()
+    .equals("codeSent", false);
     submit(&app, &session, "/verify-email", "/verify-email/code", json!({}))
         .await
         .assert_redirect_to("/verify-email");
     let code = last_code(&mail, &owner.email);
-    confirm(&app, &session, &code)
-        .await
-        .assert_redirect_to("/workspaces/create");
+    confirm(&app, &session, &code).await.assert_redirect_to(members);
 
     let resent = app.post("/verify-email/code").with_cookies_from(&session).await;
     resent.assert_ok();
@@ -206,9 +210,23 @@ async fn a_code_stops_working_after_five_wrong_tries(app: Application) {
 
     submit(&app, &session, "/verify-email", "/verify-email/code", json!({})).await;
     let code = last_code(&mail, "typo@books.test");
-    confirm(&app, &session, &code)
+    confirm(&app, &session, &code).await.assert_redirect_to("/home");
+}
+
+#[laravel::test]
+async fn new_codes_are_limited(app: Application) {
+    let _mail = mail::fake();
+    let session = sign_up(&app, "/register", "impatient@books.test").await;
+    for _ in 0..10 {
+        app.post("/verify-email/code")
+            .with_cookies_from(&session)
+            .await
+            .assert_ok();
+    }
+    app.post("/verify-email/code")
+        .with_cookies_from(&session)
         .await
-        .assert_redirect_to("/workspaces/create");
+        .assert_status(429);
 }
 
 fn app_with_resend() -> Application {
@@ -229,33 +247,62 @@ async fn a_failed_email_does_not_undo_the_sign_up(app: Application) {
         .equals("codeSent", false);
 }
 
+/// Sends a code to `email` and returns it.
+async fn send_code(email: &str) -> laravel::Result<String> {
+    let mut sent = String::new();
+    EmailOtpCode::send(email, |code| {
+        sent.clone_from(&code);
+        EmailVerificationMailable {
+            code,
+            expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+        }
+    })
+    .await?;
+    Ok(sent)
+}
+
+#[laravel::test(app = app_with_resend)]
+async fn a_new_code_replaces_the_last_one_once_its_email_is_sent(_app: Application) -> laravel::Result<()> {
+    let email = "again@books.test";
+    let mail = mail::fake();
+    let first = send_code(email).await?;
+    drop(mail);
+
+    let outage = client::fake().with("api.resend.com/*", 503);
+    assert!(send_code(email).await.is_err());
+    assert!(EmailOtpCode::is_usable(email).await?, "the first code still works");
+    drop(outage);
+
+    let _mail = mail::fake();
+    let second = send_code(email).await?;
+    assert!(!EmailOtpCode::redeem(email, &first).await?);
+    assert!(EmailOtpCode::redeem(email, &second).await?);
+    Ok(())
+}
+
 /// Tries the same code eight times at once, and returns how many tries were accepted.
 async fn accepted_at_once(email: &str, code: &str) -> laravel::Result<usize> {
     let accepted = task::map(0..8, 8, async |_| EmailOtpCode::redeem(email, code).await).await?;
     Ok(accepted.into_iter().filter(|accepted| *accepted).count())
 }
 
-/// Returns how many tries were accepted when eight right ones, eight wrong ones, and then eight right ones for the
-/// second address arrive at once, and how many tries that address used.
+/// Returns how many tries were accepted when eight wrong ones and then eight right ones for one address, and eight
+/// right ones for another, arrive at once, and how many tries the first address used.
 async fn tries_at_once() -> laravel::Result<([usize; 3], Option<i32>)> {
-    let mail = mail::fake();
-    let mut codes = Vec::new();
-    for email in ["once@books.test", "guessed@books.test"] {
-        EmailOtpCode::send(email, |code| EmailVerificationMailable {
-            code,
-            expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
-        })
-        .await?;
-        codes.push(last_code(&mail, email));
-    }
+    let _mail = mail::fake();
+    let guessed = send_code("guessed@books.test").await?;
+    let once = send_code("once@books.test").await?;
 
-    let once = accepted_at_once("once@books.test", &codes[0]).await?;
-    let guessed = accepted_at_once("guessed@books.test", "no code").await?;
-    let late = accepted_at_once("guessed@books.test", &codes[1]).await?;
+    // The wrong tries come first and open all the connections, so the right ones really arrive together.
+    let accepted = [
+        accepted_at_once("guessed@books.test", "no code").await?,
+        accepted_at_once("guessed@books.test", &guessed).await?,
+        accepted_at_once("once@books.test", &once).await?,
+    ];
     let counted = db::query!("SELECT attempts FROM email_otp_codes WHERE email = 'guessed@books.test'")
         .scalar()
         .await?;
-    Ok(([once, guessed, late], counted))
+    Ok((accepted, counted))
 }
 
 #[laravel::test]
@@ -264,6 +311,6 @@ async fn codes_tried_at_the_same_time_stay_within_the_limits(_app: Application) 
     let outcome = external_app.scope(tries_at_once).await;
     external_database::drop_database(database).await?;
 
-    assert_eq!(outcome?, ([1, 0, 0], Some(5)));
+    assert_eq!(outcome?, ([0, 0, 1], Some(5)));
     Ok(())
 }

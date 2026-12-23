@@ -188,9 +188,7 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
     }
 
     if is_inertia {
-        let after_verification = take_redirect(input.request(), input.redirect.as_deref())
-            .unwrap_or_else(|| "/workspaces/create".to_string());
-        stash_redirect(input.request(), Some(&after_verification));
+        stash_redirect(input.request(), input.redirect.as_deref());
         return Ok(see_other("/verify-email"));
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent } from 'react';
 
 const LENGTH = 6;
@@ -15,8 +15,6 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
     const [digits, setDigits] = useState(toDigits(''));
     const boxes = useRef<Array<HTMLInputElement | null>>([]);
     const errorId = useId();
-
-    useEffect(() => boxes.current[0]?.focus(), []);
 
     const fill = (next: string[]) => {
         setDigits(next);
@@ -52,13 +50,7 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
 
     return (
         <>
-            <div
-                className="login-otp-row"
-                role="group"
-                aria-label="6-digit verification code"
-                aria-describedby={error ? errorId : undefined}
-                onPaste={handlePaste}
-            >
+            <div className="login-otp-row" role="group" aria-label="6-digit verification code" onPaste={handlePaste}>
                 {digits.map((digit, index) => (
                     <input
                         key={index}
@@ -70,9 +62,13 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
                         maxLength={index === 0 ? LENGTH : 1}
                         aria-label={`Verification code digit ${index + 1}`}
                         aria-invalid={Boolean(error)}
+                        aria-describedby={error && index === 0 ? errorId : undefined}
                         autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                        autoFocus={index === 0}
                         value={digit}
                         onFocus={(event) => event.currentTarget.select()}
+                        // The digit stays selected after a second click, so typing replaces it.
+                        onMouseUp={(event) => event.preventDefault()}
                         onChange={(event) => handleChange(index, event.target.value)}
                         onKeyDown={(event) => handleKeyDown(index, event)}
                         className="login-otp-input"

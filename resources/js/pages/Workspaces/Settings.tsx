@@ -871,7 +871,7 @@ export default function WorkspaceSettings({
                                         className="flex h-9 items-center gap-2 rounded-xl bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#23867a]"
                                     >
                                         <MailCheck className="h-4 w-4" />
-                                        Confirm your email to invite
+                                        Confirm your email to invite members
                                     </Link>
                                 )}
                             </div>

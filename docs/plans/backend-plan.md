@@ -44,7 +44,7 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
 
 ### 2.2 Invitation Flow
 
-1. `owner` or `admin` with a confirmed email creates invitation (`POST /workspaces/{workspace}/invitations`) -> generates 32-byte random token, stores `token_hash`, queues notification email (`laravel::mail` / `laravel::notification`).
+1. `owner` or `admin` with a confirmed email creates invitation (`POST /w/{slug}/invitations`) -> generates a random 40-character token, stores `token_hash`, and emails the link during the request (`laravel::mail`).
 2. Invitee opens `/invitations/{token}`:
    - If logged out -> registers or logs in (redirected back with token preserved).
    - If their email isn't confirmed yet -> enters the 6-digit code from `/verify-email` first (redirected back to the invitation).
