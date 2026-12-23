@@ -224,7 +224,7 @@ Enables `buwiz-forms` and future companion services (`bills`, `payments`) to sub
 
 1. **Bootstrap & Config**
    - `laravel new --rust books` (enable `database-postgres`, `inertia`, `reverb` in `Cargo.toml`).
-   - Configure dual PostgreSQL connections (`default` -> `app_runtime`, `admin` -> a system role with `BYPASSRLS`, see §2.4) in `src/config/database.rs`. Tests use one login.
+   - Configure dual PostgreSQL connections (`default` -> `app_runtime`, `admin` -> a system role with `BYPASSRLS`, see §2.4) in `src/config/database.rs`. Tests use one login, except `tests/production_start.rs`, which uses both.
    - Set up `build.rs` with `cargo::rerun-if-changed=database/migrations`.
 2. **Migrations (`database/migrations/`, forward-only)**
    1. Framework tables: `laravel::cache::tables!()`, `laravel::queue::tables!()`, `laravel::session::table!()`.

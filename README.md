@@ -163,6 +163,8 @@ ALTER ROLE <admin-login> BYPASSRLS;
 GRANT app_runtime TO <admin-login>;
 ```
 
+   If the app already runs with that login, restart the server and the workers afterwards. Connections that are already open can keep hiding the workspaces.
+
 4. Point `DATABASE_URL` at `books_app` so every workspace query is enforced by PostgreSQL RLS, and point `ADMIN_DATABASE_URL` at `books_admin`. If `ADMIN_DATABASE_URL` is missing or the same as `DATABASE_URL`, the app starts, but nobody can create or open a workspace.
 
 With `APP_ENV=production`, the HTTP server, the queue workers and the scheduler check the `DATABASE_URL` login when they start. They stop with a message if it is a superuser or has `BYPASSRLS`. Other commands, such as `migrate`, are not checked.
