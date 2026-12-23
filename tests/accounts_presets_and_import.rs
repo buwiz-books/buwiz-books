@@ -99,9 +99,98 @@ async fn accounts_presets_and_import_enforce_manage_coa_rbac(app: Application) -
         cat.assert_status(200);
         let body: Value = cat.json();
         assert_eq!(body["recommended_preset_id"], "philippines_smb");
-        assert_eq!(body["presets"].as_array().unwrap().len(), 2);
+        assert_eq!(body["presets"].as_array().unwrap().len(), 4);
     }
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner Non VAT", "owner-non-vat@example.com").await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Non VAT Co", "slug": "non-vat-co", "coa_preset": "philippines_smb_non_vat" }))
+        .await
+        .assert_status(201);
+
+    let (wrong, tax_codes): (i64, i64) = with_admin_context(async move || {
+        let wrong: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+             WHERE w.slug = 'non-vat-co' AND a.account_number IN ('40100', '40200')
+               AND (a.vat_classification, a.default_atc_code) IS DISTINCT FROM ('non_vat', 'PT010')"
+        )
+        .scalar()
+        .await?;
+        let tax_codes: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM tax_codes t JOIN workspaces w ON w.id = t.workspace_id
+             WHERE w.slug = 'non-vat-co' AND (t.tax_type = 'vat' OR t.code = 'NON-VAT-3')"
+        )
+        .scalar()
+        .await?;
+        Ok((wrong.unwrap_or(-1), tax_codes.unwrap_or(0)))
+    })
+    .await?;
+    assert_eq!(wrong, 0);
+    assert_eq!(tax_codes, 1, "only the 3% code, and no VAT code");
+
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'Prepaid rent', subtype = 'prepaid_expenses' WHERE account_number = '12200'
+               AND workspace_id = (SELECT id FROM workspaces WHERE slug = 'non-vat-co')"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview: Value = app
+        .post("/w/non-vat-co/accounts/presets/preview")
+        .acting_as(&owner)
+        .json(json!({ "preset_id": "philippines_smb" }))
+        .await
+        .json();
+    let warnings = preview["warnings"].as_array().expect("warnings");
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.as_str().is_some_and(|w| w.contains("keeps its VAT label")))
+            .count(),
+        2,
+        "{preview}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("Prepaid rent (12200)"))),
+        "{preview}"
+    );
+
+    let preview: Value = app
+        .post("/w/non-vat-co/accounts/presets/preview")
+        .acting_as(&owner)
+        .json(json!({ "preset_id": "philippines_smb_8_percent" }))
+        .await
+        .json();
+    let warnings = preview["warnings"].to_string();
+    assert_eq!(warnings.matches("keeps the 3% tax code").count(), 2, "{preview}");
+
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Eight Co", "slug": "eight-co", "coa_preset": "philippines_smb_8_percent" }))
+        .await
+        .assert_status(201);
+    let percentage_tax: Option<i64> = with_admin_context(async move || {
+        db::query!(
+            "SELECT (SELECT COUNT(*) FROM accounts a WHERE a.workspace_id = w.id
+                       AND (a.default_atc_code IS NOT NULL OR (a.account_type = 'revenue' AND a.vat_classification = 'vatable')))
+                  + (SELECT COUNT(*) FROM tax_codes t WHERE t.workspace_id = w.id AND t.tax_type IN ('vat', 'percentage'))
+             FROM workspaces w WHERE w.slug = 'eight-co'"
+        )
+        .scalar()
+        .await
+    })
+    .await?;
+    assert_eq!(percentage_tax, Some(0));
     Ok(())
 }
 

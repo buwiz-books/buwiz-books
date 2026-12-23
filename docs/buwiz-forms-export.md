@@ -15,23 +15,31 @@ Buwiz Forms reads one JSON format, `UniversalTaxPayload` (`crates/bir-core/src/i
 | Income category in Books | VAT classification | Category in Forms |
 |---|---|---|
 | Professional and Service Fees | any | `ProfessionalServices` |
-| Sales of Goods and Services, Gross Sales, Gross Receipts | VATable or zero-rated | `BusinessVat` |
-| Sales of Goods and Services, Gross Sales, Gross Receipts | Non-VAT | `BusinessNonVat` |
-| Sales of Goods and Services, Gross Sales, Gross Receipts | VAT-exempt | `Other`, with the name in Books |
+| Sales of Goods and Services, Gross Sales, Gross Receipts, Rental Income | VATable or zero-rated | `BusinessVat` |
+| Sales of Goods and Services, Gross Sales, Gross Receipts, Rental Income | Non-VAT | `BusinessNonVat` |
+| Sales of Goods and Services, Gross Sales, Gross Receipts, Rental Income | VAT-exempt | `Other`, with the name in Books |
+| Income Under Final Tax | any | `PassiveIncome` |
+| Capital Gains | any | `CapitalGains` |
 | all others | any | `Other`, with the name in Books |
 
 VAT-exempt sales do not say whether the seller is registered for VAT, so Books does not choose a business category for
 them. `atc_code_override` is the default ATC of the income account.
 
 Forms needs a 2551Q code there to fill Form 2551Q. PT010 is the 3% tax of a seller who is not registered for VAT. Put it
-only on Non-VAT sales. Never put it on interest, exchange gains or exempt sales, or if the business uses the 8% income tax
+only on Non-VAT sales. A workspace that starts as "No, it pays the 3% tax" has it on its sales accounts. Never put it on interest, exchange gains or exempt sales, or if the business uses the 8% income tax
 rate.
+
+Without a code, Forms leaves out `BusinessVat`, `PassiveIncome`, `CapitalGains` and any `Other` income marked VAT-exempt, and
+names them in a warning. It refuses the file if other income has no code.
 
 ## Tax withheld by customers (Form 2307)
 
-`creditable_withholdings` is always 0. Forms takes that amount from the percentage tax on Form 2551Q, but the 2307 account
-in Books holds income tax (WI and WC codes), which only an income tax return can use. The amount is in `metadata` as
-`creditable_income_tax_withheld`. Percentage tax withheld (WB codes) must be typed in Forms.
+Books keeps the two kinds of withheld tax in two accounts:
+
+- **Percentage Tax Withheld** (subtype `percentage_tax_withheld`): creditable percentage tax (WB codes on Form 2307). It is
+  `creditable_withholdings`, which Forms takes from the percentage tax on Form 2551Q. Do not put final tax there.
+- **Creditable Withholding Tax** (subtype `cwt_asset`): income tax, with WI and WC codes. Only an income tax return can use
+  it, so it is in `metadata` as `creditable_income_tax_withheld`.
 
 The VAT totals and the withheld tax to pay have no field in the format. They are text values in `metadata`.
 
@@ -43,5 +51,9 @@ reasons. A missing or wrong date in the request also gets 422, with only `messag
 - The workspace has no TIN with its branch code (12 or 13 digits), or Forms asked for a different TIN.
 - An income account in the period has no tax labels.
 - The books are not in PHP, or the period is longer than 12 months.
-- One kind of income is below zero.
-- An income account has PT010, but its VAT label is not Non-VAT, or it is marked VAT-exempt.
+- One kind of income, or the percentage tax withheld, is below zero.
+- An income account has PT010, but its VAT label is not Non-VAT, it is marked VAT-exempt, or its category is
+  exempt, under final tax or a capital gain.
+
+Form 2551Q is only for a business that pays the 3% tax. With the 8% income tax rate, sales have no code, so Forms refuses
+the file for that form.

@@ -57,6 +57,7 @@ pub enum CanonicalSubtype {
     PrepaidExpense,
     TaxAsset,
     CwtAsset,
+    PercentageTaxWithheld,
     FixedAsset,
     AccumulatedDepreciation,
     IntangibleAsset,
@@ -99,6 +100,7 @@ impl CanonicalSubtype {
         Self::PrepaidExpense,
         Self::TaxAsset,
         Self::CwtAsset,
+        Self::PercentageTaxWithheld,
         Self::FixedAsset,
         Self::AccumulatedDepreciation,
         Self::IntangibleAsset,
@@ -140,6 +142,7 @@ impl CanonicalSubtype {
             | Self::PrepaidExpense
             | Self::TaxAsset
             | Self::CwtAsset
+            | Self::PercentageTaxWithheld
             | Self::AccumulatedDepreciation
             | Self::AccountsPayable
             | Self::CreditCard
@@ -187,6 +190,7 @@ impl FromStr for CanonicalSubtype {
             "prepaid_expense" => Ok(Self::PrepaidExpense),
             "tax_asset" => Ok(Self::TaxAsset),
             "cwt_asset" => Ok(Self::CwtAsset),
+            "percentage_tax_withheld" => Ok(Self::PercentageTaxWithheld),
             "fixed_asset" | "fixed_assets" => Ok(Self::FixedAsset),
             "accumulated_depreciation" => Ok(Self::AccumulatedDepreciation),
             "intangible_asset" | "intangible_assets" => Ok(Self::IntangibleAsset),
@@ -425,7 +429,9 @@ pub struct TaxSummaryReport {
     pub unlabelled_income: Vec<UnlabelledIncome>,
     pub tax_code_aggregates: Vec<TaxCodeAggregate>,
     pub tagged_other_accounts: Vec<TaggedAccount>,
+    /// Income tax withheld by customers.
     pub creditable_withholdings: Decimal,
+    pub percentage_tax_withheld: Decimal,
     pub ewt_payable_total: Decimal,
     pub output_vat_total: Decimal,
     pub input_vat_total: Decimal,
@@ -1398,7 +1404,7 @@ impl TaxExportService {
                     a.name AS account_name,
                     a.account_type,
                     (a.account_type IN ('asset', 'liability')
-                     AND (a.subtype IN ('tax_asset', 'cwt_asset', 'tax_liability')
+                     AND (a.subtype IN ('tax_asset', 'cwt_asset', 'percentage_tax_withheld', 'tax_liability')
                           OR a.id = tc.account_id
                           OR EXISTS (
                               SELECT 1 FROM category_mappings cm
@@ -1548,6 +1554,22 @@ impl TaxExportService {
         .await?;
         let creditable_withholdings = creditable_withholdings.unwrap_or_else(|| Decimal::from(0));
 
+        let percentage_tax_withheld: Option<Decimal> = db::query!(
+            "SELECT COALESCE(SUM(jl.debit - jl.credit), 0)
+             FROM journal_lines jl
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             INNER JOIN accounts a ON a.id = jl.account_id
+             WHERE jl.workspace_id = {workspace_id}
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND a.account_type = 'asset'
+               AND a.subtype = 'percentage_tax_withheld'"
+        )
+        .scalar()
+        .await?;
+        let percentage_tax_withheld = percentage_tax_withheld.unwrap_or_else(|| Decimal::from(0));
+
         let net_vat_payable = output_vat_total.clone() - input_vat_total.clone();
         Ok(TaxSummaryReport {
             workspace_id,
@@ -1561,6 +1583,7 @@ impl TaxExportService {
             tax_code_aggregates,
             tagged_other_accounts: tagged_other_accounts.into_values().collect(),
             creditable_withholdings,
+            percentage_tax_withheld,
             ewt_payable_total,
             output_vat_total,
             input_vat_total,

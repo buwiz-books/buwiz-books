@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::accounting::{
     AccountService, CoaPreset, ReportService, apply_coa_preset, date_in_timezone, full_tin, is_valid_timezone,
-    normalize_currency, seed_ph_bir_tax_codes,
+    normalize_currency, seed_preset_tax_codes,
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::migration::write_authority::assert_operational_write_allowed;
@@ -173,9 +173,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
 
         if let Some(preset) = preset {
             apply_coa_preset(ws_id, &ws.functional_currency, preset).await?;
-            if preset == CoaPreset::PhilippinesSmb {
-                seed_ph_bir_tax_codes(ws_id).await?;
-            }
+            seed_preset_tax_codes(ws_id, preset).await?;
         }
 
         Ok(ws)

@@ -15,6 +15,10 @@ use crate::migration::write_authority::assert_operational_write_allowed;
 #[serde(rename_all = "snake_case")]
 pub enum CoaPreset {
     PhilippinesSmb,
+    PhilippinesSmbNonVat,
+    /// Not registered for VAT, with the 8% income tax rate, which replaces the 3% percentage tax.
+    #[serde(rename = "philippines_smb_8_percent")]
+    PhilippinesSmbEightPercent,
     GeneralSmallBusiness,
 }
 
@@ -22,15 +26,23 @@ impl CoaPreset {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PhilippinesSmb => "philippines_smb",
+            Self::PhilippinesSmbNonVat => "philippines_smb_non_vat",
+            Self::PhilippinesSmbEightPercent => "philippines_smb_8_percent",
             Self::GeneralSmallBusiness => "general_small_business",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::PhilippinesSmb => "Philippines SMB (BIR Ready)",
+            Self::PhilippinesSmb => "Philippines SMB (VAT-Registered)",
+            Self::PhilippinesSmbNonVat => "Philippines SMB (Non-VAT, 3% Tax)",
+            Self::PhilippinesSmbEightPercent => "Philippines SMB (Non-VAT, 8% Rate)",
             Self::GeneralSmallBusiness => "General Small Business",
         }
+    }
+
+    pub fn is_philippine(self) -> bool {
+        self != Self::GeneralSmallBusiness
     }
 }
 
@@ -125,7 +137,23 @@ pub fn preset_catalog(applied_preset_id: Option<&str>, functional_currency: &str
                 id: CoaPreset::PhilippinesSmb.as_str(),
                 version: 1,
                 label: CoaPreset::PhilippinesSmb.label(),
-                description: "5-digit Philippine SMB chart of accounts with BIR VAT, EWT, and Percentage Tax mappings.",
+                description: "5-digit Philippine SMB chart of accounts with BIR VAT, EWT, and Percentage Tax mappings. Sales are VATable.",
+                industries: &["Services", "Retail", "Consulting", "Agency"],
+                account_count: ph_count,
+            },
+            CoaPresetSummary {
+                id: CoaPreset::PhilippinesSmbNonVat.as_str(),
+                version: 1,
+                label: CoaPreset::PhilippinesSmbNonVat.label(),
+                description: "The same accounts for a business that is not registered for VAT. Sales have the 3% percentage tax code PT010, and there are no VAT tax codes.",
+                industries: &["Services", "Retail", "Consulting", "Agency"],
+                account_count: ph_count,
+            },
+            CoaPresetSummary {
+                id: CoaPreset::PhilippinesSmbEightPercent.as_str(),
+                version: 1,
+                label: CoaPreset::PhilippinesSmbEightPercent.label(),
+                description: "The same accounts for a business that is not registered for VAT and uses the 8% income tax rate. Sales have no percentage tax code.",
                 industries: &["Services", "Retail", "Consulting", "Agency"],
                 account_count: ph_count,
             },
@@ -147,12 +175,15 @@ impl FromStr for CoaPreset {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "philippines_smb" => Ok(Self::PhilippinesSmb),
+            "philippines_smb_non_vat" => Ok(Self::PhilippinesSmbNonVat),
+            "philippines_smb_8_percent" => Ok(Self::PhilippinesSmbEightPercent),
             "general_small_business" => Ok(Self::GeneralSmallBusiness),
             other => Err(format!("unknown COA preset: {other}")),
         }
     }
 }
 
+#[derive(Clone)]
 struct AccountSpec {
     number: &'static str,
     name: &'static str,
@@ -405,6 +436,7 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
+const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
 
 const PHILIPPINES_EXTRA_ACCOUNTS: &[AccountSpec] = &[
     AccountSpec {
@@ -414,6 +446,18 @@ const PHILIPPINES_EXTRA_ACCOUNTS: &[AccountSpec] = &[
         subtype: "cwt_asset",
         normal_balance: "debit",
         is_system: true,
+        bir_income_category: None,
+        vat_classification: None,
+        is_vat_exempt: false,
+        default_atc_code: None,
+    },
+    AccountSpec {
+        number: PERCENTAGE_TAX_WITHHELD_NUMBER,
+        name: "Percentage Tax Withheld (Form 2307)",
+        account_type: "asset",
+        subtype: "percentage_tax_withheld",
+        normal_balance: "debit",
+        is_system: false,
         bir_income_category: None,
         vat_classification: None,
         is_vat_exempt: false,
@@ -514,16 +558,44 @@ const PHILIPPINES_TAX_MAPPINGS: &[MappingSpec] = &[
     },
 ];
 
+fn preset_specs(preset: CoaPreset) -> Vec<AccountSpec> {
+    let mut specs = COMMON_ACCOUNTS.to_vec();
+    if preset.is_philippine() {
+        specs.extend_from_slice(PHILIPPINES_EXTRA_ACCOUNTS);
+    }
+    for spec in &mut specs {
+        match preset {
+            CoaPreset::PhilippinesSmb => {}
+            CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => {
+                if spec.vat_classification == Some("vatable") && spec.account_type == "revenue" {
+                    spec.vat_classification = Some("non_vat");
+                    spec.default_atc_code = Some("PT010");
+                }
+                if preset == CoaPreset::PhilippinesSmbEightPercent {
+                    spec.default_atc_code = None;
+                }
+                if spec.number == "40100" {
+                    spec.name = "Sales Revenue";
+                }
+            }
+            CoaPreset::GeneralSmallBusiness => {
+                spec.bir_income_category = None;
+                spec.vat_classification = None;
+                spec.is_vat_exempt = false;
+                spec.default_atc_code = None;
+            }
+        }
+    }
+    specs
+}
+
 /// Applies a COA preset idempotently without deleting existing workspace accounts.
 pub async fn apply_coa_preset(workspace_id: Uuid, currency_code: &str, preset: CoaPreset) -> laravel::Result<usize> {
     assert_operational_write_allowed(workspace_id).await?;
     let currency = normalize_currency(currency_code)?;
-    let include_ph_tax = preset == CoaPreset::PhilippinesSmb;
+    let include_ph_tax = preset.is_philippine();
 
-    let mut specs: Vec<&AccountSpec> = COMMON_ACCOUNTS.iter().collect();
-    if include_ph_tax {
-        specs.extend(PHILIPPINES_EXTRA_ACCOUNTS.iter());
-    }
+    let specs = preset_specs(preset);
 
     let mut number_to_id: HashMap<&str, Uuid> = HashMap::new();
 
@@ -539,10 +611,6 @@ pub async fn apply_coa_preset(workspace_id: Uuid, currency_code: &str, preset: C
             id
         } else {
             let id = str::uuid();
-            let bir_income_category = if include_ph_tax { spec.bir_income_category } else { None };
-            let vat_classification = if include_ph_tax { spec.vat_classification } else { None };
-            let is_vat_exempt = if include_ph_tax { spec.is_vat_exempt } else { false };
-            let default_atc_code = if include_ph_tax { spec.default_atc_code } else { None };
 
             db::query!(
                 "INSERT INTO accounts (
@@ -553,8 +621,8 @@ pub async fn apply_coa_preset(workspace_id: Uuid, currency_code: &str, preset: C
                  VALUES (
                      {id}, {workspace_id}, {spec.number}, {spec.name}, {spec.account_type},
                      {spec.subtype}, {spec.normal_balance}, {currency}, {spec.is_system}, true,
-                     {bir_income_category}, {vat_classification}, {is_vat_exempt},
-                     {default_atc_code}
+                     {spec.bir_income_category}, {spec.vat_classification}, {spec.is_vat_exempt},
+                     {spec.default_atc_code}
                  )"
             )
             .insert()
@@ -610,6 +678,8 @@ struct ExistingAccountRow {
     account_type: String,
     subtype: Option<String>,
     is_active: bool,
+    vat_classification: Option<String>,
+    default_atc_code: Option<String>,
 }
 
 #[derive(Debug, Clone, laravel::db::FromRow)]
@@ -653,13 +723,12 @@ fn allocate_non_conflicting_number(base: &str, used: &mut HashSet<String>) -> St
     }
 }
 
-/// The number 12100 can already belong to an unrelated asset account. Its movements must not become tax credits, so an
-/// account without a subtype counts only when it has the name from the preset.
-fn has_other_use(account: &ExistingAccountRow) -> bool {
+/// The number of a withheld tax account can already belong to an unrelated asset account. Its movements must not become
+/// tax credits, so an account without a subtype counts only when it has the name from the preset.
+fn has_other_use(account: &ExistingAccountRow, name: &str, subtype: &str) -> bool {
     match account.subtype.as_deref().map(str::trim) {
-        Some("cwt_asset") => false,
-        None | Some("") => !account.name.trim().eq_ignore_ascii_case(CWT_ACCOUNT_NAME),
-        Some(_) => true,
+        None | Some("") => !account.name.trim().eq_ignore_ascii_case(name),
+        Some(existing) => existing != subtype,
     }
 }
 
@@ -677,7 +746,7 @@ fn other_use_of_cwt_account<'a>(
     existing
         .iter()
         .find(|a| a.id == *id)
-        .filter(|a| has_other_use(a))
+        .filter(|a| has_other_use(a, CWT_ACCOUNT_NAME, "cwt_asset"))
         .map(|a| a.name.as_str())
 }
 
@@ -692,14 +761,12 @@ async fn build_preset_plan(
         )));
     }
 
-    let include_ph_tax = preset == CoaPreset::PhilippinesSmb;
-    let mut specs: Vec<&'static AccountSpec> = COMMON_ACCOUNTS.iter().collect();
-    if include_ph_tax {
-        specs.extend(PHILIPPINES_EXTRA_ACCOUNTS.iter());
-    }
+    let include_ph_tax = preset.is_philippine();
+    let specs = preset_specs(preset);
 
     let existing_accounts: Vec<ExistingAccountRow> = db::query!(
-        "SELECT id, account_number, name, account_type, subtype, is_active
+        "SELECT id, account_number, name, account_type, subtype, is_active, vat_classification,
+                default_atc_code
          FROM accounts
          WHERE workspace_id = {workspace_id}
          ORDER BY account_number ASC"
@@ -753,13 +820,20 @@ async fn build_preset_plan(
                 });
                 if existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty())
                     && !spec.subtype.is_empty()
-                    && !(spec.number == CWT_ACCOUNT_NUMBER && has_other_use(existing))
+                    && !(matches!(spec.number, CWT_ACCOUNT_NUMBER | PERCENTAGE_TAX_WITHHELD_NUMBER)
+                        && has_other_use(existing, spec.name, spec.subtype))
                 {
                     will_fill_subtype.push(CoaPresetPlannedFillSubtype {
                         name: existing.name.clone(),
                         subtype: spec.subtype.to_string(),
                     });
                     fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
+                }
+                if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_other_use(existing, spec.name, spec.subtype) {
+                    warnings.push(format!(
+                        "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
+                        existing.name, existing.account_number
+                    ));
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
             } else if let Some(named) = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type)) {
@@ -871,6 +945,43 @@ async fn build_preset_plan(
         }
     }
 
+    for spec in &specs {
+        let Some(PlannedAccountTarget::Existing(id)) = resolved_spec_accounts.get(spec.number) else {
+            continue;
+        };
+        let Some(account) = existing_accounts.iter().find(|a| a.id == *id) else {
+            continue;
+        };
+        if spec.vat_classification.is_some()
+            && account.vat_classification.is_some()
+            && account.vat_classification.as_deref() != spec.vat_classification
+        {
+            warnings.push(format!(
+                "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
+                account.name, account.account_number
+            ));
+        } else if spec.account_type == "revenue"
+            && let Some(code) = spec.default_atc_code
+            && account.default_atc_code.as_deref().is_none_or(|c| c.trim().is_empty())
+        {
+            warnings.push(format!(
+                "{} ({}) has no tax code. Add {code} on the account if the business pays the 3% percentage tax.",
+                account.name, account.account_number
+            ));
+        } else if preset == CoaPreset::PhilippinesSmbEightPercent
+            && account
+                .default_atc_code
+                .as_deref()
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("PT010"))
+            && spec.account_type == "revenue"
+        {
+            warnings.push(format!(
+                "{} ({}) keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
+                account.name, account.account_number
+            ));
+        }
+    }
+
     let is_noop = will_create.is_empty() && will_fill_subtype.is_empty() && will_map.is_empty();
 
     let hash_payload = serde_json::json!({
@@ -944,20 +1055,12 @@ pub async fn apply_coa_preset_with_options(
         ));
     }
 
-    let include_ph_tax = preset == CoaPreset::PhilippinesSmb;
-    let mut specs: Vec<&'static AccountSpec> = COMMON_ACCOUNTS.iter().collect();
-    if include_ph_tax {
-        specs.extend(PHILIPPINES_EXTRA_ACCOUNTS.iter());
-    }
+    let specs = preset_specs(preset);
 
     let mut created_by_number: HashMap<String, Uuid> = HashMap::new();
     for (spec_idx, assigned_number) in &plan.create_specs {
-        let spec = specs[*spec_idx];
+        let spec = &specs[*spec_idx];
         let id = str::uuid();
-        let bir_income_category = if include_ph_tax { spec.bir_income_category } else { None };
-        let vat_classification = if include_ph_tax { spec.vat_classification } else { None };
-        let is_vat_exempt = if include_ph_tax { spec.is_vat_exempt } else { false };
-        let default_atc_code = if include_ph_tax { spec.default_atc_code } else { None };
 
         db::query!(
             "INSERT INTO accounts (
@@ -968,8 +1071,8 @@ pub async fn apply_coa_preset_with_options(
              VALUES (
                  {id}, {workspace_id}, {assigned_number}, {spec.name}, {spec.account_type},
                  {spec.subtype}, {spec.normal_balance}, {currency}, {spec.is_system}, true,
-                 {bir_income_category}, {vat_classification}, {is_vat_exempt},
-                 {default_atc_code}
+                 {spec.bir_income_category}, {spec.vat_classification}, {spec.is_vat_exempt},
+                 {spec.default_atc_code}
              )"
         )
         .insert()
@@ -1028,9 +1131,7 @@ pub async fn apply_coa_preset_with_options(
     .update()
     .await?;
 
-    if include_ph_tax {
-        seed_ph_bir_tax_codes(workspace_id).await?;
-    }
+    seed_preset_tax_codes(workspace_id, preset).await?;
 
     if let Some(&first_account_id) = created_by_number
         .values()
@@ -1161,9 +1262,26 @@ const PH_BIR_TAX_CODES: &[TaxCodeSpec] = &[
     },
 ];
 
+/// A seller who is not registered for VAT must not charge it, so only the VAT preset has VAT codes.
+pub async fn seed_preset_tax_codes(workspace_id: Uuid, preset: CoaPreset) -> laravel::Result<usize> {
+    match preset {
+        CoaPreset::PhilippinesSmb => seed_tax_codes(workspace_id, |_| true).await,
+        CoaPreset::PhilippinesSmbNonVat => seed_tax_codes(workspace_id, |spec| spec.tax_type != "vat").await,
+        CoaPreset::PhilippinesSmbEightPercent => {
+            seed_tax_codes(workspace_id, |spec| !matches!(spec.tax_type, "vat" | "percentage")).await
+        }
+        CoaPreset::GeneralSmallBusiness => Ok(0),
+    }
+}
+
 pub async fn seed_ph_bir_tax_codes(workspace_id: Uuid) -> laravel::Result<usize> {
+    seed_preset_tax_codes(workspace_id, CoaPreset::PhilippinesSmb).await
+}
+
+async fn seed_tax_codes(workspace_id: Uuid, wanted: fn(&TaxCodeSpec) -> bool) -> laravel::Result<usize> {
     assert_operational_write_allowed(workspace_id).await?;
-    for spec in PH_BIR_TAX_CODES {
+    let specs: Vec<&TaxCodeSpec> = PH_BIR_TAX_CODES.iter().filter(|spec| wanted(spec)).collect();
+    for spec in &specs {
         let account_id: Option<Uuid> = if let Some(num) = spec.account_number {
             db::query!(
                 "SELECT id FROM accounts
@@ -1193,5 +1311,5 @@ pub async fn seed_ph_bir_tax_codes(workspace_id: Uuid) -> laravel::Result<usize>
         .await?;
     }
 
-    Ok(PH_BIR_TAX_CODES.len())
+    Ok(specs.len())
 }

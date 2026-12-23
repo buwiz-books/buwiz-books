@@ -25,6 +25,7 @@ export const SUBTYPES_BY_TYPE = {
         'investments',
         'other_current_assets',
         'other_long_term_assets',
+        'percentage_tax_withheld',
         'prepaid_expenses',
         'shareholder_loans',
         'tax_asset',
@@ -97,6 +98,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     asset_clearing: 'Asset Clearing',
     bank_accounts: 'Bank Accounts',
     cwt_asset: 'Creditable Withholding Tax (2307)',
+    percentage_tax_withheld: 'Percentage Tax Withheld (2307)',
     fixed_assets: 'Fixed Assets',
     goodwill: 'Goodwill',
     intangible_assets: 'Intangible Assets',
@@ -197,14 +199,25 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
     other_expense: 'Other Expenses',
 };
 
-export const BIR_INCOME_CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+interface BirCategoryOption {
+    value: string;
+    label: string;
+}
+
+const BIR_INCOME_OPTIONS: ReadonlyArray<BirCategoryOption> = [
     { value: 'sales_of_goods_and_services', label: 'Sales of Goods and Services' },
     { value: 'gross_sales_goods', label: 'Gross Sales — Goods' },
     { value: 'gross_receipts_services', label: 'Gross Receipts — Services' },
     { value: 'professional_and_service_fees', label: 'Professional and Service Fees' },
     { value: 'exempt_sales', label: 'Exempt Sales' },
+    { value: 'rental_income', label: 'Rental Income' },
     { value: 'other_taxable_income', label: 'Other Taxable Income' },
+    { value: 'capital_gains', label: 'Capital Gains' },
+    { value: 'income_under_final_tax', label: 'Income Under Final Tax (bank interest, dividends)' },
     { value: 'exempt_income', label: 'Tax-Exempt Income' },
+];
+
+const BIR_EXPENSE_OPTIONS: ReadonlyArray<BirCategoryOption> = [
     { value: 'cost_of_sales', label: 'Cost of Sales / Services' },
     { value: 'operating_expenses', label: 'Operating Expenses' },
     { value: 'rent_expense', label: 'Rent Expense' },
@@ -216,6 +229,15 @@ export const BIR_INCOME_CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: 
     { value: 'capital_asset', label: 'Capital / Depreciable Asset' },
 ];
 
+const ALL_BIR_OPTIONS = [...BIR_INCOME_OPTIONS, ...BIR_EXPENSE_OPTIONS];
+
+/** The categories for one kind of account. A saved category of the other kind stays in the list, so a save keeps it. */
+export function birCategoryOptions(isIncome: boolean, current: string): BirCategoryOption[] {
+    const options = isIncome ? BIR_INCOME_OPTIONS : BIR_EXPENSE_OPTIONS;
+    const saved = ALL_BIR_OPTIONS.filter((o) => o.value === current && !options.includes(o));
+    return [...options, ...saved];
+}
+
 export const VAT_CLASSIFICATION_OPTIONS: ReadonlyArray<{ value: VatClassification; label: string }> = [
     { value: 'vatable', label: 'VATable (12%)' },
     { value: 'vat_exempt', label: 'VAT-Exempt' },
@@ -225,7 +247,7 @@ export const VAT_CLASSIFICATION_OPTIONS: ReadonlyArray<{ value: VatClassificatio
 
 export function birIncomeCategoryLabel(value: string | null | undefined): string {
     if (!value) return '';
-    return BIR_INCOME_CATEGORY_OPTIONS.find((o) => o.value === value)?.label ?? value;
+    return ALL_BIR_OPTIONS.find((o) => o.value === value)?.label ?? value;
 }
 
 export function vatClassificationLabel(value: string | null | undefined): string {

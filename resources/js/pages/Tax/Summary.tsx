@@ -296,8 +296,8 @@ export default function TaxSummaryPage({
                             </section>
                         )}
 
-                        {/* 5 Core VAT + EWT KPI Tiles */}
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                        {/* VAT and withheld tax totals */}
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800/80">
                                 <div className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
                                     Output VAT
@@ -332,10 +332,18 @@ export default function TaxSummaryPage({
                             </div>
                             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800/80">
                                 <div className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-                                    Creditable WHT (2307)
+                                    Income Tax Withheld (2307)
                                 </div>
                                 <div className="tabular-figures mt-1.5 font-mono text-lg font-bold text-emerald-700 dark:text-emerald-400">
                                     {formatMoney(summary.creditable_withholdings, currency)}
+                                </div>
+                            </div>
+                            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800/80">
+                                <div className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+                                    Percentage Tax Withheld (2307)
+                                </div>
+                                <div className="tabular-figures mt-1.5 font-mono text-lg font-bold text-emerald-700 dark:text-emerald-400">
+                                    {formatMoney(summary.percentage_tax_withheld, currency)}
                                 </div>
                             </div>
                         </div>
