@@ -181,8 +181,8 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
         .assert_status(201);
     let percentage_tax: Option<i64> = with_admin_context(async move || {
         db::query!(
-            "SELECT (SELECT COUNT(*) FROM accounts a WHERE a.workspace_id = w.id AND a.account_type = 'revenue'
-                       AND (a.default_atc_code IS NOT NULL OR a.vat_classification = 'vatable'))
+            "SELECT (SELECT COUNT(*) FROM accounts a WHERE a.workspace_id = w.id
+                       AND (a.default_atc_code IS NOT NULL OR (a.account_type = 'revenue' AND a.vat_classification = 'vatable')))
                   + (SELECT COUNT(*) FROM tax_codes t WHERE t.workspace_id = w.id AND t.tax_type IN ('vat', 'percentage'))
              FROM workspaces w WHERE w.slug = 'eight-co'"
         )

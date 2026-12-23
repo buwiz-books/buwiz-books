@@ -52,5 +52,8 @@ reasons. A missing or wrong date in the request also gets 422, with only `messag
 - An income account in the period has no tax labels.
 - The books are not in PHP, or the period is longer than 12 months.
 - One kind of income, or the percentage tax withheld, is below zero.
-- An income account has PT010, but its VAT label is not Non-VAT, it is marked VAT-exempt, or its income is under
-  final tax or a capital gain.
+- An income account has PT010, but its VAT label is not Non-VAT, it is marked VAT-exempt, or its category is
+  exempt, under final tax or a capital gain.
+
+Form 2551Q is only for a business that pays the 3% tax. With the 8% income tax rate, sales have no code, so Forms refuses
+the file for that form.

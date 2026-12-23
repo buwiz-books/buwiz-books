@@ -17,6 +17,7 @@ pub enum CoaPreset {
     PhilippinesSmb,
     PhilippinesSmbNonVat,
     /// Not registered for VAT, with the 8% income tax rate, which replaces the 3% percentage tax.
+    #[serde(rename = "philippines_smb_8_percent")]
     PhilippinesSmbEightPercent,
     GeneralSmallBusiness,
 }
@@ -568,7 +569,10 @@ fn preset_specs(preset: CoaPreset) -> Vec<AccountSpec> {
             CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => {
                 if spec.vat_classification == Some("vatable") && spec.account_type == "revenue" {
                     spec.vat_classification = Some("non_vat");
-                    spec.default_atc_code = (preset == CoaPreset::PhilippinesSmbNonVat).then_some("PT010");
+                    spec.default_atc_code = Some("PT010");
+                }
+                if preset == CoaPreset::PhilippinesSmbEightPercent {
+                    spec.default_atc_code = None;
                 }
                 if spec.number == "40100" {
                     spec.name = "Sales Revenue";
