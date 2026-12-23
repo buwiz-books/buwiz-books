@@ -140,7 +140,7 @@ pub fn preset_catalog(applied_preset_id: Option<&str>, functional_currency: &str
                 id: CoaPreset::PhilippinesSmbNonVat.as_str(),
                 version: 1,
                 label: CoaPreset::PhilippinesSmbNonVat.label(),
-                description: "The same accounts for a business that is not registered for VAT. Sales have the 3% percentage tax code PT010.",
+                description: "The same accounts for a business that is not registered for VAT. Sales have the 3% percentage tax code PT010, and there are no VAT tax codes.",
                 industries: &["Services", "Retail", "Consulting", "Agency"],
                 account_count: ph_count,
             },
@@ -662,6 +662,7 @@ struct ExistingAccountRow {
     subtype: Option<String>,
     is_active: bool,
     vat_classification: Option<String>,
+    default_atc_code: Option<String>,
 }
 
 #[derive(Debug, Clone, laravel::db::FromRow)]
@@ -747,7 +748,8 @@ async fn build_preset_plan(
     let specs = preset_specs(preset);
 
     let existing_accounts: Vec<ExistingAccountRow> = db::query!(
-        "SELECT id, account_number, name, account_type, subtype, is_active, vat_classification
+        "SELECT id, account_number, name, account_type, subtype, is_active, vat_classification,
+                default_atc_code
          FROM accounts
          WHERE workspace_id = {workspace_id}
          ORDER BY account_number ASC"
@@ -930,13 +932,23 @@ async fn build_preset_plan(
         let Some(PlannedAccountTarget::Existing(id)) = resolved_spec_accounts.get(spec.number) else {
             continue;
         };
-        if let Some(account) = existing_accounts.iter().find(|a| a.id == *id)
-            && spec.vat_classification.is_some()
+        let Some(account) = existing_accounts.iter().find(|a| a.id == *id) else {
+            continue;
+        };
+        if spec.vat_classification.is_some()
             && account.vat_classification.is_some()
             && account.vat_classification.as_deref() != spec.vat_classification
         {
             warnings.push(format!(
                 "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
+                account.name, account.account_number
+            ));
+        } else if spec.account_type == "revenue"
+            && let Some(code) = spec.default_atc_code
+            && account.default_atc_code.as_deref().is_none_or(|c| c.trim().is_empty())
+        {
+            warnings.push(format!(
+                "{} ({}) has no tax code. Add {code} on the account if the business pays the 3% percentage tax.",
                 account.name, account.account_number
             ));
         }
@@ -1015,7 +1027,6 @@ pub async fn apply_coa_preset_with_options(
         ));
     }
 
-    let include_ph_tax = preset.is_philippine();
     let specs = preset_specs(preset);
 
     let mut created_by_number: HashMap<String, Uuid> = HashMap::new();
@@ -1092,9 +1103,7 @@ pub async fn apply_coa_preset_with_options(
     .update()
     .await?;
 
-    if include_ph_tax {
-        seed_ph_bir_tax_codes(workspace_id).await?;
-    }
+    seed_preset_tax_codes(workspace_id, preset).await?;
 
     if let Some(&first_account_id) = created_by_number
         .values()
@@ -1225,9 +1234,23 @@ const PH_BIR_TAX_CODES: &[TaxCodeSpec] = &[
     },
 ];
 
+/// A seller who is not registered for VAT must not charge it, so the Non-VAT preset has no VAT codes.
+pub async fn seed_preset_tax_codes(workspace_id: Uuid, preset: CoaPreset) -> laravel::Result<usize> {
+    match preset {
+        CoaPreset::PhilippinesSmb => seed_tax_codes(workspace_id, |_| true).await,
+        CoaPreset::PhilippinesSmbNonVat => seed_tax_codes(workspace_id, |spec| spec.tax_type != "vat").await,
+        CoaPreset::GeneralSmallBusiness => Ok(0),
+    }
+}
+
 pub async fn seed_ph_bir_tax_codes(workspace_id: Uuid) -> laravel::Result<usize> {
+    seed_preset_tax_codes(workspace_id, CoaPreset::PhilippinesSmb).await
+}
+
+async fn seed_tax_codes(workspace_id: Uuid, wanted: fn(&TaxCodeSpec) -> bool) -> laravel::Result<usize> {
     assert_operational_write_allowed(workspace_id).await?;
-    for spec in PH_BIR_TAX_CODES {
+    let specs: Vec<&TaxCodeSpec> = PH_BIR_TAX_CODES.iter().filter(|spec| wanted(spec)).collect();
+    for spec in &specs {
         let account_id: Option<Uuid> = if let Some(num) = spec.account_number {
             db::query!(
                 "SELECT id FROM accounts
@@ -1257,5 +1280,5 @@ pub async fn seed_ph_bir_tax_codes(workspace_id: Uuid) -> laravel::Result<usize>
         .await?;
     }
 
-    Ok(PH_BIR_TAX_CODES.len())
+    Ok(specs.len())
 }

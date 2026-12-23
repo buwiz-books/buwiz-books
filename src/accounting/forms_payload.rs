@@ -225,6 +225,10 @@ mod tests {
                 "vatable",
                 FormsIncomeCategory::ProfessionalServices,
             ),
+            ("rental_income", "vatable", FormsIncomeCategory::BusinessVat),
+            ("rental_income", "non_vat", FormsIncomeCategory::BusinessNonVat),
+            ("income_under_final_tax", "non_vat", FormsIncomeCategory::PassiveIncome),
+            ("capital_gains", "non_vat", FormsIncomeCategory::CapitalGains),
             ("exempt_sales", "vat_exempt", other("exempt_sales")),
             ("other_taxable_income", "non_vat", other("other_taxable_income")),
         ] {

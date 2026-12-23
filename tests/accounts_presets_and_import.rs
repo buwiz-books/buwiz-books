@@ -123,7 +123,8 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
         .scalar()
         .await?;
         let tax_codes: Option<i64> = db::query!(
-            "SELECT COUNT(*) FROM tax_codes t JOIN workspaces w ON w.id = t.workspace_id WHERE w.slug = 'non-vat-co'"
+            "SELECT COUNT(*) FROM tax_codes t JOIN workspaces w ON w.id = t.workspace_id
+             WHERE w.slug = 'non-vat-co' AND (t.tax_type = 'vat' OR t.code = 'NON-VAT-3')"
         )
         .scalar()
         .await?;
@@ -131,7 +132,7 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
     })
     .await?;
     assert_eq!(wrong, 0);
-    assert!(tax_codes > 0);
+    assert_eq!(tax_codes, 1, "only the 3% code, and no VAT code");
 
     with_admin_context(async move || {
         db::query!(
