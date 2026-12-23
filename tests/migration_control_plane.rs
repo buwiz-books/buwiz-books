@@ -2367,7 +2367,7 @@ async fn workspace_migration_onboarding_requires_empty_production_ledger(app: Ap
 
 #[laravel::test]
 async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(app: Application) -> laravel::Result<()> {
-    use laravel::db::sqlx::{Connection as SqlxConnection, postgres::PgConnection, query, query_scalar};
+    use external_database::raw_postgres::{Error, PgConnection, query, query_scalar, reason};
 
     let _ = app;
     let (_external_app, external_database) =
@@ -2375,13 +2375,12 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
     let database_url = external_database::database_url(&external_database)?;
     let mut connection = PgConnection::connect(&database_url)
         .await
-        .map_err(|error| laravel::Error::msg(format!("connect raw migration test database: {error}")))?;
-    let sqlx_failure =
-        |context: &str, error: laravel::db::sqlx::Error| laravel::Error::msg(format!("{context}: {error}"));
+        .map_err(|error| laravel::Error::msg(format!("connect raw migration test database: {}", reason(&error))))?;
+    let postgres_failure = |context: &str, error: Error| laravel::Error::msg(format!("{context}: {}", reason(&error)));
     query("BEGIN")
         .execute(&mut connection)
         .await
-        .map_err(|error| sqlx_failure("begin object-state probe", error))?;
+        .map_err(|error| postgres_failure("begin object-state probe", error))?;
 
     let email = format!("migration-object-state-{}@example.test", str::uuid());
     let user_id: i64 = query_scalar(
@@ -2392,7 +2391,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
     .bind(email)
     .fetch_one(&mut connection)
     .await
-    .map_err(|error| sqlx_failure("insert migration test user", error))?;
+    .map_err(|error| postgres_failure("insert migration test user", error))?;
     let ws = str::uuid();
     let slug = format!("migration-object-state-{}", str::uuid());
     query("INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by) VALUES ($1, 'Migration Test Co', $2, 'PHP', 'Asia/Manila', $3)")
@@ -2401,7 +2400,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
         .bind(user_id)
         .execute(&mut connection)
         .await
-        .map_err(|error| sqlx_failure("insert migration test workspace", error))?;
+        .map_err(|error| postgres_failure("insert migration test workspace", error))?;
 
     let root = str::uuid();
     let batch_correlation = str::uuid();
@@ -2423,7 +2422,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
     .bind(user_id)
     .execute(&mut connection)
     .await
-    .map_err(|error| sqlx_failure("insert migration root batch", error))?;
+    .map_err(|error| postgres_failure("insert migration root batch", error))?;
 
     let identity = str::uuid();
     query(
@@ -2437,7 +2436,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
     .bind(root)
     .execute(&mut connection)
     .await
-    .map_err(|error| sqlx_failure("insert migration object identity", error))?;
+    .map_err(|error| postgres_failure("insert migration object identity", error))?;
 
     let insert_object_sql = "INSERT INTO migration_objects (
          id, workspace_id, batch_id, object_identity_id, object_version_number,
@@ -2461,7 +2460,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
         .bind(str::uuid())
         .execute(&mut connection)
         .await
-        .map_err(|error| sqlx_failure("insert migration object v1", error))?;
+        .map_err(|error| postgres_failure("insert migration object v1", error))?;
     query(
         "INSERT INTO migration_object_states (
              id, workspace_id, object_identity_id, current_migration_object_id,
@@ -2475,7 +2474,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
     .bind(str::uuid())
     .execute(&mut connection)
     .await
-    .map_err(|error| sqlx_failure("insert migration object state", error))?;
+    .map_err(|error| postgres_failure("insert migration object state", error))?;
 
     query(insert_object_sql)
         .bind(str::uuid())
@@ -2489,7 +2488,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
         .bind(str::uuid())
         .execute(&mut connection)
         .await
-        .map_err(|error| sqlx_failure("insert migration object v2", error))?;
+        .map_err(|error| postgres_failure("insert migration object v2", error))?;
     let commit = query("COMMIT").execute(&mut connection).await;
     let _ = query("ROLLBACK").execute(&mut connection).await;
     external_database::drop_database(external_database).await?;

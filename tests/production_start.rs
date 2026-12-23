@@ -3,11 +3,11 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use laravel::db::sqlx::{self, Connection as _};
 use laravel::str;
 
 #[path = "support/external_database.rs"]
 mod external_database;
+use external_database::raw_postgres as raw;
 
 /// The README's `CREATE ROLE` and `GRANT` statements, for a login with another name and password.
 fn documented_login_sql(login: &str, password: &str) -> String {
@@ -82,15 +82,13 @@ async fn start_failures(login: &str, superuser_url: &str) -> laravel::Result<Vec
         }
     }
 
-    let mut connection = sqlx::postgres::PgConnection::connect(&login_url).await?;
+    let mut connection = raw::PgConnection::connect(&login_url).await?;
     for role in ["app_runtime", "app_assistant_readonly"] {
-        let assumed = sqlx::query(sqlx::AssertSqlSafe(format!("SET ROLE {role}")))
-            .execute(&mut connection)
-            .await;
+        let assumed = raw::query(format!("SET ROLE {role}")).execute(&mut connection).await;
         if let Err(error) = assumed {
-            failures.push(format!("SET ROLE {role}: {error}"));
+            failures.push(format!("SET ROLE {role}: {}", raw::reason(&error)));
         }
-        sqlx::query("RESET ROLE").execute(&mut connection).await?;
+        raw::query("RESET ROLE").execute(&mut connection).await?;
     }
     Ok(failures)
 }
