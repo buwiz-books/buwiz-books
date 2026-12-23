@@ -29,6 +29,9 @@ Forms needs a 2551Q code there to fill Form 2551Q. PT010 is the 3% tax of a sell
 only on Non-VAT sales. A workspace that starts as Non-VAT has it on its sales accounts. Never put it on interest, exchange gains or exempt sales, or if the business uses the 8% income tax
 rate.
 
+Without a code, Forms leaves out `BusinessVat`, `PassiveIncome`, `CapitalGains` and any `Other` income marked VAT-exempt, and
+names them in a warning. It refuses the file if other income has no code.
+
 ## Tax withheld by customers (Form 2307)
 
 Books keeps the two kinds of withheld tax in two accounts:

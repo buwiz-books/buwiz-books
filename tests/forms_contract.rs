@@ -236,9 +236,11 @@ async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Ap
         .map(|s| &s["category"])
         .collect();
     assert!(kinds.contains(&&json!("BusinessNonVat")), "{body}");
-    category("income_under_final_tax").await?;
-    let (status, body) = export(&app, &books, REQUEST).await;
-    assert_eq!((status, codes(&body)), (422, vec!["percentage_tax_code"]));
+    for refused in ["income_under_final_tax", "capital_gains", "exempt_sales"] {
+        category(refused).await?;
+        let (status, body) = export(&app, &books, REQUEST).await;
+        assert_eq!((status, codes(&body)), (422, vec!["percentage_tax_code"]), "{refused}");
+    }
     category("sales_of_goods_and_services").await?;
 
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {

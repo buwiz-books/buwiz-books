@@ -133,6 +133,15 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
     assert_eq!(wrong, 0);
     assert!(tax_codes > 0);
 
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'Prepaid rent', subtype = 'prepaid_expenses' WHERE account_number = '12200'
+               AND workspace_id = (SELECT id FROM workspaces WHERE slug = 'non-vat-co')"
+        )
+        .update()
+        .await
+    })
+    .await?;
     let preview: Value = app
         .post("/w/non-vat-co/accounts/presets/preview")
         .acting_as(&owner)
@@ -146,6 +155,12 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
             .filter(|w| w.as_str().is_some_and(|w| w.contains("keeps its VAT label")))
             .count(),
         2,
+        "{preview}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("12200 (Prepaid rent)"))),
         "{preview}"
     );
     Ok(())

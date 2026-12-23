@@ -136,13 +136,13 @@ impl FormsPayload {
                     || source.vat_classification != "non_vat"
                     || matches!(
                         source.bir_income_category.as_str(),
-                        "income_under_final_tax" | "capital_gains"
+                        "income_under_final_tax" | "capital_gains" | "exempt_sales" | "exempt_income"
                     ))
         }) {
             problems.push(problem(
                 // PT010 is the 3% tax of a seller who is not registered for VAT (Tax Code, section 116).
                 "percentage_tax_code",
-                "PT010 is only for Non-VAT sales. It cannot be on income that is VAT-exempt, under final tax or a capital gain. Change the labels or remove the code on the income account.",
+                "PT010 is only for Non-VAT sales. It cannot be on income that is exempt, under final tax or a capital gain. Change the labels or remove the code on the income account.",
             ));
         }
         let Some(tin) = tin.filter(|_| problems.is_empty()) else {

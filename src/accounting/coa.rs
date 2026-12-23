@@ -810,6 +810,12 @@ async fn build_preset_plan(
                     });
                     fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
                 }
+                if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_other_use(existing, spec.name, spec.subtype) {
+                    warnings.push(format!(
+                        "Account {} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
+                        existing.account_number, existing.name
+                    ));
+                }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
             } else if let Some(named) = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type)) {
                 will_reuse.push(CoaPresetPlannedReuse {
