@@ -170,7 +170,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
 | `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (Email OTP & workspace invitations) |
 
-Put the connection settings in the URLs, including the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
+Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 
 ### 4. Run the processes
 

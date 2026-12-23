@@ -1,7 +1,7 @@
-# Books — Backend v1 Architecture & Implementation Plan (`laravel-rust` 0.2.0)
+# Books — Backend v1 Architecture & Implementation Plan (`laravel-rust` 0.5.0)
 
 **Role:** Agent 1 (Backend Rust Engineer)  
-**Target Stack:** `laravel-rust` `0.2.0` (Rust 1.99+, Axum, SQLx, Inertia/React) + PostgreSQL 16+  
+**Target Stack:** `laravel-rust` `0.5.0` (Rust 1.99+, Axum, Inertia/React) + PostgreSQL 16+  
 **Reference Audited:** `hexuria/buwiz-books` (schema, COA/mappings, money, RLS, period locks, reconciliation triggers `0041`–`0053`, permissions)
 
 **Status (2026-12-19):** Built, apart from the two items below. Every step of the build sequence in [§5](#5-ordered-build-sequence) is on `main`: schema, RLS, seeders and auth (#2), the ledger engine, amendments and period close (#4), reconciliation, reports, the tax API, realtime and webhooks (#8), Inertia wiring and settings (#11), and COA presets and import (#13). The "Deferred (Post-v1)" column in §1 is still deferred. The rest of this document is the original plan; `v1-decisions.md` records where the build departed from it (for example `reconciliation_matches` instead of `statement_line_matches`).
