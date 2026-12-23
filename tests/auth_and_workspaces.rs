@@ -175,6 +175,46 @@ async fn email_otp_flow_is_hashed_single_use_and_expiring(app: Application) -> l
 }
 
 #[laravel::test]
+async fn first_sign_in_by_code_replaces_the_password_and_stays_signed_in(app: Application) -> laravel::Result<()> {
+    let fake_mail = mail::fake();
+
+    let registered = app
+        .post("/auth/register")
+        .json(json!({
+            "name": "Unverified User",
+            "email": "unverified@example.com",
+            "password": "secret-password-123",
+            "password_confirmation": "secret-password-123"
+        }))
+        .await;
+    registered.assert_status(201);
+
+    app.post("/auth/otp/request")
+        .json(json!({ "email": "unverified@example.com" }))
+        .await
+        .assert_ok();
+    let code = fake_mail.sent::<EmailOtpMailable>()[0].mailable().code.clone();
+    let verified = app
+        .post("/auth/otp/verify")
+        .json(json!({ "email": "unverified@example.com", "code": code }))
+        .await;
+    verified.assert_ok();
+    app.get("/auth/me").with_cookies_from(&verified).await.assert_ok();
+
+    // The password chosen before the mailbox was proved no longer works, nor does the session it opened.
+    app.get("/auth/me")
+        .with_cookies_from(&registered)
+        .await
+        .assert_status(401);
+    app.post("/auth/login")
+        .json(json!({ "email": "unverified@example.com", "password": "secret-password-123" }))
+        .await
+        .assert_status(422);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Application) -> laravel::Result<()> {
     let fake_mail = mail::fake();
 

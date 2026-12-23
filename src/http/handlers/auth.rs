@@ -376,7 +376,8 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     let user = if let Some(existing) = user {
         let existing_id = existing.id as i64;
         if existing.email_verified_at.is_none() {
-            // Invalidate any password or remember token set before mailbox ownership was proved.
+            // Invalidate any password or remember token set before mailbox ownership was proved. The session
+            // is tied to the stored password, so sign in with the updated user.
             let rotated_pw = hash::make(str::random(32)).await?;
             db::query!(
                 "UPDATE users
@@ -384,12 +385,15 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
                      password = {rotated_pw},
                      remember_token = NULL,
                      updated_at = now()
-                 WHERE id = {existing_id}"
+                 WHERE id = {existing_id}
+                 RETURNING id, name, email, email_verified_at, password, remember_token, created_at, updated_at"
             )
-            .update()
-            .await?;
+            .update_returning_as::<User>()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Failed to verify user via OTP"))?
+        } else {
+            existing
         }
-        existing
     } else {
         let display_name = input
             .name
