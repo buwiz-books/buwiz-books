@@ -8,8 +8,8 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::Number;
 
-use crate::accounting::TaxSummaryReport;
 use crate::accounting::reports::TaxIncomeSource;
+use crate::accounting::{PHILIPPINES, TaxSummaryReport};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum FormsIncomeCategory {
@@ -87,6 +87,12 @@ impl FormsPayload {
     pub fn from_summary(report: &TaxSummaryReport) -> Result<Self, Vec<ExportProblem>> {
         let zero = Decimal::from(0);
         let mut problems = Vec::new();
+        if report.country_code.as_deref() != Some(PHILIPPINES) {
+            problems.push(problem(
+                "country",
+                "Buwiz Forms is only for a business in the Philippines. Check the country in Workspace Settings.",
+            ));
+        }
         let tin = report.tin.as_deref().and_then(full_tin);
         if tin.is_none() {
             problems.push(problem(

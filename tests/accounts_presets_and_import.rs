@@ -210,7 +210,7 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
         db::query!("DELETE FROM accounts WHERE workspace_id = {ws_id}")
             .delete()
             .await?;
-        db::query!("UPDATE workspaces SET coa_preset = NULL WHERE id = {ws_id}")
+        db::query!("UPDATE workspaces SET coa_preset = NULL, country_code = 'PH' WHERE id = {ws_id}")
             .update()
             .await?;
         Ok(())

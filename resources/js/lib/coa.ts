@@ -108,7 +108,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     other_long_term_assets: 'Other Long-Term Assets',
     prepaid_expenses: 'Prepaid Expenses',
     shareholder_loans: 'Shareholder Loans',
-    tax_asset: 'Input VAT and Other Tax Assets',
+    tax_asset: 'Input Tax and Other Tax Assets',
     uncategorized_assets: 'Uncategorized Assets',
     // Liability
     accounts_payable: 'Accounts Payable',
@@ -187,6 +187,15 @@ export function subtypeLabel(subtype: string | null | undefined): string {
 export const SUBTYPE_OPTIONS_BY_TYPE: Record<AccountType, SubtypeOption[]> = Object.fromEntries(
     ACCOUNT_TYPES.map((type) => [type, subtypeOptionsForType(type)]),
 ) as Record<AccountType, SubtypeOption[]>;
+
+const PHILIPPINE_SUBTYPES = new Set<string>(['cwt_asset', 'percentage_tax_withheld', 'operating_expense_deductible']);
+
+/** The subtypes to choose from. Outside the Philippines, the ones for BIR forms stay only on a category that has one. */
+export function subtypeOptions(type: AccountType, isPhilippine: boolean, current: string): SubtypeOption[] {
+    return SUBTYPE_OPTIONS_BY_TYPE[type].filter(
+        (o) => isPhilippine || o.value === current || !PHILIPPINE_SUBTYPES.has(o.value),
+    );
+}
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
     asset: 'Asset',

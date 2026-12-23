@@ -259,6 +259,10 @@ pub async fn tax_summary(
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::view, &current.workspace).await?;
 
+    if !current.workspace.is_philippine() {
+        laravel::abort!(404, "The BIR tax export is only for a workspace in the Philippines");
+    }
+
     let is_inertia = wants_inertia_or_html(&request);
     let (default_from, default_to) = mtd_range_in_timezone(Timestamp::now(), &current.workspace.timezone);
 

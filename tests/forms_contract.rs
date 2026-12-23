@@ -184,6 +184,19 @@ async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Ap
     let (status, _) = export(&app, &books, "period_start=2026-04-01").await;
     assert_eq!(status, 422);
 
+    for (country, expected) in [("US", 422), ("PH", 200)] {
+        app.patch(format!("/w/{SLUG}/settings"))
+            .acting_as(&books.user)
+            .json(json!({ "country_code": country }))
+            .await
+            .assert_ok();
+        let (status, body) = export(&app, &books, REQUEST).await;
+        assert_eq!(status, expected, "{country}: {body}");
+        if status == 422 {
+            assert_eq!(codes(&body), ["country"]);
+        }
+    }
+
     let (ws_id, user_id) = (books.ws_id, books.user_id);
     let exempt = async move |on: bool| {
         with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
