@@ -44,10 +44,11 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
 
 ### 2.2 Invitation Flow
 
-1. `owner` or `admin` creates invitation (`POST /workspaces/{workspace}/invitations`) -> generates 32-byte random token, stores `token_hash`, queues notification email (`laravel::mail` / `laravel::notification`).
+1. `owner` or `admin` with a confirmed email creates invitation (`POST /workspaces/{workspace}/invitations`) -> generates 32-byte random token, stores `token_hash`, queues notification email (`laravel::mail` / `laravel::notification`).
 2. Invitee opens `/invitations/{token}`:
    - If logged out -> registers or logs in (redirected back with token preserved).
-   - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies `status = 'pending'`, `expires_at > now()`, email match (case-insensitive), inserts `workspace_members`, marks invitation `accepted`, sets `active_workspace_id`, and dispatches `MemberJoined` event.
+   - If their email isn't confirmed yet -> enters the 6-digit code from `/verify-email` first (redirected back to the invitation).
+   - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies that the invitation isn't accepted, revoked or expired and that the email matches (case-insensitive), inserts `workspace_members`, and sets `accepted_at`.
 
 ### 2.3 RBAC Permission Matrix (`laravel::auth::policy`)
 

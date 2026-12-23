@@ -3,22 +3,18 @@ use laravel::db;
 use laravel::hash::{self, Password};
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode, header};
 use laravel::inertia::{Inertia, props};
-use laravel::mail;
 use laravel::model::create;
 use laravel::prelude::Query;
 use laravel::str;
-use laravel::time::Timestamp;
 use laravel::validation::{ValidRequest, Validate};
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::http::handlers::email_verification_codes;
 use crate::mail::EmailOtpMailable;
-use crate::models::User;
+use crate::models::{EmailOtpCode, User};
 use crate::tenancy::with_admin_context;
-
-const OTP_TTL_MINUTES: i64 = 10;
 
 #[laravel::query]
 pub struct AuthPageQuery {
@@ -96,7 +92,7 @@ fn sanitize_redirect(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn stash_redirect(request: &Request, redirect: Option<&str>) {
+pub(crate) fn stash_redirect(request: &Request, redirect: Option<&str>) {
     if let Some(safe) = sanitize_redirect(redirect)
         && let Ok(session) = request.session()
     {
@@ -104,7 +100,7 @@ fn stash_redirect(request: &Request, redirect: Option<&str>) {
     }
 }
 
-fn take_redirect(request: &Request, explicit: Option<&str>) -> Option<String> {
+pub(crate) fn take_redirect(request: &Request, explicit: Option<&str>) -> Option<String> {
     if let Some(safe) = sanitize_redirect(explicit) {
         if let Ok(session) = request.session() {
             session.forget("auth.redirect");
@@ -186,10 +182,16 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
 
     auth.login(&user).await?;
 
+    // The account exists by now, so a failed email is no failed sign-up. The next page can send another code.
+    if let Err(error) = email_verification_codes::send(&user).await {
+        laravel::report(error);
+    }
+
     if is_inertia {
-        let dest = take_redirect(input.request(), input.redirect.as_deref())
+        let after_verification = take_redirect(input.request(), input.redirect.as_deref())
             .unwrap_or_else(|| "/workspaces/create".to_string());
-        return Ok(see_other(dest));
+        stash_redirect(input.request(), Some(&after_verification));
+        return Ok(see_other("/verify-email"));
     }
 
     Ok((
@@ -260,34 +262,11 @@ pub async fn me(auth: Auth<User>) -> laravel::Result<Json<Value>> {
 pub async fn request_otp(inertia: Inertia, input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
-    let code = generate_six_digit_otp();
-    let code_hash = sha256_hex(&format!("{email}:{code}"));
-
-    let user_id: Option<i64> = db::query!("SELECT id FROM users WHERE email = {email}")
-        .scalar()
-        .await?;
-
-    db::query!(
-        "UPDATE email_otp_codes
-         SET consumed_at = now()
-         WHERE email = {email} AND consumed_at IS NULL"
-    )
-    .update()
-    .await?;
-
-    let id = str::uuid();
-    db::query!(
-        "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at)
-         VALUES ({id}, {email}, {user_id}, {code_hash}, now() + INTERVAL '10 minutes')"
-    )
-    .insert()
-    .await?;
-
-    let mailable = EmailOtpMailable {
+    EmailOtpCode::send(&email, |code| EmailOtpMailable {
         code,
-        expires_in_minutes: OTP_TTL_MINUTES,
-    };
-    mail::to(&email).send(mailable).await?;
+        expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+    })
+    .await?;
 
     if is_inertia {
         return Ok(inertia
@@ -305,63 +284,15 @@ pub async fn request_otp(inertia: Inertia, input: ValidRequest<OtpRequestInput>)
 
     Ok(Json(json!({
         "sent": true,
-        "expires_in_minutes": OTP_TTL_MINUTES
+        "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
-}
-
-#[derive(laravel::db::FromRow)]
-struct OtpLookupRow {
-    id: laravel::str::Uuid,
-    code_hash: String,
-    attempts: i32,
-    max_attempts: i32,
-    is_expired: bool,
-    consumed_at: Option<Timestamp>,
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
-    let submitted_hash = sha256_hex(&format!("{email}:{}", input.code.trim()));
-
-    let record: Option<OtpLookupRow> = db::query!(
-        "SELECT id, code_hash, attempts, max_attempts,
-                (expires_at <= now()) AS is_expired,
-                consumed_at
-         FROM email_otp_codes
-         WHERE email = {email}
-         ORDER BY created_at DESC
-         LIMIT 1"
-    )
-    .select_one_as()
-    .await?;
-
-    let Some(record) = record else {
-        laravel::abort!(422, "Invalid or expired verification code");
-    };
-
-    if record.consumed_at.is_some() || record.is_expired || record.attempts >= record.max_attempts {
-        laravel::abort!(422, "Invalid or expired verification code");
-    }
-
-    let otp_id = record.id;
-    if record.code_hash != submitted_hash {
-        db::query!("UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = {otp_id}")
-            .update()
-            .await?;
-        laravel::abort!(422, "Invalid or expired verification code");
-    }
-
-    let consumed = db::query!(
-        "UPDATE email_otp_codes
-         SET consumed_at = now()
-         WHERE id = {otp_id} AND consumed_at IS NULL AND expires_at > now()"
-    )
-    .update()
-    .await?;
-
-    if consumed == 0 {
+    if !EmailOtpCode::redeem(&email, input.code.trim()).await? {
         laravel::abort!(422, "Invalid or expired verification code");
     }
 
@@ -431,12 +362,6 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
         }
     }))
     .into_response())
-}
-
-fn generate_six_digit_otp() -> String {
-    let mut rng = rand::rng();
-    let code: u32 = rng.random_range(0..1_000_000);
-    format!("{code:06}")
 }
 
 pub fn sha256_hex(input: &str) -> String {

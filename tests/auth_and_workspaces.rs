@@ -1,14 +1,26 @@
 use laravel::testing::prelude::*;
 
-use app::mail::{EmailOtpMailable, WorkspaceInvitationMailable};
+use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use laravel::db;
-use laravel::mail;
+use laravel::mail::{self, MailFake};
+use laravel::testing::TestResponse;
 
 async fn user_count(email: String) -> laravel::Result<i64> {
     let count: Option<i64> = db::query!("SELECT COUNT(*)::BIGINT FROM users WHERE email = {email}")
         .scalar()
         .await?;
     Ok(count.unwrap_or(0))
+}
+
+/// Confirms the email address of the person who just signed up in `session`.
+async fn confirm_email(app: &Application, session: &TestResponse, mail: &MailFake) {
+    let sent = mail.sent::<EmailVerificationMailable>();
+    let code = &sent.last().expect("a confirmation email").mailable().code;
+    app.post("/verify-email")
+        .with_cookies_from(session)
+        .json(json!({ "code": code }))
+        .await
+        .assert_ok();
 }
 
 #[laravel::test]
@@ -228,6 +240,7 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
         }))
         .await;
     owner_session.assert_status(201);
+    confirm_email(&app, &owner_session, &fake_mail).await;
 
     // Create PHP workspace (default) and USD workspace
     let ph_res = app
@@ -296,6 +309,7 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
         }))
         .await;
     invitee_session.assert_status(201);
+    confirm_email(&app, &invitee_session, &fake_mail).await;
 
     let accept = app
         .post(format!("/invitations/{token}/accept"))
@@ -326,6 +340,7 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
 
 #[laravel::test]
 async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Application) -> laravel::Result<()> {
+    let fake_mail = mail::fake();
     app.get("/login")
         .header("X-Inertia", "true")
         .header("X-Requested-With", "XMLHttpRequest")
@@ -353,6 +368,7 @@ async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Appli
         .await
         .assert_redirect_to("/workspaces/create");
 
+    confirm_email(&app, &session, &fake_mail).await;
     app.post("/workspaces")
         .with_cookies_from(&session)
         .json(json!({ "name": "Signed In Co", "slug": "signed-in-co" }))

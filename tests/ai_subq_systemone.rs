@@ -28,6 +28,7 @@ async fn workspace_with_owner(app: &Application, slug: &str) -> laravel::Result<
     let owner: User = create!(User {
         name: "AI SubQ",
         email: &email,
+        email_verified_at: laravel::now(),
         password: &pw,
     })
     .await?;

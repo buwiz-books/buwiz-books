@@ -14,6 +14,10 @@ async fn owner(app: &Application) -> TestResponse {
         }))
         .await;
     session.assert_status(201);
+    db::query!("UPDATE users SET email_verified_at = now() WHERE email = 'country@books.test'")
+        .update()
+        .await
+        .expect("confirm the email");
     session
 }
 

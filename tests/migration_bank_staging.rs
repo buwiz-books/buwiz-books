@@ -39,6 +39,7 @@ async fn create_user(email: &str) -> User {
     create!(User {
         name: "Bank Staging Tester",
         email,
+        email_verified_at: laravel::now(),
         password: &password,
     })
     .await

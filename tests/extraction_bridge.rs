@@ -32,6 +32,7 @@ async fn create_user(email: &str) -> User {
     create!(User {
         name: "Extraction Bridge Owner",
         email,
+        email_verified_at: laravel::now(),
         password: &password,
     })
     .await

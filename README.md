@@ -85,6 +85,8 @@ This runs four processes concurrently:
 - **Scheduler** (`cargo run -- schedule:work`)
 - **Vite Plus dev server** (`vp dev`)
 
+After you sign up, the app emails you a 6-digit code, and you need it before you can create a workspace. With `MAIL_MAILER=log` (the default), the email is in the app server's log instead.
+
 To enable live WebSocket updates locally, set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` in `.env` and start Reverb in a second terminal:
 
 ```bash
@@ -188,7 +190,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `BROADCAST_CONNECTION` | `reverb` |
 | `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET` | Production Reverb credentials |
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
-| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (Email OTP & workspace invitations) |
+| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP & workspace invitations). Without working email, new people can't create or join a workspace |
 
 Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 

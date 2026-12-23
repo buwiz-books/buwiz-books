@@ -1,0 +1,269 @@
+use app::mail::{EmailVerificationMailable, WorkspaceInvitationMailable};
+use app::models::{EmailOtpCode, User};
+use laravel::db;
+use laravel::http::client;
+use laravel::mail::{self, MailFake};
+use laravel::model::update;
+use laravel::task;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+
+#[path = "support/external_database.rs"]
+mod external_database;
+
+const PASSWORD: &str = "password123";
+
+async fn open_page(app: &Application, session: &TestResponse, page: &str) -> TestResponse {
+    app.get(page)
+        .with_cookies_from(session)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await
+}
+
+/// Sends a form the way the Inertia router does, from `page`.
+async fn submit(app: &Application, session: &TestResponse, page: &str, to: &str, body: Value) -> TestResponse {
+    app.post(to)
+        .with_cookies_from(session)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .from(page)
+        .json(body)
+        .header("Accept", "text/html, application/xhtml+xml")
+        .await
+}
+
+/// Signs up from `page`, a sign-up page that may name where to go afterwards, and returns the new session.
+async fn sign_up(app: &Application, page: &str, email: &str) -> TestResponse {
+    let guest = app.get(page).await;
+    let form = json!({
+        "name": "New Person",
+        "email": email,
+        "password": PASSWORD,
+        "password_confirmation": PASSWORD,
+    });
+    let session = submit(app, &guest, page, "/register", form).await;
+    session.assert_redirect_to("/verify-email");
+    session
+}
+
+async fn confirm(app: &Application, session: &TestResponse, code: &str) -> TestResponse {
+    submit(app, session, "/verify-email", "/verify-email", json!({ "code": code })).await
+}
+
+fn last_code(mail: &MailFake, email: &str) -> String {
+    let sent = mail.sent::<EmailVerificationMailable>();
+    let last = sent.last().expect("an email with a code");
+    assert!(last.has_to(email));
+    last.mailable().code.clone()
+}
+
+#[laravel::test]
+async fn a_new_person_confirms_their_email_before_creating_a_workspace(app: Application) {
+    let mail = mail::fake();
+    let session = sign_up(&app, "/register", "new@books.test").await;
+    open_page(&app, &session, "/verify-email")
+        .await
+        .assert_inertia()
+        .component("Auth/VerifyEmail")
+        .equals("email", "new@books.test")
+        .equals("codeSent", true)
+        .equals("auth.user.email_verified", false);
+
+    let workspace = json!({ "name": "New Co", "slug": "new-co" });
+    open_page(&app, &session, "/workspaces/create")
+        .await
+        .assert_redirect_to("/verify-email");
+    app.post("/workspaces")
+        .with_cookies_from(&session)
+        .json(&workspace)
+        .await
+        .assert_status(403);
+
+    let code = last_code(&mail, "new@books.test");
+    confirm(&app, &session, &code)
+        .await
+        .assert_redirect_to("/workspaces/create");
+    app.post("/workspaces")
+        .with_cookies_from(&session)
+        .json(&workspace)
+        .await
+        .assert_status(201);
+
+    // Unlike a first sign-in by code, confirming keeps the password.
+    app.post("/auth/login")
+        .json(json!({ "email": "new@books.test", "password": PASSWORD }))
+        .await
+        .assert_ok();
+    open_page(&app, &session, "/verify-email")
+        .await
+        .assert_redirect_to("/home");
+}
+
+#[laravel::test]
+async fn an_invited_person_confirms_their_email_before_joining(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let owner = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Team Co", "slug": "team-co" }))
+        .await
+        .assert_status(201);
+    app.post("/w/team-co/invitations")
+        .acting_as(&owner)
+        .json(json!({ "email": "invited@books.test", "role": "viewer" }))
+        .await
+        .assert_status(201);
+    let token = mail.sent::<WorkspaceInvitationMailable>()[0].mailable().token.clone();
+    let invitation = format!("/invitations/{token}");
+    let accept = format!("{invitation}/accept");
+
+    let session = sign_up(&app, &format!("/register?redirect={invitation}"), "invited@books.test").await;
+    app.post(&accept).with_cookies_from(&session).await.assert_status(403);
+    submit(&app, &session, &invitation, &accept, json!({}))
+        .await
+        .assert_redirect_to("/verify-email");
+
+    let code = last_code(&mail, "invited@books.test");
+    confirm(&app, &session, &code).await.assert_redirect_to(&invitation);
+    app.post(&accept).with_cookies_from(&session).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unconfirmed_member_keeps_working_but_cannot_invite(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let mut owner = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Older Co", "slug": "older-co" }))
+        .await
+        .assert_status(201);
+    update!(owner {
+        email_verified_at: None
+    })
+    .await?;
+    let session = app
+        .post("/auth/login")
+        .json(json!({ "email": owner.email, "password": "password" }))
+        .await;
+
+    app.get("/w/older-co").with_cookies_from(&session).await.assert_ok();
+    let (invite, invitation) = (
+        "/w/older-co/invitations",
+        json!({ "email": "friend@books.test", "role": "viewer" }),
+    );
+    app.post(invite)
+        .with_cookies_from(&session)
+        .json(&invitation)
+        .await
+        .assert_status(403);
+    submit(&app, &session, "/w/older-co/settings", invite, invitation)
+        .await
+        .assert_redirect_to("/verify-email");
+    mail.assert_nothing_sent();
+
+    open_page(&app, &session, "/workspaces/create")
+        .await
+        .assert_redirect_to("/verify-email");
+    open_page(&app, &session, "/verify-email")
+        .await
+        .assert_inertia()
+        .equals("codeSent", false);
+    submit(&app, &session, "/verify-email", "/verify-email/code", json!({}))
+        .await
+        .assert_redirect_to("/verify-email");
+    let code = last_code(&mail, &owner.email);
+    confirm(&app, &session, &code)
+        .await
+        .assert_redirect_to("/workspaces/create");
+
+    let resent = app.post("/verify-email/code").with_cookies_from(&session).await;
+    resent.assert_ok();
+    assert_eq!(resent.json()["sent"], false);
+    mail.assert_sent_times::<EmailVerificationMailable>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_code_stops_working_after_five_wrong_tries(app: Application) {
+    let mail = mail::fake();
+    let session = sign_up(&app, "/register", "typo@books.test").await;
+    let code = last_code(&mail, "typo@books.test");
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+
+    for tried in [wrong, wrong, wrong, wrong, wrong, &code] {
+        confirm(&app, &session, tried)
+            .await
+            .assert_redirect_to("/verify-email")
+            .assert_invalid(&["code"]);
+    }
+    open_page(&app, &session, "/verify-email")
+        .await
+        .assert_inertia()
+        .equals("codeSent", false);
+
+    submit(&app, &session, "/verify-email", "/verify-email/code", json!({})).await;
+    let code = last_code(&mail, "typo@books.test");
+    confirm(&app, &session, &code)
+        .await
+        .assert_redirect_to("/workspaces/create");
+}
+
+fn app_with_resend() -> Application {
+    app::testing::configure()
+        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
+        .create()
+}
+
+#[laravel::test(app = app_with_resend)]
+async fn a_failed_email_does_not_undo_the_sign_up(app: Application) {
+    let _outage = client::fake().with("api.resend.com/*", 503);
+    let session = sign_up(&app, "/register", "outage@books.test").await;
+
+    open_page(&app, &session, "/verify-email")
+        .await
+        .assert_inertia()
+        .component("Auth/VerifyEmail")
+        .equals("codeSent", false);
+}
+
+/// Tries the same code eight times at once, and returns how many tries were accepted.
+async fn accepted_at_once(email: &str, code: &str) -> laravel::Result<usize> {
+    let accepted = task::map(0..8, 8, async |_| EmailOtpCode::redeem(email, code).await).await?;
+    Ok(accepted.into_iter().filter(|accepted| *accepted).count())
+}
+
+/// Returns how many tries were accepted when eight right ones, eight wrong ones, and then eight right ones for the
+/// second address arrive at once, and how many tries that address used.
+async fn tries_at_once() -> laravel::Result<([usize; 3], Option<i32>)> {
+    let mail = mail::fake();
+    let mut codes = Vec::new();
+    for email in ["once@books.test", "guessed@books.test"] {
+        EmailOtpCode::send(email, |code| EmailVerificationMailable {
+            code,
+            expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+        })
+        .await?;
+        codes.push(last_code(&mail, email));
+    }
+
+    let once = accepted_at_once("once@books.test", &codes[0]).await?;
+    let guessed = accepted_at_once("guessed@books.test", "no code").await?;
+    let late = accepted_at_once("guessed@books.test", &codes[1]).await?;
+    let counted = db::query!("SELECT attempts FROM email_otp_codes WHERE email = 'guessed@books.test'")
+        .scalar()
+        .await?;
+    Ok(([once, guessed, late], counted))
+}
+
+#[laravel::test]
+async fn codes_tried_at_the_same_time_stay_within_the_limits(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("email_codes").await?;
+    let outcome = external_app.scope(tries_at_once).await;
+    external_database::drop_database(database).await?;
+
+    assert_eq!(outcome?, ([1, 0, 0], Some(5)));
+    Ok(())
+}

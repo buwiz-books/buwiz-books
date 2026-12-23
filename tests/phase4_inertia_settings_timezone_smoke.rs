@@ -16,6 +16,7 @@ async fn make_user(name: &str, email: &str) -> laravel::Result<User> {
     create!(User {
         name,
         email,
+        email_verified_at: laravel::now(),
         password: &pw,
     })
     .await
@@ -306,10 +307,10 @@ async fn end_to_end_inertia_smoke_register_workspace_post_and_reports(app: Appli
     reg_resp.assert_status(201);
 
     let user = db::query!(
-        "SELECT id, name, email, email_verified_at, password, remember_token, created_at, updated_at
-         FROM users WHERE email = 'smoke@example.com'"
+        "UPDATE users SET email_verified_at = now() WHERE email = 'smoke@example.com'
+         RETURNING id, name, email, email_verified_at, password, remember_token, created_at, updated_at"
     )
-    .select_one_as::<User>()
+    .update_returning_as::<User>()
     .await?
     .expect("registered user exists");
 
