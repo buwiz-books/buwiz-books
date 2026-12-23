@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::attachments::{Snapshot, decode_images, validate_snapshots};
 use super::periods::{Calendar, Period, Range, valid_ranges};
 use super::tmp::{Parameter, TokenKind, books_registry};
-use crate::accounting::LedgerQueryFilter;
+use crate::accounting::{LedgerQueryFilter, PHILIPPINES};
 use crate::models::WorkspaceRole;
 use crate::tenancy::WorkspaceContext;
 
@@ -179,7 +179,7 @@ impl TokenResolver for Resolver {
         let query = input.query.as_deref().unwrap_or_default().trim();
         check_text(query)?;
         match input.kind {
-            TokenKind::Report => Ok(reports(query, false)),
+            TokenKind::Report => Ok(self.reports(query, false).await?),
             TokenKind::Period => Ok([("this_month", "This month"), ("this_quarter", "This quarter")]
                 .into_iter()
                 .filter(|(_, label)| label.to_lowercase().contains(&query.to_lowercase()))
@@ -292,7 +292,7 @@ impl TokenResolver for Resolver {
             laravel::abort!(422, "Enter a token value")
         }
         let mut matches = if kind == K::Report {
-            reports(&text, true)
+            self.reports(&text, true).await?
         } else {
             self.records(kind, &text, id, true).await?
         };
@@ -360,6 +360,22 @@ impl Resolver {
                           WHEN starts_with(lower(name),lower({text})) THEN 1 ELSE 2 END,
                      lower(name), code, id LIMIT 20"
         ).select_as().await
+    }
+
+    /// The tax summary is a BIR report, so only a workspace in the Philippines has it.
+    async fn reports(&self, query: &str, exact: bool) -> laravel::Result<Vec<Candidate>> {
+        let mut found = reports(query, exact);
+        if found.iter().any(|report| report.value == "tax-summary") {
+            let workspace_id = self.context.workspace_id;
+            let country: Option<String> = db::query!("SELECT country_code FROM workspaces WHERE id = {workspace_id}")
+                .scalar::<Option<String>>()
+                .await?
+                .flatten();
+            if country.as_deref() != Some(PHILIPPINES) {
+                found.retain(|report| report.value != "tax-summary");
+            }
+        }
+        Ok(found)
     }
 
     async fn view(&self, view: View) -> laravel::Result<Resolution> {

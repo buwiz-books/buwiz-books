@@ -20,6 +20,7 @@ export interface WorkspaceSummary {
     name: string;
     slug: string;
     functional_currency: string;
+    country_code: string | null;
     timezone: string;
     role: WorkspaceRole;
     closed_through: string | null;

@@ -145,7 +145,7 @@ pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> lara
         let (ws_prop, rt_prop) = shared_workspace_props(&current);
         let catalog = preset_catalog(
             current.workspace.coa_preset.as_deref(),
-            &current.workspace.functional_currency,
+            current.workspace.is_philippine(),
         );
         return Ok(inertia
             .render(
@@ -358,7 +358,7 @@ pub async fn presets_index(auth: Auth<User>, request: Request) -> laravel::Resul
 
     let catalog = preset_catalog(
         current.workspace.coa_preset.as_deref(),
-        &current.workspace.functional_currency,
+        current.workspace.is_philippine(),
     );
     Ok(Json(serde_json::to_value(catalog)?))
 }
@@ -374,6 +374,9 @@ pub async fn presets_preview(
     user.authorize(WorkspacePolicy::manage_coa, &current.workspace).await?;
 
     let preset = match CoaPreset::from_str(input.preset_id.trim()) {
+        Ok(p) if p.is_philippine() && !current.workspace.is_philippine() => {
+            laravel::abort!(422, "This template is only for a workspace in the Philippines")
+        }
         Ok(p) => p,
         Err(err) => laravel::abort!(422, "{err}"),
     };
@@ -409,6 +412,9 @@ pub async fn presets_apply(auth: Auth<User>, input: ValidRequest<ApplyPresetPayl
 
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let preset = match CoaPreset::from_str(input.preset_id.trim()) {
+        Ok(p) if p.is_philippine() && !current.workspace.is_philippine() => {
+            laravel::abort!(422, "This template is only for a workspace in the Philippines")
+        }
         Ok(p) => p,
         Err(err) => laravel::abort!(422, "{err}"),
     };

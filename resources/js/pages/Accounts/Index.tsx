@@ -13,6 +13,7 @@ import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import { useToast } from '@/components/ui/Toast';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
+import { isPhilippineWorkspace } from '@/lib/country';
 import {
     canManageAccounts,
     workspacePath,
@@ -249,6 +250,7 @@ export default function AccountsIndex({
 
     const slug = workspace?.slug ?? 'default';
     const currency = workspace?.functional_currency ?? 'PHP';
+    const isPhilippine = isPhilippineWorkspace(workspace);
     const canEdit = canManageAccounts(workspace?.role);
 
     const accountsBasePath = workspacePath(slug, '/accounts');
@@ -556,6 +558,7 @@ export default function AccountsIndex({
                     });
                 }}
                 isLoading={isSubmitting}
+                showTaxLabels={isPhilippine}
             />
         );
     } else if (panelMode === 'edit' && selectedAccount && canEdit) {
@@ -582,6 +585,7 @@ export default function AccountsIndex({
                 onDeactivate={handleToggleActive}
                 isActive={!isAccountDeactivated(selectedAccount)}
                 isLoading={isSubmitting}
+                showTaxLabels={isPhilippine}
             />
         );
     } else if (panelMode === 'view' && selectedAccount) {
@@ -605,6 +609,7 @@ export default function AccountsIndex({
                 vat_classification={selectedAccount.vat_classification}
                 is_vat_exempt={selectedAccount.is_vat_exempt}
                 default_atc_code={selectedAccount.default_atc_code}
+                showTaxLabels={isPhilippine}
                 onEdit={canEdit ? () => updateListState({ panelMode: 'edit' }) : undefined}
                 onAddChild={canEdit ? () => handleStartCreate(selectedAccount.id) : undefined}
                 onDelete={canEdit ? () => setDeleteTarget(selectedAccount) : undefined}

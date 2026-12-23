@@ -8,6 +8,7 @@ use laravel::str::Uuid;
 use laravel::time::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 
+use crate::accounting::PHILIPPINES;
 use crate::models::User;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -119,6 +120,7 @@ pub struct Workspace {
     pub name: String,
     pub slug: String,
     pub functional_currency: String,
+    pub country_code: Option<String>,
     pub timezone: String,
     pub fiscal_year_start_month: i16,
     pub coa_preset: Option<String>,
@@ -137,6 +139,12 @@ pub struct WorkspaceMember {
     pub role: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Workspace {
+    pub fn is_philippine(&self) -> bool {
+        self.country_code.as_deref() == Some(PHILIPPINES)
+    }
 }
 
 impl WorkspaceMember {

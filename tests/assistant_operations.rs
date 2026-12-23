@@ -142,6 +142,17 @@ async fn tokens_distinguish_exact_ambiguous_missing_and_foreign_values(app: Appl
         assert_eq!(resp.json()["result"]["status"], "resolved");
         assert!(!resp.json().to_string().contains("omit@example.com"));
     }
+    for (country, status) in [("PH", "resolved"), ("US", "not_mapped")] {
+        db::query!("UPDATE workspaces SET country_code={country} WHERE id={ws}")
+            .update()
+            .await?;
+        let resp = app
+            .post(path)
+            .acting_as(&owner)
+            .json(json!({"token":{"kind":"report","value":"tax-summary"}}))
+            .await;
+        assert_eq!(resp.json()["result"]["status"], status, "{country}");
+    }
     let res = app
         .post(path)
         .acting_as(&owner)

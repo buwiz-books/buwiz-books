@@ -122,12 +122,13 @@ pub struct CoaPresetApplyResult {
     pub preset_id: String,
 }
 
-pub fn preset_catalog(applied_preset_id: Option<&str>, functional_currency: &str) -> CoaPresetCatalog {
+/// The templates a workspace can use. The Philippine ones are only for a workspace in the Philippines.
+pub fn preset_catalog(applied_preset_id: Option<&str>, is_philippine: bool) -> CoaPresetCatalog {
     let ph_count = COMMON_ACCOUNTS.len() + PHILIPPINES_EXTRA_ACCOUNTS.len();
     let gen_count = COMMON_ACCOUNTS.len();
-    CoaPresetCatalog {
+    let mut catalog = CoaPresetCatalog {
         applied_preset_id: applied_preset_id.map(ToString::to_string),
-        recommended_preset_id: if functional_currency == "PHP" {
+        recommended_preset_id: if is_philippine {
             CoaPreset::PhilippinesSmb.as_str()
         } else {
             CoaPreset::GeneralSmallBusiness.as_str()
@@ -166,7 +167,13 @@ pub fn preset_catalog(applied_preset_id: Option<&str>, functional_currency: &str
                 account_count: gen_count,
             },
         ],
+    };
+    if !is_philippine {
+        catalog
+            .presets
+            .retain(|p| p.id == CoaPreset::GeneralSmallBusiness.as_str());
     }
+    catalog
 }
 
 impl FromStr for CoaPreset {
@@ -583,6 +590,14 @@ fn preset_specs(preset: CoaPreset) -> Vec<AccountSpec> {
                 spec.vat_classification = None;
                 spec.is_vat_exempt = false;
                 spec.default_atc_code = None;
+                spec.name = match spec.number {
+                    "12000" => "Tax Receivable",
+                    "21100" => "Sales Tax Payable",
+                    "21200" => "Withholding Tax Payable",
+                    "40100" => "Sales Revenue",
+                    "40300" => "Tax-Exempt Sales",
+                    _ => spec.name,
+                };
             }
         }
     }

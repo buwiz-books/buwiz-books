@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounting::{
-    AccountService, CoaPreset, ReportService, apply_coa_preset, date_in_timezone, full_tin, is_valid_timezone,
-    normalize_currency, seed_preset_tax_codes,
+    AccountService, COUNTRY_CODES, CoaPreset, PHILIPPINES, ReportService, apply_coa_preset, date_in_timezone, full_tin,
+    is_valid_timezone, normalize_country, normalize_currency, seed_preset_tax_codes,
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::migration::write_authority::assert_operational_write_allowed;
@@ -28,6 +28,8 @@ pub struct CreateWorkspaceInput {
     pub slug: Option<String>,
     #[serde(default)]
     pub functional_currency: Option<String>,
+    #[serde(default)]
+    pub country_code: Option<String>,
     #[serde(default)]
     pub timezone: Option<String>,
     #[serde(default)]
@@ -55,6 +57,8 @@ pub struct UpdateWorkspaceSettingsInput {
     #[serde(default)]
     pub functional_currency: Option<String>,
     #[serde(default)]
+    pub country_code: Option<String>,
+    #[serde(default)]
     pub tax_id: Sometimes<Option<String>>,
 }
 
@@ -70,6 +74,7 @@ struct UserWorkspaceSummary {
     name: String,
     slug: String,
     functional_currency: String,
+    country_code: Option<String>,
     timezone: String,
     role: String,
 }
@@ -91,7 +96,7 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Json<Value>> {
     let user_id = user.id as i64;
     let workspaces: Vec<UserWorkspaceSummary> = with_admin_context(async move || {
         db::query!(
-            "SELECT w.id, w.name, w.slug, w.functional_currency, w.timezone, wm.role
+            "SELECT w.id, w.name, w.slug, w.functional_currency, w.country_code, w.timezone, wm.role
              FROM workspaces w
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
              WHERE wm.user_id = {user_id}
@@ -111,6 +116,17 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     };
     let is_inertia = input.request().headers().contains_key("x-inertia");
 
+    let chosen_country: Option<String> = match input.country_code.as_deref() {
+        Some(raw) => match normalize_country(raw) {
+            Ok(code) => Some(code),
+            Err(err) => laravel::abort!(422, "{err}"),
+        },
+        None => None,
+    };
+    let is_abroad = chosen_country.as_deref().is_some_and(|code| code != PHILIPPINES);
+    if is_abroad && input.functional_currency.is_none() {
+        laravel::abort!(422, "Choose the currency of the business");
+    }
     let currency = match normalize_currency(input.functional_currency.as_deref().unwrap_or("PHP")) {
         Ok(code) => code,
         Err(err) => laravel::abort!(422, "{err}"),
@@ -120,7 +136,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Asia/Manila")
+        .unwrap_or(if is_abroad { "UTC" } else { "Asia/Manila" })
         .to_string();
     if !is_valid_timezone(&timezone) {
         laravel::abort!(422, "Invalid IANA timezone: {timezone}");
@@ -138,15 +154,25 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     }
 
     let blank_for_migration = input.blank_for_migration;
-    let preset = if blank_for_migration {
-        None
-    } else {
-        Some(match input.coa_preset.as_deref() {
-            Some(raw) => raw.parse::<CoaPreset>().map_err(laravel::Error::msg)?,
-            None if currency == "PHP" => CoaPreset::PhilippinesSmb,
-            None => CoaPreset::GeneralSmallBusiness,
-        })
+    let chosen_preset = match input.coa_preset.as_deref().map(str::parse::<CoaPreset>) {
+        Some(Ok(preset)) if !blank_for_migration => Some(preset),
+        Some(Err(err)) if !blank_for_migration => return Err(laravel::Error::msg(err)),
+        _ => None,
     };
+    let wants_philippine_accounts = chosen_preset.is_some_and(CoaPreset::is_philippine);
+    let country =
+        chosen_country.or_else(|| (currency == "PHP" || wants_philippine_accounts).then(|| PHILIPPINES.to_string()));
+    let is_philippine = country.as_deref() == Some(PHILIPPINES);
+    if wants_philippine_accounts && !is_philippine {
+        laravel::abort!(422, "This chart of accounts is only for a business in the Philippines");
+    }
+    let preset = (!blank_for_migration).then(|| {
+        chosen_preset.unwrap_or(if is_philippine {
+            CoaPreset::PhilippinesSmb
+        } else {
+            CoaPreset::GeneralSmallBusiness
+        })
+    });
 
     let ws_id = str::uuid();
     let member_id = str::uuid();
@@ -155,9 +181,9 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
 
     let workspace_res: laravel::Result<Workspace> = with_admin_context(async move || {
         let ws: Workspace = db::query!(
-            "INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by)
-             VALUES ({ws_id}, {name}, {slug}, {currency}, {timezone}, {user_id})
-             RETURNING id, name, slug, functional_currency, timezone, fiscal_year_start_month,
+            "INSERT INTO workspaces (id, name, slug, functional_currency, country_code, timezone, created_by)
+             VALUES ({ws_id}, {name}, {slug}, {currency}, {country}, {timezone}, {user_id})
+             RETURNING id, name, slug, functional_currency, country_code, timezone, fiscal_year_start_month,
                        coa_preset, tax_id, books_closed_through, created_by, created_at, updated_at"
         )
         .insert_returning_as()
@@ -211,6 +237,7 @@ pub async fn create(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Respo
         .render(
             "Workspaces/Create",
             props! {
+                countryCodes => COUNTRY_CODES,
                 defaultCurrency => "PHP",
                 defaultTimezone => "Asia/Manila",
             },
@@ -224,6 +251,7 @@ pub fn shared_workspace_props(current: &CurrentWorkspace) -> (Value, Value) {
         "name": current.workspace.name,
         "slug": current.workspace.slug,
         "functional_currency": current.workspace.functional_currency,
+        "country_code": current.workspace.country_code,
         "timezone": current.workspace.timezone,
         "role": current.role,
         "closed_through": current.workspace.books_closed_through,
@@ -533,6 +561,7 @@ pub async fn settings(
                     hasPostedJournals => has_posted,
                     fiscalYearStartMonth => fiscal_year_start_month,
                     taxId => tax_id,
+                    countryCodes => COUNTRY_CODES,
                     members => member_items,
                     invitations => invitation_items,
                     categoryMappings => mapping_items,
@@ -611,6 +640,14 @@ pub async fn update_settings(
         None => None,
     };
 
+    let next_country: Option<String> = match input.country_code.as_deref() {
+        Some(raw) => match normalize_country(raw) {
+            Ok(code) => Some(code),
+            Err(err) => laravel::abort!(422, "{err}"),
+        },
+        None => None,
+    };
+
     let next_tax_id: Option<String> = match &input.tax_id {
         Sometimes::Missing => None,
         Sometimes::Present(None) => Some(String::new()),
@@ -661,10 +698,11 @@ pub async fn update_settings(
                      timezone = COALESCE({next_timezone}, timezone),
                      fiscal_year_start_month = COALESCE({next_fiscal_year_start_month}, fiscal_year_start_month),
                      functional_currency = COALESCE({next_currency}, functional_currency),
+                     country_code = COALESCE({next_country}, country_code),
                      tax_id = NULLIF(COALESCE({next_tax_id}, tax_id), ''),
                      updated_at = now()
                  WHERE id = {ws_id}
-                 RETURNING id, name, slug, functional_currency, timezone, fiscal_year_start_month,
+                 RETURNING id, name, slug, functional_currency, country_code, timezone, fiscal_year_start_month,
                            coa_preset, tax_id, books_closed_through, created_by, created_at, updated_at"
         )
         .update_returning_as()

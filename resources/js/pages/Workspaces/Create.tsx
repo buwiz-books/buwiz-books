@@ -5,6 +5,7 @@ import { ArrowLeft, Building2, Globe, Sparkles } from 'lucide-react';
 import { Combobox } from '@/components/ui/Combobox';
 import { AppLayout } from '@/layouts/AppLayout';
 import { COMMON_TIMEZONES, SUPPORTED_CURRENCIES } from '@/lib/constants';
+import { countryOptions, startValuesForCountry } from '@/lib/country';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
 import { workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
@@ -46,27 +47,44 @@ const VAT_REGISTRATION_OPTIONS = [
 ];
 
 export interface WorkspaceCreateProps {
+    countryCodes: string[];
     defaultCurrency?: string;
     defaultTimezone?: string;
 }
 
 export default function WorkspaceCreate({
+    countryCodes,
     defaultCurrency = 'PHP',
     defaultTimezone = 'Asia/Manila',
 }: WorkspaceCreateProps) {
     const { workspace } = usePage<SharedProps>().props;
     const [slugTouched, setSlugTouched] = useState(false);
+    const [currencyTouched, setCurrencyTouched] = useState(false);
+    const [timezoneTouched, setTimezoneTouched] = useState(false);
 
     const form = useForm({
         name: '',
         slug: '',
+        country_code: '',
         functional_currency: defaultCurrency,
         timezone: defaultTimezone,
         blank_for_migration: false,
         coa_preset: '',
     });
 
-    const asksVat = form.data.functional_currency === 'PHP' && !form.data.blank_for_migration;
+    const asksVat = form.data.country_code === 'PH' && !form.data.blank_for_migration;
+
+    const countries = useMemo(() => countryOptions(countryCodes), [countryCodes]);
+
+    const handleCountryChange = (code: string) => {
+        const start = startValuesForCountry(code);
+        form.setData((data) => ({
+            ...data,
+            country_code: code,
+            functional_currency: currencyTouched ? data.functional_currency : start.currency,
+            timezone: timezoneTouched ? data.timezone : start.timezone,
+        }));
+    };
 
     const currencyOptions = useMemo(
         () =>
@@ -143,7 +161,7 @@ export default function WorkspaceCreate({
                             required
                             value={form.data.name}
                             onChange={(e) => handleNameChange(e.target.value)}
-                            placeholder="Acme Philippines Inc."
+                            placeholder="Acme Trading"
                             aria-invalid={Boolean(form.errors.name)}
                             aria-describedby={form.errors.name ? 'workspace-name-error' : undefined}
                             className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition-colors focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -179,7 +197,7 @@ export default function WorkspaceCreate({
                                     setSlugTouched(true);
                                     form.setData('slug', slugifyWorkspaceDraft(e.target.value));
                                 }}
-                                placeholder="acme-ph"
+                                placeholder="acme-trading"
                                 onBlur={() => form.setData('slug', slugifyWorkspace(form.data.slug))}
                                 aria-invalid={Boolean(form.errors.slug)}
                                 aria-describedby={form.errors.slug ? 'workspace-slug-error' : 'workspace-slug-help'}
@@ -200,6 +218,32 @@ export default function WorkspaceCreate({
                         )}
                     </div>
 
+                    <div>
+                        <label
+                            htmlFor="workspace-country"
+                            className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                            Country of the Business
+                        </label>
+                        <Combobox
+                            id="workspace-country"
+                            options={countries}
+                            value={form.data.country_code}
+                            ariaLabel="Country of the business"
+                            onChange={handleCountryChange}
+                            placeholder="Select country..."
+                            searchPlaceholder="Search country..."
+                        />
+                        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            Books shows the tax screens of this country. BIR screens are only for the Philippines.
+                        </p>
+                        {form.errors.country_code && (
+                            <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+                                {form.errors.country_code}
+                            </p>
+                        )}
+                    </div>
+
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
                             <label
@@ -213,7 +257,10 @@ export default function WorkspaceCreate({
                                 options={currencyOptions}
                                 value={form.data.functional_currency}
                                 ariaLabel="Functional base currency"
-                                onChange={(val) => form.setData('functional_currency', val)}
+                                onChange={(val) => {
+                                    setCurrencyTouched(true);
+                                    form.setData('functional_currency', val);
+                                }}
                                 placeholder="Select currency..."
                                 searchPlaceholder="Search ISO code or currency..."
                             />
@@ -236,7 +283,10 @@ export default function WorkspaceCreate({
                                 options={timezoneOptions}
                                 value={form.data.timezone}
                                 ariaLabel="Reporting timezone"
-                                onChange={(val) => form.setData('timezone', val)}
+                                onChange={(val) => {
+                                    setTimezoneTouched(true);
+                                    form.setData('timezone', val);
+                                }}
                                 placeholder="Select timezone..."
                                 searchPlaceholder="Search IANA timezone..."
                             />
@@ -339,29 +389,31 @@ export default function WorkspaceCreate({
                         </fieldset>
                     )}
 
-                    <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/30">
-                        <div className="flex items-start gap-3">
-                            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#2a9d8f]" />
-                            <div className="min-w-0 flex-1 text-xs">
-                                <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                    Functional Currency Preview ({selectedCurrencyMeta.code})
+                    {form.data.functional_currency && (
+                        <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                            <div className="flex items-start gap-3">
+                                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#2a9d8f]" />
+                                <div className="min-w-0 flex-1 text-xs">
+                                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                        Functional Currency Preview ({selectedCurrencyMeta.code})
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+                                        <span className="tabular-figures font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                                            {formatMoney('125430.50', form.data.functional_currency)}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                            <Globe className="h-3 w-3" />
+                                            {form.data.timezone}
+                                        </span>
+                                    </div>
+                                    <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                        Foreign-currency transactions convert to {selectedCurrencyMeta.code} with
+                                        explicit exchange rates and exact decimal precision.
+                                    </p>
                                 </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
-                                    <span className="tabular-figures font-mono font-semibold text-emerald-700 dark:text-emerald-300">
-                                        {formatMoney('125430.50', form.data.functional_currency)}
-                                    </span>
-                                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-                                        <Globe className="h-3 w-3" />
-                                        {form.data.timezone}
-                                    </span>
-                                </div>
-                                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                    Foreign-currency transactions convert to {selectedCurrencyMeta.code} with explicit
-                                    exchange rates and exact decimal precision.
-                                </p>
                             </div>
                         </div>
-                    </div>
+                    )}
 
                     <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end dark:border-slate-800">
                         {workspace && (
@@ -378,6 +430,8 @@ export default function WorkspaceCreate({
                                 form.processing ||
                                 !form.data.name.trim() ||
                                 !form.data.slug.trim() ||
+                                !form.data.country_code ||
+                                !form.data.functional_currency ||
                                 (asksVat && !form.data.coa_preset)
                             }
                             className="flex h-10 items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] px-5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:cursor-not-allowed disabled:opacity-60"

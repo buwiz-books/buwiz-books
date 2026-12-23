@@ -29,6 +29,7 @@ import { AssistantNavSlot } from '@/components/assistant/api';
 import { useSidebar } from '@/components/SidebarContext';
 import { useTheme } from '@/components/ThemeContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
+import { isPhilippineWorkspace } from '@/lib/country';
 import { canDraftJournals, workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
 
@@ -109,13 +110,17 @@ export function AppSidebar() {
                   icon: FileSpreadsheet,
                   matchPrefix: workspacePath(slug, '/financials'),
               },
-              {
-                  key: 'tax-summary',
-                  label: 'BIR Tax Export',
-                  href: workspacePath(slug, '/reports/tax-summary'),
-                  icon: FileJson,
-                  matchPrefix: workspacePath(slug, '/reports/tax-summary'),
-              },
+              ...(isPhilippineWorkspace(workspace)
+                  ? [
+                        {
+                            key: 'tax-summary',
+                            label: 'BIR Tax Export',
+                            href: workspacePath(slug, '/reports/tax-summary'),
+                            icon: FileJson,
+                            matchPrefix: workspacePath(slug, '/reports/tax-summary'),
+                        },
+                    ]
+                  : []),
           ]
         : [];
 

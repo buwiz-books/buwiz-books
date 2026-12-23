@@ -50,6 +50,7 @@ import { inputClass, labelClass } from '@/components/transactions/constants';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
+import { isPhilippineWorkspace } from '@/lib/country';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath, type SharedProps } from '@/types/books';
 
@@ -1960,6 +1961,7 @@ function SignoffModal({
     }, [decisionType, mapping.subject_type, reuseTargetId, slug]);
 
     const selectedOption = options.find((option) => option.value === decisionType);
+    const isPhilippine = isPhilippineWorkspace(workspace);
     const needBir = requiresBirEvidence(mapping, decisionType);
     const needCurrency = requiresCurrencyEvidence(mapping, decisionType);
     const reasonRequired =
@@ -2243,7 +2245,8 @@ function SignoffModal({
                 {needBir && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/30">
                         <label htmlFor="bir-treatment" className={labelClass}>
-                            Explicit BIR tax treatment evidence <span className="text-red-500">required</span>
+                            {isPhilippine ? 'Explicit BIR tax treatment evidence' : 'How to treat this tax in Books'}{' '}
+                            <span className="text-red-500">required</span>
                         </label>
                         <textarea
                             id="bir-treatment"
@@ -2252,11 +2255,17 @@ function SignoffModal({
                             rows={3}
                             maxLength={512}
                             className={inputClass}
-                            placeholder="For example: VAT 12% treated as vatable output/input VAT with ATC …"
+                            placeholder={
+                                isPhilippine
+                                    ? 'For example: VAT 12% treated as vatable output/input VAT with ATC …'
+                                    : 'For example: sales tax collected from customers is a liability until it is paid'
+                            }
                             disabled={submitting}
                         />
                         <p className="mt-1 text-xs text-amber-800 dark:text-amber-200">
-                            QuickBooks tax treatment is never silently mapped to BIR treatment.
+                            {isPhilippine
+                                ? 'QuickBooks tax treatment is never silently mapped to BIR treatment.'
+                                : 'QuickBooks tax treatment is never mapped without your answer.'}
                         </p>
                     </div>
                 )}

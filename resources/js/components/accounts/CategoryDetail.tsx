@@ -25,6 +25,7 @@ interface CategoryDetailProps extends BirTaxMetadata {
     onDelete?: () => void;
     onClose?: () => void;
     detailHref?: string;
+    showTaxLabels: boolean;
 }
 
 const typeIcons: Record<AccountType, React.ReactNode> = {
@@ -121,6 +122,7 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
     vat_classification,
     is_vat_exempt,
     default_atc_code,
+    showTaxLabels,
     onEdit,
     onAddChild,
     onDelete,
@@ -135,7 +137,8 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
         isNonNegative = true;
     }
 
-    const hasBirMetadata = Boolean(bir_income_category || vat_classification || is_vat_exempt || default_atc_code);
+    const hasBirMetadata =
+        showTaxLabels && Boolean(bir_income_category || vat_classification || is_vat_exempt || default_atc_code);
 
     return (
         <div className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--color-app-card)] shadow-[0_4px_24px_rgba(0,0,0,0.08)] lg:min-h-[640px] lg:w-[360px]">
