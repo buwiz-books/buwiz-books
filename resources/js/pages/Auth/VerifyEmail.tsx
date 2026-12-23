@@ -39,8 +39,8 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
         sendForm.post('/verify-email/code', {
             preserveScroll: true,
             replace: true,
-            onStart: () => setSendFailed(false),
             onSuccess: () => {
+                setSendFailed(false);
                 emptyCodeInput();
                 codeForm.clearErrors();
                 setResendWait(RESEND_WAIT_SECONDS);
@@ -60,7 +60,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
 
     const confirm = () => {
         if (codeForm.processing) return;
-        codeForm.post('/verify-email', { preserveScroll: true, replace: true, onError: emptyCodeInput });
+        codeForm.post('/verify-email', { preserveScroll: 'errors', replace: true, onError: emptyCodeInput });
     };
 
     const handleSubmit = (event: FormEvent) => {
@@ -103,7 +103,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                         We couldn&apos;t send a code. Try again in a few minutes.
                     </p>
                 )}
-                {status && !sendFailed && !sendForm.processing && (
+                {status && !sendFailed && (
                     <div
                         role="status"
                         className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
@@ -136,7 +136,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                             ) : (
                                 <button
                                     type="button"
-                                    disabled={sendForm.processing}
+                                    disabled={sendForm.processing || codeForm.processing}
                                     onClick={sendCode}
                                     className="font-semibold text-[var(--color-app-action-primary)] hover:underline disabled:opacity-60 dark:text-teal-300"
                                 >
@@ -182,7 +182,8 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                                 className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
                             >
                                 Sign out
-                            </Link>
+                            </Link>{' '}
+                            and sign up again.
                         </>
                     )}
                 </div>

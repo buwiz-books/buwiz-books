@@ -23,7 +23,7 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
         if (code.length === LENGTH) onComplete();
     };
 
-    const handleChange = (index: number, raw: string) => {
+    const handleInput = (index: number, raw: string) => {
         const typed = raw.replace(/\D/g, '');
         // Autofill puts the whole code into the first box.
         if (typed.length === LENGTH) {
@@ -70,7 +70,8 @@ export function CodeInput({ error, onChange, onComplete }: CodeInputProps) {
                         // The digit stays selected after a second click or tap, so typing replaces it.
                         onMouseUp={(event) => event.preventDefault()}
                         onClick={(event) => event.currentTarget.select()}
-                        onChange={(event) => handleChange(index, event.target.value)}
+                        // Unlike onChange, onInput also runs when the same digit is typed again.
+                        onInput={(event) => handleInput(index, event.currentTarget.value)}
                         onKeyDown={(event) => handleKeyDown(index, event)}
                         className="login-otp-input"
                     />

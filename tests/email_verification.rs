@@ -233,14 +233,15 @@ async fn new_codes_are_limited(app: Application) {
 async fn a_code_works_for_ten_minutes(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let session = sign_up(&app, "/register", "late@books.test").await;
-    db::query!("UPDATE email_otp_codes SET expires_at = expires_at - INTERVAL '10 minutes'")
-        .update()
-        .await?;
-
-    open_page(&app, &session, "/verify-email")
-        .await
-        .assert_inertia()
-        .equals("codeSent", false);
+    for (minutes, works) in [(9, true), (1, false)] {
+        db::query!("UPDATE email_otp_codes SET expires_at = expires_at - make_interval(mins => {minutes})")
+            .update()
+            .await?;
+        open_page(&app, &session, "/verify-email")
+            .await
+            .assert_inertia()
+            .equals("codeSent", works);
+    }
     let code = last_code(&mail, "late@books.test");
     confirm(&app, &session, &code).await.assert_invalid(&["code"]);
     Ok(())
