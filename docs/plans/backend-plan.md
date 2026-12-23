@@ -47,7 +47,7 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
 1. `owner` or `admin` creates invitation (`POST /workspaces/{workspace}/invitations`) -> generates 32-byte random token, stores `token_hash`, queues notification email (`laravel::mail` / `laravel::notification`).
 2. Invitee opens `/invitations/{token}`:
    - If logged out -> registers or logs in (redirected back with token preserved).
-   - Acceptance (`POST /invitations/{token}/accept`) runs in `db::connection("admin")?.transaction(...)`: verifies `status = 'pending'`, `expires_at > now()`, email match (case-insensitive), inserts `workspace_members`, marks invitation `accepted`, sets `active_workspace_id`, and dispatches `MemberJoined` event.
+   - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies `status = 'pending'`, `expires_at > now()`, email match (case-insensitive), inserts `workspace_members`, marks invitation `accepted`, sets `active_workspace_id`, and dispatches `MemberJoined` event.
 
 ### 2.3 RBAC Permission Matrix (`laravel::auth::policy`)
 
@@ -72,7 +72,7 @@ Directly resolves the `buwiz-books` RLS hardening gap from day 1:
 
 1. **Two Database Roles & Connections** in `src/config/database.rs`:
    - `default` (`DATABASE_URL`): connects as non-owner `app_runtime` (`LOGIN NOBYPASSRLS`, DML-only grants on `public` tables/sequences, `REVOKE CREATE ON SCHEMA public`). All normal app queries run here.
-   - `admin` (`ADMIN_DATABASE_URL`): connects as migration/system role (`BYPASSRLS` or table owner). Used **only** by migrations, seeders, login/session resolution, invitation token lookup, and inbound webhook verification before workspace resolution.
+   - `admin` (`ADMIN_DATABASE_URL`): connects as a system role with `BYPASSRLS`. Owning the tables isn't enough, because they force RLS on their owner too. Used **only** for finding and creating workspaces, membership checks, invitations, API tokens, inbound webhooks, AI routing and usage, and scheduled sweeps.
 2. **Strict Policies on Every Tenant Table**:
    - `ALTER TABLE <t> ENABLE ROW LEVEL SECURITY; ALTER TABLE <t> FORCE ROW LEVEL SECURITY;`
    - Helper functions:
@@ -224,7 +224,7 @@ Enables `buwiz-forms` and future companion services (`bills`, `payments`) to sub
 
 1. **Bootstrap & Config**
    - `laravel new --rust books` (enable `database-postgres`, `inertia`, `reverb` in `Cargo.toml`).
-   - Configure dual PostgreSQL connections (`default` -> `app_runtime`, `admin` -> migration/bypass role) in `src/config/database.rs` and `src/testing.rs`.
+   - Configure dual PostgreSQL connections (`default` -> `app_runtime`, `admin` -> a system role with `BYPASSRLS`, see §2.4) in `src/config/database.rs`. Tests use one login, except `tests/production_start.rs`, which uses both.
    - Set up `build.rs` with `cargo::rerun-if-changed=database/migrations`.
 2. **Migrations (`database/migrations/`, forward-only)**
    1. Framework tables: `laravel::cache::tables!()`, `laravel::queue::tables!()`, `laravel::session::table!()`.

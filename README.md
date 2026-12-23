@@ -128,12 +128,14 @@ cargo build --release
 
 Migrations create the `app_runtime` role (`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`) and enable `FORCE ROW LEVEL SECURITY` on all tenant tables.
 
-1. Run migrations once per deploy using a privileged migration role:
+1. Run migrations once per deploy as a superuser, and use the same login every time. A table that another login creates may not be open to `app_runtime`, and creating a workspace runs a trigger with the migration login's rights:
 
 ```bash
 DATABASE_URL="postgres://<migrator>:<password>@<host>:5432/books" \
 ./target/release/books migrate --force
 ```
+
+   If you already migrate with a login that isn't a superuser, keep using it, and run `ALTER ROLE <migrator> BYPASSRLS;` as a superuser.
 
 2. Create a dedicated **non-owner** login role for runtime traffic that inherits `app_runtime` (without `BYPASSRLS`):
 
@@ -145,7 +147,25 @@ GRANT app_assistant_readonly TO books_app;
 
    The second grant lets the assistant answer questions with read-only queries. On a server that already has `books_app`, run it once.
 
-3. Point `DATABASE_URL` at `books_app` so every workspace query is enforced by PostgreSQL RLS, and point `ADMIN_DATABASE_URL` at a dedicated privileged role used only for explicit context-free paths (auth lookups, workspace creation, invitation token checks).
+3. Create a second **non-owner** login role for the work that isn't limited to one workspace: finding and creating workspaces, membership checks, invitations, API tokens, inbound webhooks, AI routing and usage, and the scheduled tasks. Run this as a superuser:
+
+```sql
+CREATE ROLE books_admin LOGIN PASSWORD '<strong-password>' NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+GRANT app_runtime TO books_admin;
+```
+
+   It needs both: the grant gives it access to the tables, and `BYPASSRLS` lets it see every workspace.
+
+   If `ADMIN_DATABASE_URL` already names another login that isn't a superuser, give it the same rights before you deploy. Without `app_runtime`, every page fails for people who are signed in. Without `BYPASSRLS`, their workspaces seem to be gone, and the scheduled tasks find nothing:
+
+```sql
+ALTER ROLE <admin-login> BYPASSRLS;
+GRANT app_runtime TO <admin-login>;
+```
+
+   If the app already runs with that login, restart the server and the workers afterwards. Connections that are already open can keep hiding the workspaces.
+
+4. Point `DATABASE_URL` at `books_app` so every workspace query is enforced by PostgreSQL RLS, and point `ADMIN_DATABASE_URL` at `books_admin`. If `ADMIN_DATABASE_URL` is missing or the same as `DATABASE_URL`, the app starts, but nobody can create or open a workspace.
 
 With `APP_ENV=production`, the HTTP server, the queue workers and the scheduler check the `DATABASE_URL` login when they start. They stop with a message if it is a superuser or has `BYPASSRLS`. Other commands, such as `migrate`, are not checked.
 
@@ -161,7 +181,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `APP_URL` | `https://books.example.com` |
 | `DB_CONNECTION` | `postgres` |
 | `DATABASE_URL` | Non-owner `books_app` (`app_runtime`) connection string |
-| `ADMIN_DATABASE_URL` | Privileged connection string for context-free admin paths |
+| `ADMIN_DATABASE_URL` | `books_admin` (`app_runtime` with `BYPASSRLS`) connection string |
 | `SESSION_DRIVER` | `database` |
 | `CACHE_STORE` | `database` |
 | `QUEUE_CONNECTION` | `database` |
