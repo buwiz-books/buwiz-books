@@ -165,25 +165,29 @@ async fn name_after_failed_admin_work(app: &Application) -> laravel::Result<Opti
     .await
 }
 
-#[laravel::test]
-async fn the_documented_logins_create_and_open_a_workspace() -> laravel::Result<()> {
-    let (_app, database) = external_database::migrated_app("documented_logins").await?;
-    let suffix = str::uuid().simple().to_string();
-    let (login_url, admin_url) =
-        create_documented_logins(&suffix, &external_database::database_url(&database)?).await?;
+/// Uses the app with the README's logins, and returns the results of the two helpers above.
+async fn use_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<([u16; 3], Option<String>)> {
+    let (login_url, admin_url) = create_documented_logins(suffix, superuser_url).await?;
     let app = app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([("DATABASE_URL", login_url), ("ADMIN_DATABASE_URL", admin_url)])
         .create();
-
     let statuses = open_a_first_workspace(&app).await;
-    let name = name_after_failed_admin_work(&app).await;
+    Ok((statuses, name_after_failed_admin_work(&app).await?))
+}
+
+#[laravel::test]
+async fn the_documented_logins_create_and_open_a_workspace() -> laravel::Result<()> {
+    let (_app, database) = external_database::migrated_app("documented_logins").await?;
+    let suffix = str::uuid().simple().to_string();
+    let outcome = use_documented_logins(&suffix, &external_database::database_url(&database)?).await;
 
     external_database::drop_database(database).await?;
     drop_documented_logins(&suffix).await?;
+    let (statuses, name) = outcome?;
     assert_eq!(statuses, [201, 201, 200], "sign up, create and open");
     assert_eq!(
-        name?.as_deref(),
+        name.as_deref(),
         Some("First Workspace"),
         "failed admin work is rolled back"
     );
