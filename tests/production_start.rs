@@ -11,23 +11,23 @@ use laravel::testing::prelude::*;
 mod external_database;
 
 /// The README's `CREATE ROLE` and `GRANT` statements for `role`, for a login with another name and password.
-fn documented_login_sql(role: &str, login: &str, password: &str) -> String {
-    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+fn documented_login_sql(role: &str, login: &str, password: &str) -> laravel::Result<String> {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))?;
     let start = readme
         .find(&format!("CREATE ROLE {role}"))
-        .unwrap_or_else(|| panic!("README creates the {role} login"));
+        .ok_or_else(|| laravel::Error::msg(format!("README does not create the {role} login")))?;
     let sql = &readme[start..];
-    sql[..sql.find("```").unwrap()]
+    Ok(sql[..sql.find("```").unwrap()]
         .replace(role, login)
-        .replace("<strong-password>", password)
+        .replace("<strong-password>", password))
 }
 
 /// Creates the README's logins, named with `suffix`, and returns the values of `DATABASE_URL` and `ADMIN_DATABASE_URL`.
 async fn create_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<(String, String)> {
     let (_, host_and_database) = superuser_url.rsplit_once('@').unwrap();
     let (login, admin) = (format!("books_app_{suffix}"), format!("books_admin_{suffix}"));
-    external_database::admin_execute(documented_login_sql("books_app", &login, "local-test")).await?;
-    external_database::admin_execute(documented_login_sql("books_admin", &admin, "local-test")).await?;
+    external_database::admin_execute(documented_login_sql("books_app", &login, "local-test")?).await?;
+    external_database::admin_execute(documented_login_sql("books_admin", &admin, "local-test")?).await?;
     Ok((
         format!("postgres://{login}:local-test@{host_and_database}"),
         format!("postgres://{admin}:local-test@{host_and_database}"),
