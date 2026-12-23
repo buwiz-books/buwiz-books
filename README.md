@@ -147,7 +147,7 @@ GRANT app_assistant_readonly TO books_app;
 
    The second grant lets the assistant answer questions with read-only queries. On a server that already has `books_app`, run it once.
 
-3. Create a second **non-owner** login role for the work that isn't limited to one workspace: finding and creating workspaces, invitations, API tokens, and the scheduled cleanup. Run this as a superuser:
+3. Create a second **non-owner** login role for the work that isn't limited to one workspace: finding and creating workspaces, membership checks, invitations, API tokens, inbound webhooks, AI routing and usage, and the scheduled tasks. Run this as a superuser:
 
 ```sql
 CREATE ROLE books_admin LOGIN PASSWORD '<strong-password>' NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
@@ -156,7 +156,7 @@ GRANT app_runtime TO books_admin;
 
    It needs both: the grant gives it access to the tables, and `BYPASSRLS` lets it see every workspace.
 
-   If `ADMIN_DATABASE_URL` already names another login that isn't a superuser, give it the same rights before you deploy. Without them, every page fails for people who are signed in:
+   If `ADMIN_DATABASE_URL` already names another login that isn't a superuser, give it the same rights before you deploy. Without `app_runtime`, every page fails for people who are signed in. Without `BYPASSRLS`, their workspaces seem to be gone, and the scheduled tasks find nothing:
 
 ```sql
 ALTER ROLE <admin-login> BYPASSRLS;
