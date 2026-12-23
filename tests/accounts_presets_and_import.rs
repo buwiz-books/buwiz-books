@@ -99,7 +99,7 @@ async fn accounts_presets_and_import_enforce_manage_coa_rbac(app: Application) -
         cat.assert_status(200);
         let body: Value = cat.json();
         assert_eq!(body["recommended_preset_id"], "philippines_smb");
-        assert_eq!(body["presets"].as_array().unwrap().len(), 3);
+        assert_eq!(body["presets"].as_array().unwrap().len(), 4);
     }
 
     Ok(())
@@ -161,9 +161,36 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
     assert!(
         warnings
             .iter()
-            .any(|w| w.as_str().is_some_and(|w| w.contains("12200 (Prepaid rent)"))),
+            .any(|w| w.as_str().is_some_and(|w| w.contains("Prepaid rent (12200)"))),
         "{preview}"
     );
+
+    let preview: Value = app
+        .post("/w/non-vat-co/accounts/presets/preview")
+        .acting_as(&owner)
+        .json(json!({ "preset_id": "philippines_smb_8_percent" }))
+        .await
+        .json();
+    let warnings = preview["warnings"].to_string();
+    assert_eq!(warnings.matches("keeps the 3% tax code").count(), 2, "{preview}");
+
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Eight Co", "slug": "eight-co", "coa_preset": "philippines_smb_8_percent" }))
+        .await
+        .assert_status(201);
+    let percentage_tax: Option<i64> = with_admin_context(async move || {
+        db::query!(
+            "SELECT (SELECT COUNT(*) FROM accounts a WHERE a.workspace_id = w.id AND a.account_type = 'revenue'
+                       AND (a.default_atc_code IS NOT NULL OR a.vat_classification = 'vatable'))
+                  + (SELECT COUNT(*) FROM tax_codes t WHERE t.workspace_id = w.id AND t.tax_type IN ('vat', 'percentage'))
+             FROM workspaces w WHERE w.slug = 'eight-co'"
+        )
+        .scalar()
+        .await
+    })
+    .await?;
+    assert_eq!(percentage_tax, Some(0));
     Ok(())
 }
 

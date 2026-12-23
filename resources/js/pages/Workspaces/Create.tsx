@@ -35,8 +35,13 @@ const VAT_REGISTRATION_OPTIONS = [
     },
     {
         preset: 'philippines_smb_non_vat',
-        label: 'No, Non-VAT',
-        hint: 'Sales accounts start as Non-VAT with the 3% tax code PT010. If the business uses the 8% income tax rate, remove that code from the accounts.',
+        label: 'No, it pays the 3% tax',
+        hint: 'Sales accounts start as Non-VAT with the percentage tax code PT010.',
+    },
+    {
+        preset: 'philippines_smb_8_percent',
+        label: 'No, it uses the 8% rate',
+        hint: 'Sales accounts start as Non-VAT. The 8% income tax rate replaces the 3% tax.',
     },
 ];
 
@@ -302,7 +307,7 @@ export default function WorkspaceCreate({
                             <legend className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                 Is the business registered for VAT?
                             </legend>
-                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                                 {VAT_REGISTRATION_OPTIONS.map((option) => (
                                     <label
                                         key={option.preset}

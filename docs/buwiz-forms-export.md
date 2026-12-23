@@ -26,7 +26,7 @@ VAT-exempt sales do not say whether the seller is registered for VAT, so Books d
 them. `atc_code_override` is the default ATC of the income account.
 
 Forms needs a 2551Q code there to fill Form 2551Q. PT010 is the 3% tax of a seller who is not registered for VAT. Put it
-only on Non-VAT sales. A workspace that starts as Non-VAT has it on its sales accounts. Never put it on interest, exchange gains or exempt sales, or if the business uses the 8% income tax
+only on Non-VAT sales. A workspace that starts as "No, it pays the 3% tax" has it on its sales accounts. Never put it on interest, exchange gains or exempt sales, or if the business uses the 8% income tax
 rate.
 
 Without a code, Forms leaves out `BusinessVat`, `PassiveIncome`, `CapitalGains` and any `Other` income marked VAT-exempt, and
@@ -36,7 +36,7 @@ names them in a warning. It refuses the file if other income has no code.
 
 Books keeps the two kinds of withheld tax in two accounts:
 
-- **Percentage Tax Withheld** (subtype `percentage_tax_withheld`): creditable percentage tax, with WB codes. It is
+- **Percentage Tax Withheld** (subtype `percentage_tax_withheld`): creditable percentage tax (WB codes on Form 2307). It is
   `creditable_withholdings`, which Forms takes from the percentage tax on Form 2551Q. Do not put final tax there.
 - **Creditable Withholding Tax** (subtype `cwt_asset`): income tax, with WI and WC codes. Only an income tax return can use
   it, so it is in `metadata` as `creditable_income_tax_withheld`.

@@ -16,6 +16,8 @@ use crate::migration::write_authority::assert_operational_write_allowed;
 pub enum CoaPreset {
     PhilippinesSmb,
     PhilippinesSmbNonVat,
+    /// Not registered for VAT, with the 8% income tax rate, which replaces the 3% percentage tax.
+    PhilippinesSmbEightPercent,
     GeneralSmallBusiness,
 }
 
@@ -24,6 +26,7 @@ impl CoaPreset {
         match self {
             Self::PhilippinesSmb => "philippines_smb",
             Self::PhilippinesSmbNonVat => "philippines_smb_non_vat",
+            Self::PhilippinesSmbEightPercent => "philippines_smb_8_percent",
             Self::GeneralSmallBusiness => "general_small_business",
         }
     }
@@ -31,13 +34,14 @@ impl CoaPreset {
     pub fn label(self) -> &'static str {
         match self {
             Self::PhilippinesSmb => "Philippines SMB (VAT-Registered)",
-            Self::PhilippinesSmbNonVat => "Philippines SMB (Non-VAT)",
+            Self::PhilippinesSmbNonVat => "Philippines SMB (Non-VAT, 3% Tax)",
+            Self::PhilippinesSmbEightPercent => "Philippines SMB (Non-VAT, 8% Rate)",
             Self::GeneralSmallBusiness => "General Small Business",
         }
     }
 
     pub fn is_philippine(self) -> bool {
-        matches!(self, Self::PhilippinesSmb | Self::PhilippinesSmbNonVat)
+        self != Self::GeneralSmallBusiness
     }
 }
 
@@ -145,6 +149,14 @@ pub fn preset_catalog(applied_preset_id: Option<&str>, functional_currency: &str
                 account_count: ph_count,
             },
             CoaPresetSummary {
+                id: CoaPreset::PhilippinesSmbEightPercent.as_str(),
+                version: 1,
+                label: CoaPreset::PhilippinesSmbEightPercent.label(),
+                description: "The same accounts for a business that is not registered for VAT and uses the 8% income tax rate. Sales have no percentage tax code.",
+                industries: &["Services", "Retail", "Consulting", "Agency"],
+                account_count: ph_count,
+            },
+            CoaPresetSummary {
                 id: CoaPreset::GeneralSmallBusiness.as_str(),
                 version: 1,
                 label: CoaPreset::GeneralSmallBusiness.label(),
@@ -163,6 +175,7 @@ impl FromStr for CoaPreset {
         match s {
             "philippines_smb" => Ok(Self::PhilippinesSmb),
             "philippines_smb_non_vat" => Ok(Self::PhilippinesSmbNonVat),
+            "philippines_smb_8_percent" => Ok(Self::PhilippinesSmbEightPercent),
             "general_small_business" => Ok(Self::GeneralSmallBusiness),
             other => Err(format!("unknown COA preset: {other}")),
         }
@@ -552,10 +565,10 @@ fn preset_specs(preset: CoaPreset) -> Vec<AccountSpec> {
     for spec in &mut specs {
         match preset {
             CoaPreset::PhilippinesSmb => {}
-            CoaPreset::PhilippinesSmbNonVat => {
+            CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => {
                 if spec.vat_classification == Some("vatable") && spec.account_type == "revenue" {
                     spec.vat_classification = Some("non_vat");
-                    spec.default_atc_code = Some("PT010");
+                    spec.default_atc_code = (preset == CoaPreset::PhilippinesSmbNonVat).then_some("PT010");
                 }
                 if spec.number == "40100" {
                     spec.name = "Sales Revenue";
@@ -814,8 +827,8 @@ async fn build_preset_plan(
                 }
                 if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_other_use(existing, spec.name, spec.subtype) {
                     warnings.push(format!(
-                        "Account {} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
-                        existing.account_number, existing.name
+                        "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
+                        existing.name, existing.account_number
                     ));
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
@@ -949,6 +962,17 @@ async fn build_preset_plan(
         {
             warnings.push(format!(
                 "{} ({}) has no tax code. Add {code} on the account if the business pays the 3% percentage tax.",
+                account.name, account.account_number
+            ));
+        } else if preset == CoaPreset::PhilippinesSmbEightPercent
+            && account
+                .default_atc_code
+                .as_deref()
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("PT010"))
+            && spec.account_type == "revenue"
+        {
+            warnings.push(format!(
+                "{} ({}) keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
                 account.name, account.account_number
             ));
         }
@@ -1234,11 +1258,14 @@ const PH_BIR_TAX_CODES: &[TaxCodeSpec] = &[
     },
 ];
 
-/// A seller who is not registered for VAT must not charge it, so the Non-VAT preset has no VAT codes.
+/// A seller who is not registered for VAT must not charge it, so only the VAT preset has VAT codes.
 pub async fn seed_preset_tax_codes(workspace_id: Uuid, preset: CoaPreset) -> laravel::Result<usize> {
     match preset {
         CoaPreset::PhilippinesSmb => seed_tax_codes(workspace_id, |_| true).await,
         CoaPreset::PhilippinesSmbNonVat => seed_tax_codes(workspace_id, |spec| spec.tax_type != "vat").await,
+        CoaPreset::PhilippinesSmbEightPercent => {
+            seed_tax_codes(workspace_id, |spec| !matches!(spec.tax_type, "vat" | "percentage")).await
+        }
         CoaPreset::GeneralSmallBusiness => Ok(0),
     }
 }
