@@ -94,7 +94,7 @@ Directly resolves the `buwiz-books` RLS hardening gap from day 1:
      ```
    - **Improvement over `buwiz-books`**: include `workspace_id UUID NOT NULL` directly on `journal_lines`, `statement_lines`, `statement_line_matches`, and `number_sequences` (no `split_part` hack or `EXISTS` join in RLS predicates), plus composite FKs `(workspace_id, parent_id)` where appropriate so cross-tenant foreign-key references are impossible at the DB level.
 3. **Transaction-Scoped Context Wrapper (`with_workspace_context`)**:
-   - Leverages `laravel-rust` 0.2.0's ambient transaction propagation (`docs/database.md`: every `#[model]` query and `db::query!` inside `db::transaction` automatically joins the active transaction):
+   - Leverages `laravel-rust` 0.5.0's ambient transaction propagation (`docs/database.md`: every `#[model]` query and `db::query!` inside `db::transaction` automatically joins the active transaction):
      ```rust
      pub async fn with_workspace_context<T, F, Fut>(
          ctx: &WorkspaceContext,
@@ -182,12 +182,12 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
 
 ---
 
-## 4. Real-Time Updates & Webhooks (`laravel-rust` 0.2.0)
+## 4. Real-Time Updates & Webhooks (`laravel-rust` 0.5.0)
 
 ### 4.1 Real-Time Updates (Broadcasting + Reverb + SSE)
 
-- **Feature Flags**: enable `database-postgres`, `inertia`, `reverb` (and `redis` in production) on `laravel-rust = "0.2.0"`.
-- **Transaction-Safe Domain Events**: Core accounting actions dispatch `#[derive(Event)]` structs inside `with_workspace_context` (`db::transaction`). Per `laravel-rust` 0.2.0 semantics, listeners and `#[event(broadcast(..))]` delivery jobs **automatically wait for `COMMIT`** and are discarded on rollback.
+- **Feature Flags**: enable `database-postgres`, `inertia`, `reverb` (and `redis` in production) on `laravel-rust = "0.5.0"`.
+- **Transaction-Safe Domain Events**: Core accounting actions dispatch `#[derive(Event)]` structs inside `with_workspace_context` (`db::transaction`). Per `laravel-rust` 0.5.0 semantics, listeners and `#[event(broadcast(..))]` delivery jobs **automatically wait for `COMMIT`** and are discarded on rollback.
 - **Broadcast Events** (carrying a monotonic `revision` / timestamp so clients ignore out-of-order delivery):
   - `JournalPosted`, `JournalVoided`, `JournalAmended`
   - `ReconciliationUpdated`, `ReconciliationFinalized`
@@ -198,7 +198,7 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
   - Private workspace channel: `private-workspaces.{workspace_id}` — authorizes only if the authenticated user has a row in `workspace_members` for `workspace_id`.
   - User-scoped channel: `private-users.{user_id}` — for workspace invitation & role-change notifications.
   - Frontend subscribes via Laravel Echo or Inertia's **live props** (`broadcast_props`), refreshing ledger/reconciliation views automatically when a teammate posts or reconciles.
-- **Streaming Exports (`laravel::http::Download::try_stream` / `Streamed`)**: Large General Ledger and Trial Balance CSV exports stream directly from SQLx cursors without buffering the entire dataset in memory.
+- **Streaming Exports (`laravel::http::Download::try_stream` / `Streamed`)**: Large General Ledger and Trial Balance CSV exports stream directly from database cursors without buffering the entire dataset in memory.
 
 ### 4.2 Outbound Webhooks (Queued + Signed)
 
