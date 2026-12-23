@@ -1,7 +1,7 @@
 # Books (`laravel-rust`) — v1 Accounting Correctness, Tenancy & Review Gate Specification
 
 **Owner:** Agent 3 (Reviewer & Accounting QA Lead)  
-**Target Stack:** `laravel-rust` 0.2.0 + PostgreSQL + Inertia/React  
+**Target Stack:** `laravel-rust` 0.5.0 + PostgreSQL + Inertia/React  
 **Reference Audits:** `hexuria/buwiz-books` (`CLAUDE.md`, `CODE_REVIEW_findings.md`, `TECH_DEBT_AUDIT.md`, `TESTING.md`, `drizzle/0041–0053`, `drizzle/rls_policies.sql`, `drizzle/rls_hardening.sql`, `tests/integration/`) and `fullstackcrabs/buwiz-forms` (`crates/bir-core/src/integration/models.rs`)
 
 ---
@@ -37,6 +37,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - **Rule:** `f32` and `f64` are **strictly forbidden** anywhere in accounting, reporting, reconciliation, import, or tax calculations.
 - **Representation:**
   - Store amounts in PostgreSQL as `BIGINT` minor units (centavos/cents) or exact `NUMERIC(20, 4)` / `NUMERIC(20, 8)` (see Open Question #1). In Rust, use `i64` minor units or `rust_decimal::Decimal` (never `f64`), serialized over JSON/Inertia as exact decimal strings (e.g., `"1234.56"`) or `{ minor_units: i64, currency: "PHP" }`.
+  - Rounding sends an exact half **away from zero** (`0.125` → `0.13`, `-0.125` → `-0.13`), in Rust (`Decimal::round`), PostgreSQL (`round()`) and the browser (`resources/js/lib/money.ts`) alike. Stored amounts and exchange rates keep 8 decimals; tax rates keep 6.
   - FX conversion of a balanced multi-line entry must use **deterministic residual allocation** so per-line rounding never drifts `SUM(debit)` and `SUM(credit)` apart. The residual absorbs into the largest line on the shorter side; exact amount ties are ordered ascending by account number, account UUID, foreign debit, foreign credit, party UUID, tax-code UUID, dimension UUID, and description, never input position (`None` sorts before `Some` for optional values). Migration callers that attach out-of-band line identity after posting (currently location dimensions) must canonicalize source-line order from immutable evidence before invoking the journal engine.
   - CSV/user money parsing must reject `NaN`, exponential notation (`1e5`), and garbage strings loudly (never coerce to `0`).
 - **Static Ratchet:** CI check / clippy lint or unit test scanning accounting crates for `f32`/`f64`/`as f64` usage on monetary types.

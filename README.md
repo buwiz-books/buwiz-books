@@ -190,9 +190,11 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
 | `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (Email OTP & workspace invitations) |
 
+Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
+
 ### 4. Run the processes
 
-Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `public/build/` deployed alongside the binary:
+Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `public/build/` deployed alongside the binary. The server and the queue workers stop if PostgreSQL isn't ready when they start, so let the supervisor restart them after a few seconds (systemd: `Restart=always` and `RestartSec=5`):
 
 ```bash
 # HTTP server (listens on :8000 by default)
@@ -221,7 +223,9 @@ It retries work that a stopped worker left behind, and removes expired statement
 ### 5. Reverse proxy & TLS
 
 Place a TLS-terminating reverse proxy (Caddy, Nginx, or a cloud load balancer) in front of the app:
-- Forward HTTPS traffic for `APP_URL` to the app server (`127.0.0.1:8000`) with `X-Forwarded-For` and `X-Forwarded-Proto: https`.
+- Forward HTTPS traffic for `APP_URL` to the app server (`127.0.0.1:8000`) with the public `Host`, `X-Forwarded-For` and `X-Forwarded-Proto: https`. Without the public `Host`, every page answers `400 Bad Request`. Without `https`, people can land on the wrong page after they save a form. Caddy passes `Host` on by default; Nginx needs `proxy_set_header Host $host;`.
+- The app only trusts the `X-Forwarded-*` headers from `127.0.0.1` and `::1`. If your proxy connects from another address, as it usually does when the app or the proxy runs in a container, add that address to `trust_proxies` in `src/app.rs` and build again.
+- Set `SERVER_IDLE_TIMEOUT` to more seconds than the proxy keeps an idle connection to the app open, so it never reuses one that the app is closing. The default of `75` suits Nginx (60 seconds). Caddy keeps them for 2 minutes, so set it to `150` there.
 - Proxy WebSocket upgrade requests (`Upgrade` / `Connection` headers) for `REVERB_HOST` to Reverb (`127.0.0.1:8080`).
 
 ## License

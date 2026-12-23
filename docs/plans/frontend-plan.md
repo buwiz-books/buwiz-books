@@ -1,6 +1,6 @@
 # Books — Frontend v1 UI/UX & Inertia React Port Plan
 
-**Target Stack:** Laravel for Rust (`laravel-rust` 0.2.0) + Inertia React (`@inertiajs/react` 3.8 + React 19 + Vite Plus + Tailwind CSS 4)  
+**Target Stack:** Laravel for Rust (`laravel-rust` 0.5.0) + Inertia React (`@inertiajs/react` 3.8 + React 19 + Vite Plus + Tailwind CSS 4)  
 **Reference Repo:** `hexuria/buwiz-books` (audited at `/home/ubuntu/repos/buwiz-books`)  
 **Role:** Agent 2 (Frontend Inertia/React Engineer)
 

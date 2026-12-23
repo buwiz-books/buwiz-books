@@ -1,5 +1,6 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::config::{self, Env};
+use laravel::db::SqlStr;
 
 #[config::section]
 fn database(env: &Env) -> Database {
@@ -16,6 +17,13 @@ fn database(env: &Env) -> Database {
         database.add_connection("admin", ConnectionConfig::new(admin_url));
     }
     database.apply_env(env);
+
+    // Some of our SQL functions hash and sort dates as text, so the server's own date format must not matter.
+    for connection in database.connections.values_mut() {
+        connection
+            .init_sql
+            .push(SqlStr::from_static("SET datestyle = 'ISO, MDY'"));
+    }
 
     database
 }

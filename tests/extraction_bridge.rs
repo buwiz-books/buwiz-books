@@ -315,7 +315,7 @@ async fn assert_direct_envelope_update_rejected(workspace_id: Uuid, extraction_i
     );
     let updated = with_admin_context(async move || {
         let connection = db::default_connection().expect("default database connection");
-        connection.query(db::sqlx::AssertSqlSafe(sql)).update().await
+        connection.query(db::AssertSqlSafe(sql)).update().await
     })
     .await;
     assert!(updated.is_err(), "direct SQL mutated immutable envelope field {field}");
@@ -2613,10 +2613,7 @@ async fn completed_extraction_result_line_tampering_is_immutable_and_readiness_f
     let runtime_tamper_sql = exact_tamper_sql.clone();
     let runtime_tamper = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         let connection = db::default_connection().expect("default database connection");
-        connection
-            .query(db::sqlx::AssertSqlSafe(runtime_tamper_sql))
-            .update()
-            .await
+        connection.query(db::AssertSqlSafe(runtime_tamper_sql)).update().await
     })
     .await;
     assert!(
@@ -2630,7 +2627,7 @@ async fn completed_extraction_result_line_tampering_is_immutable_and_readiness_f
     let privileged_tamper = with_terminal_extraction_fixture_mutation(async move || {
         let connection = db::default_connection().expect("default database connection");
         connection
-            .query(db::sqlx::AssertSqlSafe(exact_tamper_sql.clone()))
+            .query(db::AssertSqlSafe(exact_tamper_sql.clone()))
             .update()
             .await?;
         Ok(())
