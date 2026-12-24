@@ -525,6 +525,8 @@ pub async fn settings(
                 "events": w.events,
                 "is_active": w.is_active,
                 "secret_preview": format!("••••{}", w.secret_last4),
+                "created_by": w.created_by,
+                "created_by_name": w.created_by_name,
                 "created_at": w.created_at.to_string(),
             })
         })
@@ -541,6 +543,8 @@ pub async fn settings(
                 "scopes": t.scopes,
                 "last_used_at": t.last_used_at.map(|ts| ts.to_string()),
                 "revoked_at": t.revoked_at.map(|ts| ts.to_string()),
+                "created_by": t.created_by,
+                "created_by_name": t.created_by_name,
                 "created_at": t.created_at.to_string(),
             })
         })
@@ -842,11 +846,11 @@ pub async fn members_destroy(
         .await?;
 
     let ws_id = current.workspace.id;
-    let actor_user_id = Some(user.id as i64);
+    let actor_user_id = user.id as i64;
     let actor_role = current.role;
 
     let target_member: Option<WorkspaceMember> =
-        with_workspace_context(ws_id, actor_user_id, actor_role, async move |_ctx| {
+        with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
             db::query!(
                 "SELECT id, workspace_id, user_id, role, created_at, updated_at
                  FROM workspace_members
@@ -867,7 +871,7 @@ pub async fn members_destroy(
             .await?;
     }
 
-    with_workspace_context(ws_id, actor_user_id, actor_role, async move |_ctx| {
+    with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
         if existing_role == WorkspaceRole::Owner {
             WorkspaceMember::ensure_not_last_owner(ws_id, member_id).await?;
         }
@@ -897,6 +901,8 @@ pub async fn members_destroy(
         )
         .insert()
         .await?;
+        WorkspaceApiTokenService::revoke_all_by(ws_id, removed_user_id, actor_user_id).await?;
+        WebhookService::pause_all_by(ws_id, removed_user_id, actor_user_id).await?;
 
         crate::events::MemberUpdated {
             workspace_id: ws_id,

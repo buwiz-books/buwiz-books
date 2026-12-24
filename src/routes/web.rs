@@ -7,8 +7,9 @@ use crate::http::handlers::{
     ai_settings, ai_task_overrides, auth, business_rules, email_verification_codes, email_verifications, ingestion,
     invitations, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches, migration_cutover,
     migration_imports, migration_initial_commit, migration_journal_history, migration_mappings, migration_parallel_run,
-    migration_reference_data, migration_remediation, migration_verification, periods, proposals, reconciliations,
-    reference, reports, rule_feedback, statement_extractions, transactions, webhooks, welcome, workspaces,
+    migration_reference_data, migration_remediation, migration_verification, password_links, passwords, periods,
+    proposals, reconciliations, reference, reports, rule_feedback, statement_extractions, transactions, webhooks,
+    welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_verified_email, resolve_workspace,
@@ -62,6 +63,20 @@ pub fn routes(route: &mut Router) {
                 .post("/otp/verify", auth::verify_otp)
                 .middleware(Throttle::per_minute(10).bucket("auth-otp-verify"));
             route.get("/me", auth::me).middleware(Authenticate);
+        });
+
+    route
+        .middleware(normalize_machine_action_json)
+        .middleware(enforce_json_content_contract)
+        .group(|route| {
+            route.get("/forgot-password", password_links::create);
+            route
+                .post("/forgot-password", password_links::store)
+                .middleware(Throttle::per_minute(5).bucket("auth-password-link"));
+            route.get("/reset-password/{token}", passwords::edit);
+            route
+                .post("/reset-password", passwords::update)
+                .middleware(Throttle::per_minute(10).bucket("auth-password"));
         });
 
     route.get("/invitations/{token}", invitations::show);

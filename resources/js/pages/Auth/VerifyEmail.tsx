@@ -4,7 +4,7 @@ import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { MailCheck, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
-import { useCodeFailure } from '@/hooks/useCodeFailure';
+import { useAuthFailure } from '@/hooks/useAuthFailure';
 import type { SharedProps } from '@/types/books';
 
 const RESEND_WAIT_SECONDS = 60;
@@ -20,7 +20,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const { workspaces } = usePage<SharedProps>().props;
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendWait, setResendWait] = useState(codeSent ? RESEND_WAIT_SECONDS : 0);
-    const { failure, failInPlace } = useCodeFailure();
+    const { failure, failInPlace } = useAuthFailure();
 
     const sendForm = useForm({});
     const codeForm = useForm({ code: '' });
@@ -39,7 +39,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const sendCode = () => {
         if (sendForm.processing || codeForm.processing) return;
         sendForm.post('/verify-email/code', {
-            ...failInPlace('send'),
+            ...failInPlace('sendCode', sendForm),
             preserveScroll: true,
             replace: true,
             onSuccess: () => {
@@ -53,7 +53,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const confirm = () => {
         if (codeForm.processing) return;
         codeForm.post('/verify-email', {
-            ...failInPlace('check'),
+            ...failInPlace('checkCode', codeForm),
             preserveScroll: 'errors',
             replace: true,
             onError: emptyCodeInput,
@@ -103,7 +103,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                 {status && !failure && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className={`mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200 ${sendForm.processing ? 'invisible' : ''}`}
                     >
                         {status}
                     </div>

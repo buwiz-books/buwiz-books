@@ -35,6 +35,8 @@ pub mod migration_parallel_run;
 pub mod migration_reference_data;
 pub mod migration_remediation;
 pub mod migration_verification;
+pub mod password_links;
+pub mod passwords;
 pub mod periods;
 pub mod proposals;
 pub mod reconciliations;

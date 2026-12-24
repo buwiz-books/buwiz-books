@@ -37,6 +37,23 @@ impl Mailable for EmailVerificationMailable {
 }
 
 #[derive(Debug, Clone)]
+pub struct PasswordLinkMailable {
+    pub url: String,
+}
+
+impl Mailable for PasswordLinkMailable {
+    fn build(&self) -> laravel::Result<Message> {
+        Ok(Message::new()
+            .subject("Set your password for Books")
+            .text(format!(
+                "Set a new password for your Books account: {}\n\nThis link works for 60 minutes and can only be used once. If you asked for more than one, use the link in the newest email.\n\nIf you didn't ask for this link, ignore this email. Your account stays as it is.",
+                self.url
+            ))
+            .tag("category", "auth_password_link"))
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct WorkspaceInvitationMailable {
     pub workspace_name: String,
     pub role: String,

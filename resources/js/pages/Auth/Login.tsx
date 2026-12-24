@@ -4,7 +4,7 @@ import { Head, Link, useForm } from '@inertiajs/react';
 import { ArrowLeft, BookOpen, Eye, EyeOff, KeyRound, Mail, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
-import { useCodeFailure } from '@/hooks/useCodeFailure';
+import { useAuthFailure } from '@/hooks/useAuthFailure';
 
 const AUTH_TABS = [
     { key: 'password', label: 'Email & Password', icon: KeyRound },
@@ -27,7 +27,9 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
     const [otpStep, setOtpStep] = useState<'email' | 'code'>(otpSent ? 'code' : 'email');
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendCooldown, setResendCooldown] = useState(otpSent ? 60 : 0);
-    const { failure, failInPlace, clearFailure } = useCodeFailure();
+    const passwordFailure = useAuthFailure();
+    const codeFailure = useAuthFailure();
+    const { failure } = tab === 'password' ? passwordFailure : codeFailure;
 
     const passwordForm = useForm({
         email: '',
@@ -52,8 +54,13 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
     const handlePasswordSubmit = (e: FormEvent) => {
         e.preventDefault();
+        const inPlace = passwordFailure.failInPlace('signIn', passwordForm);
         passwordForm.post('/login', {
-            onFinish: () => passwordForm.reset('password'),
+            ...inPlace,
+            onFinish: () => {
+                inPlace.onFinish();
+                passwordForm.reset('password');
+            },
         });
     };
 
@@ -66,7 +73,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         e.preventDefault();
         if (otpRequestForm.processing || otpVerifyForm.processing) return;
         otpRequestForm.post('/login/otp', {
-            ...failInPlace('send'),
+            ...codeFailure.failInPlace('sendSignInCode', otpRequestForm),
             preserveScroll: true,
             onSuccess: () => {
                 otpVerifyForm.setData('email', otpRequestForm.data.email);
@@ -82,7 +89,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         e?.preventDefault();
         if (otpVerifyForm.processing) return;
         otpVerifyForm.post('/login/otp/verify', {
-            ...failInPlace('check'),
+            ...codeFailure.failInPlace('checkCode', otpVerifyForm),
             preserveScroll: 'errors',
             replace: true,
             onError: emptyCodeInput,
@@ -90,7 +97,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
     };
 
     const changeEmail = () => {
-        clearFailure();
+        codeFailure.clearFailure();
         setOtpStep('email');
     };
 
@@ -141,7 +148,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                     <p className="login-subtitle">Double-entry accounting for your workspaces</p>
                 </div>
 
-                {failure && tab === 'otp' && (
+                {failure && (
                     <p role="alert" className="mb-4 text-center text-xs text-red-600 dark:text-red-400">
                         {failure}
                     </p>
@@ -149,7 +156,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                 {status && !failure && otpStep === 'code' && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className={`mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200 ${otpRequestForm.processing ? 'invisible' : ''}`}
                     >
                         {status}
                     </div>
@@ -369,6 +376,15 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                             </div>
                         </form>
                     )}
+                </div>
+
+                <div className="mt-4 text-center text-xs">
+                    <Link
+                        href="/forgot-password"
+                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
+                    >
+                        Forgot your password, or never set one?
+                    </Link>
                 </div>
 
                 <div className="mt-6 border-t border-slate-100 pt-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">

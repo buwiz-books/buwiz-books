@@ -398,7 +398,7 @@ async fn test_ledger_phase3_bank_and_journal_csv_imports(app: Application) {
     assert_eq!(val_body["rows"][1]["normalized_amount"], "-1100.25");
     assert_eq!(val_body["rows"][2]["valid"], false);
 
-    // 5. Bank commit (owner, post=true) imports 2 valid rows and rejects closed-period row via SAVEPOINT
+    // 5. Bank commit (owner, post=true) imports 2 valid rows and rejects closed-period row
     let commit_resp = app
         .post("/w/ledger-p3-import/transactions/import/bank/commit")
         .acting_as(&owner)

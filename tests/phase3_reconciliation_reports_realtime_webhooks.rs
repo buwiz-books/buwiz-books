@@ -1263,6 +1263,7 @@ async fn webhooks_hmac_ssrf_secret_hygiene_outbound_delivery_and_inbound_dedup(
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         let bad_ep = WebhookService::create_endpoint(
             ws_id,
+            user_id,
             CreateWebhookEndpointInput {
                 url: "https://127.0.0.1:8080/hook".into(),
                 description: None,

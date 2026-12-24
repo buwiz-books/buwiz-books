@@ -49,7 +49,7 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
    - If logged out -> registers or logs in (redirected back with token preserved).
    - If their email isn't confirmed yet -> enters the emailed 6-digit code on `/verify-email` first (redirected back to the invitation).
    - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies that the invitation isn't accepted, revoked or expired and that the email matches (case-insensitive), inserts `workspace_members`, and sets `accepted_at`.
-3. Removing a member revokes the open invitations to their address and the ones they sent.
+3. Removing a member revokes the open invitations to their address, the ones they sent and the API tokens they made, and pauses the webhooks they made.
 
 ### 2.3 RBAC Permission Matrix (`laravel::auth::policy`)
 

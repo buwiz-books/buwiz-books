@@ -210,3 +210,12 @@ export function parseStatementCsv(csvText: string): ParsedStatementCsvRow[] {
     }
     return rows;
 }
+
+/** The reverse of `parseStatementCsv`. */
+export function buildStatementCsv(rows: ParsedStatementCsvRow[]): string {
+    const quote = (value: string) => (/[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value);
+    const records = rows.map((row) => [row.transaction_date, row.description, row.reference ?? '', row.amount]);
+    return [['date', 'description', 'reference', 'amount'], ...records]
+        .map((record) => record.map(quote).join(','))
+        .join('\n');
+}

@@ -233,16 +233,19 @@ async fn codes_are_limited_by_address_whoever_asks(app: Application) {
     app.freeze_time();
     let email = "wanted@books.test";
     let session = sign_up(&app, "/register", email).await;
-    for network in 1..=8 {
+    for network in 1..=9 {
         ask_for_code(&app, network, email).await.assert_ok();
     }
-    let resend = || app.post("/verify-email/code").with_cookies_from(&session);
-    resend().await.assert_ok();
+    let refused = ask_for_code(&app, 10, "Wanted@Books.test").await;
+    assert_eq!(wait_in_minutes(&refused), 6, "ten codes, then one every 6 minutes");
+    ask_for_code(&app, 10, "someone-else@books.test").await.assert_ok();
 
-    for refused in [resend().await, ask_for_code(&app, 9, "Wanted@Books.test").await] {
-        assert_eq!(wait_in_minutes(&refused), 6, "ten codes, then one every 6 minutes");
+    // Nobody else can use up the codes of a browser that is signed in, not even before the email is confirmed.
+    let resend = || app.post("/verify-email/code").with_cookies_from(&session);
+    for _ in 1..=10 {
+        resend().await.assert_ok();
     }
-    ask_for_code(&app, 9, "someone-else@books.test").await.assert_ok();
+    assert_eq!(wait_in_minutes(&resend().await), 6);
 
     for _ in 0..2 {
         app.travel(1.hours());

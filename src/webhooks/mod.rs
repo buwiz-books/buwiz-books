@@ -141,6 +141,8 @@ pub struct WebhookEndpointView {
     pub secret_last4: String,
     pub is_active: bool,
     pub deleted_at: Option<Timestamp>,
+    pub created_by: Option<String>,
+    pub created_by_name: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -163,6 +165,8 @@ struct EndpointWithEventsRow {
     secret_last4: String,
     is_active: bool,
     deleted_at: Option<Timestamp>,
+    created_by: Option<String>,
+    created_by_name: Option<String>,
     created_at: Timestamp,
     updated_at: Timestamp,
 }
@@ -179,6 +183,8 @@ impl From<EndpointWithEventsRow> for WebhookEndpointView {
             secret_last4: r.secret_last4,
             is_active: r.is_active,
             deleted_at: r.deleted_at,
+            created_by: r.created_by,
+            created_by_name: r.created_by_name,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
@@ -216,7 +222,8 @@ pub struct WebhookService;
 impl WebhookService {
     pub async fn list_endpoints(workspace_id: Uuid) -> laravel::Result<Vec<WebhookEndpointView>> {
         let rows: Vec<EndpointWithEventsRow> = db::query!(
-            "SELECT id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at
+            "SELECT id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at,
+                    created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name
              FROM webhook_endpoints
              WHERE workspace_id = {workspace_id} AND deleted_at IS NULL
              ORDER BY created_at DESC"
@@ -228,6 +235,7 @@ impl WebhookService {
 
     pub async fn create_endpoint(
         workspace_id: Uuid,
+        actor_user_id: i64,
         input: CreateWebhookEndpointInput,
     ) -> laravel::Result<CreatedWebhookEndpoint> {
         let parsed = validate_webhook_url(&input.url, false)?;
@@ -246,13 +254,14 @@ impl WebhookService {
         let row: EndpointWithEventsRow = db::query!(
             "INSERT INTO webhook_endpoints (
                  id, workspace_id, url, description, secret_hash, signing_secret_encrypted,
-                 secret_last4, events, is_active
+                 secret_last4, events, is_active, created_by
              )
              VALUES (
                  {id}, {workspace_id}, {url}, {description}, {secret_hash}, {signing_secret_encrypted},
-                 {secret_last4}, string_to_array({events_csv}, ','), TRUE
+                 {secret_last4}, string_to_array({events_csv}, ','), TRUE, {actor_user_id}
              )
-             RETURNING id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at"
+             RETURNING id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at,
+                       created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .insert_returning_as()
         .await?
@@ -273,7 +282,8 @@ impl WebhookService {
             "UPDATE webhook_endpoints
              SET is_active = {is_active}, updated_at = now()
              WHERE id = {endpoint_id} AND workspace_id = {workspace_id} AND deleted_at IS NULL
-             RETURNING id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at"
+             RETURNING id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at,
+                       created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .update_returning_as()
         .await?
@@ -281,12 +291,33 @@ impl WebhookService {
         Ok(row.into())
     }
 
+    /// Pauses what a removed member set up. An admin can check each webhook and resume it.
+    pub async fn pause_all_by(workspace_id: Uuid, creator_user_id: i64, actor_user_id: i64) -> laravel::Result<()> {
+        db::query!(
+            "WITH paused AS (
+                 UPDATE webhook_endpoints
+                 SET is_active = FALSE, updated_at = now()
+                 WHERE workspace_id = {workspace_id} AND created_by = {creator_user_id}
+                   AND is_active AND deleted_at IS NULL
+                 RETURNING id, url
+             )
+             INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+             SELECT gen_random_uuid(), {workspace_id}, {actor_user_id}, 'webhook_endpoint.paused', 'webhook_endpoint', id,
+                    jsonb_build_object('url', url)
+             FROM paused"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    }
+
     pub async fn delete_endpoint(workspace_id: Uuid, endpoint_id: Uuid) -> laravel::Result<WebhookEndpointView> {
         let row: EndpointWithEventsRow = db::query!(
             "UPDATE webhook_endpoints
              SET is_active = FALSE, deleted_at = now(), updated_at = now()
              WHERE id = {endpoint_id} AND workspace_id = {workspace_id} AND deleted_at IS NULL
-             RETURNING id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at"
+             RETURNING id, workspace_id, url, description, to_json(events) AS events, secret_last4, is_active, deleted_at, created_at, updated_at,
+                       created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .update_returning_as()
         .await?
@@ -512,6 +543,8 @@ pub struct WorkspaceApiTokenView {
     pub scopes: Vec<String>,
     pub last_used_at: Option<Timestamp>,
     pub revoked_at: Option<Timestamp>,
+    pub created_by: Option<String>,
+    pub created_by_name: Option<String>,
     pub created_at: Timestamp,
 }
 
@@ -575,7 +608,8 @@ impl WorkspaceApiTokenService {
                  id, workspace_id, name, token_hash, token_last4, scopes, created_by
              )
              VALUES ({id}, {workspace_id}, {name}, {token_hash}, {token_last4}, string_to_array({scopes_csv}, ','), {actor_user_id})
-             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at"
+             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at,
+                       created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .insert_returning_as()
         .await?
@@ -586,7 +620,8 @@ impl WorkspaceApiTokenService {
 
     pub async fn list(workspace_id: Uuid) -> laravel::Result<Vec<WorkspaceApiTokenView>> {
         db::query!(
-            "SELECT id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at
+            "SELECT id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at,
+                    created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name
              FROM workspace_api_tokens
              WHERE workspace_id = {workspace_id}
              ORDER BY created_at DESC"
@@ -600,11 +635,31 @@ impl WorkspaceApiTokenService {
             "UPDATE workspace_api_tokens
              SET revoked_at = now()
              WHERE id = {token_id} AND workspace_id = {workspace_id} AND revoked_at IS NULL
-             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at"
+             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at,
+                       created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .update_returning_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("Active workspace API token not found"))
+    }
+
+    /// Revokes the tokens that a removed member may still hold.
+    pub async fn revoke_all_by(workspace_id: Uuid, creator_user_id: i64, actor_user_id: i64) -> laravel::Result<()> {
+        db::query!(
+            "WITH revoked AS (
+                 UPDATE workspace_api_tokens
+                 SET revoked_at = now()
+                 WHERE workspace_id = {workspace_id} AND created_by = {creator_user_id} AND revoked_at IS NULL
+                 RETURNING id, name
+             )
+             INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+             SELECT gen_random_uuid(), {workspace_id}, {actor_user_id}, 'api_token.revoked', 'workspace_api_token', id,
+                    jsonb_build_object('name', name)
+             FROM revoked"
+        )
+        .insert()
+        .await?;
+        Ok(())
     }
 
     /// Authenticates a Bearer token for a workspace slug and verifies it carries `required_scope`.

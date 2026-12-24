@@ -131,6 +131,7 @@ export default function WorkspaceSettings({
 
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
     const [memberToRemove, setMemberToRemove] = useState<WorkspaceMember | null>(null);
+    const [removingMember, setRemovingMember] = useState(false);
     const [inviteToRevoke, setInviteToRevoke] = useState<WorkspaceInvitation | null>(null);
     const [webhookModalOpen, setWebhookModalOpen] = useState(false);
     const [webhookToDelete, setWebhookToDelete] = useState<WebhookEndpointItem | null>(null);
@@ -222,6 +223,12 @@ export default function WorkspaceSettings({
         setMappingDrafts(next);
     }, [categoryMappings]);
     const pendingInvitations = invitations.filter((invite) => invite.status === 'pending');
+    const tokensToRevoke = tokenList.filter(
+        (token) => token.created_by === memberToRemove?.user_id && !token.revoked_at,
+    );
+    const activeWebhooks = webhookList.filter((hook) => hook.is_active);
+    const webhooksToPause = activeWebhooks.filter((hook) => hook.created_by === memberToRemove?.user_id);
+    const webhooksWithoutCreator = activeWebhooks.filter((hook) => !hook.created_by);
     const [savingMappings, setSavingMappings] = useState(false);
     const changedMappings = categoryMappings.flatMap((item) => {
         const accountId = mappingDrafts[item.mapping_key];
@@ -323,7 +330,15 @@ export default function WorkspaceSettings({
         if (!slug || !memberToRemove) return;
         router.delete(workspacePath(slug, `/members/${memberToRemove.id}`), {
             preserveScroll: true,
+            onStart: () => setRemovingMember(true),
+            onFinish: () => setRemovingMember(false),
             onSuccess: () => {
+                // The new props look the same as the old ones when this page has resumed a webhook since it loaded.
+                setWebhookList((prev) =>
+                    prev.map((hook) =>
+                        hook.created_by === memberToRemove.user_id ? { ...hook, is_active: false } : hook,
+                    ),
+                );
                 setMemberToRemove(null);
                 showToast('Member removed from workspace', { icon: 'info' });
             },
@@ -876,7 +891,7 @@ export default function WorkspaceSettings({
                                 )}
                             </div>
 
-                            <div className="scroll-x-shadow">
+                            <div className="scroll-x-shadow overflow-x-auto rounded-b-2xl">
                                 <table className="w-full min-w-[600px] text-left text-sm">
                                     <thead>
                                         <tr className="border-b border-slate-100 text-[11px] font-semibold tracking-wider text-slate-400 uppercase dark:border-slate-800">
@@ -1284,6 +1299,12 @@ export default function WorkspaceSettings({
                                                 ))}
                                             </div>
 
+                                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                {hook.created_by_name
+                                                    ? `Created by ${hook.created_by_name}`
+                                                    : 'Creator not recorded'}
+                                            </p>
+
                                             {secretPreview && (
                                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                                                     <KeyRound className="h-3.5 w-3.5" />
@@ -1527,7 +1548,10 @@ export default function WorkspaceSettings({
                                                                 {scope}
                                                             </span>
                                                         ))}
-                                                        <span>· Created {tok.created_at.slice(0, 10)}</span>
+                                                        <span>
+                                                            · Created {tok.created_at.slice(0, 10)}
+                                                            {tok.created_by_name && ` by ${tok.created_by_name}`}
+                                                        </span>
                                                         {tok.last_used_at && (
                                                             <span>· Last used {tok.last_used_at.slice(0, 10)}</span>
                                                         )}
@@ -1706,14 +1730,36 @@ export default function WorkspaceSettings({
                 subtitle="Access to this workspace will be revoked immediately"
                 message={
                     memberToRemove ? (
-                        <p>
-                            Remove <strong>{memberToRemove.name}</strong> ({memberToRemove.email}) from{' '}
-                            <strong>{workspace?.name}</strong>? Their historical audit trail remains intact. Pending
-                            invitations that they sent will stop working.
-                        </p>
+                        <div className="space-y-3 break-words">
+                            <p>
+                                Remove <strong>{memberToRemove.name}</strong> ({memberToRemove.email}) from{' '}
+                                <strong>{workspace?.name}</strong>? Their historical audit trail remains intact. Pending
+                                invitations that they sent will stop working.
+                            </p>
+                            {tokensToRevoke.length > 0 && (
+                                <p>
+                                    Their API tokens stop working for good, so the apps that use them need new ones:{' '}
+                                    <strong>{tokensToRevoke.map((token) => token.name).join(', ')}</strong>.
+                                </p>
+                            )}
+                            {webhooksToPause.length > 0 && (
+                                <p>
+                                    Their webhooks are paused until someone resumes them:{' '}
+                                    <strong>{webhooksToPause.map((hook) => hook.url).join(', ')}</strong>.
+                                </p>
+                            )}
+                            {webhooksWithoutCreator.length > 0 && (
+                                <p>
+                                    Active webhooks without a recorded creator keep running:{' '}
+                                    <strong>{webhooksWithoutCreator.map((hook) => hook.url).join(', ')}</strong>. If one
+                                    of them is theirs, pause it yourself.
+                                </p>
+                            )}
+                        </div>
                     ) : null
                 }
                 confirmLabel="Remove Member"
+                isLoading={removingMember}
                 onConfirm={handleRemoveMember}
                 onCancel={() => setMemberToRemove(null)}
             />

@@ -173,7 +173,7 @@ export function Modal({
                 {footer && (
                     <footer
                         className={`flex shrink-0 gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800 ${
-                            isMobile ? 'pb-safe flex-col-reverse [&>*]:w-full' : 'flex-row justify-end'
+                            isMobile ? 'pb-safe-3 flex-col-reverse [&>*]:w-full' : 'flex-row justify-end'
                         }`}
                     >
                         {footer}

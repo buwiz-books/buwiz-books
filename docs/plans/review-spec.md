@@ -121,6 +121,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
   - `member` (bookkeeper/accountant): Create/edit drafts, post/reverse journals (configurable or allowed per policy), reconcile, view reports; **cannot** manage workspace settings, secrets, webhooks, or members.
 - **No stale cookie/JWT role claims:** Every request resolves `(user_id, workspace_id) -> live role` from `workspace_members` in Postgres. Session cookies carry identity only, never trusted role/membership claims.
 - **Instant revocation:** Removing a member or demoting their role immediately invalidates access on the very next HTTP request and terminates/re-authorizes any active real-time WebSocket/SSE subscriptions for that workspace.
+- **Tokens and webhooks:** Removing a member revokes the API tokens they made and pauses the webhooks they made, in the same transaction. An Owner/Admin can resume a webhook.
 
 ### T3. Invitation Security
 - Invite tokens are 40 random letters and digits (about 238 bits of CSPRNG entropy); store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).

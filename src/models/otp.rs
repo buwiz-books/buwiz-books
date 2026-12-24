@@ -1,7 +1,6 @@
 use laravel::db;
 use laravel::mail::{self, Mailable};
 use laravel::model::model;
-use laravel::rate_limit::{self, Limit};
 use laravel::str::{self, Uuid};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -28,15 +27,9 @@ impl EmailOtpCode {
 
     /// Emails a new 6-digit code, which then replaces the one sent before. Only its hash is stored.
     ///
-    /// The limits count every code for `email`, whoever asks for it. As each code allows five tries, they also limit
-    /// how often someone can guess.
+    /// Count it with an `AccountLimit` first. As each code allows five tries, that also limits how often someone can
+    /// guess.
     pub async fn send<M: Mailable + 'static>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
-        let (hourly, daily) = (format!("email-codes:hour:{email}"), format!("email-codes:day:{email}"));
-        // A refused request must not count for the hour, or the hourly limit's shorter wait would hide the real one.
-        rate_limit::check(&daily, Limit::per_day(30)).await??;
-        rate_limit::attempt(&hourly, Limit::per_hour(10)).await??;
-        rate_limit::attempt(&daily, Limit::per_day(30)).await??;
-
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let code_hash = hash_code(email, &code);
         let (email, mailable) = (email.to_owned(), mailable(code));

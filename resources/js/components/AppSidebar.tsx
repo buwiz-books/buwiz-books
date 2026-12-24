@@ -11,6 +11,7 @@ import {
     FileUp,
     FolderTree,
     Inbox,
+    KeyRound,
     LayoutDashboard,
     ListFilter,
     LogOut,
@@ -346,15 +347,25 @@ export function AppSidebar() {
                             </div>
                         )}
                         {!effectiveCollapsed && (
-                            <button
-                                type="button"
-                                onClick={handleLogout}
-                                title="Sign out"
-                                aria-label="Sign out"
-                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                            >
-                                <LogOut className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="flex shrink-0">
+                                <Link
+                                    href="/forgot-password"
+                                    title="Set your password"
+                                    aria-label="Set your password"
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                    <KeyRound className="h-3.5 w-3.5" />
+                                </Link>
+                                <button
+                                    type="button"
+                                    onClick={handleLogout}
+                                    title="Sign out"
+                                    aria-label="Sign out"
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                    <LogOut className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
                         )}
                     </div>
                 )}

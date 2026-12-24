@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::{HandleInertiaRequests, example_middleware, remember_known_browser};
 use crate::models::User;
 use crate::routes;
 
@@ -33,7 +33,8 @@ pub fn configure() -> ApplicationBuilder {
             ]));
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                    .append(example_middleware)
+                    .append(remember_known_browser);
             });
         })
         .with_errors(|errors, _| crate::http::json::return_refused_saves_to_form(errors))

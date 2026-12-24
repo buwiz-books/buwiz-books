@@ -52,6 +52,12 @@ export interface FlashMessages {
     status?: string | null;
 }
 
+declare module '@inertiajs/core' {
+    export interface InertiaConfig {
+        flashDataType: FlashMessages;
+    }
+}
+
 export interface SharedProps {
     [key: string]: unknown;
     auth: {
@@ -59,7 +65,6 @@ export interface SharedProps {
     };
     workspace: WorkspaceSummary | null;
     workspaces: WorkspaceSummary[];
-    flash?: FlashMessages;
     status?: string | null;
     realtime?: RealtimeConfig | null;
     ai?: AiSharedProps | null;
@@ -212,6 +217,9 @@ export interface WebhookEndpointItem {
     secret_last4?: string;
     secret_preview?: string | null;
     deleted_at?: string | null;
+    /** Null on webhooks from before creators were recorded. */
+    created_by?: string | null;
+    created_by_name?: string | null;
     last_delivered_at?: string | null;
     last_status_code?: number | null;
     created_at: string;
@@ -1554,6 +1562,8 @@ export interface WorkspaceApiTokenItem {
     scopes: string[];
     last_used_at?: string | null;
     revoked_at?: string | null;
+    created_by?: string | null;
+    created_by_name?: string | null;
     created_at: string;
 }
 
