@@ -49,7 +49,7 @@ impl Mailable for WorkspaceInvitationMailable {
         Ok(Message::new()
             .subject(format!("You're invited to join {}", self.workspace_name))
             .text(format!(
-                "You have been invited to join {} as {}.\n\nAccept your invitation: {}\n\nIf you got more than one invitation, use the link in the newest email.",
+                "You have been invited to join {0} as {1}.\n\nAccept your invitation: {2}\n\nIf {0} invited you more than once, use the link in the newest email.",
                 self.workspace_name, self.role, self.accept_url
             ))
             .tag("category", "workspace_invitation"))

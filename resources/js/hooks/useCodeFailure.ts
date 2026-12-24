@@ -21,5 +21,5 @@ export function useCodeFailure() {
         };
     };
 
-    return { failure, failInPlace };
+    return { failure, failInPlace, clearFailure: () => setFailure(null) };
 }

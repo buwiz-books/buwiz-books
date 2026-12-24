@@ -70,6 +70,14 @@ async fn a_new_invitation_replaces_the_last_one(app: Application) -> laravel::Re
         .assert_status(201);
 
     accept(&app, &person, &first).await.assert_status(404);
+    let page = format!("/invitations/{first}");
+    app.post(format!("{page}/accept"))
+        .acting_as(&person)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .from(&page)
+        .await
+        .assert_redirect_to(&page);
     let joined = accept(&app, &person, &last_token(&mail)).await;
     joined.assert_ok();
     assert_eq!(joined.json()["role"], "accountant");
@@ -88,6 +96,11 @@ async fn a_removed_member_leaves_no_invitations_behind(app: Application) -> lara
     let friend = User::factory().create().await?;
     invite(&app, &admin, &friend.email, "viewer").await.assert_status(201);
     let from_admin = last_token(&mail);
+    let colleague = User::factory().create().await?;
+    invite(&app, &owner, &colleague.email, "viewer")
+        .await
+        .assert_status(201);
+    let from_owner = last_token(&mail);
 
     // Someone can join while the next email to them is being sent, which leaves an open invitation for a member.
     let (to_admin, email, owner_id) = (sha256_hex("to-admin"), &admin.email, owner.id as i64);
@@ -102,6 +115,7 @@ async fn a_removed_member_leaves_no_invitations_behind(app: Application) -> lara
     remove(&app, &owner, &admin).await;
     accept(&app, &friend, &from_admin).await.assert_status(410);
     accept(&app, &admin, "to-admin").await.assert_status(410);
+    accept(&app, &colleague, &from_owner).await.assert_ok();
 
     invite(&app, &owner, &admin.email, "viewer").await.assert_status(201);
     accept(&app, &admin, &last_token(&mail)).await.assert_ok();
@@ -113,17 +127,18 @@ async fn only_an_owner_replaces_an_open_invitation_as_an_owner(app: Application)
     let mail = mail::fake();
     let owner = create_team(&app).await?;
     let admin = join(&app, &mail, &owner, "admin").await?;
-    let partner = "partner@books.test";
-    invite(&app, &owner, partner, "owner").await.assert_status(201);
+    let partner = User::factory().create().await?;
+    invite(&app, &owner, &partner.email, "owner").await.assert_status(201);
 
-    invite(&app, &admin, partner, "viewer").await.assert_status(409);
+    invite(&app, &admin, &partner.email, "viewer").await.assert_status(409);
     mail.assert_sent_times::<WorkspaceInvitationMailable>(2);
-    invite(&app, &owner, partner, "owner").await.assert_status(201);
+    invite(&app, &owner, &partner.email, "owner").await.assert_status(201);
 
     db::query!("UPDATE workspace_invitations SET expires_at = now() WHERE role = 'owner'")
         .update()
         .await?;
-    invite(&app, &admin, partner, "viewer").await.assert_status(201);
+    invite(&app, &admin, &partner.email, "viewer").await.assert_status(201);
+    accept(&app, &partner, &last_token(&mail)).await.assert_ok();
     Ok(())
 }
 
@@ -155,6 +170,11 @@ async fn a_failed_email_keeps_the_last_invitation(app: Application) -> laravel::
 #[laravel::test]
 async fn the_migration_keeps_only_the_invitations_that_should_still_work(app: Application) -> laravel::Result<()> {
     let owner = create_team(&app).await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Other Co", "slug": "other-co" }))
+        .await
+        .assert_status(201);
     let removed = User::factory().create().await?;
     let (owner_id, removed_id) = (owner.id as i64, removed.id as i64);
     let open: Option<String> = db::transaction(async |tx| {
@@ -164,23 +184,26 @@ async fn the_migration_keeps_only_the_invitations_that_should_still_work(app: Ap
         db::query!(
             tx,
             "INSERT INTO workspace_invitations
-                 (id, workspace_id, email, role, token_hash, invited_by, expires_at, created_at, accepted_at)
+                 (id, workspace_id, email, role, token_hash, invited_by, expires_at, created_at, accepted_at, revoked_at)
              SELECT gen_random_uuid(), w.id, old.email, 'viewer', old.what, old.sender,
-                    now() + make_interval(days => 7 - old.sent_days_ago), now() - make_interval(days => old.sent_days_ago),
-                    now() - make_interval(days => old.joined_days_ago)
-             FROM workspaces w, (VALUES
-                 ('only one', 'one@books.test', {owner_id}, 3, NULL::int),
-                 ('first of two', 'two@books.test', {owner_id}, 3, NULL),
-                 ('second of two', 'Two@books.test', {owner_id}, 2, NULL),
-                 ('expired, first of two', 'late@books.test', {owner_id}, 20, NULL),
-                 ('expired, second of two', 'late@books.test', {owner_id}, 10, NULL),
-                 ('before joining', 'joined@books.test', {owner_id}, 5, NULL),
-                 ('used to join', 'joined@books.test', {owner_id}, 5, 4),
-                 ('after leaving', 'back@books.test', {owner_id}, 1, NULL),
-                 ('used before leaving', 'back@books.test', {owner_id}, 5, 4),
-                 ('from a removed member', 'friend@books.test', {removed_id}, 3, NULL)
-             ) AS old (what, email, sender, sent_days_ago, joined_days_ago)
-             WHERE w.slug = 'team-co'"
+                    now() + make_interval(days => 7 - old.sent), now() - make_interval(days => old.sent),
+                    now() - make_interval(days => old.accepted), now() - make_interval(days => old.revoked)
+             FROM (VALUES
+                 ('only one', 'team-co', 'one@books.test', {owner_id}, 3, NULL::int, NULL::int),
+                 ('same address elsewhere', 'other-co', 'one@books.test', {owner_id}, 2, NULL, NULL),
+                 ('first of two', 'team-co', 'two@books.test', {owner_id}, 3, NULL, NULL),
+                 ('second of two', 'team-co', 'Two@books.test', {owner_id}, 2, NULL, NULL),
+                 ('newest is revoked', 'team-co', 'undone@books.test', {owner_id}, 3, NULL, NULL),
+                 ('revoked', 'team-co', 'undone@books.test', {owner_id}, 2, NULL, 1),
+                 ('expired, first of two', 'team-co', 'late@books.test', {owner_id}, 20, NULL, NULL),
+                 ('expired, second of two', 'team-co', 'late@books.test', {owner_id}, 10, NULL, NULL),
+                 ('before joining', 'team-co', 'joined@books.test', {owner_id}, 5, NULL, NULL),
+                 ('used to join', 'team-co', 'joined@books.test', {owner_id}, 5, 4, NULL),
+                 ('after leaving', 'team-co', 'back@books.test', {owner_id}, 1, NULL, NULL),
+                 ('used before leaving', 'team-co', 'back@books.test', {owner_id}, 5, 4, NULL),
+                 ('from a removed member', 'team-co', 'friend@books.test', {removed_id}, 3, NULL, NULL)
+             ) AS old (what, workspace, email, sender, sent, accepted, revoked)
+             JOIN workspaces w ON w.slug = old.workspace"
         )
         .insert()
         .await?;
@@ -198,7 +221,9 @@ async fn the_migration_keeps_only_the_invitations_that_should_still_work(app: Ap
 
     assert_eq!(
         open.as_deref(),
-        Some("after leaving; expired, second of two; only one; second of two")
+        Some(
+            "after leaving; expired, second of two; newest is revoked; only one; same address elsewhere; second of two"
+        )
     );
     Ok(())
 }

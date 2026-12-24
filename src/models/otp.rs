@@ -30,8 +30,11 @@ impl EmailOtpCode {
     /// The limits count every code for `email`, whoever asks for it. As each code allows five tries, they also limit
     /// how often someone can guess.
     pub async fn send<M: Mailable>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
-        rate_limit::attempt(&format!("email-codes:hour:{email}"), Limit::per_hour(10)).await??;
-        rate_limit::attempt(&format!("email-codes:day:{email}"), Limit::per_day(30)).await??;
+        let (hourly, daily) = (format!("email-codes:hour:{email}"), format!("email-codes:day:{email}"));
+        // A refused request must not count for the hour, or the hourly limit's shorter wait would hide the real one.
+        rate_limit::check(&daily, Limit::per_day(30)).await??;
+        rate_limit::attempt(&hourly, Limit::per_hour(10)).await??;
+        rate_limit::attempt(&daily, Limit::per_day(30)).await??;
 
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let code_hash = hash_code(email, &code);

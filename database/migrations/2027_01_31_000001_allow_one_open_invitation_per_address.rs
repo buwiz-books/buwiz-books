@@ -1,8 +1,7 @@
 use laravel::db::{self, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    // Revokes what is left over: invitations from before the person joined, invitations from people who are no longer
-    // members, and all but the newest for the same address.
+    // Until now, these links kept working after someone joined, was invited again or was removed.
     db::query!(
         tx,
         "UPDATE workspace_invitations leftover

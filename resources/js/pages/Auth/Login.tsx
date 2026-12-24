@@ -27,7 +27,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
     const [otpStep, setOtpStep] = useState<'email' | 'code'>(otpSent ? 'code' : 'email');
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendCooldown, setResendCooldown] = useState(otpSent ? 60 : 0);
-    const { failure, failInPlace } = useCodeFailure();
+    const { failure, failInPlace, clearFailure } = useCodeFailure();
 
     const passwordForm = useForm({
         email: '',
@@ -64,6 +64,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
     const handleRequestOtp = (e: FormEvent) => {
         e.preventDefault();
+        if (otpRequestForm.processing || otpVerifyForm.processing) return;
         otpRequestForm.post('/login/otp', {
             ...failInPlace('send'),
             preserveScroll: true,
@@ -88,8 +89,19 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         });
     };
 
-    const focusAuthTab = (nextTab: AuthTab) => {
+    const changeEmail = () => {
+        clearFailure();
+        setOtpStep('email');
+    };
+
+    const openTab = (nextTab: AuthTab) => {
+        if (nextTab === tab) return;
+        emptyCodeInput();
         setTab(nextTab);
+    };
+
+    const focusAuthTab = (nextTab: AuthTab) => {
+        openTab(nextTab);
         requestAnimationFrame(() => document.getElementById(`login-tab-${nextTab}`)?.focus());
     };
 
@@ -134,7 +146,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                         {failure}
                     </p>
                 )}
-                {status && !failure && (
+                {status && !failure && otpStep === 'code' && (
                     <div
                         role="status"
                         className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
@@ -160,7 +172,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 aria-selected={selected}
                                 aria-controls="login-panel-active"
                                 tabIndex={selected ? 0 : -1}
-                                onClick={() => setTab(item.key)}
+                                onClick={() => openTab(item.key)}
                                 onKeyDown={handleTabKeyDown}
                                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all ${
                                     selected
@@ -315,7 +327,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                             <div className="flex items-center justify-between">
                                 <button
                                     type="button"
-                                    onClick={() => setOtpStep('email')}
+                                    onClick={changeEmail}
                                     className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                 >
                                     <ArrowLeft className="h-3.5 w-3.5" />
@@ -328,7 +340,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
                             <CodeInput
                                 key={codeInputKey}
-                                error={otpVerifyForm.errors.code}
+                                error={failure ? undefined : otpVerifyForm.errors.code}
                                 onChange={(code) => otpVerifyForm.setData('code', code)}
                                 onComplete={handleVerifyOtp}
                             />
@@ -347,9 +359,9 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 ) : (
                                     <button
                                         type="button"
-                                        disabled={otpRequestForm.processing || otpVerifyForm.processing}
+                                        aria-disabled={otpRequestForm.processing || otpVerifyForm.processing}
                                         onClick={handleRequestOtp}
-                                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline disabled:opacity-60 dark:text-teal-300"
+                                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline aria-disabled:opacity-60 dark:text-teal-300"
                                     >
                                         {otpRequestForm.processing ? 'Sending code...' : 'Resend verification code'}
                                     </button>

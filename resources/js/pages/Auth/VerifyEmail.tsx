@@ -37,6 +37,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     };
 
     const sendCode = () => {
+        if (sendForm.processing || codeForm.processing) return;
         sendForm.post('/verify-email/code', {
             ...failInPlace('send'),
             preserveScroll: true,
@@ -112,7 +113,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <CodeInput
                             key={codeInputKey}
-                            error={codeForm.errors.code}
+                            error={failure ? undefined : codeForm.errors.code}
                             onChange={(code) => codeForm.setData('code', code)}
                             onComplete={confirm}
                         />
@@ -132,9 +133,9 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                             ) : (
                                 <button
                                     type="button"
-                                    disabled={sendForm.processing || codeForm.processing}
+                                    aria-disabled={sendForm.processing || codeForm.processing}
                                     onClick={sendCode}
-                                    className="font-semibold text-[var(--color-app-action-primary)] hover:underline disabled:opacity-60 dark:text-teal-300"
+                                    className="font-semibold text-[var(--color-app-action-primary)] hover:underline aria-disabled:opacity-60 dark:text-teal-300"
                                 >
                                     {sendForm.processing ? 'Sending code...' : 'Send a new code'}
                                 </button>
@@ -143,9 +144,9 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     </form>
                 ) : (
                     <div className="space-y-4">
-                        {codeForm.errors.code && (
+                        {codeForm.errors.code && !failure && (
                             <p role="alert" className="text-center text-xs text-red-600 dark:text-red-400">
-                                {codeForm.errors.code}
+                                This code no longer works. Ask for a new one.
                             </p>
                         )}
                         <button

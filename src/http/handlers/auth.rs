@@ -301,6 +301,10 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
     if !EmailOtpCode::redeem(&email, input.code.trim()).await? {
+        if is_inertia {
+            // The page for the code needs the address to show the error, also when the last session has ended.
+            input.request().session()?.put("auth.code_email", &email);
+        }
         return Err(InvalidInput::new().with("code", EmailOtpCode::REFUSED).into());
     }
 

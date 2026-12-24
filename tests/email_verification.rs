@@ -230,6 +230,7 @@ fn wait_in_minutes(refused: &TestResponse) -> u32 {
 #[laravel::test]
 async fn codes_are_limited_by_address_whoever_asks(app: Application) {
     let _mail = mail::fake();
+    app.freeze_time();
     let email = "wanted@books.test";
     let session = sign_up(&app, "/register", email).await;
     for network in 1..=8 {
@@ -239,7 +240,7 @@ async fn codes_are_limited_by_address_whoever_asks(app: Application) {
     resend().await.assert_ok();
 
     for refused in [resend().await, ask_for_code(&app, 9, "Wanted@Books.test").await] {
-        assert_eq!(wait_in_minutes(&refused), 6, "ten codes an hour");
+        assert_eq!(wait_in_minutes(&refused), 6, "ten codes, then one every 6 minutes");
     }
     ask_for_code(&app, 9, "someone-else@books.test").await.assert_ok();
 
@@ -253,8 +254,10 @@ async fn codes_are_limited_by_address_whoever_asks(app: Application) {
     for network in 1..=3 {
         ask_for_code(&app, network, email).await.assert_ok();
     }
-    let refused = ask_for_code(&app, 4, email).await;
-    assert!(wait_in_minutes(&refused) > 6, "thirty codes a day, too");
+    for network in 4..=15 {
+        let refused = ask_for_code(&app, network, email).await;
+        assert_eq!(wait_in_minutes(&refused), 12, "thirty codes, then one every 48 minutes");
+    }
 }
 
 #[laravel::test]
@@ -292,6 +295,14 @@ async fn a_wrong_sign_in_code_returns_to_the_form(app: Application) {
         .await
         .assert_inertia()
         .equals("otpSent", false);
+
+    let new_session = app.get("/login").await;
+    let body = json!({ "email": "reader@books.test", "code": wrong });
+    let refused = submit(&app, &new_session, "/login/otp", "/login/otp/verify", body).await;
+    open_page(&app, &refused, "/login/otp")
+        .await
+        .assert_inertia()
+        .equals("otpEmail", "reader@books.test");
 
     try_code(&code).await.assert_redirect_to("/workspaces/create");
 }

@@ -146,7 +146,8 @@ async fn email_otp_flow_is_hashed_single_use_and_expiring(app: Application) -> l
     app.post("/auth/otp/verify")
         .json(json!({ "email": "otp-user@example.com", "code": "000000" }))
         .await
-        .assert_status(422);
+        .assert_status(422)
+        .assert_invalid(&["code"]);
 
     // Correct code signs user in
     let verify = app

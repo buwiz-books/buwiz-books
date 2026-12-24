@@ -5,6 +5,7 @@ use laravel::inertia::{Inertia, props};
 use laravel::mail;
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
+use laravel::task;
 use laravel::time::Timestamp;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
@@ -17,8 +18,8 @@ use crate::mail::WorkspaceInvitationMailable;
 use crate::models::{User, WorkspaceInvitation, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
-const UNKNOWN_LINK: &str = "This invitation link doesn't work. If you got more than one invitation email, use the link \
-                            in the newest one. Otherwise, ask a workspace admin for a new invitation.";
+const UNKNOWN_LINK: &str = "This invitation link doesn't work. If this workspace invited you more than once, use the \
+                            link in the newest email. Otherwise, ask a workspace admin for a new invitation.";
 
 #[derive(Deserialize, Validate)]
 #[validate(authenticated)]
@@ -97,10 +98,10 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
     })
     .await?;
 
-    // The new invitation replaces the last one, which has to keep working when the email can't be sent.
-    mail::to(&email).send(mailable).await?;
-
-    let invitation: Option<WorkspaceInvitation> =
+    // The new invitation replaces the last one, which has to keep working when the email can't be sent. A spawned task
+    // finishes even when the sender leaves the page, so a link that was sent is stored too.
+    let invitation: Option<WorkspaceInvitation> = task::spawn(async move {
+        mail::to(&email).send(mailable).await?;
         with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
             let (role, sender_role) = (invite_role.as_str(), actor_role.as_str());
             let can_manage_owners = actor_role.can_manage_owners();
@@ -126,7 +127,9 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
             .insert_returning_as()
             .await
         })
-        .await?;
+        .await
+    })
+    .await??;
 
     let Some(invitation) = invitation else {
         laravel::abort!(
@@ -427,6 +430,10 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
 
     let (workspace_slug, role) = match outcome {
         Ok(res) => res,
+        // The invitation page says why the link doesn't work any more.
+        Err((StatusCode::NOT_FOUND | StatusCode::GONE, _)) if is_inertia(&request) => {
+            return Ok(Redirect::back().into_response());
+        }
         Err((StatusCode::NOT_FOUND, msg)) => laravel::abort!(404, "{msg}"),
         Err((StatusCode::FORBIDDEN, msg)) => laravel::abort!(403, "{msg}"),
         Err((StatusCode::CONFLICT, msg)) => laravel::abort!(409, "{msg}"),
