@@ -180,7 +180,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `APP_ENV` | `production` |
 | `APP_DEBUG` | `false` |
 | `APP_KEY` | Unique production key from `key:generate --show` |
-| `APP_URL` | `https://books.example.com` |
+| `APP_URL` | `https://books.example.com`. The links in emails start with it |
 | `DB_CONNECTION` | `postgres` |
 | `DATABASE_URL` | Non-owner `books_app` (`app_runtime`) connection string |
 | `ADMIN_DATABASE_URL` | `books_admin` (`app_runtime` with `BYPASSRLS`) connection string |
@@ -190,7 +190,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `BROADCAST_CONNECTION` | `reverb` |
 | `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET` | Production Reverb credentials |
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
-| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP & workspace invitations). Set `MAIL_MAILER` to `resend` or `ses`: without it, nobody gets an email, and new people can't create or join a workspace. `MAIL_FROM_ADDRESS` must use a domain or address that you verified at Resend or SES. `ses` needs `AWS_DEFAULT_REGION`, and `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless the server has an IAM role |
+| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP, password links & workspace invitations). Set `MAIL_MAILER` to `resend` or `ses`: without it, nobody gets an email, and new people can't create or join a workspace. `MAIL_FROM_ADDRESS` must use a domain or address that you verified at Resend or SES. `ses` needs `AWS_DEFAULT_REGION`, and `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless the server has an IAM role |
 
 Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 
@@ -203,7 +203,7 @@ Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `pub
 ./target/release/books
 
 # Queue worker for short jobs (webhooks, approved proposals, staging of read statements, broadcasts, mail)
-./target/release/books queue:work --queue webhooks,proposals,ingestion,default --concurrency 4
+./target/release/books queue:work --queue webhooks,proposals,default,ingestion --concurrency 4
 
 # Queue worker for AI jobs (statement reads, assistant runs), which can take minutes each
 ./target/release/books queue:work --queue ai

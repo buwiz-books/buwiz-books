@@ -11,6 +11,7 @@ use crate::accounting::{
     LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, PostedLineMetadataUpdate, TransactionKind,
     UpdateDraftInput, UpdatePostedMetadataInput, is_cash_account,
 };
+use crate::batch_item;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::WorkspaceRole;
 
@@ -136,19 +137,13 @@ impl LedgerBatchService {
             if !seen.insert(journal_id) {
                 continue;
             }
-            db::query!("SAVEPOINT ledger_batch_item").statement().await?;
-            match Self::apply_single_update(&req, journal_id, &money_account_ids).await {
-                Ok(()) => {
-                    db::query!("RELEASE SAVEPOINT ledger_batch_item").statement().await?;
-                    updated_count += 1;
-                }
+            match batch_item::run(Self::apply_single_update(&req, journal_id, &money_account_ids)).await? {
+                Ok(()) => updated_count += 1,
                 Err(err) => {
-                    let _ = db::query!("ROLLBACK TO SAVEPOINT ledger_batch_item").statement().await;
-                    let _ = db::query!("RELEASE SAVEPOINT ledger_batch_item").statement().await;
                     skipped_ids.push(journal_id);
                     errors.push(BatchItemError {
                         id: journal_id,
-                        message: err.to_string(),
+                        message: batch_item::failure_message(err),
                     });
                 }
             }
@@ -655,13 +650,13 @@ impl LedgerBatchService {
             if !seen.insert(journal_id) {
                 continue;
             }
-            match JournalService::delete_draft(workspace_id, actor_user_id, journal_id).await {
+            match batch_item::run(JournalService::delete_draft(workspace_id, actor_user_id, journal_id)).await? {
                 Ok(()) => deleted_count += 1,
                 Err(err) => {
                     skipped_ids.push(journal_id);
                     errors.push(BatchItemError {
                         id: journal_id,
-                        message: err.to_string(),
+                        message: batch_item::failure_message(err),
                     });
                 }
             }

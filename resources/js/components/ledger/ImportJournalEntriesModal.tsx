@@ -1,5 +1,6 @@
 import {
     AlertCircle,
+    AlertTriangle,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
@@ -715,8 +716,18 @@ export default function ImportJournalEntriesModal({
 
                 {step === 'complete' && commitResult && (
                     <div className="space-y-3">
-                        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
-                            <FileSpreadsheet className="h-4 w-4 shrink-0" />
+                        <div
+                            className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs ${
+                                commitResult.failed > 0
+                                    ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                            }`}
+                        >
+                            {commitResult.failed > 0 ? (
+                                <AlertTriangle className="h-4 w-4 shrink-0" />
+                            ) : (
+                                <FileSpreadsheet className="h-4 w-4 shrink-0" />
+                            )}
                             <span>
                                 Imported <strong>{commitResult.imported}</strong> of {commitResult.total} journal
                                 {commitResult.total !== 1 ? 's' : ''}

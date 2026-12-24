@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::email_verification_codes;
+use crate::http::json::is_inertia;
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
 use crate::tenancy::with_admin_context;
@@ -202,7 +204,7 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
     auth.login(&user).await?;
 
     // The account exists by now, so a failed email is no failed sign-up. The next page can send another code.
-    if let Err(error) = email_verification_codes::send(&user).await {
+    if let Err(error) = email_verification_codes::send(&user, input.request()).await {
         laravel::report(error);
     }
 
@@ -225,18 +227,19 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
 }
 
 pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel::Result<Response> {
-    let is_inertia = input.request().headers().contains_key("x-inertia");
-    auth.attempt(&input.email, &input.password)
+    let limit = AccountLimit::count(AccountAction::TryPassword, &input.email, input.request()).await?;
+    let user = auth
+        .attempt(&input.email, &input.password)
         .remember(input.remember)
         .await?;
+    limit.clear().await?;
 
-    let user = auth
-        .user()
-        .await?
-        .ok_or_else(|| laravel::Error::msg("Authenticated user missing after login"))?;
+    signed_in(&user, input.request(), input.redirect.as_deref()).await
+}
 
-    if is_inertia {
-        let dest = match take_redirect(input.request(), input.redirect.as_deref()) {
+pub(crate) async fn signed_in(user: &User, request: &Request, redirect: Option<&str>) -> laravel::Result<Response> {
+    if is_inertia(request) {
+        let dest = match take_redirect(request, redirect) {
             Some(path) => path,
             None => post_auth_destination(user.id as i64).await?,
         };
@@ -246,8 +249,8 @@ pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel
     Ok(Json(json!({
         "user": AuthUserResponse {
             id: user.id,
-            name: user.name,
-            email: user.email,
+            name: user.name.clone(),
+            email: user.email.clone(),
         }
     }))
     .into_response())
@@ -279,6 +282,7 @@ pub async fn me(auth: Auth<User>) -> laravel::Result<Json<Value>> {
 pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
+    AccountLimit::count(AccountAction::SendCode, &email, input.request()).await?;
     EmailOtpCode::send(&email, |code| EmailOtpMailable {
         code,
         expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
@@ -359,23 +363,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     };
 
     auth.login(&user).await?;
-
-    if is_inertia {
-        let dest = match take_redirect(input.request(), input.redirect.as_deref()) {
-            Some(path) => path,
-            None => post_auth_destination(user.id as i64).await?,
-        };
-        return Ok(see_other(dest));
-    }
-
-    Ok(Json(json!({
-        "user": AuthUserResponse {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-        }
-    }))
-    .into_response())
+    signed_in(&user, input.request(), input.redirect.as_deref()).await
 }
 
 pub fn sha256_hex(input: &str) -> String {

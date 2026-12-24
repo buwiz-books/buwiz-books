@@ -13,10 +13,12 @@ use crate::accounting::bank_reference::{
     BankReferenceMatch, PossibleDuplicate, RepeatCandidate, find_bank_reference_match, find_possible_duplicates,
     strong_bank_reference,
 };
+use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
 use crate::accounting::{
     CreateJournalInput, JournalLineInput, JournalService, LedgerQueryFilter, LedgerReadContext, LedgerReadService,
     LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
 };
+use crate::batch_item;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Dimension, Party, WorkspaceRole};
 
@@ -680,6 +682,21 @@ pub fn parse_import_decimal(raw: &str) -> Result<Decimal, String> {
     Ok(if is_negative { -parsed } else { parsed })
 }
 
+fn parse_ledger_amount(raw: &str) -> Result<Decimal, String> {
+    let amount = parse_import_decimal(raw)?;
+    assert_fits_ledger(&amount, "Amount")?;
+    Ok(amount)
+}
+
+fn assert_fits_ledger(amount: &Decimal, label: &str) -> Result<(), String> {
+    if amount.abs() >= Decimal::from(NUMERIC_20_8_EXCLUSIVE_MAGNITUDE) {
+        return Err(format!(
+            "{label} {amount} is too large (the limit is 12 digits before the decimal point)"
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Lookup caches for import validation / commit
 // ---------------------------------------------------------------------------
@@ -1145,7 +1162,7 @@ impl LedgerTransferService {
                 }
             };
 
-            let (normalized_amount, signed_amount) = match parse_import_decimal(&row.amount) {
+            let (normalized_amount, signed_amount) = match parse_ledger_amount(&row.amount) {
                 Ok(amt) => {
                     if amt.is_zero() {
                         errors.push("Amount must be non-zero".to_string());
@@ -1296,15 +1313,13 @@ impl LedgerTransferService {
         let mut conflicts_count = 0usize;
 
         for row in &req.rows {
-            db::query!("SAVEPOINT ledger_bank_import_row").statement().await?;
-
-            let outcome: Result<BankImportRowSuccess, BankImportRowFailure> = async {
+            let outcome: Result<BankImportRowSuccess, BankImportRowFailure> = batch_item::run(async {
                 let entry_date = parse_import_date(&row.date, &req.date_format)?;
                 PeriodCloseService::assert_date_open(ws_id, entry_date)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(batch_item::failure_message)?;
 
-                let raw_amount = parse_import_decimal(&row.amount)?;
+                let raw_amount = parse_ledger_amount(&row.amount)?;
                 if raw_amount.is_zero() {
                     return Err(BankImportRowFailure::Error("Amount must be non-zero".to_string()));
                 }
@@ -1422,7 +1437,7 @@ impl LedgerTransferService {
 
                 let exact_replay = JournalService::lookup_exact_journal_replay(ws_id, &input, false)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(batch_item::failure_message)?;
 
                 let (journal, row_outcome) = if let Some(existing) = exact_replay {
                     (existing, BankImportRowOutcome::AlreadyImported)
@@ -1437,7 +1452,7 @@ impl LedgerTransferService {
                             reference,
                         )
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(batch_item::failure_message)?
                         {
                             BankReferenceMatch::Duplicate(existing) => {
                                 return Ok(BankImportRowSuccess {
@@ -1466,7 +1481,7 @@ impl LedgerTransferService {
                     let created =
                         JournalService::create_import_journal(ws_id, functional_currency, actor_user_id, input, false)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(batch_item::failure_message)?;
                     (created, BankImportRowOutcome::Created)
                 };
 
@@ -1480,13 +1495,13 @@ impl LedgerTransferService {
                         )
                         .statement()
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(batch_item::failure_message)?;
                     }
 
                     if req.post {
                         JournalService::post_draft(ws_id, actor_user_id, jid)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(batch_item::failure_message)?;
                         final_status = "posted".to_string();
                     }
                 }
@@ -1498,14 +1513,11 @@ impl LedgerTransferService {
                     journal_reversed: journal.header.reversed_by_journal_id.is_some(),
                     outcome: row_outcome,
                 })
-            }
-            .await;
+            })
+            .await?;
 
             match outcome {
                 Ok(success) => {
-                    db::query!("RELEASE SAVEPOINT ledger_bank_import_row")
-                        .statement()
-                        .await?;
                     imported += 1;
                     match success.outcome {
                         BankImportRowOutcome::Created => created_count += 1,
@@ -1540,12 +1552,6 @@ impl LedgerTransferService {
                     });
                 }
                 Err(failure) => {
-                    db::query!("ROLLBACK TO SAVEPOINT ledger_bank_import_row")
-                        .statement()
-                        .await?;
-                    db::query!("RELEASE SAVEPOINT ledger_bank_import_row")
-                        .statement()
-                        .await?;
                     failed += 1;
                     let (message, conflict, outcome, entry_number, journal_id, journal_status) = match failure {
                         BankImportRowFailure::Error(message) => {
@@ -1694,7 +1700,7 @@ impl LedgerTransferService {
                     };
 
                 let debit = match r.debit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(raw) => match parse_import_decimal(raw) {
+                    Some(raw) => match parse_ledger_amount(raw) {
                         Ok(v) if v < Decimal::from(0) => {
                             errors.push(format!("Row {}: debit must be non-negative", r.row));
                             Decimal::from(0)
@@ -1709,7 +1715,7 @@ impl LedgerTransferService {
                 };
 
                 let credit = match r.credit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(raw) => match parse_import_decimal(raw) {
+                    Some(raw) => match parse_ledger_amount(raw) {
                         Ok(v) if v < Decimal::from(0) => {
                             errors.push(format!("Row {}: credit must be non-negative", r.row));
                             Decimal::from(0)
@@ -1777,6 +1783,8 @@ impl LedgerTransferService {
                 ));
             } else if total_debit.is_zero() {
                 errors.push("Journal total must be greater than 0".to_string());
+            } else if let Err(e) = assert_fits_ledger(&total_debit, "Journal total") {
+                errors.push(e);
             }
 
             let valid = errors.is_empty();
@@ -1828,9 +1836,7 @@ impl LedgerTransferService {
         let mut failed = 0usize;
 
         for (ref_num, group_rows) in grouped {
-            db::query!("SAVEPOINT ledger_journal_import_group").statement().await?;
-
-            let outcome: Result<String, String> = async {
+            let outcome: Result<String, String> = batch_item::run(async {
                 if ref_num.is_empty() {
                     return Err("reference_number is required".to_string());
                 }
@@ -1861,7 +1867,7 @@ impl LedgerTransferService {
 
                     let debit = match r.debit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                         Some(raw) => {
-                            let v = parse_import_decimal(raw)?;
+                            let v = parse_ledger_amount(raw)?;
                             if v < Decimal::from(0) {
                                 return Err(format!("Row {}: debit must be non-negative", r.row));
                             }
@@ -1871,7 +1877,7 @@ impl LedgerTransferService {
                     };
                     let credit = match r.credit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                         Some(raw) => {
-                            let v = parse_import_decimal(raw)?;
+                            let v = parse_ledger_amount(raw)?;
                             if v < Decimal::from(0) {
                                 return Err(format!("Row {}: credit must be non-negative", r.row));
                             }
@@ -1928,7 +1934,7 @@ impl LedgerTransferService {
                 let entry_date = entry_date.ok_or_else(|| "Date is required".to_string())?;
                 PeriodCloseService::assert_date_open(ws_id, entry_date)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(batch_item::failure_message)?;
 
                 if total_debit != total_credit || total_debit.is_zero() {
                     return Err(format!(
@@ -1937,6 +1943,7 @@ impl LedgerTransferService {
                         fmt_dec2(&total_credit)
                     ));
                 }
+                assert_fits_ledger(&total_debit, "Journal total")?;
 
                 let idem_key = import_idempotency_key(
                     "journal-import",
@@ -1961,7 +1968,7 @@ impl LedgerTransferService {
                     false,
                 )
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(batch_item::failure_message)?;
 
                 if created.header.status == "draft" {
                     let jid = created.header.id;
@@ -1973,7 +1980,7 @@ impl LedgerTransferService {
                         )
                         .select_as()
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(batch_item::failure_message)?;
 
                         for (row_meta, loc_opt) in inserted.into_iter().zip(line_locations) {
                             if let Some(lid) = loc_opt {
@@ -1985,7 +1992,7 @@ impl LedgerTransferService {
                                 )
                                 .statement()
                                 .await
-                                .map_err(|e| e.to_string())?;
+                                .map_err(batch_item::failure_message)?;
                             }
                         }
                     }
@@ -1993,19 +2000,16 @@ impl LedgerTransferService {
                     if req.post {
                         JournalService::post_draft(ws_id, actor_user_id, jid)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(batch_item::failure_message)?;
                     }
                 }
 
                 Ok(created.header.entry_number)
-            }
-            .await;
+            })
+            .await?;
 
             match outcome {
                 Ok(entry_number) => {
-                    db::query!("RELEASE SAVEPOINT ledger_journal_import_group")
-                        .statement()
-                        .await?;
                     imported += 1;
                     results.push(JournalImportCommitGroupResult {
                         reference_number: ref_num,
@@ -2015,12 +2019,6 @@ impl LedgerTransferService {
                     });
                 }
                 Err(msg) => {
-                    db::query!("ROLLBACK TO SAVEPOINT ledger_journal_import_group")
-                        .statement()
-                        .await?;
-                    db::query!("RELEASE SAVEPOINT ledger_journal_import_group")
-                        .statement()
-                        .await?;
                     failed += 1;
                     results.push(JournalImportCommitGroupResult {
                         reference_number: ref_num,

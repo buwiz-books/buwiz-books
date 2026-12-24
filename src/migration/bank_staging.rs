@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::accounting::bank_reference::{
     BankReferenceMatch, find_bank_reference_match, normalize_bank_reference, strong_bank_reference,
 };
-use crate::accounting::money::normalize_currency;
+use crate::accounting::money::{NUMERIC_20_8_EXCLUSIVE_MAGNITUDE, normalize_currency};
 use crate::accounting::parse_import_decimal;
 use crate::ingestion::manual_csv::normalize_manual_csv_text;
 use crate::ingestion::{
@@ -28,7 +28,6 @@ const STAGE_OPERATION_KEY: &str = "stage-bank-transactions";
 const STAGE_ORDERING_INDEX: i32 = 30;
 const LINK_ROLE_PRIMARY: &str = "primary";
 const LINK_ROLE_FINANCIAL_SCOPE: &str = "financial-account-scope";
-const NUMERIC_20_8_EXCLUSIVE_MAGNITUDE: i64 = 1_000_000_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]

@@ -7,8 +7,14 @@ use laravel::mail::{self, MailFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
+use external_database::raw_postgres::{PgConnection, query_scalar};
+
+#[path = "../database/migrations/2027_02_01_000001_add_created_by_to_webhook_endpoints.rs"]
+mod add_created_by_to_webhook_endpoints;
 #[path = "../database/migrations/2027_01_31_000001_allow_one_open_invitation_per_address.rs"]
 mod allow_one_open_invitation;
+#[path = "support/external_database.rs"]
+mod external_database;
 
 async fn create_team(app: &Application) -> laravel::Result<User> {
     let owner = User::factory().create().await?;
@@ -124,6 +130,170 @@ async fn a_removed_member_leaves_no_invitations_behind(app: Application) -> lara
     Ok(())
 }
 
+/// Makes an API token and a webhook, and returns the token.
+async fn connect_apps(app: &Application, person: &User) -> String {
+    app.post("/w/team-co/webhooks")
+        .acting_as(person)
+        .json(json!({ "url": format!("https://example.com/{}", person.id), "events": ["member.updated"] }))
+        .await
+        .assert_status(201);
+    let created = app
+        .post("/w/team-co/api-tokens")
+        .acting_as(person)
+        .json(json!({ "name": person.name }))
+        .await;
+    created.assert_status(201);
+    assert_eq!(created.json()["token"]["created_by_name"], person.name);
+    created.json()["plaintext_token"].as_str().expect("a token").to_string()
+}
+
+async fn read_tax_figures(app: &Application, token: &str) -> TestResponse {
+    app.get("/api/v1/workspaces/team-co/tax-summary?from=2026-01-01&to=2026-03-31")
+        .token(token)
+        .await
+}
+
+#[laravel::test]
+async fn a_removed_member_leaves_no_working_token_or_webhook_behind(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let owner = create_team(&app).await?;
+    let admin = join(&app, &mail, &owner, "admin").await?;
+    let owner_token = connect_apps(&app, &owner).await;
+    let admin_token = connect_apps(&app, &admin).await;
+    // An empty workspace has no figures to export, which is a different answer from a refused token.
+    read_tax_figures(&app, &admin_token).await.assert_status(422);
+
+    remove(&app, &owner, &admin).await;
+    read_tax_figures(&app, &admin_token).await.assert_status(401);
+    read_tax_figures(&app, &owner_token).await.assert_status(422);
+
+    let settings = app.get("/w/team-co/settings").acting_as(&owner).await.json();
+    let webhooks = settings["webhooks"].as_array().expect("webhooks");
+    let state = |person: &User| {
+        let creator = person.id.to_string();
+        let webhook = webhooks
+            .iter()
+            .find(|webhook| webhook["created_by"] == creator)
+            .expect("their webhook");
+        assert_eq!(webhook["created_by_name"], person.name);
+        (webhook["id"].as_str().expect("an ID"), webhook["is_active"].clone())
+    };
+    assert_eq!(state(&owner).1, true);
+    let (paused, is_active) = state(&admin);
+    assert_eq!(is_active, false);
+
+    let logged: Vec<String> = db::query!(
+        "SELECT action FROM activity_logs WHERE action IN ('api_token.revoked', 'webhook_endpoint.paused') ORDER BY action"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(logged, ["api_token.revoked", "webhook_endpoint.paused"]);
+
+    let resumed = app
+        .patch(format!("/w/team-co/webhooks/{paused}"))
+        .acting_as(&owner)
+        .json(json!({ "is_active": true }))
+        .await;
+    resumed.assert_ok();
+    assert_eq!(resumed.json()["endpoint"]["is_active"], true);
+    Ok(())
+}
+
+/// Commits what `holder` has open as soon as a request waits for it.
+async fn commit_once_waited_for(holder: &mut PgConnection) -> laravel::Result<()> {
+    for _ in 0..500 {
+        let is_waited_for: bool = query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(holder)
+        .await?;
+        if is_waited_for {
+            return Ok(holder.batch("COMMIT").await?);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Err(laravel::Error::msg("no request waits for the open transaction"))
+}
+
+/// Counts what still works after requests of a removed admin waited for the removal, and after a removal waited for
+/// the admin's new token.
+async fn left_after_removals_and_requests_at_once(app: &Application, url: &str) -> laravel::Result<[i64; 2]> {
+    let mail = mail::fake();
+    let owner = create_team(app).await?;
+    let mut holder = PgConnection::connect(url).await?;
+
+    let created = app
+        .post("/w/team-co/webhooks")
+        .acting_as(&owner)
+        .json(json!({ "url": "https://example.com/paused", "events": ["member.updated"] }))
+        .await;
+    let paused = created.json()["endpoint"]["id"].as_str().expect("an ID").to_string();
+    db::query!("UPDATE webhook_endpoints SET is_active = FALSE")
+        .update()
+        .await?;
+    let requests = [
+        (
+            app.post("/w/team-co/webhooks"),
+            json!({ "url": "https://example.com/late", "events": ["member.updated"] }),
+        ),
+        (app.post("/w/team-co/api-tokens"), json!({ "name": "Late" })),
+        (
+            app.patch(format!("/w/team-co/webhooks/{paused}")),
+            json!({ "is_active": true }),
+        ),
+    ];
+    for (request, body) in requests {
+        let admin = join(app, &mail, &owner, "admin").await?;
+        let removal = format!("BEGIN; DELETE FROM workspace_members WHERE user_id = {}", admin.id);
+        holder.batch(&removal).await?;
+        let (refused, removed) = tokio::join!(
+            request.acting_as(&admin).json(body),
+            commit_once_waited_for(&mut holder)
+        );
+        removed?;
+        refused.assert_status(422);
+    }
+    let after_waiting_requests = still_working().await?;
+
+    let admin = join(app, &mail, &owner, "admin").await?;
+    let new_token = format!(
+        "BEGIN;
+         SELECT id FROM workspace_members WHERE user_id = {id} FOR SHARE;
+         INSERT INTO workspace_api_tokens (id, workspace_id, name, token_hash, token_last4, created_by)
+         SELECT gen_random_uuid(), id, 'New', 'hash', 'last', {id} FROM workspaces",
+        id = admin.id
+    );
+    holder.batch(&new_token).await?;
+    let ((), created) = tokio::join!(remove(app, &owner, &admin), commit_once_waited_for(&mut holder));
+    created?;
+    Ok([after_waiting_requests, still_working().await?])
+}
+
+async fn still_working() -> laravel::Result<i64> {
+    let count = db::query!(
+        "SELECT (SELECT count(*) FROM webhook_endpoints WHERE is_active)
+              + (SELECT count(*) FROM workspace_api_tokens WHERE revoked_at IS NULL)"
+    )
+    .scalar()
+    .await?;
+    Ok(count.expect("a count"))
+}
+
+#[laravel::test]
+async fn requests_at_the_moment_of_the_removal_leave_nothing_working(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("removals").await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let left = external_app
+        .scope(async move || left_after_removals_and_requests_at_once(&app, &url).await)
+        .await;
+    external_database::drop_database(database).await?;
+
+    assert_eq!(left?, [0, 0]);
+    Ok(())
+}
+
 #[laravel::test]
 async fn only_an_owner_replaces_an_open_invitation_as_an_owner(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
@@ -226,6 +396,52 @@ async fn the_migration_keeps_only_the_invitations_that_should_still_work(app: Ap
         Some(
             "after leaving; expired, second of two; newest is revoked; only one; same address elsewhere; second of two"
         )
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_migration_revokes_only_the_tokens_of_people_who_left(app: Application) -> laravel::Result<()> {
+    let owner = create_team(&app).await?;
+    let removed = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&removed)
+        .json(json!({ "name": "Other Co", "slug": "other-co" }))
+        .await
+        .assert_status(201);
+    let (owner_id, removed_id) = (owner.id as i64, removed.id as i64);
+    let working: Option<String> = db::transaction(async |tx| {
+        db::query!(tx, "ALTER TABLE webhook_endpoints DROP COLUMN created_by")
+            .statement()
+            .await?;
+        db::query!(
+            tx,
+            "INSERT INTO workspace_api_tokens (id, workspace_id, name, token_hash, token_last4, created_by, revoked_at)
+             SELECT gen_random_uuid(), w.id, old.name, old.name, 'last', old.creator, now() - make_interval(days => old.revoked)
+             FROM (VALUES
+                 ('of a member', 'team-co', {owner_id}, NULL::int),
+                 ('of a member, revoked', 'team-co', {owner_id}, 1),
+                 ('of someone who left', 'team-co', {removed_id}, NULL),
+                 ('of the same person elsewhere', 'other-co', {removed_id}, NULL),
+                 ('of nobody known', 'team-co', NULL, NULL)
+             ) AS old (name, workspace, creator, revoked)
+             JOIN workspaces w ON w.slug = old.workspace"
+        )
+        .insert()
+        .await?;
+        add_created_by_to_webhook_endpoints::migrate(tx).await?;
+        db::query!(
+            tx,
+            "SELECT string_agg(name, '; ' ORDER BY name) FROM workspace_api_tokens WHERE revoked_at IS NULL"
+        )
+        .scalar()
+        .await
+    })
+    .await?;
+
+    assert_eq!(
+        working.as_deref(),
+        Some("of a member; of nobody known; of the same person elsewhere")
     );
     Ok(())
 }

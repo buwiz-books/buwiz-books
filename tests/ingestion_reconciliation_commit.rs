@@ -1729,6 +1729,45 @@ async fn mixed_rows_write_independent_success_and_failure_outcomes_with_scale8_e
 }
 
 #[laravel::test]
+async fn a_line_that_the_database_refuses_leaves_the_others(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-refused";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let reconciliation_id = reconciliation(ws, user_id, fa).await?;
+    let (_extraction, envelope_id, item_ids) = stage_ready_rows(
+        ws,
+        user_id,
+        fa,
+        vec![line(0, "10.00"), line(1, "66.00"), line(2, "30.00")],
+    )
+    .await?;
+    db::query!("ALTER TABLE statement_lines ADD CONSTRAINT refuses_66 CHECK (amount <> 66)")
+        .statement()
+        .await?;
+
+    let response = app
+        .post(format!("/w/{slug}/ingestion/reconciliation-commits"))
+        .acting_as(&user)
+        .json(payload(envelope_id, reconciliation_id, &item_ids))
+        .await;
+    response.assert_status(200);
+    let commit = &response.json()["commit"];
+    assert_eq!(
+        (&commit["inserted"], &commit["failed"]),
+        (&json!(2), &json!(1)),
+        "{commit}"
+    );
+    assert_eq!(
+        commit["results"][1]["error"],
+        "Skipped: the database refused it. The server log has the details."
+    );
+    assert_eq!(line_count(ws, reconciliation_id).await?, 2);
+    Ok(())
+}
+
+#[laravel::test]
 async fn direct_sql_cannot_forge_or_mutate_staged_statement_linkage(app: Application) -> laravel::Result<()> {
     let slug = "recon-commit-db-truth";
     let (ws, user) = workspace(&app, slug).await;
