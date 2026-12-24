@@ -131,6 +131,7 @@ export default function WorkspaceSettings({
 
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
     const [memberToRemove, setMemberToRemove] = useState<WorkspaceMember | null>(null);
+    const [removingMember, setRemovingMember] = useState(false);
     const [inviteToRevoke, setInviteToRevoke] = useState<WorkspaceInvitation | null>(null);
     const [webhookModalOpen, setWebhookModalOpen] = useState(false);
     const [webhookToDelete, setWebhookToDelete] = useState<WebhookEndpointItem | null>(null);
@@ -329,7 +330,15 @@ export default function WorkspaceSettings({
         if (!slug || !memberToRemove) return;
         router.delete(workspacePath(slug, `/members/${memberToRemove.id}`), {
             preserveScroll: true,
+            onStart: () => setRemovingMember(true),
+            onFinish: () => setRemovingMember(false),
             onSuccess: () => {
+                // The new props look the same as the old ones when this page has resumed a webhook since it loaded.
+                setWebhookList((prev) =>
+                    prev.map((hook) =>
+                        hook.created_by === memberToRemove.user_id ? { ...hook, is_active: false } : hook,
+                    ),
+                );
                 setMemberToRemove(null);
                 showToast('Member removed from workspace', { icon: 'info' });
             },
@@ -1721,7 +1730,7 @@ export default function WorkspaceSettings({
                 subtitle="Access to this workspace will be revoked immediately"
                 message={
                     memberToRemove ? (
-                        <div className="space-y-3">
+                        <div className="space-y-3 break-words">
                             <p>
                                 Remove <strong>{memberToRemove.name}</strong> ({memberToRemove.email}) from{' '}
                                 <strong>{workspace?.name}</strong>? Their historical audit trail remains intact. Pending
@@ -1736,25 +1745,21 @@ export default function WorkspaceSettings({
                             {webhooksToPause.length > 0 && (
                                 <p>
                                     Their webhooks are paused until someone resumes them:{' '}
-                                    <strong className="break-words">
-                                        {webhooksToPause.map((hook) => hook.url).join(', ')}
-                                    </strong>
-                                    .
+                                    <strong>{webhooksToPause.map((hook) => hook.url).join(', ')}</strong>.
                                 </p>
                             )}
                             {webhooksWithoutCreator.length > 0 && (
                                 <p>
                                     Active webhooks without a recorded creator keep running:{' '}
-                                    <strong className="break-words">
-                                        {webhooksWithoutCreator.map((hook) => hook.url).join(', ')}
-                                    </strong>
-                                    . If one of them is theirs, pause it yourself.
+                                    <strong>{webhooksWithoutCreator.map((hook) => hook.url).join(', ')}</strong>. If one
+                                    of them is theirs, pause it yourself.
                                 </p>
                             )}
                         </div>
                     ) : null
                 }
                 confirmLabel="Remove Member"
+                isLoading={removingMember}
                 onConfirm={handleRemoveMember}
                 onCancel={() => setMemberToRemove(null)}
             />

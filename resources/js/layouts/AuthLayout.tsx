@@ -36,7 +36,7 @@ export function AuthLayout({ title, subtitle, icon: Icon, failure, status, foote
                         <Icon className="h-7 w-7 text-white" />
                     </div>
                     <h1 className="login-title">{title}</h1>
-                    <p className="login-subtitle">{subtitle}</p>
+                    <p className="login-subtitle wrap-anywhere">{subtitle}</p>
                 </div>
 
                 {failure && (

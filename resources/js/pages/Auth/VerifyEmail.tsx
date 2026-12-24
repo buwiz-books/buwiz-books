@@ -39,7 +39,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const sendCode = () => {
         if (sendForm.processing || codeForm.processing) return;
         sendForm.post('/verify-email/code', {
-            ...failInPlace('sendCode'),
+            ...failInPlace('sendCode', sendForm),
             preserveScroll: true,
             replace: true,
             onSuccess: () => {
@@ -53,7 +53,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const confirm = () => {
         if (codeForm.processing) return;
         codeForm.post('/verify-email', {
-            ...failInPlace('checkCode'),
+            ...failInPlace('checkCode', codeForm),
             preserveScroll: 'errors',
             replace: true,
             onError: emptyCodeInput,

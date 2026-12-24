@@ -1,4 +1,4 @@
-use app::mail::{EmailVerificationMailable, PasswordLinkMailable};
+use app::mail::PasswordLinkMailable;
 use app::models::User;
 use laravel::mail::{self, MailFake};
 use laravel::testing::TestResponse;
@@ -114,12 +114,15 @@ async fn passwords_are_limited_by_account_whatever_the_network(app: Application)
         assert_eq!(wait_in_minutes(&refused), 6, "ten tries, then one every 6 minutes");
     }
 
-    app.travel(6.minutes());
-    sign_in(&app, None, &user.email, "password").await.assert_ok();
-    for network in 1..=10 {
-        post(&app, network, None, "/auth/login", &wrong(&user.email))
-            .await
-            .assert_status(422);
+    // Each sign-in also forgets the tries of the day, or the last round would reach their limit of 30.
+    for _ in 0..2 {
+        app.travel(6.minutes());
+        sign_in(&app, None, &user.email, "password").await.assert_ok();
+        for network in 1..=10 {
+            post(&app, network, None, "/auth/login", &wrong(&user.email))
+                .await
+                .assert_status(422);
+        }
     }
     Ok(())
 }
@@ -150,28 +153,6 @@ async fn a_stranger_cannot_use_up_the_limits_of_a_known_browser(app: Application
         }
     }
     Ok(())
-}
-
-#[laravel::test]
-async fn a_browser_is_known_once_the_email_is_confirmed(app: Application) {
-    let mail = mail::fake();
-    let form = json!({
-        "name": "New Person",
-        "email": "new@books.test",
-        "password": "password123",
-        "password_confirmation": "password123",
-    });
-    let session = post(&app, 1, None, "/auth/register", &form).await;
-    session.assert_status(201).assert_cookie_missing("known_browser");
-
-    let code = mail.sent::<EmailVerificationMailable>()[0].mailable().code.clone();
-    post(&app, 1, Some(&session), "/verify-email", &json!({ "code": code }))
-        .await
-        .assert_ok();
-    app.get("/auth/me")
-        .with_cookies_from(&session)
-        .await
-        .assert_cookie_present("known_browser");
 }
 
 #[laravel::test]
@@ -208,6 +189,12 @@ async fn a_password_link_sets_the_password_and_signs_in(app: Application) -> lar
         .component("Auth/ForgotPassword")
         .equals("linkIsDead", true)
         .equals("email", &user.email);
+    open(&app, None, "/reset-password/made-up?email=no%00address")
+        .await
+        .assert_inertia()
+        .component("Auth/ForgotPassword")
+        .equals("linkIsDead", true)
+        .equals("email", "");
     Ok(())
 }
 

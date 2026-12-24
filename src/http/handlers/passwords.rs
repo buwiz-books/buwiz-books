@@ -14,7 +14,8 @@ use crate::models::User;
 
 #[laravel::query]
 pub struct PasswordLinkQuery {
-    #[serde(default)]
+    #[default]
+    #[validate(email)]
     pub email: String,
 }
 

@@ -31,7 +31,7 @@ pub fn failure_message(error: laravel::Error) -> String {
         Some(refusal) if refusal.code.as_deref() == Some("22003") => "Skipped: an amount is too large.".to_string(),
         _ => {
             laravel::report(error);
-            "Skipped: the database refused it. The server log has the details.".to_string()
+            "Skipped: the database refused it. Whoever runs Books can find the reason in the server log.".to_string()
         }
     }
 }

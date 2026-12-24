@@ -33,7 +33,7 @@ export default function ForgotPassword({ email, linkIsDead, status }: ForgotPass
         event.preventDefault();
         if (form.processing || mustWait) return;
         form.post('/forgot-password', {
-            ...failInPlace('sendLink'),
+            ...failInPlace('sendLink', form),
             preserveScroll: true,
             replace: true,
             onSuccess: () => {
@@ -50,7 +50,7 @@ export default function ForgotPassword({ email, linkIsDead, status }: ForgotPass
             icon={KeyRound}
             failure={
                 failure ??
-                (linkIsDead
+                (linkIsDead && !form.processing
                     ? 'This link no longer works. If you got a newer one, use that. Otherwise, ask for a new one.'
                     : null)
             }

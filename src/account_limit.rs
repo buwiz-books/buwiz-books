@@ -3,7 +3,7 @@
 use laravel::http::Request;
 use laravel::rate_limit::{self, Limit};
 
-use crate::http::middleware::is_known_browser;
+use crate::http::middleware::known_mark;
 
 #[derive(Clone, Copy)]
 pub enum AccountAction {
@@ -24,7 +24,7 @@ pub struct AccountLimit {
 
 impl AccountLimit {
     pub async fn count(action: AccountAction, email: &str, request: &Request) -> laravel::Result<Self> {
-        let limit = Self::new(action, email, is_known_browser(request, email).await?);
+        let limit = Self::new(action, email, known_mark(request, email).await?.as_deref());
         // A refused request must not count for the hour, or the hourly limit's shorter wait would hide the real one.
         rate_limit::check(&limit.daily, Limit::per_day(30)).await??;
         rate_limit::attempt(&limit.hourly, Limit::per_hour(10)).await??;
@@ -32,13 +32,13 @@ impl AccountLimit {
         Ok(limit)
     }
 
-    fn new(action: AccountAction, email: &str, is_known: bool) -> Self {
+    fn new(action: AccountAction, email: &str, known_mark: Option<&str>) -> Self {
         let action = match action {
             AccountAction::TryPassword => "password-tries",
             AccountAction::SendCode => "email-codes",
             AccountAction::SendPasswordLink => "password-links",
         };
-        let browser = if is_known { "known" } else { "other" };
+        let browser = known_mark.unwrap_or("other");
         Self {
             hourly: format!("{action}:hour:{browser}:{email}"),
             daily: format!("{action}:day:{browser}:{email}"),
@@ -50,11 +50,9 @@ impl AccountLimit {
         rate_limit::clear(&self.daily).await
     }
 
-    /// Forgets the tries in every browser, for an owner who has just set a new password.
+    /// Lets the owner sign in from any browser with a new password. Known browsers get a new mark with it, and so a new
+    /// count.
     pub async fn clear_password_tries(email: &str) -> laravel::Result<()> {
-        for is_known in [true, false] {
-            Self::new(AccountAction::TryPassword, email, is_known).clear().await?;
-        }
-        Ok(())
+        Self::new(AccountAction::TryPassword, email, None).clear().await
     }
 }

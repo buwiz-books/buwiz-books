@@ -202,6 +202,8 @@ async fn a_removed_member_leaves_no_working_token_or_webhook_behind(app: Applica
 /// Commits what `holder` has open as soon as a request waits for it.
 async fn commit_once_waited_for(holder: &mut PgConnection) -> laravel::Result<()> {
     for _ in 0..500 {
+        // A transaction keeps seeing the connections of its first look, unless it clears them.
+        holder.batch("SELECT pg_stat_clear_snapshot()").await?;
         let is_waited_for: bool = query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
                             WHERE datname = current_database() AND wait_event_type = 'Lock')",

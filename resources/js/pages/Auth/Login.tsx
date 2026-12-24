@@ -54,7 +54,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
     const handlePasswordSubmit = (e: FormEvent) => {
         e.preventDefault();
-        const inPlace = passwordFailure.failInPlace('signIn');
+        const inPlace = passwordFailure.failInPlace('signIn', passwordForm);
         passwordForm.post('/login', {
             ...inPlace,
             onFinish: () => {
@@ -73,7 +73,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         e.preventDefault();
         if (otpRequestForm.processing || otpVerifyForm.processing) return;
         otpRequestForm.post('/login/otp', {
-            ...codeFailure.failInPlace('sendSignInCode'),
+            ...codeFailure.failInPlace('sendSignInCode', otpRequestForm),
             preserveScroll: true,
             onSuccess: () => {
                 otpVerifyForm.setData('email', otpRequestForm.data.email);
@@ -89,7 +89,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
         e?.preventDefault();
         if (otpVerifyForm.processing) return;
         otpVerifyForm.post('/login/otp/verify', {
-            ...codeFailure.failInPlace('checkCode'),
+            ...codeFailure.failInPlace('checkCode', otpVerifyForm),
             preserveScroll: 'errors',
             replace: true,
             onError: emptyCodeInput,

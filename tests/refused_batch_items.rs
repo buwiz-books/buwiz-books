@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 const SLUG: &str = "refused-co";
 // PostgreSQL refuses this character in a text, and nothing before it checks for one.
 const REFUSED: &str = "Not\u{0}text";
-const REFUSED_MESSAGE: &str = "Skipped: the database refused it. The server log has the details.";
+const REFUSED_MESSAGE: &str =
+    "Skipped: the database refused it. Whoever runs Books can find the reason in the server log.";
 
 struct Books<'a> {
     app: &'a Application,

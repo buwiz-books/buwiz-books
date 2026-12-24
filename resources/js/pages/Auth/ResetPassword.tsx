@@ -25,7 +25,7 @@ export default function ResetPassword({ token, email }: ResetPasswordPageProps) 
         setPasswordsDiffer(differ);
         if (differ) return;
         form.post('/reset-password', {
-            ...failInPlace('savePassword'),
+            ...failInPlace('savePassword', form),
             preserveScroll: 'errors',
             replace: true,
         });
@@ -41,7 +41,7 @@ export default function ResetPassword({ token, email }: ResetPasswordPageProps) 
             title="Choose your password"
             subtitle={
                 auth.user && auth.user.email !== email
-                    ? `Saving it signs ${auth.user.email} out here and signs you in as ${email}.`
+                    ? `Saving it signs out ${auth.user.email} here and ${email} everywhere else, and then signs you in as ${email}.`
                     : 'Saving it signs you out everywhere else, so save open work there first.'
             }
             icon={KeyRound}

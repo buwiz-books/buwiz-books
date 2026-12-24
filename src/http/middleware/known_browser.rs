@@ -8,17 +8,16 @@ use crate::models::User;
 const COOKIE: &str = "known_browser";
 const ACCOUNTS: usize = 5;
 
-/// Whether someone was signed in here to the account with this address.
-pub(crate) async fn is_known_browser(request: &Request, email: &str) -> laravel::Result<bool> {
+/// The mark of the account with this address, if someone was signed in to it here.
+pub(crate) async fn known_mark(request: &Request, email: &str) -> laravel::Result<Option<String>> {
     let Some(marks) = request.cookie(COOKIE) else {
-        return Ok(false);
+        return Ok(None);
     };
     let user = User::query().filter(User::email.eq(email)).first().await?;
-    Ok(user.is_some_and(|user| holds(&marks, &mark(&user))))
+    Ok(user.map(|user| mark(&user)).filter(|mark| holds(&marks, mark)))
 }
 
-/// Remembers the last few accounts in this browser, also after signing out. Without a confirmed email, an account may
-/// have been made by somebody else.
+/// Remembers the last few accounts in this browser, also after signing out.
 #[middleware]
 pub async fn remember_known_browser(auth: Auth<User>, request: Request, next: Next) -> Response {
     let marks = request.cookie(COOKIE).unwrap_or_default();
@@ -27,7 +26,7 @@ pub async fn remember_known_browser(auth: Auth<User>, request: Request, next: Ne
         return response;
     };
     let mark = mark(&user);
-    if !user.has_verified_email() || holds(&marks, &mark) {
+    if holds(&marks, &mark) {
         return response;
     }
 
@@ -36,7 +35,8 @@ pub async fn remember_known_browser(auth: Auth<User>, request: Request, next: Ne
     response.with_cookie(Cookie::new(COOKIE, marks.join(",")).forever())
 }
 
-/// A new password changes the mark, so it also shuts out browsers of people who used to know the old one.
+/// A new password changes the mark, so it also shuts out browsers of people who used to know the old one. When somebody
+/// else signed up with the address, its owner's first code or link replaces their password.
 fn mark(user: &User) -> String {
     sha256_hex(&format!("{}:{}", user.id, user.password.as_str()))
 }

@@ -6,7 +6,7 @@ import type { AuthAction } from '@/lib/authFailure';
 export function useAuthFailure() {
     const [failure, setFailure] = useState<string | null>(null);
 
-    const failInPlace = (action: AuthAction) => {
+    const failInPlace = (action: AuthAction, form: { clearErrors: () => void }) => {
         let reason: string | null = null;
         return {
             // Screen readers announce the same reason only when it appears again.
@@ -19,7 +19,11 @@ export function useAuthFailure() {
                 reason = authFailureOffline(action);
                 return false;
             },
-            onFinish: () => setFailure(reason),
+            onFinish: () => {
+                setFailure(reason);
+                // Nobody checked what was sent, so the errors of the last try don't belong to it.
+                if (reason) form.clearErrors();
+            },
         };
     };
 

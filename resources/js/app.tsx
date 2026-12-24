@@ -6,12 +6,13 @@ import { AppErrorBoundary } from '@/components/error/AppErrorBoundary';
 import { SidebarProvider } from '@/components/SidebarContext';
 import { ThemeProvider } from '@/components/ThemeContext';
 import { ToastProvider } from '@/components/ui/Toast';
+import { FlashToasts } from '@/layouts/FlashToasts';
 import { initWorkspaceEcho } from '@/lib/realtime';
 
 initWorkspaceEcho();
 
 void createInertiaApp({
-    layout: () => AssistantLayout,
+    layout: () => [FlashToasts, AssistantLayout],
     serverHead: true,
     progress: {
         color: '#2a9d8f',
