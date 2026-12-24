@@ -121,8 +121,9 @@ function isNormalCreditAccount(accountType: string): boolean {
 
 /** Says which entry a problem of a batch change is about. */
 function nameEntry(rows: Map<string, LedgerRowData>, { id, message }: { id: string; message: string }): string {
-    const entryNumber = rows.get(id)?.entry_number;
-    return entryNumber ? `${entryNumber}: ${message}` : message;
+    const row = rows.get(id);
+    const name = [row?.entry_number, row?.description].filter(Boolean).join(' ');
+    return name ? `${name}: ${message}` : message;
 }
 
 function buildParentPath(acc: AccountItem, accountMap: Map<string, AccountItem>): string[] {
@@ -938,7 +939,9 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 });
                 if (!res.ok) {
                     const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
-                    errors.push(errBody?.message || errBody?.error || `Failed to update transaction (${res.status})`);
+                    const message =
+                        errBody?.message || errBody?.error || `Failed to update transaction (${res.status})`;
+                    errors.push(nameEntry(visibleRowsById, { id: edit.rowId, message }));
                     remaining[editKey] = edit;
                     continue;
                 }
@@ -962,13 +965,13 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 setActionBanner({
                     tone: 'warning',
                     message: `Updated ${totalUpdated} transaction${totalUpdated !== 1 ? 's' : ''}; ${errors.length} could not be updated.`,
-                    details: errors.slice(0, 5),
+                    details: errors,
                 });
             } else if (errors.length > 0) {
                 setActionBanner({
                     tone: 'error',
                     message: errors[0],
-                    details: errors.slice(1, 5),
+                    details: errors.slice(1),
                 });
             } else if (totalUpdated > 0) {
                 setActionBanner({
@@ -1030,13 +1033,13 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                     setActionBanner({
                         tone: 'warning',
                         message: `Updated ${data.updated_count} transaction${data.updated_count !== 1 ? 's' : ''}; ${errMsgs.length} skipped.`,
-                        details: errMsgs.slice(0, 5),
+                        details: errMsgs,
                     });
                 } else if (errMsgs.length > 0) {
                     setActionBanner({
                         tone: 'error',
                         message: errMsgs[0],
-                        details: errMsgs.slice(1, 5),
+                        details: errMsgs.slice(1),
                     });
                 } else {
                     setActionBanner({
@@ -1092,13 +1095,13 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 setActionBanner({
                     tone: 'warning',
                     message: `Deleted ${data.deleted_count} draft transaction${data.deleted_count !== 1 ? 's' : ''}; ${errMsgs.length} skipped.`,
-                    details: errMsgs.slice(0, 5),
+                    details: errMsgs,
                 });
             } else if (errMsgs.length > 0) {
                 setActionBanner({
                     tone: 'error',
                     message: errMsgs[0],
-                    details: errMsgs.slice(1, 5),
+                    details: errMsgs.slice(1),
                 });
             } else {
                 setActionBanner({
@@ -1529,7 +1532,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         <div className="min-w-0">
                             <p className="font-medium">{actionBanner.message}</p>
                             {actionBanner.details && actionBanner.details.length > 0 && (
-                                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] opacity-90">
+                                <ul className="mt-1 max-h-32 list-disc space-y-0.5 overflow-y-auto pl-4 text-[11px] opacity-90">
                                     {actionBanner.details.map((d, i) => (
                                         <li key={i}>{d}</li>
                                     ))}

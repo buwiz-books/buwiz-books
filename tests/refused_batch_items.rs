@@ -263,10 +263,11 @@ async fn a_refused_statement_line_leaves_the_others(app: Application) {
 
     let result = add(&[
         ("2026-12-01", "Client deposit", "1500"),
-        ("12/02/2026", "Wrong date", "-80"),
+        ("12/02/2026", "Wrong format", "-80"),
+        ("2026-11-31", "No such day", "-80"),
         ("2026-12-02", REFUSED, "-80"),
         ("2026-12-02", "Too large", "1000000000000"),
-        ("2026-12-03", "Grab ride", "-250"),
+        ("2026-12-03T09:30:00", "Grab ride", "-250"),
     ])
     .await;
     result.assert_status(201);
@@ -282,8 +283,9 @@ async fn a_refused_statement_line_leaves_the_others(app: Application) {
         result["errors"],
         json!([
             { "index": 1, "message": "Date '12/02/2026' does not match YYYY-MM-DD" },
-            { "index": 2, "message": REFUSED_MESSAGE },
-            { "index": 3, "message": "An amount is too large." },
+            { "index": 2, "message": "Invalid calendar date '2026-11-31'" },
+            { "index": 3, "message": REFUSED_MESSAGE },
+            { "index": 4, "message": "An amount is too large." },
         ])
     );
 
