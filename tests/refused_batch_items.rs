@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 const SLUG: &str = "refused-co";
 // PostgreSQL refuses this character in a text, and nothing before it checks for one.
 const REFUSED: &str = "Not\u{0}text";
-const REFUSED_MESSAGE: &str =
-    "Skipped: the database refused it. Whoever runs Books can find the reason in the server log.";
+const REFUSED_MESSAGE: &str = "The database refused it. Whoever runs Books can find the reason in the server log.";
 
 struct Books<'a> {
     app: &'a Application,
@@ -135,11 +134,14 @@ impl<'a> Books<'a> {
         .expect("descriptions")
     }
 
-    /// Two drafts, and one between them that the database refuses to change or delete.
+    /// Two drafts, and one between them that the database refuses to change, and is too busy to delete.
     async fn drafts(&self) -> Vec<Value> {
         db::query!(
             "CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql
-             AS $$ BEGIN RAISE foreign_key_violation; END $$"
+             AS $$ BEGIN
+                 IF TG_OP = 'DELETE' THEN RAISE deadlock_detected; END IF;
+                 RAISE foreign_key_violation;
+             END $$"
         )
         .statement()
         .await
@@ -219,6 +221,84 @@ async fn a_refused_journal_leaves_the_others(app: Application) {
 }
 
 #[laravel::test]
+async fn a_refused_statement_line_leaves_the_others(app: Application) {
+    let books = Books::open(&app).await;
+    let create = async |path: &str, body: Value| {
+        let created = app
+            .post(format!("/w/{SLUG}/{path}"))
+            .acting_as(&books.owner)
+            .json(body)
+            .await;
+        created.assert_status(201);
+        created.json()
+    };
+    let account = create(
+        "financial-accounts",
+        json!({ "account_id": books.account("10200"), "name": "Checking", "account_kind": "bank" }),
+    )
+    .await;
+    let reconciliation = create(
+        "reconciliations",
+        json!({
+            "financial_account_id": account["financial_account"]["id"],
+            "statement_start_date": "2026-12-01",
+            "statement_end_date": "2026-12-31",
+            "statement_ending_balance": "1250",
+        }),
+    )
+    .await;
+    let id = reconciliation["reconciliation"]["id"].as_str().expect("an ID");
+    let add = async |lines: &[(&str, &str, &str)]| {
+        let lines: Vec<Value> = lines
+            .iter()
+            .map(|(date, description, amount)| {
+                json!({ "transaction_date": date, "description": description, "amount": amount })
+            })
+            .collect();
+        app.post(format!("/w/{SLUG}/reconciliations/{id}/statement-lines"))
+            .acting_as(&books.owner)
+            .json(json!({ "lines": lines }))
+            .await
+    };
+
+    let result = add(&[
+        ("2026-12-01", "Client deposit", "1500"),
+        ("12/02/2026", "Wrong date", "-80"),
+        ("2026-12-02", REFUSED, "-80"),
+        ("2026-12-02", "Too large", "1000000000000"),
+        ("2026-12-03", "Grab ride", "-250"),
+    ])
+    .await;
+    result.assert_status(201);
+    let result = result.json();
+    let added: Vec<&Value> = result["statement_lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .map(|line| &line["description"])
+        .collect();
+    assert_eq!(added, ["Client deposit", "Grab ride"]);
+    assert_eq!(
+        result["errors"],
+        json!([
+            { "index": 1, "message": "Date '12/02/2026' does not match YYYY-MM-DD" },
+            { "index": 2, "message": REFUSED_MESSAGE },
+            { "index": 3, "message": "An amount is too large." },
+        ])
+    );
+
+    let result = add(&[("2026-12-02", "Nothing", "0")]).await;
+    result.assert_status(200);
+    assert_eq!(
+        result.json(),
+        json!({
+            "statement_lines": [],
+            "errors": [{ "index": 0, "message": "Statement line amount cannot be zero" }],
+        })
+    );
+}
+
+#[laravel::test]
 async fn the_check_finds_amounts_that_do_not_fit_in_the_ledger(app: Application) {
     let books = Books::open(&app).await;
     let rows = [
@@ -288,7 +368,7 @@ async fn a_refused_deletion_leaves_the_other_entries_deleted(app: Application) {
     assert_eq!(result["deleted_count"], 2, "{result}");
     assert_eq!(
         result["errors"],
-        json!([{ "id": drafts[1], "message": REFUSED_MESSAGE }])
+        json!([{ "id": drafts[1], "message": "Someone else was changing it at the same moment. Try again." }])
     );
     assert_eq!(books.descriptions().await, ["Linked"]);
 }

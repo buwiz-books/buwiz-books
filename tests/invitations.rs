@@ -4,6 +4,7 @@ use app::models::User;
 use laravel::db;
 use laravel::http::client;
 use laravel::mail::{self, MailFake};
+use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -155,7 +156,7 @@ async fn read_tax_figures(app: &Application, token: &str) -> TestResponse {
 
 #[laravel::test]
 async fn a_removed_member_leaves_no_working_token_or_webhook_behind(app: Application) -> laravel::Result<()> {
-    let mail = mail::fake();
+    let (mail, _deliveries) = (mail::fake(), queue::fake());
     let owner = create_team(&app).await?;
     let admin = join(&app, &mail, &owner, "admin").await?;
     let owner_token = connect_apps(&app, &owner).await;

@@ -156,7 +156,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                 {status && !failure && otpStep === 'code' && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className={`mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200 ${otpRequestForm.processing ? 'invisible' : ''}`}
                     >
                         {status}
                     </div>

@@ -16,7 +16,10 @@ import {
     computeReconciliationSummary,
     type ParsedStatementCsvRow,
 } from '@/components/reconciliations/helpers';
-import { ImportStatementCsvModal } from '@/components/reconciliations/ImportStatementCsvModal';
+import {
+    ImportStatementCsvModal,
+    type RefusedStatementCsvRow,
+} from '@/components/reconciliations/ImportStatementCsvModal';
 import { LedgerTransactionsList } from '@/components/reconciliations/LedgerTransactionsList';
 import {
     ReconciliationDocumentViewer,
@@ -613,6 +616,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         router.reload({ preserveUrl: true });
+        return res;
     };
 
     const handleMatchPair = useCallback(
@@ -776,17 +780,25 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         }
     };
 
-    const handleImportCsv = async (rows: ParsedStatementCsvRow[]) => {
-        if (readOnly) return;
+    const handleImportCsv = async (rows: ParsedStatementCsvRow[]): Promise<RefusedStatementCsvRow[] | null> => {
+        if (readOnly) return null;
         setIsBusy(true);
         try {
-            await jsonMutation(workspacePath(slug, `/reconciliations/${reconciliation.id}/statement-lines`), 'POST', {
-                lines: rows.map((r) => ({ ...r })),
-            });
-            setImportOpen(false);
-            showToast(`Imported ${rows.length} statement lines`, { icon: 'success' });
+            const res = await jsonMutation(
+                workspacePath(slug, `/reconciliations/${reconciliation.id}/statement-lines`),
+                'POST',
+                { lines: rows },
+            );
+            const { statement_lines, errors } = (await res.json()) as {
+                statement_lines: unknown[];
+                errors: Array<{ index: number; message: string }>;
+            };
+            const added = statement_lines.length;
+            if (added > 0) showToast(`Imported ${added} statement line${added === 1 ? '' : 's'}`, { icon: 'success' });
+            return errors.map(({ index, message }) => ({ row: rows[index], reason: message }));
         } catch {
             showToast('Could not import statement lines', { icon: 'error' });
+            return null;
         } finally {
             setIsBusy(false);
         }
@@ -1679,7 +1691,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             <ImportStatementCsvModal
                 open={importOpen}
                 onClose={() => setImportOpen(false)}
-                onImport={(rows) => void handleImportCsv(rows)}
+                onImport={handleImportCsv}
                 isBusy={isBusy}
             />
 

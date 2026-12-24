@@ -9,11 +9,22 @@ export interface AuthLayoutProps {
     icon: ComponentType<{ className?: string }>;
     failure?: string | null;
     status?: string | null;
+    /** Hides the status, because screen readers announce the same text only when it appears again. */
+    isBusy?: boolean;
     footer: ReactNode;
     children: ReactNode;
 }
 
-export function AuthLayout({ title, subtitle, icon: Icon, failure, status, footer, children }: AuthLayoutProps) {
+export function AuthLayout({
+    title,
+    subtitle,
+    icon: Icon,
+    failure,
+    status,
+    isBusy = false,
+    footer,
+    children,
+}: AuthLayoutProps) {
     const { mode, cycle } = useTheme();
     const ThemeIcon = mode === 'dark' ? Moon : mode === 'system' ? Monitor : Sun;
 
@@ -47,7 +58,7 @@ export function AuthLayout({ title, subtitle, icon: Icon, failure, status, foote
                 {status && !failure && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className={`mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200 ${isBusy ? 'invisible' : ''}`}
                     >
                         {status}
                     </div>

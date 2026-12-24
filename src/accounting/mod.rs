@@ -65,9 +65,9 @@ pub use money::{MONEY_SCALE, Money, normalize_currency, parse_strict_decimal};
 pub use period_close::PeriodCloseService;
 pub use reconciliation::{
     AutoMatchResult, CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput,
-    FinancialAccountService, ReconciliationCommentView, ReconciliationDetail, ReconciliationIndexStats,
-    ReconciliationService, ReconfigureReconciliationInput, StatementDocumentInput, StatementDocumentMeta,
-    StatementDocumentRecord, StatementLineInput, UpdateFinancialAccountInput,
+    FinancialAccountService, ImportedStatementLines, ReconciliationCommentView, ReconciliationDetail,
+    ReconciliationIndexStats, ReconciliationService, ReconfigureReconciliationInput, StatementDocumentInput,
+    StatementDocumentMeta, StatementDocumentRecord, StatementLineInput, UpdateFinancialAccountInput,
 };
 pub use reconciliation_smart::{
     LedgerCandidate, MatchSuggestion, MatchSuggestionReason, PriorMatchHistory, ReconciliationException,

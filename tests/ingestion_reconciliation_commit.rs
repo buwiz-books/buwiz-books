@@ -1761,7 +1761,7 @@ async fn a_line_that_the_database_refuses_leaves_the_others(app: Application) ->
     );
     assert_eq!(
         commit["results"][1]["error"],
-        "Skipped: the database refused it. Whoever runs Books can find the reason in the server log."
+        "The database refused it. Whoever runs Books can find the reason in the server log."
     );
     assert_eq!(line_count(ws, reconciliation_id).await?, 2);
     Ok(())

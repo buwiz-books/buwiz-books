@@ -119,6 +119,12 @@ function isNormalCreditAccount(accountType: string): boolean {
     );
 }
 
+/** Says which entry a problem of a batch change is about. */
+function nameEntry(rows: Map<string, LedgerRowData>, { id, message }: { id: string; message: string }): string {
+    const entryNumber = rows.get(id)?.entry_number;
+    return entryNumber ? `${entryNumber}: ${message}` : message;
+}
+
 function buildParentPath(acc: AccountItem, accountMap: Map<string, AccountItem>): string[] {
     const path: string[] = [];
     const seen = new Set<string>([acc.id]);
@@ -946,7 +952,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 }
                 totalUpdated += data.updated_count ?? 0;
                 if (data.errors && data.errors.length > 0) {
-                    for (const e of data.errors) errors.push(e.message);
+                    for (const e of data.errors) errors.push(nameEntry(visibleRowsById, e));
                     remaining[editKey] = edit;
                 }
             }
@@ -982,7 +988,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         } finally {
             setIsApplyingBatch(false);
         }
-    }, [slug, pendingEditCount, pendingEdits, isApplyingBatch]);
+    }, [slug, pendingEditCount, pendingEdits, isApplyingBatch, visibleRowsById]);
 
     const handleBatchApply = useCallback(
         async (updates: BatchUpdatePayload) => {
@@ -1019,7 +1025,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 if (typeof data.updated_count !== 'number') {
                     throw new Error('Unexpected batch update response from the server.');
                 }
-                const errMsgs = (data.errors ?? []).map((e) => e.message);
+                const errMsgs = (data.errors ?? []).map((e) => nameEntry(visibleRowsById, e));
                 if (data.updated_count > 0 && errMsgs.length > 0) {
                     setActionBanner({
                         tone: 'warning',
@@ -1051,7 +1057,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 setIsApplyingBatch(false);
             }
         },
-        [slug, checkedTransactions, selectedAccountId, isApplyingBatch],
+        [slug, checkedTransactions, selectedAccountId, isApplyingBatch, visibleRowsById],
     );
 
     const handleBatchDeleteConfirm = useCallback(async () => {
@@ -1081,7 +1087,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
             if (typeof data.deleted_count !== 'number') {
                 throw new Error('Unexpected batch delete response from the server.');
             }
-            const errMsgs = (data.errors ?? []).map((e) => e.message);
+            const errMsgs = (data.errors ?? []).map((e) => nameEntry(visibleRowsById, e));
             if (data.deleted_count > 0 && errMsgs.length > 0) {
                 setActionBanner({
                     tone: 'warning',
@@ -1113,7 +1119,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         } finally {
             setIsDeletingBatch(false);
         }
-    }, [slug, checkedTransactions, isDeletingBatch]);
+    }, [slug, checkedTransactions, isDeletingBatch, visibleRowsById]);
 
     const handleMatchPreview = useCallback(
         async (canonicalId: string, duplicateId: string): Promise<MatchPreviewResult> => {

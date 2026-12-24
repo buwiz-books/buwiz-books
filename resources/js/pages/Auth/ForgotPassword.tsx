@@ -55,6 +55,7 @@ export default function ForgotPassword({ email, linkIsDead, status }: ForgotPass
                     : null)
             }
             status={status}
+            isBusy={form.processing}
             footer={
                 <Link
                     href={auth.user ? '/home' : '/login'}

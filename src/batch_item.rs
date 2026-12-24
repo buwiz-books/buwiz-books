@@ -28,10 +28,13 @@ pub fn failure_message(error: laravel::Error) -> String {
         Some(refusal) if refusal.kind == ErrorKind::CheckViolation && refusal.constraint.is_none() => {
             refusal.message.clone()
         }
-        Some(refusal) if refusal.code.as_deref() == Some("22003") => "Skipped: an amount is too large.".to_string(),
+        Some(refusal) if refusal.kind == ErrorKind::Deadlock => {
+            "Someone else was changing it at the same moment. Try again.".to_string()
+        }
+        Some(refusal) if refusal.code.as_deref() == Some("22003") => "An amount is too large.".to_string(),
         _ => {
             laravel::report(error);
-            "Skipped: the database refused it. Whoever runs Books can find the reason in the server log.".to_string()
+            "The database refused it. Whoever runs Books can find the reason in the server log.".to_string()
         }
     }
 }
