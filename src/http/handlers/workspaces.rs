@@ -877,6 +877,27 @@ pub async fn members_destroy(
             .delete()
             .await?;
 
+        // An invitation to or from the removed person could bring them back.
+        db::query!(
+            "WITH revoked AS (
+                 UPDATE workspace_invitations
+                 SET revoked_at = now(), updated_at = now()
+                 WHERE workspace_id = {ws_id}
+                   AND accepted_at IS NULL
+                   AND revoked_at IS NULL
+                   AND expires_at > now()
+                   AND (invited_by = {removed_user_id}
+                        OR LOWER(email) = (SELECT LOWER(email) FROM users WHERE id = {removed_user_id}))
+                 RETURNING id, role
+             )
+             INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+             SELECT gen_random_uuid(), {ws_id}, {actor_user_id}, 'invitation.revoked', 'workspace_invitation', id,
+                    jsonb_build_object('role', role)
+             FROM revoked"
+        )
+        .insert()
+        .await?;
+
         crate::events::MemberUpdated {
             workspace_id: ws_id,
             member_user_id: removed_user_id,

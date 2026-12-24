@@ -143,10 +143,12 @@ async fn email_otp_flow_is_hashed_single_use_and_expiring(app: Application) -> l
     assert_ne!(stored_hash, otp_code);
 
     // Wrong code fails
+    let wrong = if otp_code == "000000" { "111111" } else { "000000" };
     app.post("/auth/otp/verify")
-        .json(json!({ "email": "otp-user@example.com", "code": "000000" }))
+        .json(json!({ "email": "otp-user@example.com", "code": wrong }))
         .await
-        .assert_status(422);
+        .assert_status(422)
+        .assert_invalid(&["code"]);
 
     // Correct code signs user in
     let verify = app

@@ -26,6 +26,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/login", auth::login)
                 .middleware(Throttle::per_minute(10).bucket("auth-login"));
+            route.get("/login/otp", auth::show_login_code);
             route
                 .post("/login/otp", auth::request_otp)
                 .middleware(Throttle::per_minute(5).bucket("auth-otp-request"));
@@ -81,9 +82,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/verify-email", email_verifications::store)
                 .middleware(Throttle::per_minute(10).bucket("email-verification"));
-            route
-                .post("/verify-email/code", email_verification_codes::store)
-                .middleware(Throttle::per_hour(10).bucket("email-verification-code"));
+            route.post("/verify-email/code", email_verification_codes::store);
             route.get("/workspaces", workspaces::index);
             route
                 .get("/workspaces/create", workspaces::create)

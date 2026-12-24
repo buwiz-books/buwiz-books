@@ -47,9 +47,7 @@ pub async fn store(
 ) -> laravel::Result<Response> {
     if !user.has_verified_email() {
         if !EmailOtpCode::redeem(&user.email, &input.code).await? {
-            return Err(InvalidInput::new()
-                .with("code", "This code is wrong or has expired.")
-                .into());
+            return Err(InvalidInput::new().with("code", EmailOtpCode::REFUSED).into());
         }
         update!(user {
             email_verified_at: laravel::now()

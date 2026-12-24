@@ -271,11 +271,15 @@ async fn a_revoked_invitation_cannot_be_accepted(app: Application) {
             .assert_status(303)
             .assert_redirect_to(&team_page);
     }
-    app.post("/invitations/revoked-token/accept")
+    let (page, accept) = ("/invitations/revoked-token", "/invitations/revoked-token/accept");
+    app.post(accept)
         .acting_as(&staff)
         .json(json!({}))
         .await
         .assert_status(410);
+    browser_save(&app, &staff, Method::POST, page, accept, json!({}))
+        .await
+        .assert_redirect_to(page);
 
     let logged: Option<i64> = with_admin_context(async move || {
         db::query!(
@@ -314,7 +318,6 @@ async fn only_someone_who_can_send_an_invitation_can_revoke_it(app: Application)
     let staff = create_user("save-staff@example.com").await;
     let member = add_member(&staff).await;
     let viewer_invite = invite(&books, "viewer-token", "viewer").await;
-    let owner_invite = invite(&books, "owner-token", "owner").await;
     let revoke = |id: Uuid| app.delete(path(&format!("/invitations/{id}"))).acting_as(&staff);
 
     revoke(viewer_invite).await.assert_status(403);
@@ -323,8 +326,9 @@ async fn only_someone_who_can_send_an_invitation_can_revoke_it(app: Application)
         .json(json!({ "role": "admin" }))
         .await
         .assert_status(200);
-    revoke(owner_invite).await.assert_status(403);
     revoke(viewer_invite).await.assert_status(200);
+    let owner_invite = invite(&books, "owner-token", "owner").await;
+    revoke(owner_invite).await.assert_status(403);
     revoke(str::uuid()).await.assert_status(404);
 }
 

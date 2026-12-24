@@ -4,6 +4,7 @@ import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { MailCheck, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
+import { useCodeFailure } from '@/hooks/useCodeFailure';
 import type { SharedProps } from '@/types/books';
 
 const RESEND_WAIT_SECONDS = 60;
@@ -19,7 +20,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const { workspaces } = usePage<SharedProps>().props;
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendWait, setResendWait] = useState(codeSent ? RESEND_WAIT_SECONDS : 0);
-    const [sendFailed, setSendFailed] = useState(false);
+    const { failure, failInPlace } = useCodeFailure();
 
     const sendForm = useForm({});
     const codeForm = useForm({ code: '' });
@@ -36,31 +37,27 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     };
 
     const sendCode = () => {
+        if (sendForm.processing || codeForm.processing) return;
         sendForm.post('/verify-email/code', {
+            ...failInPlace('send'),
             preserveScroll: true,
             replace: true,
             onSuccess: () => {
-                setSendFailed(false);
                 emptyCodeInput();
                 codeForm.clearErrors();
                 setResendWait(RESEND_WAIT_SECONDS);
-            },
-            onHttpException: (response) => {
-                // Trying again later doesn't help against other errors, such as an ended session.
-                const canTryLater = response.status === 429 || response.status >= 500;
-                setSendFailed(canTryLater);
-                return !canTryLater;
-            },
-            onNetworkError: () => {
-                setSendFailed(true);
-                return false;
             },
         });
     };
 
     const confirm = () => {
         if (codeForm.processing) return;
-        codeForm.post('/verify-email', { preserveScroll: 'errors', replace: true, onError: emptyCodeInput });
+        codeForm.post('/verify-email', {
+            ...failInPlace('check'),
+            preserveScroll: 'errors',
+            replace: true,
+            onError: emptyCodeInput,
+        });
     };
 
     const handleSubmit = (event: FormEvent) => {
@@ -98,12 +95,12 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     </p>
                 </div>
 
-                {sendFailed && (
+                {failure && (
                     <p role="alert" className="mb-4 text-center text-xs text-red-600 dark:text-red-400">
-                        We couldn&apos;t send a code. Try again in a few minutes.
+                        {failure}
                     </p>
                 )}
-                {status && !sendFailed && (
+                {status && !failure && (
                     <div
                         role="status"
                         className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
@@ -116,7 +113,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <CodeInput
                             key={codeInputKey}
-                            error={codeForm.errors.code}
+                            error={failure ? undefined : codeForm.errors.code}
                             onChange={(code) => codeForm.setData('code', code)}
                             onComplete={confirm}
                         />
@@ -136,9 +133,9 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                             ) : (
                                 <button
                                     type="button"
-                                    disabled={sendForm.processing || codeForm.processing}
+                                    aria-disabled={sendForm.processing || codeForm.processing}
                                     onClick={sendCode}
-                                    className="font-semibold text-[var(--color-app-action-primary)] hover:underline disabled:opacity-60 dark:text-teal-300"
+                                    className="font-semibold text-[var(--color-app-action-primary)] hover:underline aria-disabled:opacity-60 dark:text-teal-300"
                                 >
                                     {sendForm.processing ? 'Sending code...' : 'Send a new code'}
                                 </button>
@@ -147,9 +144,9 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     </form>
                 ) : (
                     <div className="space-y-4">
-                        {codeForm.errors.code && (
+                        {codeForm.errors.code && !failure && (
                             <p role="alert" className="text-center text-xs text-red-600 dark:text-red-400">
-                                {codeForm.errors.code}
+                                This code no longer works. Ask for a new one.
                             </p>
                         )}
                         <button

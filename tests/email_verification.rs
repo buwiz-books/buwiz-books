@@ -1,4 +1,4 @@
-use app::mail::{EmailVerificationMailable, WorkspaceInvitationMailable};
+use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use app::models::{EmailOtpCode, User};
 use laravel::db;
 use laravel::http::client;
@@ -213,20 +213,109 @@ async fn a_code_stops_working_after_five_wrong_tries(app: Application) {
     confirm(&app, &session, &code).await.assert_redirect_to("/home");
 }
 
-#[laravel::test]
-async fn new_codes_are_limited(app: Application) {
-    let _mail = mail::fake();
-    let session = sign_up(&app, "/register", "impatient@books.test").await;
-    for _ in 0..10 {
-        app.post("/verify-email/code")
-            .with_cookies_from(&session)
-            .await
-            .assert_ok();
-    }
-    let refused = app.post("/verify-email/code").with_cookies_from(&session).await;
+/// Asks for a sign-in code from one of many networks.
+async fn ask_for_code(app: &Application, network: u8, email: &str) -> TestResponse {
+    app.post("/auth/otp/request")
+        .with_ip([203, 0, 113, network])
+        .json(json!({ "email": email }))
+        .await
+}
+
+fn wait_in_minutes(refused: &TestResponse) -> u32 {
     refused.assert_status(429);
-    let wait = refused.header("retry-after").and_then(|seconds| seconds.parse().ok());
-    assert!(wait > Some(60), "the limit is per hour, not per minute: {wait:?}");
+    let seconds: Option<u32> = refused.header("retry-after").and_then(|seconds| seconds.parse().ok());
+    seconds.expect("a time to wait").div_ceil(60)
+}
+
+#[laravel::test]
+async fn codes_are_limited_by_address_whoever_asks(app: Application) {
+    let _mail = mail::fake();
+    app.freeze_time();
+    let email = "wanted@books.test";
+    let session = sign_up(&app, "/register", email).await;
+    for network in 1..=8 {
+        ask_for_code(&app, network, email).await.assert_ok();
+    }
+    let resend = || app.post("/verify-email/code").with_cookies_from(&session);
+    resend().await.assert_ok();
+
+    for refused in [resend().await, ask_for_code(&app, 9, "Wanted@Books.test").await] {
+        assert_eq!(wait_in_minutes(&refused), 6, "ten codes, then one every 6 minutes");
+    }
+    ask_for_code(&app, 9, "someone-else@books.test").await.assert_ok();
+
+    for _ in 0..2 {
+        app.travel(1.hours());
+        for network in 1..=10 {
+            ask_for_code(&app, network, email).await.assert_ok();
+        }
+    }
+    app.travel(1.hours());
+    for network in 1..=3 {
+        ask_for_code(&app, network, email).await.assert_ok();
+    }
+    for network in 4..=15 {
+        let refused = ask_for_code(&app, network, email).await;
+        assert_eq!(wait_in_minutes(&refused), 12, "thirty codes, then one every 48 minutes");
+    }
+}
+
+#[laravel::test]
+async fn a_wrong_sign_in_code_returns_to_the_form(app: Application) {
+    let mail = mail::fake();
+    let guest = app.get("/login").await;
+    open_page(&app, &guest, "/login/otp").await.assert_redirect_to("/login");
+
+    submit(
+        &app,
+        &guest,
+        "/login",
+        "/login/otp",
+        json!({ "email": "Reader@Books.test" }),
+    )
+    .await
+    .assert_redirect_to("/login/otp");
+    let code = mail.sent::<EmailOtpMailable>()[0].mailable().code.clone();
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    let try_code = |code: &str| {
+        let body = json!({ "email": "reader@books.test", "code": code });
+        submit(&app, &guest, "/login/otp", "/login/otp/verify", body)
+    };
+    try_code(wrong)
+        .await
+        .assert_redirect_to("/login/otp")
+        .assert_invalid(&["code"]);
+    open_page(&app, &guest, "/login/otp")
+        .await
+        .assert_inertia()
+        .component("Auth/Login")
+        .equals("otpSent", true)
+        .equals("otpEmail", "reader@books.test");
+    open_page(&app, &guest, "/login")
+        .await
+        .assert_inertia()
+        .equals("otpSent", false);
+
+    let new_session = app.get("/login").await;
+    let body = json!({ "email": "reader@books.test", "code": wrong });
+    let refused = submit(&app, &new_session, "/login/otp", "/login/otp/verify", body).await;
+    open_page(&app, &refused, "/login/otp")
+        .await
+        .assert_inertia()
+        .equals("otpEmail", "reader@books.test");
+
+    try_code(&code).await.assert_redirect_to("/workspaces/create");
+}
+
+#[laravel::test]
+async fn an_error_from_an_ended_code_page_reaches_the_sign_in_page(app: Application) {
+    let guest = app.get("/login").await;
+    let body = json!({ "email": "nobody@books.test", "password": PASSWORD });
+    let refused = submit(&app, &guest, "/login/otp", "/login", body).await;
+    refused.assert_redirect_to("/login/otp");
+
+    let moved = open_page(&app, &guest, "/login/otp").await;
+    moved.assert_redirect_to("/login").assert_invalid(&["email"]);
 }
 
 #[laravel::test]
@@ -294,6 +383,22 @@ async fn a_new_code_replaces_the_last_one_once_its_email_is_sent(_app: Applicati
     let second = send_code(email).await?;
     assert!(!EmailOtpCode::redeem(email, &first).await?);
     assert!(EmailOtpCode::redeem(email, &second).await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_code_that_was_sent_works_even_if_the_request_was_cut_off(_app: Application) -> laravel::Result<()> {
+    let (mail, email) = (mail::fake(), "gone@books.test");
+    let cut_off = task::timeout(0.seconds(), send_code(email)).await;
+    assert!(cut_off.is_err(), "the request ended before the code was stored");
+
+    for _ in 0..100 {
+        if EmailOtpCode::is_usable(email).await? {
+            break;
+        }
+        task::sleep(20.milliseconds()).await;
+    }
+    assert!(EmailOtpCode::redeem(email, &last_code(&mail, email)).await?);
     Ok(())
 }
 

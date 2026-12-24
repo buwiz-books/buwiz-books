@@ -1005,6 +1005,11 @@ export default function WorkspaceSettings({
                                                     <p className="mt-0.5 text-xs text-slate-500 tabular-figures dark:text-slate-400">
                                                         Expires {invite.expires_at}
                                                     </p>
+                                                    {invite.invited_by_name && (
+                                                        <p className="mt-0.5 text-xs wrap-anywhere text-slate-500 dark:text-slate-400">
+                                                            Invited by {invite.invited_by_name}
+                                                        </p>
+                                                    )}
                                                 </div>
                                                 <div className="flex items-center gap-2">
                                                     {inviteUrl && (
@@ -1703,7 +1708,8 @@ export default function WorkspaceSettings({
                     memberToRemove ? (
                         <p>
                             Remove <strong>{memberToRemove.name}</strong> ({memberToRemove.email}) from{' '}
-                            <strong>{workspace?.name}</strong>? Their historical audit trail remains intact.
+                            <strong>{workspace?.name}</strong>? Their historical audit trail remains intact. Pending
+                            invitations that they sent will stop working.
                         </p>
                     ) : null
                 }

@@ -11,7 +11,7 @@ impl Mailable for EmailOtpMailable {
         Ok(Message::new()
             .subject("Your Books sign-in code")
             .text(format!(
-                "Your one-time sign-in code is: {}\n\nThis code expires in {} minutes and can only be used once.",
+                "Your one-time sign-in code is: {}\n\nThis code expires in {} minutes and can only be used once.\n\nIf you didn't try to sign in to Books, ignore this email and don't share the code.",
                 self.code, self.expires_in_minutes
             ))
             .tag("category", "auth_otp"))
@@ -49,7 +49,7 @@ impl Mailable for WorkspaceInvitationMailable {
         Ok(Message::new()
             .subject(format!("You're invited to join {}", self.workspace_name))
             .text(format!(
-                "You have been invited to join {} as {}.\n\nAccept your invitation: {}",
+                "You have been invited to join {0} as {1}.\n\nAccept your invitation: {2}\n\nIf {0} invited you more than once, use the link in the newest email.",
                 self.workspace_name, self.role, self.accept_url
             ))
             .tag("category", "workspace_invitation"))

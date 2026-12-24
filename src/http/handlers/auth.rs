@@ -1,12 +1,12 @@
 use laravel::auth::{Auth, Authenticated};
 use laravel::db;
 use laravel::hash::{self, Password};
-use laravel::http::{IntoResponse, Json, Request, Response, StatusCode, header};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{Inertia, props};
 use laravel::model::create;
 use laravel::prelude::Query;
 use laravel::str;
-use laravel::validation::{ValidRequest, Validate};
+use laravel::validation::{InvalidInput, ValidRequest, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -123,10 +123,29 @@ pub async fn show_login(
         .render(
             "Auth/Login",
             props! {
-                status => Value::Null,
                 otpSent => false,
                 otpEmail => "",
                 initialTab => "password",
+            },
+        )
+        .into_response())
+}
+
+/// Asks for the code that this browser requested. Whether an address has a code that still works stays unknown here,
+/// because anyone can request one for any address.
+pub async fn show_login_code(inertia: Inertia, request: Request) -> laravel::Result<Response> {
+    let session = request.session()?;
+    let Some(email) = session.get::<String>("auth.code_email") else {
+        session.reflash();
+        return Ok(see_other("/login"));
+    };
+    Ok(inertia
+        .render(
+            "Auth/Login",
+            props! {
+                otpSent => true,
+                otpEmail => email,
+                initialTab => "otp",
             },
         )
         .into_response())
@@ -257,7 +276,7 @@ pub async fn me(auth: Auth<User>) -> laravel::Result<Json<Value>> {
     })))
 }
 
-pub async fn request_otp(inertia: Inertia, input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
+pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
     EmailOtpCode::send(&email, |code| EmailOtpMailable {
@@ -267,16 +286,9 @@ pub async fn request_otp(inertia: Inertia, input: ValidRequest<OtpRequestInput>)
     .await?;
 
     if is_inertia {
-        return Ok(inertia
-            .render(
-                "Auth/Login",
-                props! {
-                    status => format!("We sent a 6-digit code to {email}."),
-                    otpSent => true,
-                    otpEmail => email,
-                    initialTab => "otp",
-                },
-            )
+        input.request().session()?.put("auth.code_email", &email);
+        return Ok(Redirect::to("/login/otp")
+            .with("status", format!("We sent a 6-digit code to {email}."))
             .into_response());
     }
 
@@ -291,7 +303,11 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
     if !EmailOtpCode::redeem(&email, input.code.trim()).await? {
-        laravel::abort!(422, "Invalid or expired verification code");
+        if is_inertia {
+            // The page for the code needs the address to show the error, also when the last session has ended.
+            input.request().session()?.put("auth.code_email", &email);
+        }
+        return Err(InvalidInput::new().with("code", EmailOtpCode::REFUSED).into());
     }
 
     let user: Option<User> = db::query!(

@@ -123,11 +123,12 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - **Instant revocation:** Removing a member or demoting their role immediately invalidates access on the very next HTTP request and terminates/re-authorizes any active real-time WebSocket/SSE subscriptions for that workspace.
 
 ### T3. Invitation Security
-- Invite tokens are generated with >= 256 bits of CSPRNG entropy; store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).
+- Invite tokens are 40 random letters and digits (about 238 bits of CSPRNG entropy); store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).
 - Invitations are **single-use**, **time-limited** (e.g., 7 days), bound to `(workspace_id, invited_email, role)`, and revocable by Owner/Admin.
 - Only people with a confirmed email address can accept: the route's `require_verified_email` refuses everyone else.
 - Acceptance runs inside a transaction, verifies email match (case-insensitive normalized), checks expiration & unused status, marks `accepted_at` with a conditional `UPDATE` that only one request can win, and inserts `workspace_members`.
-- Inviting an existing member or creating duplicate pending invites for `(workspace_id, lower(email))` is prevented via partial unique index.
+- Inviting an existing member is refused. An address has at most one open invitation per workspace (partial unique index on `(workspace_id, lower(email))`): inviting it again replaces the role, token, expiry and sender, so only the link in the newest email works. Only an Owner can replace an open invitation that gives the role `owner` and hasn't expired.
+- Removing a member revokes the open invitations to their address and the ones they sent.
 
 ### T4. Real PostgreSQL RLS — Non-Owner Role, `FORCE RLS`, Zero `IS NULL` Bypass
 - **Two DB roles from Day 1:**

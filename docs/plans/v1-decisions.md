@@ -10,6 +10,7 @@ This document is the canonical v1 contract shared by Agent 1 (Backend Rust), Age
 2. **v1 Authentication:**
    - **Email + Password** (`laravel::auth` session guard) **AND** **Email OTP** (6-digit hashed, single-use, expiring code).
    - People confirm their email address with a 6-digit code before they create a workspace, join one or invite someone. Signing in with an Email OTP confirms it too.
+   - Codes are limited per address, whoever asks for them. Each code allows five tries.
    - Mail transport: **AWS SES** (`ses` feature) or **Resend** HTTP API in production; Laravel `log` mail driver locally for zero-config dev/testing.
 3. **Multi-Currency + Selectable Functional Currency:**
    - Each workspace selects its **functional (base) currency** at creation (e.g., `PHP`, `USD`).
