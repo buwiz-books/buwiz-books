@@ -94,7 +94,9 @@ async fn a_removed_member_leaves_no_invitations_behind(app: Application) -> lara
     let owner = create_team(&app).await?;
     let admin = join(&app, &mail, &owner, "admin").await?;
     let friend = User::factory().create().await?;
-    invite(&app, &admin, &friend.email, "viewer").await.assert_status(201);
+    for sender in [&owner, &admin] {
+        invite(&app, sender, &friend.email, "viewer").await.assert_status(201);
+    }
     let from_admin = last_token(&mail);
     let colleague = User::factory().create().await?;
     invite(&app, &owner, &colleague.email, "viewer")

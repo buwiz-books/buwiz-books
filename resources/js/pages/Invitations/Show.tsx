@@ -39,7 +39,9 @@ export default function InvitationShow({ invitation, error }: InvitationShowProp
                         <AlertCircle className="h-7 w-7" />
                     </div>
                     <h1 className="text-xl font-bold text-slate-900 dark:text-white">Invitation unavailable</h1>
-                    <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{error}</p>
+                    <p role="alert" className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                        {error}
+                    </p>
                     <Link
                         href={auth.user ? '/home' : '/login'}
                         className="mt-6 inline-flex h-10 items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-5 text-sm font-semibold text-white transition-opacity hover:opacity-95"
@@ -121,7 +123,10 @@ export default function InvitationShow({ invitation, error }: InvitationShowProp
                         </Link>
                     </div>
                 ) : invitation.status !== 'pending' ? (
-                    <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-center text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    <div
+                        role="alert"
+                        className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-center text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+                    >
                         <Clock className="mx-auto mb-1 h-4 w-4" />
                         This invitation is {invitation.status}. If you got a newer invitation email, use its link.
                         Otherwise, ask a workspace admin to send a fresh invite.

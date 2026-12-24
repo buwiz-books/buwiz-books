@@ -149,7 +149,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                 {status && !failure && otpStep === 'code' && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
                     >
                         {status}
                     </div>
@@ -316,7 +316,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                             </p>
                             <button
                                 type="submit"
-                                disabled={otpRequestForm.processing}
+                                disabled={otpRequestForm.processing || otpVerifyForm.processing}
                                 className="flex h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] text-sm font-semibold text-white shadow-sm transition-all hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
                             >
                                 {otpRequestForm.processing ? 'Sending code...' : 'Send 6-digit code'}
@@ -324,11 +324,11 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                         </form>
                     ) : (
                         <form onSubmit={handleVerifyOtp} className="space-y-4">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-3">
                                 <button
                                     type="button"
                                     onClick={changeEmail}
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                                    className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                 >
                                     <ArrowLeft className="h-3.5 w-3.5" />
                                     Change email

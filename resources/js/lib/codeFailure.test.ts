@@ -10,7 +10,9 @@ describe('codeFailure', () => {
     });
 
     it('asks people to try again when the server or their connection fails', () => {
-        expect(codeFailure('send', 500)).toBe("We couldn't send a code. Try again in a few minutes.");
+        for (const status of [500, 502]) {
+            expect(codeFailure('send', status)).toBe("We couldn't send a code. Try again in a few minutes.");
+        }
         expect(codeFailureOffline('check')).toBe(
             "We couldn't check the code. Check your internet connection and try again.",
         );

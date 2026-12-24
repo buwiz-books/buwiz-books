@@ -271,11 +271,15 @@ async fn a_revoked_invitation_cannot_be_accepted(app: Application) {
             .assert_status(303)
             .assert_redirect_to(&team_page);
     }
-    app.post("/invitations/revoked-token/accept")
+    let (page, accept) = ("/invitations/revoked-token", "/invitations/revoked-token/accept");
+    app.post(accept)
         .acting_as(&staff)
         .json(json!({}))
         .await
         .assert_status(410);
+    browser_save(&app, &staff, Method::POST, page, accept, json!({}))
+        .await
+        .assert_redirect_to(page);
 
     let logged: Option<i64> = with_admin_context(async move || {
         db::query!(

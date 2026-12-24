@@ -134,7 +134,9 @@ pub async fn show_login(
 /// Asks for the code that this browser requested. Whether an address has a code that still works stays unknown here,
 /// because anyone can request one for any address.
 pub async fn show_login_code(inertia: Inertia, request: Request) -> laravel::Result<Response> {
-    let Some(email) = request.session()?.get::<String>("auth.code_email") else {
+    let session = request.session()?;
+    let Some(email) = session.get::<String>("auth.code_email") else {
+        session.reflash();
         return Ok(see_other("/login"));
     };
     Ok(inertia

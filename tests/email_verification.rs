@@ -308,6 +308,17 @@ async fn a_wrong_sign_in_code_returns_to_the_form(app: Application) {
 }
 
 #[laravel::test]
+async fn an_error_from_an_ended_code_page_reaches_the_sign_in_page(app: Application) {
+    let guest = app.get("/login").await;
+    let body = json!({ "email": "nobody@books.test", "password": PASSWORD });
+    let refused = submit(&app, &guest, "/login/otp", "/login", body).await;
+    refused.assert_redirect_to("/login/otp");
+
+    let moved = open_page(&app, &guest, "/login/otp").await;
+    moved.assert_redirect_to("/login").assert_invalid(&["email"]);
+}
+
+#[laravel::test]
 async fn a_code_works_for_ten_minutes(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let session = sign_up(&app, "/register", "late@books.test").await;
@@ -372,6 +383,22 @@ async fn a_new_code_replaces_the_last_one_once_its_email_is_sent(_app: Applicati
     let second = send_code(email).await?;
     assert!(!EmailOtpCode::redeem(email, &first).await?);
     assert!(EmailOtpCode::redeem(email, &second).await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_code_that_was_sent_works_even_if_the_request_was_cut_off(_app: Application) -> laravel::Result<()> {
+    let (mail, email) = (mail::fake(), "gone@books.test");
+    let cut_off = task::timeout(0.seconds(), send_code(email)).await;
+    assert!(cut_off.is_err(), "the request ended before the code was stored");
+
+    for _ in 0..100 {
+        if EmailOtpCode::is_usable(email).await? {
+            break;
+        }
+        task::sleep(20.milliseconds()).await;
+    }
+    assert!(EmailOtpCode::redeem(email, &last_code(&mail, email)).await?);
     Ok(())
 }
 

@@ -228,7 +228,7 @@ pub async fn destroy(
             laravel::abort!(404, "Invitation not found");
         };
         if invitation.role == WorkspaceRole::Owner.as_str() && !current.role.can_manage_owners() {
-            laravel::abort!(403, "Only an owner can revoke an owner's invitation");
+            laravel::abort!(403, "Only an owner can revoke an invitation that gives the role Owner");
         }
         if invitation.accepted_at.is_some() {
             laravel::abort!(409, "This invitation was already accepted. Remove the member instead.");
