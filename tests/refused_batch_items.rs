@@ -282,8 +282,8 @@ async fn a_refused_statement_line_leaves_the_others(app: Application) {
     assert_eq!(
         result["errors"],
         json!([
-            { "index": 1, "message": "Date '12/02/2026' does not match YYYY-MM-DD" },
-            { "index": 2, "message": "Invalid calendar date '2026-11-31'" },
+            { "index": 1, "message": "'12/02/2026' is not a valid date in the form YYYY-MM-DD" },
+            { "index": 2, "message": "'2026-11-31' is not a valid date in the form YYYY-MM-DD" },
             { "index": 3, "message": REFUSED_MESSAGE },
             { "index": 4, "message": "An amount is too large." },
         ])

@@ -16,7 +16,7 @@ use crate::accounting::{
     CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput, FinancialAccountService,
     ImportedStatementLines, LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput,
     StatementDocumentInput, StatementLineInput, UpdateFinancialAccountInput, compute_exceptions,
-    compute_match_suggestions, date_in_timezone, detect_statement_metadata, parse_import_date, parse_strict_decimal,
+    compute_match_suggestions, date_in_timezone, detect_statement_metadata, parse_strict_decimal,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::wants_inertia_or_html;
@@ -135,13 +135,12 @@ struct StatementLinePayload {
 
 impl StatementLinePayload {
     fn read(self) -> laravel::Result<StatementLineInput> {
-        // The second parser explains what is wrong, but only the first one accepts a date with a time.
-        let transaction_date = self
-            .transaction_date
-            .trim()
-            .parse()
-            .or_else(|_| parse_import_date(&self.transaction_date, "YYYY-MM-DD"))
-            .map_err(laravel::Error::msg)?;
+        let transaction_date = self.transaction_date.trim().parse().map_err(|_| {
+            laravel::Error::msg(format!(
+                "'{}' is not a valid date in the form YYYY-MM-DD",
+                self.transaction_date
+            ))
+        })?;
         Ok(StatementLineInput {
             transaction_date,
             description: self.description,

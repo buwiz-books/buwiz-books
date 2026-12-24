@@ -55,6 +55,13 @@ import type {
 } from '@/types/books';
 import { canClosePeriod, canDraftJournals, canPostJournals, workspacePath } from '@/types/books';
 
+type PendingRowEdit = InlineRowEdit & {
+    rowId: string;
+    line_account_id?: string;
+    /** Kept with the edit, because a search can take the row off the page before the edit is applied. */
+    row?: LedgerRowData;
+};
+
 const SCALE_8 = 100_000_000n;
 
 function parseScale8Strict(raw: string | null | undefined): bigint | null {
@@ -120,8 +127,7 @@ function isNormalCreditAccount(accountType: string): boolean {
 }
 
 /** Says which entry a problem of a batch change is about. */
-function nameEntry(rows: Map<string, LedgerRowData>, { id, message }: { id: string; message: string }): string {
-    const row = rows.get(id);
+function nameEntry(row: LedgerRowData | undefined, message: string): string {
     const name = [row?.entry_number, row?.description].filter(Boolean).join(' ');
     return name ? `${name}: ${message}` : message;
 }
@@ -719,9 +725,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
     // Phase 2: Edit mode state (inline edits, row selection, batch actions, match modal)
     const [checkedRowIds, setCheckedRowIds] = useState<Set<string>>(() => new Set());
-    const [pendingEdits, setPendingEdits] = useState<
-        Record<string, InlineRowEdit & { rowId: string; line_account_id?: string }>
-    >({});
+    const [pendingEdits, setPendingEdits] = useState<Record<string, PendingRowEdit>>({});
     const [isApplyingBatch, setIsApplyingBatch] = useState(false);
     const [totalSlot, setTotalSlot] = useState<HTMLDivElement | null>(null);
     const shortcut = useMemo(() => {
@@ -885,18 +889,23 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         });
     }, []);
 
-    const handleInlineChange = useCallback((rowId: string, lineAccountId: string, patch: Partial<InlineRowEdit>) => {
-        const editKey = `${rowId}::${lineAccountId}`;
-        setPendingEdits((prev) => ({
-            ...prev,
-            [editKey]: {
-                ...prev[editKey],
-                ...patch,
-                rowId,
-                line_account_id: lineAccountId,
-            },
-        }));
-    }, []);
+    const handleInlineChange = useCallback(
+        (rowId: string, lineAccountId: string, patch: Partial<InlineRowEdit>) => {
+            const editKey = `${rowId}::${lineAccountId}`;
+            const row = visibleRowsById.get(rowId);
+            setPendingEdits((prev) => ({
+                ...prev,
+                [editKey]: {
+                    ...prev[editKey],
+                    ...patch,
+                    rowId,
+                    line_account_id: lineAccountId,
+                    row,
+                },
+            }));
+        },
+        [visibleRowsById],
+    );
 
     const pendingEditCount = useMemo(() => Object.keys(pendingEdits).length, [pendingEdits]);
 
@@ -906,7 +915,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         setActionBanner(null);
         let totalUpdated = 0;
         const errors: string[] = [];
-        const remaining: Record<string, InlineRowEdit & { rowId: string; line_account_id?: string }> = {};
+        const remaining: Record<string, PendingRowEdit> = {};
 
         try {
             // Apply dimension-only line edits before party/category reclassifications or amendments on the same journal
@@ -941,7 +950,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                     const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                     const message =
                         errBody?.message || errBody?.error || `Failed to update transaction (${res.status})`;
-                    errors.push(nameEntry(visibleRowsById, { id: edit.rowId, message }));
+                    errors.push(nameEntry(edit.row, message));
                     remaining[editKey] = edit;
                     continue;
                 }
@@ -955,7 +964,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 }
                 totalUpdated += data.updated_count ?? 0;
                 if (data.errors && data.errors.length > 0) {
-                    for (const e of data.errors) errors.push(nameEntry(visibleRowsById, e));
+                    for (const e of data.errors) errors.push(nameEntry(edit.row, e.message));
                     remaining[editKey] = edit;
                 }
             }
@@ -991,7 +1000,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         } finally {
             setIsApplyingBatch(false);
         }
-    }, [slug, pendingEditCount, pendingEdits, isApplyingBatch, visibleRowsById]);
+    }, [slug, pendingEditCount, pendingEdits, isApplyingBatch]);
 
     const handleBatchApply = useCallback(
         async (updates: BatchUpdatePayload) => {
@@ -1028,7 +1037,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 if (typeof data.updated_count !== 'number') {
                     throw new Error('Unexpected batch update response from the server.');
                 }
-                const errMsgs = (data.errors ?? []).map((e) => nameEntry(visibleRowsById, e));
+                const errMsgs = (data.errors ?? []).map((e) => nameEntry(visibleRowsById.get(e.id), e.message));
                 if (data.updated_count > 0 && errMsgs.length > 0) {
                     setActionBanner({
                         tone: 'warning',
@@ -1090,7 +1099,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
             if (typeof data.deleted_count !== 'number') {
                 throw new Error('Unexpected batch delete response from the server.');
             }
-            const errMsgs = (data.errors ?? []).map((e) => nameEntry(visibleRowsById, e));
+            const errMsgs = (data.errors ?? []).map((e) => nameEntry(visibleRowsById.get(e.id), e.message));
             if (data.deleted_count > 0 && errMsgs.length > 0) {
                 setActionBanner({
                     tone: 'warning',
@@ -1529,7 +1538,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                   : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800/50 dark:bg-rose-950/40 dark:text-rose-200'
                         }`}
                     >
-                        <div className="min-w-0">
+                        <div className="min-w-0 wrap-anywhere">
                             <p className="font-medium">{actionBanner.message}</p>
                             {actionBanner.details && actionBanner.details.length > 0 && (
                                 <ul className="mt-1 max-h-32 list-disc space-y-0.5 overflow-y-auto pl-4 text-[11px] opacity-90">

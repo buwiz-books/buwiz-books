@@ -28,6 +28,12 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
         setSavedCount(0);
     };
 
+    const changeText = (csv: string) => {
+        setRawCsv(csv);
+        // Without a line under the header, nothing is left to correct.
+        if (!csv.trim().includes('\n')) setRefusedRows([]);
+    };
+
     // Closed during an import, the dialog could not say which lines were refused.
     const close = () => {
         if (!isBusy) onClose();
@@ -68,7 +74,7 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
                     deposits; negative amounts represent withdrawals.
                 </p>
 
-                {savedCount === 0 && (
+                {(savedCount === 0 || refusedRows.length === 0) && (
                     <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-4 text-xs font-semibold text-slate-600 hover:border-[var(--color-app-header-teal)] has-disabled:cursor-not-allowed has-disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">
                         <Upload className="h-4 w-4 text-[var(--color-app-header-teal)]" />
                         Choose CSV file
@@ -89,7 +95,7 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
                     >
                         <p className="font-medium">
                             {savedCount > 0
-                                ? `${savedCount} of ${savedCount + refusedRows.length} lines were imported. Only the rest is below now. Correct it here, because importing the whole file again would add the others twice.`
+                                ? `${savedCount} of ${savedCount + refusedRows.length} lines were imported. Only the refused ones are below now. Correct or remove them here, because importing the whole file again would add the others twice.`
                                 : 'Nothing was imported. Correct the text below, or choose a corrected file.'}
                         </p>
                         <ul className="mt-1 max-h-32 list-disc space-y-0.5 overflow-y-auto pl-4 wrap-anywhere">
@@ -106,7 +112,7 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
                     aria-label="CSV text"
                     readOnly={isBusy}
                     value={rawCsv}
-                    onChange={({ target: { value } }) => (value.trim() ? setRawCsv(value) : startWith(value))}
+                    onChange={(e) => changeText(e.target.value)}
                     rows={6}
                     placeholder={
                         'date,description,reference,amount\n2026-12-04,"PESONet Deposit — Acme Retail",OR-8841,112000.00\n2026-12-05,"Office Rent",CHK-412,-68500.00'
