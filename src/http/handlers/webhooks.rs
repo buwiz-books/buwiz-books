@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::handlers::workspaces::current_workspace;
-use crate::models::{User, WorkspacePolicy};
+use crate::models::{User, WorkspaceMember, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 use crate::webhooks::{
     CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookService, WorkspaceApiTokenService,
@@ -113,7 +113,7 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
     let payload: CreateEndpointPayload = parse_json(&request)?;
 
     let ws_id = current.workspace.id;
-    let actor_id = Some(user.id as i64);
+    let actor_id = user.id as i64;
     let role = current.role;
     let input = CreateWebhookEndpointInput {
         url: payload.url,
@@ -121,8 +121,9 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
         events: payload.events,
     };
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
-        WebhookService::create_endpoint(ws_id, input).await
+    let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
+        WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
+        WebhookService::create_endpoint(ws_id, actor_id, input).await
     })
     .await;
 
@@ -144,11 +145,12 @@ pub async fn update(
     let payload: UpdateEndpointPayload = parse_json(&request)?;
 
     let ws_id = current.workspace.id;
-    let actor_id = Some(user.id as i64);
+    let actor_id = user.id as i64;
     let role = current.role;
     let is_active = payload.is_active;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+    let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
+        WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
         WebhookService::set_endpoint_active(ws_id, id, is_active).await
     })
     .await;
@@ -278,6 +280,7 @@ pub async fn tokens_store(auth: Auth<User>, request: Request) -> laravel::Result
     let role = current.role;
 
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
+        WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
         WorkspaceApiTokenService::create(ws_id, actor_id, &payload.name, scopes).await
     })
     .await;

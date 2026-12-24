@@ -5,6 +5,8 @@ use laravel::numeric::Decimal;
 use serde::{Deserialize, Serialize};
 
 pub const MONEY_SCALE: i64 = 8;
+/// The `NUMERIC(20,8)` columns of the ledger hold amounts below this one.
+pub const NUMERIC_20_8_EXCLUSIVE_MAGNITUDE: i64 = 1_000_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Money {

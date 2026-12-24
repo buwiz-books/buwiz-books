@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 
 use crate::accounting::{
     CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput, FinancialAccountService,
-    LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput, StatementDocumentInput, StatementLineInput,
-    UpdateFinancialAccountInput, compute_exceptions, compute_match_suggestions, date_in_timezone,
-    detect_statement_metadata, parse_strict_decimal,
+    ImportedStatementLines, LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput,
+    StatementDocumentInput, StatementLineInput, UpdateFinancialAccountInput, compute_exceptions,
+    compute_match_suggestions, date_in_timezone, detect_statement_metadata, parse_strict_decimal,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::wants_inertia_or_html;
@@ -131,6 +131,26 @@ struct StatementLinePayload {
     bbox: Option<[i32; 4]>,
     #[serde(default)]
     page: Option<i32>,
+}
+
+impl StatementLinePayload {
+    fn read(self) -> laravel::Result<StatementLineInput> {
+        let transaction_date = self.transaction_date.trim().parse().map_err(|_| {
+            laravel::Error::msg(format!(
+                "'{}' is not a valid date in the form YYYY-MM-DD",
+                self.transaction_date
+            ))
+        })?;
+        Ok(StatementLineInput {
+            transaction_date,
+            description: self.description,
+            reference: self.reference,
+            amount: parse_strict_decimal(&self.amount)?,
+            external_id: self.external_id,
+            bbox: self.bbox,
+            page: self.page,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -713,38 +733,31 @@ pub async fn add_statement_lines(
     auth: Auth<User>,
     Params(WorkspaceIdParam { id, .. }): Params<WorkspaceIdParam>,
     request: Request,
-) -> laravel::Result<(StatusCode, Json<Value>)> {
+) -> laravel::Result<(StatusCode, Json<ImportedStatementLines>)> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::reconcile, &current.workspace).await?;
     let payload: AddStatementLinesPayload = parse_json(&request)?;
-
-    let mut lines = Vec::with_capacity(payload.lines.len());
-    for l in payload.lines {
-        lines.push(StatementLineInput {
-            transaction_date: map_domain_err(parse_date(&l.transaction_date, "transaction_date"))?,
-            description: l.description,
-            reference: l.reference,
-            amount: map_domain_err(parse_strict_decimal(&l.amount))?,
-            external_id: l.external_id,
-            bbox: l.bbox,
-            page: l.page,
-        });
-    }
+    let lines = payload.lines.into_iter().map(StatementLinePayload::read).collect();
 
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
 
     let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
-        ReconciliationService::add_statement_lines(ws_id, id, lines).await
+        ReconciliationService::import_statement_lines(ws_id, id, lines).await
     })
     .await;
 
-    let inserted = map_domain_err(res)?;
-    Ok((StatusCode::CREATED, Json(json!({ "statement_lines": inserted }))))
+    let imported = map_domain_err(res)?;
+    let status = if imported.statement_lines.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(imported)))
 }
 
 pub async fn match_line(

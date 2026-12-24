@@ -16,6 +16,7 @@ async fn make_user(name: &str, email: &str) -> laravel::Result<User> {
     create!(User {
         name,
         email,
+        email_verified_at: laravel::now(),
         password: &pw,
     })
     .await

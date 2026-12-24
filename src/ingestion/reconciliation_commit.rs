@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::accounting::reconciliation::{
     ExtractedStatementLineDisposition, ExtractedStatementLineInput, ReconciliationService,
 };
+use crate::batch_item;
 use crate::events::{ReconciliationUpdated, now_iso8601};
 use crate::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
 use crate::ingestion::{
@@ -725,32 +726,18 @@ async fn commit_rows_batched(
     if retry_rows.is_empty() {
         return Ok(Vec::new());
     }
-    db::query!("SAVEPOINT staged_reconciliation_commit_batch")
-        .statement()
-        .await?;
-    let batch_result = commit_rows_batch_fast(
+    let batch_result = batch_item::run(commit_rows_batch_fast(
         context,
         &retry_rows,
         actor,
         reconciliation.financial_account_id,
         reconciliation,
         books_closed_through,
-    )
-    .await;
+    ))
+    .await?;
     match batch_result {
-        Ok(results) => {
-            db::query!("RELEASE SAVEPOINT staged_reconciliation_commit_batch")
-                .statement()
-                .await?;
-            Ok(results)
-        }
+        Ok(results) => Ok(results),
         Err(_) => {
-            db::query!("ROLLBACK TO SAVEPOINT staged_reconciliation_commit_batch")
-                .statement()
-                .await?;
-            db::query!("RELEASE SAVEPOINT staged_reconciliation_commit_batch")
-                .statement()
-                .await?;
             let mut results = Vec::new();
             for (row, bbox, commit_key) in retry_rows {
                 results.push(commit_one_row(context, row, bbox, commit_key, actor).await?);
@@ -993,16 +980,13 @@ async fn commit_one_row(
     let row_index = row_index_usize(row.row_index)?;
     let input = extracted_statement_input(&row, bbox);
 
-    db::query!("SAVEPOINT staged_reconciliation_commit_row")
-        .statement()
-        .await?;
-    let service_result = ReconciliationService::add_extracted_statement_lines_with_outcomes(
+    let service_result = batch_item::run(ReconciliationService::add_extracted_statement_lines_with_outcomes(
         context.workspace_id,
         context.reconciliation_id,
         context.extraction_id,
         vec![input],
-    )
-    .await;
+    ))
+    .await?;
 
     match service_result {
         Ok(mut outcomes) => {
@@ -1011,9 +995,6 @@ async fn commit_one_row(
                     "reconciliation service did not return exactly one outcome for a staged row",
                 ));
             }
-            db::query!("RELEASE SAVEPOINT staged_reconciliation_commit_row")
-                .statement()
-                .await?;
             let outcome = outcomes.remove(0);
             let row_outcome = match outcome.disposition {
                 ExtractedStatementLineDisposition::Inserted => StagedReconciliationRowOutcome::Inserted,
@@ -1047,13 +1028,7 @@ async fn commit_one_row(
             Ok(result)
         }
         Err(error) => {
-            db::query!("ROLLBACK TO SAVEPOINT staged_reconciliation_commit_row")
-                .statement()
-                .await?;
-            db::query!("RELEASE SAVEPOINT staged_reconciliation_commit_row")
-                .statement()
-                .await?;
-            let reason = error.to_string();
+            let reason = batch_item::failure_message(error);
             let result = StagedReconciliationCommitRowResult {
                 item_id: row.id,
                 row: row_index,

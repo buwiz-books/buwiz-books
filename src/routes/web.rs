@@ -4,13 +4,16 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
-    ai_settings, ai_task_overrides, auth, business_rules, ingestion, invitations, ledger_batch, ledger_transfer,
-    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
-    migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
-    migration_remediation, migration_verification, periods, proposals, reconciliations, reference, reports,
-    rule_feedback, statement_extractions, transactions, webhooks, welcome, workspaces,
+    ai_settings, ai_task_overrides, auth, business_rules, email_verification_codes, email_verifications, ingestion,
+    invitations, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches, migration_cutover,
+    migration_imports, migration_initial_commit, migration_journal_history, migration_mappings, migration_parallel_run,
+    migration_reference_data, migration_remediation, migration_verification, password_links, passwords, periods,
+    proposals, reconciliations, reference, reports, rule_feedback, statement_extractions, transactions, webhooks,
+    welcome, workspaces,
 };
-use crate::http::middleware::{enforce_json_content_contract, normalize_machine_action_json, resolve_workspace};
+use crate::http::middleware::{
+    enforce_json_content_contract, normalize_machine_action_json, require_verified_email, resolve_workspace,
+};
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
@@ -24,6 +27,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/login", auth::login)
                 .middleware(Throttle::per_minute(10).bucket("auth-login"));
+            route.get("/login/otp", auth::show_login_code);
             route
                 .post("/login/otp", auth::request_otp)
                 .middleware(Throttle::per_minute(5).bucket("auth-otp-request"));
@@ -61,11 +65,26 @@ pub fn routes(route: &mut Router) {
             route.get("/me", auth::me).middleware(Authenticate);
         });
 
+    route
+        .middleware(normalize_machine_action_json)
+        .middleware(enforce_json_content_contract)
+        .group(|route| {
+            route.get("/forgot-password", password_links::create);
+            route
+                .post("/forgot-password", password_links::store)
+                .middleware(Throttle::per_minute(5).bucket("auth-password-link"));
+            route.get("/reset-password/{token}", passwords::edit);
+            route
+                .post("/reset-password", passwords::update)
+                .middleware(Throttle::per_minute(10).bucket("auth-password"));
+        });
+
     route.get("/invitations/{token}", invitations::show);
     route
         .post("/invitations/{token}/accept", invitations::accept)
         .middleware(normalize_machine_action_json)
         .middleware(Authenticate)
+        .middleware(require_verified_email)
         .middleware(enforce_json_content_contract);
 
     route
@@ -74,9 +93,18 @@ pub fn routes(route: &mut Router) {
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.get("/home", auth::home);
+            route.get("/verify-email", email_verifications::create);
+            route
+                .post("/verify-email", email_verifications::store)
+                .middleware(Throttle::per_minute(10).bucket("email-verification"));
+            route.post("/verify-email/code", email_verification_codes::store);
             route.get("/workspaces", workspaces::index);
-            route.get("/workspaces/create", workspaces::create);
-            route.post("/workspaces", workspaces::store);
+            route
+                .get("/workspaces/create", workspaces::create)
+                .middleware(require_verified_email);
+            route
+                .post("/workspaces", workspaces::store)
+                .middleware(require_verified_email);
         });
 
     route
@@ -192,7 +220,9 @@ pub fn routes(route: &mut Router) {
             route.get("/members", workspaces::members_index);
             route.patch("/members/{member_id}", workspaces::members_update_role);
             route.delete("/members/{member_id}", workspaces::members_destroy);
-            route.post("/invitations", invitations::store);
+            route
+                .post("/invitations", invitations::store)
+                .middleware(require_verified_email);
             route.delete("/invitations/{invitation_id}", invitations::destroy);
 
             route.get("/review", proposals::approval_center_page);

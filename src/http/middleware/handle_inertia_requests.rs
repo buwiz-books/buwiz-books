@@ -36,6 +36,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 "id": u.id.to_string(),
                 "name": u.name,
                 "email": u.email,
+                "email_verified": u.has_verified_email(),
             })),
         });
 

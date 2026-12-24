@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ClipboardEvent, FormEvent, KeyboardEvent } from 'react';
+import { useEffect, useState } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
 import { Head, Link, useForm } from '@inertiajs/react';
 import { ArrowLeft, BookOpen, Eye, EyeOff, KeyRound, Mail, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
+import { CodeInput } from '@/components/ui/CodeInput';
+import { useAuthFailure } from '@/hooks/useAuthFailure';
 
 const AUTH_TABS = [
     { key: 'password', label: 'Email & Password', icon: KeyRound },
@@ -23,9 +25,11 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
     const [tab, setTab] = useState<AuthTab>(otpSent ? 'otp' : initialTab);
     const [showPassword, setShowPassword] = useState(false);
     const [otpStep, setOtpStep] = useState<'email' | 'code'>(otpSent ? 'code' : 'email');
-    const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+    const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendCooldown, setResendCooldown] = useState(otpSent ? 60 : 0);
-    const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+    const passwordFailure = useAuthFailure();
+    const codeFailure = useAuthFailure();
+    const { failure } = tab === 'password' ? passwordFailure : codeFailure;
 
     const passwordForm = useForm({
         email: '',
@@ -50,72 +54,61 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
     const handlePasswordSubmit = (e: FormEvent) => {
         e.preventDefault();
+        const inPlace = passwordFailure.failInPlace('signIn', passwordForm);
         passwordForm.post('/login', {
-            onFinish: () => passwordForm.reset('password'),
-        });
-    };
-
-    const handleRequestOtp = (e: FormEvent) => {
-        e.preventDefault();
-        otpRequestForm.post('/login/otp', {
-            preserveScroll: true,
-            onSuccess: () => {
-                otpVerifyForm.setData('email', otpRequestForm.data.email);
-                setOtpStep('code');
-                setOtpDigits(['', '', '', '', '', '']);
-                setResendCooldown(60);
-                requestAnimationFrame(() => otpRefs.current[0]?.focus());
+            ...inPlace,
+            onFinish: () => {
+                inPlace.onFinish();
+                passwordForm.reset('password');
             },
         });
     };
 
-    const handleVerifyOtp = (e?: FormEvent, explicitCode?: string) => {
-        if (e) e.preventDefault();
-        const code = explicitCode ?? otpDigits.join('');
-        if (code.length !== 6) return;
-        otpVerifyForm.transform((data) => ({ ...data, code }));
-        otpVerifyForm.post('/login/otp/verify', {
+    const emptyCodeInput = () => {
+        otpVerifyForm.setData('code', '');
+        setCodeInputKey((key) => key + 1);
+    };
+
+    const handleRequestOtp = (e: FormEvent) => {
+        e.preventDefault();
+        if (otpRequestForm.processing || otpVerifyForm.processing) return;
+        otpRequestForm.post('/login/otp', {
+            ...codeFailure.failInPlace('sendSignInCode', otpRequestForm),
             preserveScroll: true,
+            onSuccess: () => {
+                otpVerifyForm.setData('email', otpRequestForm.data.email);
+                otpVerifyForm.clearErrors();
+                emptyCodeInput();
+                setOtpStep('code');
+                setResendCooldown(60);
+            },
         });
     };
 
-    const handleDigitChange = (index: number, raw: string) => {
-        const digit = raw.replace(/\D/g, '').slice(-1);
-        const next = [...otpDigits];
-        next[index] = digit;
-        setOtpDigits(next);
-
-        if (digit && index < 5) {
-            otpRefs.current[index + 1]?.focus();
-        }
-        const joined = next.join('');
-        if (joined.length === 6) {
-            handleVerifyOtp(undefined, joined);
-        }
+    const handleVerifyOtp = (e?: FormEvent) => {
+        e?.preventDefault();
+        if (otpVerifyForm.processing) return;
+        otpVerifyForm.post('/login/otp/verify', {
+            ...codeFailure.failInPlace('checkCode', otpVerifyForm),
+            preserveScroll: 'errors',
+            replace: true,
+            onError: emptyCodeInput,
+        });
     };
 
-    const handleDigitKeyDown = (index: number, e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-            otpRefs.current[index - 1]?.focus();
-        }
+    const changeEmail = () => {
+        codeFailure.clearFailure();
+        setOtpStep('email');
     };
 
-    const handleDigitPaste = (e: ClipboardEvent<HTMLInputElement>) => {
-        e.preventDefault();
-        const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-        if (!pasted) return;
-        const next = ['', '', '', '', '', ''];
-        for (let i = 0; i < pasted.length; i += 1) next[i] = pasted[i];
-        setOtpDigits(next);
-        if (pasted.length === 6) {
-            handleVerifyOtp(undefined, pasted);
-        } else {
-            otpRefs.current[Math.min(pasted.length, 5)]?.focus();
-        }
+    const openTab = (nextTab: AuthTab) => {
+        if (nextTab === tab) return;
+        emptyCodeInput();
+        setTab(nextTab);
     };
 
     const focusAuthTab = (nextTab: AuthTab) => {
-        setTab(nextTab);
+        openTab(nextTab);
         requestAnimationFrame(() => document.getElementById(`login-tab-${nextTab}`)?.focus());
     };
 
@@ -155,10 +148,15 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                     <p className="login-subtitle">Double-entry accounting for your workspaces</p>
                 </div>
 
-                {status && (
+                {failure && (
+                    <p role="alert" className="mb-4 text-center text-xs text-red-600 dark:text-red-400">
+                        {failure}
+                    </p>
+                )}
+                {status && !failure && otpStep === 'code' && (
                     <div
                         role="status"
-                        className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        className={`mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium wrap-anywhere text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200 ${otpRequestForm.processing ? 'invisible' : ''}`}
                     >
                         {status}
                     </div>
@@ -181,7 +179,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 aria-selected={selected}
                                 aria-controls="login-panel-active"
                                 tabIndex={selected ? 0 : -1}
-                                onClick={() => setTab(item.key)}
+                                onClick={() => openTab(item.key)}
                                 onKeyDown={handleTabKeyDown}
                                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all ${
                                     selected
@@ -325,7 +323,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                             </p>
                             <button
                                 type="submit"
-                                disabled={otpRequestForm.processing}
+                                disabled={otpRequestForm.processing || otpVerifyForm.processing}
                                 className="flex h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] text-sm font-semibold text-white shadow-sm transition-all hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
                             >
                                 {otpRequestForm.processing ? 'Sending code...' : 'Send 6-digit code'}
@@ -333,11 +331,11 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                         </form>
                     ) : (
                         <form onSubmit={handleVerifyOtp} className="space-y-4">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-3">
                                 <button
                                     type="button"
-                                    onClick={() => setOtpStep('email')}
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                                    onClick={changeEmail}
+                                    className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                 >
                                     <ArrowLeft className="h-3.5 w-3.5" />
                                     Change email
@@ -347,46 +345,16 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 </span>
                             </div>
 
-                            <div
-                                className="login-otp-row"
-                                role="group"
-                                aria-label="6-digit verification code"
-                                aria-describedby={otpVerifyForm.errors.code ? 'otp-code-error' : undefined}
-                                onPaste={handleDigitPaste}
-                            >
-                                {otpDigits.map((digit, index) => (
-                                    <input
-                                        key={index}
-                                        ref={(el) => {
-                                            otpRefs.current[index] = el;
-                                        }}
-                                        type="text"
-                                        inputMode="numeric"
-                                        maxLength={1}
-                                        aria-label={`Verification code digit ${index + 1}`}
-                                        aria-invalid={Boolean(otpVerifyForm.errors.code)}
-                                        autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                                        value={digit}
-                                        onChange={(e) => handleDigitChange(index, e.target.value)}
-                                        onKeyDown={(e) => handleDigitKeyDown(index, e)}
-                                        className="login-otp-input"
-                                    />
-                                ))}
-                            </div>
-
-                            {otpVerifyForm.errors.code && (
-                                <p
-                                    id="otp-code-error"
-                                    role="alert"
-                                    className="text-center text-xs text-red-600 dark:text-red-400"
-                                >
-                                    {otpVerifyForm.errors.code}
-                                </p>
-                            )}
+                            <CodeInput
+                                key={codeInputKey}
+                                error={failure ? undefined : otpVerifyForm.errors.code}
+                                onChange={(code) => otpVerifyForm.setData('code', code)}
+                                onComplete={handleVerifyOtp}
+                            />
 
                             <button
                                 type="submit"
-                                disabled={otpVerifyForm.processing || otpDigits.join('').length !== 6}
+                                disabled={otpVerifyForm.processing || otpVerifyForm.data.code.length !== 6}
                                 className="flex h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[var(--color-app-action-primary)] to-[var(--color-app-action-primary-end)] text-sm font-semibold text-white shadow-sm transition-all hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
                             >
                                 {otpVerifyForm.processing ? 'Verifying...' : 'Verify & sign in'}
@@ -398,15 +366,25 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 ) : (
                                     <button
                                         type="button"
+                                        aria-disabled={otpRequestForm.processing || otpVerifyForm.processing}
                                         onClick={handleRequestOtp}
-                                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
+                                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline aria-disabled:opacity-60 dark:text-teal-300"
                                     >
-                                        Resend verification code
+                                        {otpRequestForm.processing ? 'Sending code...' : 'Resend verification code'}
                                     </button>
                                 )}
                             </div>
                         </form>
                     )}
+                </div>
+
+                <div className="mt-4 text-center text-xs">
+                    <Link
+                        href="/forgot-password"
+                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
+                    >
+                        Forgot your password, or never set one?
+                    </Link>
                 </div>
 
                 <div className="mt-6 border-t border-slate-100 pt-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">

@@ -1,7 +1,7 @@
-# Books — Backend v1 Architecture & Implementation Plan (`laravel-rust` 0.2.0)
+# Books — Backend v1 Architecture & Implementation Plan (`laravel-rust` 0.5.0)
 
 **Role:** Agent 1 (Backend Rust Engineer)  
-**Target Stack:** `laravel-rust` `0.2.0` (Rust 1.99+, Axum, SQLx, Inertia/React) + PostgreSQL 16+  
+**Target Stack:** `laravel-rust` `0.5.0` (Rust 1.99+, Axum, Inertia/React) + PostgreSQL 16+  
 **Reference Audited:** `hexuria/buwiz-books` (schema, COA/mappings, money, RLS, period locks, reconciliation triggers `0041`–`0053`, permissions)
 
 **Status (2026-12-19):** Built, apart from the two items below. Every step of the build sequence in [§5](#5-ordered-build-sequence) is on `main`: schema, RLS, seeders and auth (#2), the ledger engine, amendments and period close (#4), reconciliation, reports, the tax API, realtime and webhooks (#8), Inertia wiring and settings (#11), and COA presets and import (#13). The "Deferred (Post-v1)" column in §1 is still deferred. The rest of this document is the original plan; `v1-decisions.md` records where the build departed from it (for example `reconciliation_matches` instead of `statement_line_matches`).
@@ -38,16 +38,18 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
 - **`workspaces`**: `id UUIDv7 PK`, `name`, `slug UNIQUE`, `functional_currency CHAR(3) DEFAULT 'PHP'`, `fiscal_year_start_month SMALLINT DEFAULT 1`, `closed_through DATE NULL`, `country_code CHAR(2) DEFAULT 'PH'`, `tin VARCHAR(32) NULL`, `settings JSONB DEFAULT '{}'`, `timestamps`.
 - **`workspace_members`**: `id UUIDv7 PK`, `workspace_id UUID FK -> workspaces`, `user_id UUID FK -> users`, `role VARCHAR(32) NOT NULL`, `joined_at TIMESTAMPTZ`, `UNIQUE(workspace_id, user_id)`.
   - Guardrail: DB trigger or transactional check prevents removing/demoting the last `owner` of a workspace.
-- **`workspace_invitations`**: `id UUIDv7 PK`, `workspace_id UUID FK`, `email VARCHAR(255)`, `role VARCHAR(32)`, `token_hash CHAR(64) UNIQUE` (SHA-256 of opaque token; raw token emailed once), `invited_by UUID FK -> users`, `status VARCHAR(16)` (`pending`, `accepted`, `revoked`, `expired`), `expires_at TIMESTAMPTZ`, `accepted_at TIMESTAMPTZ NULL`, `timestamps`.
-  - Partial unique index on `(workspace_id, lower(email)) WHERE status = 'pending'`.
+- **`workspace_invitations`**: `id UUIDv7 PK`, `workspace_id UUID FK`, `email VARCHAR(255)`, `role VARCHAR(32)`, `token_hash CHAR(64) UNIQUE` (SHA-256 of opaque token; raw token emailed once), `invited_by UUID FK -> users`, `expires_at TIMESTAMPTZ`, `accepted_at TIMESTAMPTZ NULL`, `revoked_at TIMESTAMPTZ NULL`, `timestamps`.
+  - Partial unique index on `(workspace_id, lower(email))` for invitations that are neither accepted nor revoked.
 - **`workspace_secrets`**: Server-only table (`workspace_id PK`, encrypted `webhook_signing_secret`, future integration keys via `laravel::crypt`) — never serialized into Inertia shared props.
 
 ### 2.2 Invitation Flow
 
-1. `owner` or `admin` creates invitation (`POST /workspaces/{workspace}/invitations`) -> generates 32-byte random token, stores `token_hash`, queues notification email (`laravel::mail` / `laravel::notification`).
+1. `owner` or `admin` with a confirmed email creates invitation (`POST /w/{slug}/invitations`) -> generates a random 40-character token, emails the link during the request (`laravel::mail`), and then stores `token_hash`. If the address already has an open invitation, the new one replaces it.
 2. Invitee opens `/invitations/{token}`:
    - If logged out -> registers or logs in (redirected back with token preserved).
-   - Acceptance (`POST /invitations/{token}/accept`) runs in `db::connection("admin")?.transaction(...)`: verifies `status = 'pending'`, `expires_at > now()`, email match (case-insensitive), inserts `workspace_members`, marks invitation `accepted`, sets `active_workspace_id`, and dispatches `MemberJoined` event.
+   - If their email isn't confirmed yet -> enters the emailed 6-digit code on `/verify-email` first (redirected back to the invitation).
+   - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies that the invitation isn't accepted, revoked or expired and that the email matches (case-insensitive), inserts `workspace_members`, and sets `accepted_at`.
+3. Removing a member revokes the open invitations to their address, the ones they sent and the API tokens they made, and pauses the webhooks they made.
 
 ### 2.3 RBAC Permission Matrix (`laravel::auth::policy`)
 
@@ -72,7 +74,7 @@ Directly resolves the `buwiz-books` RLS hardening gap from day 1:
 
 1. **Two Database Roles & Connections** in `src/config/database.rs`:
    - `default` (`DATABASE_URL`): connects as non-owner `app_runtime` (`LOGIN NOBYPASSRLS`, DML-only grants on `public` tables/sequences, `REVOKE CREATE ON SCHEMA public`). All normal app queries run here.
-   - `admin` (`ADMIN_DATABASE_URL`): connects as migration/system role (`BYPASSRLS` or table owner). Used **only** by migrations, seeders, login/session resolution, invitation token lookup, and inbound webhook verification before workspace resolution.
+   - `admin` (`ADMIN_DATABASE_URL`): connects as a system role with `BYPASSRLS`. Owning the tables isn't enough, because they force RLS on their owner too. Used **only** for finding and creating workspaces, membership checks, invitations, API tokens, inbound webhooks, AI routing and usage, and scheduled sweeps.
 2. **Strict Policies on Every Tenant Table**:
    - `ALTER TABLE <t> ENABLE ROW LEVEL SECURITY; ALTER TABLE <t> FORCE ROW LEVEL SECURITY;`
    - Helper functions:
@@ -94,7 +96,7 @@ Directly resolves the `buwiz-books` RLS hardening gap from day 1:
      ```
    - **Improvement over `buwiz-books`**: include `workspace_id UUID NOT NULL` directly on `journal_lines`, `statement_lines`, `statement_line_matches`, and `number_sequences` (no `split_part` hack or `EXISTS` join in RLS predicates), plus composite FKs `(workspace_id, parent_id)` where appropriate so cross-tenant foreign-key references are impossible at the DB level.
 3. **Transaction-Scoped Context Wrapper (`with_workspace_context`)**:
-   - Leverages `laravel-rust` 0.2.0's ambient transaction propagation (`docs/database.md`: every `#[model]` query and `db::query!` inside `db::transaction` automatically joins the active transaction):
+   - Leverages `laravel-rust` 0.5.0's ambient transaction propagation (`docs/database.md`: every `#[model]` query and `db::query!` inside `db::transaction` automatically joins the active transaction):
      ```rust
      pub async fn with_workspace_context<T, F, Fut>(
          ctx: &WorkspaceContext,
@@ -182,12 +184,12 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
 
 ---
 
-## 4. Real-Time Updates & Webhooks (`laravel-rust` 0.2.0)
+## 4. Real-Time Updates & Webhooks (`laravel-rust` 0.5.0)
 
 ### 4.1 Real-Time Updates (Broadcasting + Reverb + SSE)
 
-- **Feature Flags**: enable `database-postgres`, `inertia`, `reverb` (and `redis` in production) on `laravel-rust = "0.2.0"`.
-- **Transaction-Safe Domain Events**: Core accounting actions dispatch `#[derive(Event)]` structs inside `with_workspace_context` (`db::transaction`). Per `laravel-rust` 0.2.0 semantics, listeners and `#[event(broadcast(..))]` delivery jobs **automatically wait for `COMMIT`** and are discarded on rollback.
+- **Feature Flags**: enable `database-postgres`, `inertia`, `reverb` (and `redis` in production) on `laravel-rust = "0.5.0"`.
+- **Transaction-Safe Domain Events**: Core accounting actions dispatch `#[derive(Event)]` structs inside `with_workspace_context` (`db::transaction`). Per `laravel-rust` 0.5.0 semantics, listeners and `#[event(broadcast(..))]` delivery jobs **automatically wait for `COMMIT`** and are discarded on rollback.
 - **Broadcast Events** (carrying a monotonic `revision` / timestamp so clients ignore out-of-order delivery):
   - `JournalPosted`, `JournalVoided`, `JournalAmended`
   - `ReconciliationUpdated`, `ReconciliationFinalized`
@@ -198,7 +200,7 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
   - Private workspace channel: `private-workspaces.{workspace_id}` — authorizes only if the authenticated user has a row in `workspace_members` for `workspace_id`.
   - User-scoped channel: `private-users.{user_id}` — for workspace invitation & role-change notifications.
   - Frontend subscribes via Laravel Echo or Inertia's **live props** (`broadcast_props`), refreshing ledger/reconciliation views automatically when a teammate posts or reconciles.
-- **Streaming Exports (`laravel::http::Download::try_stream` / `Streamed`)**: Large General Ledger and Trial Balance CSV exports stream directly from SQLx cursors without buffering the entire dataset in memory.
+- **Streaming Exports (`laravel::http::Download::try_stream` / `Streamed`)**: Large General Ledger and Trial Balance CSV exports stream directly from database cursors without buffering the entire dataset in memory.
 
 ### 4.2 Outbound Webhooks (Queued + Signed)
 
@@ -224,7 +226,7 @@ Enables `buwiz-forms` and future companion services (`bills`, `payments`) to sub
 
 1. **Bootstrap & Config**
    - `laravel new --rust books` (enable `database-postgres`, `inertia`, `reverb` in `Cargo.toml`).
-   - Configure dual PostgreSQL connections (`default` -> `app_runtime`, `admin` -> migration/bypass role) in `src/config/database.rs` and `src/testing.rs`.
+   - Configure dual PostgreSQL connections (`default` -> `app_runtime`, `admin` -> a system role with `BYPASSRLS`, see §2.4) in `src/config/database.rs`. Tests use one login, except `tests/production_start.rs`, which uses both.
    - Set up `build.rs` with `cargo::rerun-if-changed=database/migrations`.
 2. **Migrations (`database/migrations/`, forward-only)**
    1. Framework tables: `laravel::cache::tables!()`, `laravel::queue::tables!()`, `laravel::session::table!()`.

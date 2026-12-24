@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
+use crate::batch_item;
 use crate::events::{ReconciliationFinalized, ReconciliationUpdated, now_iso8601};
 use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
@@ -53,6 +54,19 @@ pub struct StatementLineInput {
     pub bbox: Option<[i32; 4]>,
     #[serde(default)]
     pub page: Option<i32>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ImportedStatementLines {
+    pub statement_lines: Vec<StatementLine>,
+    pub errors: Vec<StatementLineError>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatementLineError {
+    /// The position in the request, because a line that was left out has no ID.
+    pub index: usize,
+    pub message: String,
 }
 
 #[derive(Debug, Clone)]
@@ -610,6 +624,20 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         lines: Vec<StatementLineInput>,
     ) -> laravel::Result<Vec<StatementLine>> {
+        let lines = lines.into_iter().map(Ok).collect();
+        let imported = Self::import_statement_lines(workspace_id, reconciliation_id, lines).await?;
+        match imported.errors.into_iter().next() {
+            Some(error) => Err(laravel::Error::msg(error.message)),
+            None => Ok(imported.statement_lines),
+        }
+    }
+
+    /// Adds the lines that can be added, and says for each of the others why it was left out.
+    pub async fn import_statement_lines(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        lines: Vec<laravel::Result<StatementLineInput>>,
+    ) -> laravel::Result<ImportedStatementLines> {
         assert_operational_write_allowed(workspace_id).await?;
         if lines.is_empty() {
             return Err(laravel::Error::msg("At least one statement line is required"));
@@ -622,47 +650,19 @@ impl ReconciliationService {
             ));
         }
 
-        let mut inserted = Vec::with_capacity(lines.len());
-        for line in lines {
-            PeriodCloseService::assert_date_open(workspace_id, line.transaction_date).await?;
-            let description = line.description.trim().to_string();
-            if description.is_empty() {
-                return Err(laravel::Error::msg("Statement line description cannot be empty"));
+        let mut imported = ImportedStatementLines::default();
+        for (index, line) in lines.into_iter().enumerate() {
+            let item = async { Self::insert_statement_line(workspace_id, reconciliation_id, line?).await };
+            match batch_item::run(item).await? {
+                Ok(line) => imported.statement_lines.push(line),
+                Err(error) => imported.errors.push(StatementLineError {
+                    index,
+                    message: batch_item::failure_message(error),
+                }),
             }
-            if line.amount == Decimal::from(0) {
-                return Err(laravel::Error::msg("Statement line amount cannot be zero"));
-            }
-
-            let id = str::uuid();
-            let tx_date = line.transaction_date;
-            let reference = line.reference;
-            let amount = line.amount;
-            let external_id = line.external_id;
-            let bbox = line.bbox.map(|b| json!(b));
-            let page = line.page;
-            if let Some(p) = page
-                && p < 0
-            {
-                return Err(laravel::Error::msg("Statement line page must be >= 0"));
-            }
-
-            let row: StatementLine = db::query!(
-                "INSERT INTO statement_lines (
-                     id, workspace_id, reconciliation_id, transaction_date, description,
-                     reference, amount, external_id, is_ignored, bbox, page
-                 )
-                 VALUES (
-                     {id}, {workspace_id}, {reconciliation_id}, {tx_date}, {description},
-                     {reference}, {amount}, {external_id}, FALSE, {bbox}, {page}
-                 )
-                 RETURNING id, workspace_id, reconciliation_id, transaction_date, description,
-                           reference, amount, external_id, is_ignored, bbox, page, created_at, updated_at"
-            )
-            .insert_returning_as()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("Failed to insert statement line"))?;
-
-            inserted.push(row);
+        }
+        if imported.statement_lines.is_empty() {
+            return Ok(imported);
         }
 
         ReconciliationUpdated {
@@ -675,7 +675,51 @@ impl ReconciliationService {
         .dispatch()
         .await?;
 
-        Ok(inserted)
+        Ok(imported)
+    }
+
+    async fn insert_statement_line(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        line: StatementLineInput,
+    ) -> laravel::Result<StatementLine> {
+        PeriodCloseService::assert_date_open(workspace_id, line.transaction_date).await?;
+        let description = line.description.trim().to_string();
+        if description.is_empty() {
+            return Err(laravel::Error::msg("Statement line description cannot be empty"));
+        }
+        if line.amount == Decimal::from(0) {
+            return Err(laravel::Error::msg("Statement line amount cannot be zero"));
+        }
+
+        let id = str::uuid();
+        let tx_date = line.transaction_date;
+        let reference = line.reference;
+        let amount = line.amount;
+        let external_id = line.external_id;
+        let bbox = line.bbox.map(|b| json!(b));
+        let page = line.page;
+        if let Some(p) = page
+            && p < 0
+        {
+            return Err(laravel::Error::msg("Statement line page must be >= 0"));
+        }
+
+        db::query!(
+            "INSERT INTO statement_lines (
+                 id, workspace_id, reconciliation_id, transaction_date, description,
+                 reference, amount, external_id, is_ignored, bbox, page
+             )
+             VALUES (
+                 {id}, {workspace_id}, {reconciliation_id}, {tx_date}, {description},
+                 {reference}, {amount}, {external_id}, FALSE, {bbox}, {page}
+             )
+             RETURNING id, workspace_id, reconciliation_id, transaction_date, description,
+                       reference, amount, external_id, is_ignored, bbox, page, created_at, updated_at"
+        )
+        .insert_returning_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("Failed to insert statement line"))
     }
 
     pub async fn add_extracted_statement_lines(

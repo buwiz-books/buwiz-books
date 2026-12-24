@@ -4,7 +4,8 @@ Buwiz Forms reads one JSON format, `UniversalTaxPayload` (`crates/bir-core/src/i
 `hexuria/buwiz-forms`). Books gives it in two ways:
 
 - `GET /api/v1/workspaces/{slug}/tax-summary` with a workspace API token (`tax:read`). Forms sends `tin`,
-  `period_start`, `period_end` and `target_form`. `from` and `to` also work for the period.
+  `period_start`, `period_end` and `target_form`. `from` and `to` also work for the period. The token stops working when
+  the member who made it is removed from the workspace.
 - the export button on the BIR Tax Export page. This file has no `target_form`, so Forms finds the form itself.
 
 `tests/fixtures/universal_tax_payload.json` is the shared sample. Books proves that it writes it

@@ -14,6 +14,7 @@ async fn make_user(email: &str) -> User {
     create!(User {
         name: "Content Negotiation User",
         email,
+        email_verified_at: laravel::now(),
         password: &password,
     })
     .await

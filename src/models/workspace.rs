@@ -152,6 +152,25 @@ impl WorkspaceMember {
         self.role.parse::<WorkspaceRole>().map_err(laravel::Error::msg)
     }
 
+    /// Keeps the member and their role until the transaction ends. A removal waits for it, so that it also finds the
+    /// tokens and webhooks that this transaction turns on.
+    pub async fn hold_role(workspace_id: Uuid, user_id: i64, role: WorkspaceRole) -> laravel::Result<()> {
+        let role = role.as_str();
+        let held: Option<Uuid> = db::query!(
+            "SELECT id FROM workspace_members
+             WHERE workspace_id = {workspace_id} AND user_id = {user_id} AND role = {role}
+             FOR SHARE"
+        )
+        .scalar()
+        .await?;
+        if held.is_none() {
+            return Err(laravel::Error::msg(
+                "Your role has just changed. Reload the page and try again.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Application-level last-owner guard complementing the Postgres trigger.
     pub async fn ensure_not_last_owner(workspace_id: Uuid, member_id: Uuid) -> laravel::Result<()> {
         let count: i64 = db::query!(

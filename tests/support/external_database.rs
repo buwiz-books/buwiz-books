@@ -1,21 +1,20 @@
 #![allow(dead_code)]
 
-use laravel::db;
 use laravel::foundation::Application;
 use laravel::str;
 use laravel::testing::MakesConsoleRequests;
 
-pub async fn admin_execute(sql: String) -> laravel::Result<()> {
-    use laravel::db::sqlx::{AssertSqlSafe, Connection as _, Executor as _};
+pub mod raw_postgres;
 
+pub async fn admin_execute(sql: String) -> laravel::Result<()> {
     let base_url =
         std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1/laravel".into());
     let (prefix, _) = base_url
         .rsplit_once('/')
         .ok_or_else(|| laravel::Error::msg("DATABASE_URL does not name a database"))?;
     let admin_url = format!("{prefix}/postgres");
-    let mut connection = db::sqlx::postgres::PgConnection::connect(&admin_url).await?;
-    connection.execute(db::sqlx::raw_sql(AssertSqlSafe(sql))).await?;
+    let mut connection = raw_postgres::PgConnection::connect(&admin_url).await?;
+    connection.batch(&sql).await?;
     Ok(())
 }
 

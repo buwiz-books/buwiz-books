@@ -13,6 +13,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::accounting::bank_reference::{
     BankReferenceMatch, find_bank_reference_match, normalize_bank_reference, strong_bank_reference,
 };
+use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
 use crate::accounting::{parse_import_date, parse_import_decimal};
 use crate::ingestion::{
     ArtifactKind, EnvelopeIngestionState, IngestionActor, IngestionService, IngestionTargetKind, ItemDedupeHashInput,
@@ -27,7 +28,6 @@ pub const MAX_MANUAL_CSV_BYTES: i64 = 10 * 1024 * 1024;
 const MAX_MANUAL_CSV_ROWS: usize = 5_000;
 const MAX_STORED_VALIDATION_ERRORS: usize = 100;
 const MAX_RAW_PAYLOAD_JSON_BYTES: usize = 64 * 1024;
-const NUMERIC_20_8_EXCLUSIVE_MAGNITUDE: i64 = 1_000_000_000_000;
 
 #[derive(Debug, Clone)]
 pub struct ManualCsvUploadInput {

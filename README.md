@@ -85,6 +85,8 @@ This runs four processes concurrently:
 - **Scheduler** (`cargo run -- schedule:work`)
 - **Vite Plus dev server** (`vp dev`)
 
+After you sign up, the app emails you a 6-digit code, and you need it before you can create a workspace. With `MAIL_MAILER=log` (the default), the email is in the app server's log instead.
+
 To enable live WebSocket updates locally, set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` in `.env` and start Reverb in a second terminal:
 
 ```bash
@@ -128,12 +130,14 @@ cargo build --release
 
 Migrations create the `app_runtime` role (`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`) and enable `FORCE ROW LEVEL SECURITY` on all tenant tables.
 
-1. Run migrations once per deploy using a privileged migration role:
+1. Run migrations once per deploy as a superuser, and use the same login every time. A table that another login creates may not be open to `app_runtime`, and creating a workspace runs a trigger with the migration login's rights:
 
 ```bash
 DATABASE_URL="postgres://<migrator>:<password>@<host>:5432/books" \
 ./target/release/books migrate --force
 ```
+
+   If you already migrate with a login that isn't a superuser, keep using it, and run `ALTER ROLE <migrator> BYPASSRLS;` as a superuser.
 
 2. Create a dedicated **non-owner** login role for runtime traffic that inherits `app_runtime` (without `BYPASSRLS`):
 
@@ -145,7 +149,25 @@ GRANT app_assistant_readonly TO books_app;
 
    The second grant lets the assistant answer questions with read-only queries. On a server that already has `books_app`, run it once.
 
-3. Point `DATABASE_URL` at `books_app` so every workspace query is enforced by PostgreSQL RLS, and point `ADMIN_DATABASE_URL` at a dedicated privileged role used only for explicit context-free paths (auth lookups, workspace creation, invitation token checks).
+3. Create a second **non-owner** login role for the work that isn't limited to one workspace: finding and creating workspaces, membership checks, invitations, API tokens, inbound webhooks, AI routing and usage, and the scheduled tasks. Run this as a superuser:
+
+```sql
+CREATE ROLE books_admin LOGIN PASSWORD '<strong-password>' NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+GRANT app_runtime TO books_admin;
+```
+
+   It needs both: the grant gives it access to the tables, and `BYPASSRLS` lets it see every workspace.
+
+   If `ADMIN_DATABASE_URL` already names another login that isn't a superuser, give it the same rights before you deploy. Without `app_runtime`, every page fails for people who are signed in. Without `BYPASSRLS`, their workspaces seem to be gone, and the scheduled tasks find nothing:
+
+```sql
+ALTER ROLE <admin-login> BYPASSRLS;
+GRANT app_runtime TO <admin-login>;
+```
+
+   If the app already runs with that login, restart the server and the workers afterwards. Connections that are already open can keep hiding the workspaces.
+
+4. Point `DATABASE_URL` at `books_app` so every workspace query is enforced by PostgreSQL RLS, and point `ADMIN_DATABASE_URL` at `books_admin`. If `ADMIN_DATABASE_URL` is missing or the same as `DATABASE_URL`, the app starts, but nobody can create or open a workspace.
 
 With `APP_ENV=production`, the HTTP server, the queue workers and the scheduler check the `DATABASE_URL` login when they start. They stop with a message if it is a superuser or has `BYPASSRLS`. Other commands, such as `migrate`, are not checked.
 
@@ -158,28 +180,30 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `APP_ENV` | `production` |
 | `APP_DEBUG` | `false` |
 | `APP_KEY` | Unique production key from `key:generate --show` |
-| `APP_URL` | `https://books.example.com` |
+| `APP_URL` | `https://books.example.com`. The links in emails start with it |
 | `DB_CONNECTION` | `postgres` |
 | `DATABASE_URL` | Non-owner `books_app` (`app_runtime`) connection string |
-| `ADMIN_DATABASE_URL` | Privileged connection string for context-free admin paths |
+| `ADMIN_DATABASE_URL` | `books_admin` (`app_runtime` with `BYPASSRLS`) connection string |
 | `SESSION_DRIVER` | `database` |
 | `CACHE_STORE` | `database` |
 | `QUEUE_CONNECTION` | `database` |
 | `BROADCAST_CONNECTION` | `reverb` |
 | `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET` | Production Reverb credentials |
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
-| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (Email OTP & workspace invitations) |
+| `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP, password links & workspace invitations). Set `MAIL_MAILER` to `resend` or `ses`: without it, nobody gets an email, and new people can't create or join a workspace. `MAIL_FROM_ADDRESS` must use a domain or address that you verified at Resend or SES. `ses` needs `AWS_DEFAULT_REGION`, and `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless the server has an IAM role |
+
+Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 
 ### 4. Run the processes
 
-Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `public/build/` deployed alongside the binary:
+Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `public/build/` deployed alongside the binary. The server and the queue workers stop if PostgreSQL isn't ready when they start, so let the supervisor restart them after a few seconds (systemd: `Restart=always` and `RestartSec=5`):
 
 ```bash
 # HTTP server (listens on :8000 by default)
 ./target/release/books
 
 # Queue worker for short jobs (webhooks, approved proposals, staging of read statements, broadcasts, mail)
-./target/release/books queue:work --queue webhooks,proposals,ingestion,default --concurrency 4
+./target/release/books queue:work --queue webhooks,proposals,default,ingestion --concurrency 4
 
 # Queue worker for AI jobs (statement reads, assistant runs), which can take minutes each
 ./target/release/books queue:work --queue ai
@@ -201,7 +225,9 @@ It retries work that a stopped worker left behind, and removes expired statement
 ### 5. Reverse proxy & TLS
 
 Place a TLS-terminating reverse proxy (Caddy, Nginx, or a cloud load balancer) in front of the app:
-- Forward HTTPS traffic for `APP_URL` to the app server (`127.0.0.1:8000`) with `X-Forwarded-For` and `X-Forwarded-Proto: https`.
+- Forward HTTPS traffic for `APP_URL` to the app server (`127.0.0.1:8000`) with the public `Host`, `X-Forwarded-For` and `X-Forwarded-Proto: https`. Without the public `Host`, every page answers `400 Bad Request`. Without `https`, people can land on the wrong page after they save a form. Caddy passes `Host` on by default; Nginx needs `proxy_set_header Host $host;`.
+- The app only trusts the `X-Forwarded-*` headers from `127.0.0.1` and `::1`. If your proxy connects from another address, as it usually does when the app or the proxy runs in a container, add that address to `trust_proxies` in `src/app.rs` and build again.
+- Set `SERVER_IDLE_TIMEOUT` to more seconds than the proxy keeps an idle connection to the app open, so it never reuses one that the app is closing. The default of `75` suits Nginx (60 seconds). Caddy keeps them for 2 minutes, so set it to `150` there.
 - Proxy WebSocket upgrade requests (`Upgrade` / `Connection` headers) for `REVERB_HOST` to Reverb (`127.0.0.1:8080`).
 
 ## License

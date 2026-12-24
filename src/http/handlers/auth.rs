@@ -1,24 +1,22 @@
 use laravel::auth::{Auth, Authenticated};
 use laravel::db;
 use laravel::hash::{self, Password};
-use laravel::http::{IntoResponse, Json, Request, Response, StatusCode, header};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{Inertia, props};
-use laravel::mail;
 use laravel::model::create;
 use laravel::prelude::Query;
 use laravel::str;
-use laravel::time::Timestamp;
-use laravel::validation::{ValidRequest, Validate};
-use rand::RngExt;
+use laravel::validation::{InvalidInput, ValidRequest, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::account_limit::{AccountAction, AccountLimit};
+use crate::http::handlers::email_verification_codes;
+use crate::http::json::is_inertia;
 use crate::mail::EmailOtpMailable;
-use crate::models::User;
+use crate::models::{EmailOtpCode, User};
 use crate::tenancy::with_admin_context;
-
-const OTP_TTL_MINUTES: i64 = 10;
 
 #[laravel::query]
 pub struct AuthPageQuery {
@@ -96,7 +94,7 @@ fn sanitize_redirect(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn stash_redirect(request: &Request, redirect: Option<&str>) {
+pub(crate) fn stash_redirect(request: &Request, redirect: Option<&str>) {
     if let Some(safe) = sanitize_redirect(redirect)
         && let Ok(session) = request.session()
     {
@@ -104,7 +102,7 @@ fn stash_redirect(request: &Request, redirect: Option<&str>) {
     }
 }
 
-fn take_redirect(request: &Request, explicit: Option<&str>) -> Option<String> {
+pub(crate) fn take_redirect(request: &Request, explicit: Option<&str>) -> Option<String> {
     if let Some(safe) = sanitize_redirect(explicit) {
         if let Ok(session) = request.session() {
             session.forget("auth.redirect");
@@ -127,10 +125,29 @@ pub async fn show_login(
         .render(
             "Auth/Login",
             props! {
-                status => Value::Null,
                 otpSent => false,
                 otpEmail => "",
                 initialTab => "password",
+            },
+        )
+        .into_response())
+}
+
+/// Asks for the code that this browser requested. Whether an address has a code that still works stays unknown here,
+/// because anyone can request one for any address.
+pub async fn show_login_code(inertia: Inertia, request: Request) -> laravel::Result<Response> {
+    let session = request.session()?;
+    let Some(email) = session.get::<String>("auth.code_email") else {
+        session.reflash();
+        return Ok(see_other("/login"));
+    };
+    Ok(inertia
+        .render(
+            "Auth/Login",
+            props! {
+                otpSent => true,
+                otpEmail => email,
+                initialTab => "otp",
             },
         )
         .into_response())
@@ -186,10 +203,14 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
 
     auth.login(&user).await?;
 
+    // The account exists by now, so a failed email is no failed sign-up. The next page can send another code.
+    if let Err(error) = email_verification_codes::send(&user, input.request()).await {
+        laravel::report(error);
+    }
+
     if is_inertia {
-        let dest = take_redirect(input.request(), input.redirect.as_deref())
-            .unwrap_or_else(|| "/workspaces/create".to_string());
-        return Ok(see_other(dest));
+        stash_redirect(input.request(), input.redirect.as_deref());
+        return Ok(see_other("/verify-email"));
     }
 
     Ok((
@@ -206,18 +227,19 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
 }
 
 pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel::Result<Response> {
-    let is_inertia = input.request().headers().contains_key("x-inertia");
-    auth.attempt(&input.email, &input.password)
+    let limit = AccountLimit::count(AccountAction::TryPassword, &input.email, input.request()).await?;
+    let user = auth
+        .attempt(&input.email, &input.password)
         .remember(input.remember)
         .await?;
+    limit.clear().await?;
 
-    let user = auth
-        .user()
-        .await?
-        .ok_or_else(|| laravel::Error::msg("Authenticated user missing after login"))?;
+    signed_in(&user, input.request(), input.redirect.as_deref()).await
+}
 
-    if is_inertia {
-        let dest = match take_redirect(input.request(), input.redirect.as_deref()) {
+pub(crate) async fn signed_in(user: &User, request: &Request, redirect: Option<&str>) -> laravel::Result<Response> {
+    if is_inertia(request) {
+        let dest = match take_redirect(request, redirect) {
             Some(path) => path,
             None => post_auth_destination(user.id as i64).await?,
         };
@@ -227,8 +249,8 @@ pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel
     Ok(Json(json!({
         "user": AuthUserResponse {
             id: user.id,
-            name: user.name,
-            email: user.email,
+            name: user.name.clone(),
+            email: user.email.clone(),
         }
     }))
     .into_response())
@@ -257,112 +279,39 @@ pub async fn me(auth: Auth<User>) -> laravel::Result<Json<Value>> {
     })))
 }
 
-pub async fn request_otp(inertia: Inertia, input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
+pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
-    let code = generate_six_digit_otp();
-    let code_hash = sha256_hex(&format!("{email}:{code}"));
-
-    let user_id: Option<i64> = db::query!("SELECT id FROM users WHERE email = {email}")
-        .scalar()
-        .await?;
-
-    db::query!(
-        "UPDATE email_otp_codes
-         SET consumed_at = now()
-         WHERE email = {email} AND consumed_at IS NULL"
-    )
-    .update()
-    .await?;
-
-    let id = str::uuid();
-    db::query!(
-        "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at)
-         VALUES ({id}, {email}, {user_id}, {code_hash}, now() + INTERVAL '10 minutes')"
-    )
-    .insert()
-    .await?;
-
-    let mailable = EmailOtpMailable {
+    AccountLimit::count(AccountAction::SendCode, &email, input.request()).await?;
+    EmailOtpCode::send(&email, |code| EmailOtpMailable {
         code,
-        expires_in_minutes: OTP_TTL_MINUTES,
-    };
-    mail::to(&email).send(mailable).await?;
+        expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+    })
+    .await?;
 
     if is_inertia {
-        return Ok(inertia
-            .render(
-                "Auth/Login",
-                props! {
-                    status => format!("We sent a 6-digit code to {email}."),
-                    otpSent => true,
-                    otpEmail => email,
-                    initialTab => "otp",
-                },
-            )
+        input.request().session()?.put("auth.code_email", &email);
+        return Ok(Redirect::to("/login/otp")
+            .with("status", format!("We sent a 6-digit code to {email}."))
             .into_response());
     }
 
     Ok(Json(json!({
         "sent": true,
-        "expires_in_minutes": OTP_TTL_MINUTES
+        "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
-}
-
-#[derive(laravel::db::FromRow)]
-struct OtpLookupRow {
-    id: laravel::str::Uuid,
-    code_hash: String,
-    attempts: i32,
-    max_attempts: i32,
-    is_expired: bool,
-    consumed_at: Option<Timestamp>,
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
-    let submitted_hash = sha256_hex(&format!("{email}:{}", input.code.trim()));
-
-    let record: Option<OtpLookupRow> = db::query!(
-        "SELECT id, code_hash, attempts, max_attempts,
-                (expires_at <= now()) AS is_expired,
-                consumed_at
-         FROM email_otp_codes
-         WHERE email = {email}
-         ORDER BY created_at DESC
-         LIMIT 1"
-    )
-    .select_one_as()
-    .await?;
-
-    let Some(record) = record else {
-        laravel::abort!(422, "Invalid or expired verification code");
-    };
-
-    if record.consumed_at.is_some() || record.is_expired || record.attempts >= record.max_attempts {
-        laravel::abort!(422, "Invalid or expired verification code");
-    }
-
-    let otp_id = record.id;
-    if record.code_hash != submitted_hash {
-        db::query!("UPDATE email_otp_codes SET attempts = attempts + 1 WHERE id = {otp_id}")
-            .update()
-            .await?;
-        laravel::abort!(422, "Invalid or expired verification code");
-    }
-
-    let consumed = db::query!(
-        "UPDATE email_otp_codes
-         SET consumed_at = now()
-         WHERE id = {otp_id} AND consumed_at IS NULL AND expires_at > now()"
-    )
-    .update()
-    .await?;
-
-    if consumed == 0 {
-        laravel::abort!(422, "Invalid or expired verification code");
+    if !EmailOtpCode::redeem(&email, input.code.trim()).await? {
+        if is_inertia {
+            // The page for the code needs the address to show the error, also when the last session has ended.
+            input.request().session()?.put("auth.code_email", &email);
+        }
+        return Err(InvalidInput::new().with("code", EmailOtpCode::REFUSED).into());
     }
 
     let user: Option<User> = db::query!(
@@ -376,7 +325,8 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     let user = if let Some(existing) = user {
         let existing_id = existing.id as i64;
         if existing.email_verified_at.is_none() {
-            // Invalidate any password or remember token set before mailbox ownership was proved.
+            // Invalidate any password or remember token set before mailbox ownership was proved. The session
+            // is tied to the stored password, so sign in with the updated user.
             let rotated_pw = hash::make(str::random(32)).await?;
             db::query!(
                 "UPDATE users
@@ -384,12 +334,15 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
                      password = {rotated_pw},
                      remember_token = NULL,
                      updated_at = now()
-                 WHERE id = {existing_id}"
+                 WHERE id = {existing_id}
+                 RETURNING id, name, email, email_verified_at, password, remember_token, created_at, updated_at"
             )
-            .update()
-            .await?;
+            .update_returning_as::<User>()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Failed to verify user via OTP"))?
+        } else {
+            existing
         }
-        existing
     } else {
         let display_name = input
             .name
@@ -410,29 +363,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     };
 
     auth.login(&user).await?;
-
-    if is_inertia {
-        let dest = match take_redirect(input.request(), input.redirect.as_deref()) {
-            Some(path) => path,
-            None => post_auth_destination(user.id as i64).await?,
-        };
-        return Ok(see_other(dest));
-    }
-
-    Ok(Json(json!({
-        "user": AuthUserResponse {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-        }
-    }))
-    .into_response())
-}
-
-fn generate_six_digit_otp() -> String {
-    let mut rng = rand::rng();
-    let code: u32 = rng.random_range(0..1_000_000);
-    format!("{code:06}")
+    signed_in(&user, input.request(), input.redirect.as_deref()).await
 }
 
 pub fn sha256_hex(input: &str) -> String {

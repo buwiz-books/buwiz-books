@@ -1,7 +1,7 @@
 # Books (`laravel-rust`) — v1 Accounting Correctness, Tenancy & Review Gate Specification
 
 **Owner:** Agent 3 (Reviewer & Accounting QA Lead)  
-**Target Stack:** `laravel-rust` 0.2.0 + PostgreSQL + Inertia/React  
+**Target Stack:** `laravel-rust` 0.5.0 + PostgreSQL + Inertia/React  
 **Reference Audits:** `hexuria/buwiz-books` (`CLAUDE.md`, `CODE_REVIEW_findings.md`, `TECH_DEBT_AUDIT.md`, `TESTING.md`, `drizzle/0041–0053`, `drizzle/rls_policies.sql`, `drizzle/rls_hardening.sql`, `tests/integration/`) and `fullstackcrabs/buwiz-forms` (`crates/bir-core/src/integration/models.rs`)
 
 ---
@@ -37,6 +37,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - **Rule:** `f32` and `f64` are **strictly forbidden** anywhere in accounting, reporting, reconciliation, import, or tax calculations.
 - **Representation:**
   - Store amounts in PostgreSQL as `BIGINT` minor units (centavos/cents) or exact `NUMERIC(20, 4)` / `NUMERIC(20, 8)` (see Open Question #1). In Rust, use `i64` minor units or `rust_decimal::Decimal` (never `f64`), serialized over JSON/Inertia as exact decimal strings (e.g., `"1234.56"`) or `{ minor_units: i64, currency: "PHP" }`.
+  - Rounding sends an exact half **away from zero** (`0.125` → `0.13`, `-0.125` → `-0.13`), in Rust (`Decimal::round`), PostgreSQL (`round()`) and the browser (`resources/js/lib/money.ts`) alike. Stored amounts and exchange rates keep 8 decimals; tax rates keep 6.
   - FX conversion of a balanced multi-line entry must use **deterministic residual allocation** so per-line rounding never drifts `SUM(debit)` and `SUM(credit)` apart. The residual absorbs into the largest line on the shorter side; exact amount ties are ordered ascending by account number, account UUID, foreign debit, foreign credit, party UUID, tax-code UUID, dimension UUID, and description, never input position (`None` sorts before `Some` for optional values). Migration callers that attach out-of-band line identity after posting (currently location dimensions) must canonicalize source-line order from immutable evidence before invoking the journal engine.
   - CSV/user money parsing must reject `NaN`, exponential notation (`1e5`), and garbage strings loudly (never coerce to `0`).
 - **Static Ratchet:** CI check / clippy lint or unit test scanning accounting crates for `f32`/`f64`/`as f64` usage on monetary types.
@@ -120,12 +121,15 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
   - `member` (bookkeeper/accountant): Create/edit drafts, post/reverse journals (configurable or allowed per policy), reconcile, view reports; **cannot** manage workspace settings, secrets, webhooks, or members.
 - **No stale cookie/JWT role claims:** Every request resolves `(user_id, workspace_id) -> live role` from `workspace_members` in Postgres. Session cookies carry identity only, never trusted role/membership claims.
 - **Instant revocation:** Removing a member or demoting their role immediately invalidates access on the very next HTTP request and terminates/re-authorizes any active real-time WebSocket/SSE subscriptions for that workspace.
+- **Tokens and webhooks:** Removing a member revokes the API tokens they made and pauses the webhooks they made, in the same transaction. An Owner/Admin can resume a webhook.
 
 ### T3. Invitation Security
-- Invite tokens are generated with >= 256 bits of CSPRNG entropy; store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).
+- Invite tokens are 40 random letters and digits (about 238 bits of CSPRNG entropy); store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).
 - Invitations are **single-use**, **time-limited** (e.g., 7 days), bound to `(workspace_id, invited_email, role)`, and revocable by Owner/Admin.
-- Acceptance runs inside a transaction with row lock (`FOR UPDATE`), verifies email match (case-insensitive normalized), checks expiration & unused status, inserts `workspace_members`, and marks `accepted_at`.
-- Inviting an existing member or creating duplicate pending invites for `(workspace_id, lower(email))` is prevented via partial unique index.
+- Only people with a confirmed email address can accept: the route's `require_verified_email` refuses everyone else.
+- Acceptance runs inside a transaction, verifies email match (case-insensitive normalized), checks expiration & unused status, marks `accepted_at` with a conditional `UPDATE` that only one request can win, and inserts `workspace_members`.
+- Inviting an existing member is refused. An address has at most one open invitation per workspace (partial unique index on `(workspace_id, lower(email))`): inviting it again replaces the role, token, expiry and sender, so only the link in the newest email works. Only an Owner can replace an open invitation that gives the role `owner` and hasn't expired.
+- Removing a member revokes the open invitations to their address and the ones they sent.
 
 ### T4. Real PostgreSQL RLS — Non-Owner Role, `FORCE RLS`, Zero `IS NULL` Bypass
 - **Two DB roles from Day 1:**
@@ -234,7 +238,7 @@ Agent 1 (Backend Rust) and Agent 2 (Frontend Inertia/React) plans and PRs will b
    - Parent reassignment to foreign workspace, different `account_type`, self, or cycle fails.
 6. **Auth, RBAC, Invites & Revocation:**
    - 1 user belongs to Workspace A (`owner`) and Workspace B (`member`); Workspace B rejects admin actions (`403`), Workspace A allows them.
-   - Invite token: hashed at rest, wrong email rejected, expired rejected, second acceptance rejected.
+   - Invite token: hashed at rest, wrong email rejected, unconfirmed email rejected, expired rejected, second acceptance rejected.
    - Removing a member or demoting `admin -> member` takes effect on the **very next request** (no cookie grace window).
    - Cannot demote or remove the last `owner` of a workspace.
 7. **Concurrency, Sequences & Webhooks/Real-Time:**

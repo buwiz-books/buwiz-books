@@ -1,6 +1,6 @@
 # Books — Frontend v1 UI/UX & Inertia React Port Plan
 
-**Target Stack:** Laravel for Rust (`laravel-rust` 0.2.0) + Inertia React (`@inertiajs/react` 3.8 + React 19 + Vite Plus + Tailwind CSS 4)  
+**Target Stack:** Laravel for Rust (`laravel-rust` 0.5.0) + Inertia React (`@inertiajs/react` 3.8 + React 19 + Vite Plus + Tailwind CSS 4)  
 **Reference Repo:** `hexuria/buwiz-books` (audited at `/home/ubuntu/repos/buwiz-books`)  
 **Role:** Agent 2 (Frontend Inertia/React Engineer)
 
@@ -44,7 +44,7 @@ All design tokens, dark-mode overrides, responsive safe areas, horizontal scroll
 
 | v1 Screen / Route | Reference Route(s) in `buwiz-books` | Source Components to Port | Port Effort |
 |---|---|---|---|
-| **Auth & Onboarding**<br>`/login`, `/onboarding`, `/workspaces/create`, `/workspaces/join` | `src/routes/login.tsx`<br>`src/routes/onboarding.tsx`<br>`src/routes/create-organization.tsx`<br>`src/routes/organizations.join.tsx` | `src/components/auth/AuthStyles.css`, inline OTP/password form, workspace creation wizard, invite acceptance flow | **Adapt** (replace Better Auth client with Inertia `useForm` POST to Laravel Rust auth/invite controllers) |
+| **Auth & Onboarding**<br>`/login`, `/forgot-password`, `/reset-password/{token}`, `/verify-email`, `/onboarding`, `/workspaces/create`, `/workspaces/join` | `src/routes/login.tsx`<br>`src/routes/onboarding.tsx`<br>`src/routes/create-organization.tsx`<br>`src/routes/organizations.join.tsx` | `src/components/auth/AuthStyles.css`, inline OTP/password form, email confirmation, workspace creation wizard, invite acceptance flow | **Adapt** (replace Better Auth client with Inertia `useForm` POST to Laravel Rust auth/invite controllers) |
 | **App Shell & Workspace Switcher**<br>(Persistent Inertia Layout) | `src/routes/__root.tsx` | `src/components/AppSidebar.tsx` (trimmed to v1 nav), `src/components/OrganizationSwitcher.tsx`, `src/components/SidebarContext.tsx`, `src/components/ThemeContext.tsx`, `src/components/ui/Toast.tsx`, `src/components/error/AppErrorBoundary.tsx` | **Adapt** (`Link`/`usePage` from `@inertiajs/react`; switcher posts to `/workspaces/{id}/switch` with Inertia `router.post`) |
 | **Overview Dashboard**<br>`/` | `src/routes/index.tsx` | KPI StatCards (Cash on hand, MTD Net Income, Rev/Exp, Unreconciled count — replacing AR/AP invoice/bill cards for v1) + Recent Transactions feed | **Adapt** (read directly from Inertia page props) |
 | **Transaction Ledger & General Ledger**<br>`/transactions` | `src/routes/transactions.tsx` | `src/components/ledger/LedgerHeader.tsx` (View/Edit pill toggle, maximize, COA sidebar toggle)<br>`AccountSidebar.tsx` (collapsible COA tree + live balances + multi-check)<br>`AccountSummaryCard.tsx`, `DateRangeNavigator.tsx`, `LedgerSearchBar.tsx`, `LedgerFilters.tsx`<br>`LedgerRow.tsx` (11-column CSS grid `LEDGER_GRID_COLS` + mobile card mode + inline edit comboboxes)<br>`AccountGroupedList.tsx` (General Ledger grouped-by-account view)<br>`BalancesView.tsx`, `InlineEditBar.tsx`, `BatchActionBar.tsx`, `MatchConfirmModal.tsx`, `ManageCloseModal.tsx`<br>`src/components/transactions/ImportBankTransactionsModal.tsx`, `ImportJournalEntriesModal.tsx`<br>`src/components/smart-date-filter/*` | **UI Verbatim / Data Adapted** (URL query state via `router.get(..., { preserveState: true, replace: true })`; inline/batch mutations via Inertia `router.post`/`patch` or JSON endpoints) |
@@ -93,7 +93,7 @@ Located in `src/components/ui/` and `src/hooks/`:
 ```ts
 export interface SharedProps {
   auth: {
-    user: { id: string; name: string; email: string } | null;
+    user: { id: string; name: string; email: string; email_verified: boolean } | null;
   };
   workspace: {
     id: string;

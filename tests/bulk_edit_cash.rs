@@ -116,6 +116,7 @@ async fn books(app: &Application) -> Books {
     let owner = create!(User {
         name: "Ana Reyes",
         email: "bulk-cash@example.com",
+        email_verified_at: laravel::now(),
         password: &password
     })
     .await

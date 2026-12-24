@@ -5,6 +5,7 @@ use laravel::inertia::{Inertia, props};
 use laravel::mail;
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
+use laravel::task;
 use laravel::time::Timestamp;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
@@ -16,6 +17,9 @@ use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::mail::WorkspaceInvitationMailable;
 use crate::models::{User, WorkspaceInvitation, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
+
+const UNKNOWN_LINK: &str = "This invitation link doesn't work. If this workspace invited you more than once, use the \
+                            link in the newest email. Otherwise, ask a workspace admin for a new invitation.";
 
 #[derive(Deserialize, Validate)]
 #[validate(authenticated)]
@@ -67,50 +71,8 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
     let invite_id = str::uuid();
     let ws_id = current.workspace.id;
     let actor_user_id = user.id as i64;
-    let role_str = invite_role.as_str().to_string();
+    let actor_role = current.role;
     let email = input.email.trim().to_lowercase();
-
-    let invitation: Option<WorkspaceInvitation> =
-        with_workspace_context(ws_id, Some(actor_user_id), current.role, async move |_ctx| {
-            let already_member: bool = db::query!(
-                "SELECT EXISTS(
-                     SELECT 1
-                     FROM workspace_members wm
-                     INNER JOIN users u ON u.id = wm.user_id
-                     WHERE wm.workspace_id = {ws_id}
-                       AND LOWER(u.email) = {email}
-                 )"
-            )
-            .scalar::<bool>()
-            .await?
-            .unwrap_or(false);
-
-            if already_member {
-                return Ok(None);
-            }
-
-            let created: WorkspaceInvitation = db::query!(
-                "INSERT INTO workspace_invitations (
-                     id, workspace_id, email, role, token_hash, invited_by, expires_at
-                 )
-                 VALUES (
-                     {invite_id}, {ws_id}, {email}, {role_str}, {token_hash}, {actor_user_id},
-                     now() + INTERVAL '7 days'
-                 )
-                 RETURNING id, workspace_id, email, role, token_hash, invited_by,
-                           expires_at, accepted_at, revoked_at, created_at, updated_at"
-            )
-            .insert_returning_as()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("Failed to create invitation"))?;
-
-            Ok(Some(created))
-        })
-        .await?;
-
-    let Some(invitation) = invitation else {
-        laravel::abort!(422, "User is already a member of this workspace");
-    };
 
     let app_url = std::env::var("APP_URL")
         .ok()
@@ -129,7 +91,52 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
         token: raw_token,
         accept_url,
     };
-    mail::to(&invitation.email).send(mailable).await?;
+
+    let invitee = email.clone();
+    with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
+        ensure_can_be_invited(ws_id, &invitee, actor_role).await
+    })
+    .await?;
+
+    // The new invitation replaces the last one, which has to keep working when the email can't be sent. A spawned task
+    // finishes even when the sender leaves the page, so a link that was sent is stored too.
+    let invitation: Option<WorkspaceInvitation> = task::spawn(async move {
+        mail::to(&email).send(mailable).await?;
+        with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
+            let (role, sender_role) = (invite_role.as_str(), actor_role.as_str());
+            let can_manage_owners = actor_role.can_manage_owners();
+            // The sender may have lost their role since the request began. The lock makes a removal of the sender wait,
+            // so that it revokes this invitation too.
+            db::query!(
+                "INSERT INTO workspace_invitations (
+                     id, workspace_id, email, role, token_hash, invited_by, expires_at
+                 )
+                 SELECT {invite_id}, workspace_id, {email}, {role}, {token_hash}, user_id, now() + INTERVAL '7 days'
+                 FROM workspace_members
+                 WHERE workspace_id = {ws_id} AND user_id = {actor_user_id} AND role = {sender_role}
+                 FOR SHARE
+                 ON CONFLICT (workspace_id, lower(email)) WHERE accepted_at IS NULL AND revoked_at IS NULL
+                 DO UPDATE SET role = EXCLUDED.role, token_hash = EXCLUDED.token_hash,
+                               invited_by = EXCLUDED.invited_by, expires_at = EXCLUDED.expires_at, updated_at = now()
+                 WHERE workspace_invitations.role <> 'owner'
+                    OR workspace_invitations.expires_at <= now()
+                    OR {can_manage_owners}
+                 RETURNING id, workspace_id, email, role, token_hash, invited_by,
+                           expires_at, accepted_at, revoked_at, created_at, updated_at"
+            )
+            .insert_returning_as()
+            .await
+        })
+        .await
+    })
+    .await??;
+
+    let Some(invitation) = invitation else {
+        laravel::abort!(
+            409,
+            "Your role or this person's invitation has just changed. Reload the page and try again."
+        );
+    };
 
     Ok(saved(
         is_inertia,
@@ -149,6 +156,48 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
     ))
 }
 
+/// Refuses someone who is a member already, and an invitation as an owner that only an owner may replace.
+async fn ensure_can_be_invited(ws_id: Uuid, email: &str, sender_role: WorkspaceRole) -> laravel::Result<()> {
+    let already_member: bool = db::query!(
+        "SELECT EXISTS(
+             SELECT 1
+             FROM workspace_members wm
+             INNER JOIN users u ON u.id = wm.user_id
+             WHERE wm.workspace_id = {ws_id}
+               AND LOWER(u.email) = {email}
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if already_member {
+        laravel::abort!(422, "User is already a member of this workspace");
+    }
+
+    let invited_as_owner: bool = db::query!(
+        "SELECT EXISTS(
+             SELECT 1
+             FROM workspace_invitations
+             WHERE workspace_id = {ws_id}
+               AND LOWER(email) = {email}
+               AND role = 'owner'
+               AND accepted_at IS NULL
+               AND revoked_at IS NULL
+               AND expires_at > now()
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if invited_as_owner && !sender_role.can_manage_owners() {
+        laravel::abort!(
+            409,
+            "This person is invited as an owner. Only an owner can change that."
+        );
+    }
+    Ok(())
+}
+
 pub async fn destroy(
     auth: Auth<User>,
     Params((_slug, invitation_id)): Params<(String, Uuid)>,
@@ -164,23 +213,9 @@ pub async fn destroy(
 
     let ws_id = current.workspace.id;
     let actor_user_id = user.id as i64;
-    let role: Option<String> = with_workspace_context(ws_id, Some(actor_user_id), current.role, async move |_ctx| {
-        db::query!("SELECT role FROM workspace_invitations WHERE id = {invitation_id} AND workspace_id = {ws_id}")
-            .scalar()
-            .await
-    })
-    .await?;
-    let Some(role) = role else {
-        laravel::abort!(404, "Invitation not found");
-    };
-    if role == WorkspaceRole::Owner.as_str() {
-        user.authorize(WorkspacePolicy::manage_owners, &current.workspace)
-            .await?;
-    }
-
-    let already_accepted = with_workspace_context(ws_id, Some(actor_user_id), current.role, async move |_ctx| {
-        // The lock settles a revoke against an accept of the same invitation.
-        let invitation: WorkspaceInvitation = db::query!(
+    with_workspace_context(ws_id, Some(actor_user_id), current.role, async move |_ctx| {
+        // The lock settles a revoke against an accept or a replacement of the same invitation.
+        let invitation: Option<WorkspaceInvitation> = db::query!(
             "SELECT id, workspace_id, email, role, token_hash, invited_by,
                     expires_at, accepted_at, revoked_at, created_at, updated_at
              FROM workspace_invitations
@@ -188,13 +223,18 @@ pub async fn destroy(
              FOR UPDATE"
         )
         .select_one_as()
-        .await?
-        .ok_or_else(|| laravel::Error::msg("Invitation not found"))?;
+        .await?;
+        let Some(invitation) = invitation else {
+            laravel::abort!(404, "Invitation not found");
+        };
+        if invitation.role == WorkspaceRole::Owner.as_str() && !current.role.can_manage_owners() {
+            laravel::abort!(403, "Only an owner can revoke an invitation that gives the role Owner");
+        }
         if invitation.accepted_at.is_some() {
-            return Ok(true);
+            laravel::abort!(409, "This invitation was already accepted. Remove the member instead.");
         }
         if invitation.revoked_at.is_some() {
-            return Ok(false);
+            return Ok(());
         }
 
         db::query!(
@@ -212,12 +252,9 @@ pub async fn destroy(
         )
         .insert()
         .await?;
-        Ok(false)
+        Ok(())
     })
     .await?;
-    if already_accepted {
-        laravel::abort!(409, "This invitation was already accepted. Remove the member instead.");
-    }
 
     Ok(saved(is_inertia, Redirect::back(), Json(json!({ "revoked": true }))))
 }
@@ -249,7 +286,7 @@ pub async fn show(inertia: Inertia, Params(token): Params<String>, request: Requ
                     "Invitations/Show",
                     props! {
                         invitation => Value::Null,
-                        error => "This invitation link is invalid, expired, or has already been revoked.",
+                        error => UNKNOWN_LINK,
                     },
                 )
                 .into_response());
@@ -332,7 +369,7 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
         .await?;
 
         let Some(row) = row else {
-            return Ok(Err((StatusCode::NOT_FOUND, "Invitation not found")));
+            return Ok(Err((StatusCode::NOT_FOUND, UNKNOWN_LINK)));
         };
 
         if row.revoked_at.is_some() || row.accepted_at.is_some() || row.is_expired {
@@ -368,6 +405,7 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
             "UPDATE workspace_invitations
              SET accepted_at = now(), updated_at = now()
              WHERE id = {invite_id}
+               AND token_hash = {token_hash}
                AND accepted_at IS NULL
                AND revoked_at IS NULL
                AND expires_at > now()"
@@ -392,6 +430,10 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
 
     let (workspace_slug, role) = match outcome {
         Ok(res) => res,
+        // The invitation page says why the link doesn't work any more.
+        Err((StatusCode::NOT_FOUND | StatusCode::GONE, _)) if is_inertia(&request) => {
+            return Ok(Redirect::back().into_response());
+        }
         Err((StatusCode::NOT_FOUND, msg)) => laravel::abort!(404, "{msg}"),
         Err((StatusCode::FORBIDDEN, msg)) => laravel::abort!(403, "{msg}"),
         Err((StatusCode::CONFLICT, msg)) => laravel::abort!(409, "{msg}"),

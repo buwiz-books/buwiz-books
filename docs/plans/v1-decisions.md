@@ -9,6 +9,9 @@ This document is the canonical v1 contract shared by Agent 1 (Backend Rust), Age
    - Last-owner protection enforced transactionally.
 2. **v1 Authentication:**
    - **Email + Password** (`laravel::auth` session guard) **AND** **Email OTP** (6-digit hashed, single-use, expiring code).
+   - People confirm their email address with a 6-digit code before they create a workspace, join one or invite someone. Signing in with an Email OTP confirms it too.
+   - People set or replace a password with an emailed link. It works once, for 60 minutes, and confirms the address. The new password signs them out in every other browser.
+   - Password tries, codes and password links are each limited to 10 an hour and 30 a day per address, whatever the network. Browsers that were signed in to the account share limits of their own, so a stranger can't use them up. Each code allows five tries.
    - Mail transport: **AWS SES** (`ses` feature) or **Resend** HTTP API in production; Laravel `log` mail driver locally for zero-config dev/testing.
 3. **Multi-Currency + Selectable Functional Currency:**
    - Each workspace selects its **functional (base) currency** at creation (e.g., `PHP`, `USD`).
@@ -31,7 +34,7 @@ This document is the canonical v1 contract shared by Agent 1 (Backend Rust), Age
 | **Invitation routes** | `GET /invitations/{token}` (view) and `POST /invitations/{token}/accept`. |
 | **Posted entry immutability** | Drafts: `PUT`/`DELETE /w/{slug}/transactions/{id}` + `POST /w/{slug}/transactions/{id}/post`. Posted entries: `POST /w/{slug}/transactions/{id}/amend` (atomic reversal + replacement) & `POST /w/{slug}/transactions/{id}/void`. Inline edit on posted rows is strictly limited to `memo`, `department_id`, `location_id`, `line_description`. |
 | **Reconciliation clearing** | Single unified `reconciliation_matches` table with `UNIQUE (journal_line_id)` (eliminates dual-table clearing bugs), rejecting mixed-sign splits and releasing claims when a statement line is ignored. |
-| **Strict PostgreSQL RLS** | Non-owner `app_runtime` role (`NOBYPASSRLS`) + `FORCE ROW LEVEL SECURITY` with **zero `IS NULL` bypass** across ALL tenant tables AND `workspace_secrets`, `workspace_members`, `workspace_invitations`. Separate `admin` connection only for migrations/seeders/auth/invite lookup/inbound webhook verification. Schema-audit test asserts zero unpoliced tables. |
+| **Strict PostgreSQL RLS** | Non-owner `app_runtime` role (`NOBYPASSRLS`) + `FORCE ROW LEVEL SECURITY` with **zero `IS NULL` bypass** across ALL tenant tables AND `workspace_secrets`, `workspace_members`, `workspace_invitations`. Separate `admin` connection only for the work listed in `backend-plan.md` §2.4. Schema-audit test asserts zero unpoliced tables. |
 | **Period lock** | `workspaces.timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Manila'` to prevent UTC month-end drift; check both `old_date` and `new_date` on draft date moves; enforce `assert_date_open` on batch ops and CSV import. |
 | **Real-time channel & events** | Private Reverb channel `private-workspaces.{workspace_id}` with post-commit dot-case events: `journal.posted`, `journal.voided`, `journal.amended`, `reconciliation.updated`, `reconciliation.finalized`, `period.closed`, `period.reopened`, `account.updated`, `category_mapping.updated`, `member.updated`. |
 | **Settings & `buwiz-forms` readiness** | Settings (`/w/{slug}/settings`) includes General, Members & Invites, Category Mappings, and Webhooks tabs. Categories/tax codes carry `bir_income_category`, `vat_classification`, `is_vat_exempt`, `default_atc_code` aligned to `buwiz-forms::UniversalTaxPayload`, exposed via `GET /api/v1/workspaces/{workspace}/tax-summary` + JSON export + webhooks. |

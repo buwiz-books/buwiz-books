@@ -22,6 +22,7 @@ async fn create_user(email: &str) -> User {
     create!(User {
         name: "Mapping Review Tester",
         email,
+        email_verified_at: laravel::now(),
         password: &password,
     })
     .await

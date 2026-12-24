@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, router } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { Building2, Check, ChevronDown, Plus, Search, Settings } from 'lucide-react';
 import { WORKSPACE_ROLE_META } from '@/lib/constants';
 import { canManageWorkspace, workspacePath } from '@/types/books';
-import type { WorkspaceSummary } from '@/types/books';
+import type { SharedProps, WorkspaceSummary } from '@/types/books';
 
 export interface OrganizationSwitcherProps {
     workspace: WorkspaceSummary | null;
@@ -25,6 +25,7 @@ export function OrganizationSwitcher({
     collapsed = false,
     currentUrl = '',
 }: OrganizationSwitcherProps) {
+    const { auth } = usePage<SharedProps>().props;
     const [open, setOpen] = useState(false);
     const [search, setSearch] = useState('');
     const containerRef = useRef<HTMLDivElement>(null);
@@ -188,7 +189,11 @@ export function OrganizationSwitcher({
                             </Link>
                         )}
                         <Link
-                            href="/workspaces/create"
+                            href={
+                                auth.user?.email_verified
+                                    ? '/workspaces/create'
+                                    : '/verify-email?redirect=/workspaces/create'
+                            }
                             onClick={() => setOpen(false)}
                             className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-[#2a9d8f] transition-colors hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                         >

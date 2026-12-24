@@ -10,6 +10,8 @@ pub fn configure() -> ApplicationBuilder {
     crate::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
+            // Admin work must stay in the test's own database, even when `.env` names an admin login.
+            ("ADMIN_DATABASE_URL", ""),
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "true"),
             ("BCRYPT_ROUNDS", "4"),
