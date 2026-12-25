@@ -1,0 +1,935 @@
+# Step 1: One evening, in 15 pull requests
+
+**Status:** exact list, not started. 0 of 15 pull requests are merged. Nothing is built before the owner says "start".
+
+Written on December 24, 2026. The code was read at commit `68378e3` of `main`. A second reader checked 64 statements of the first version against the code. Five were wrong and twelve were too weak. The text below has the corrections. Nobody has run anything yet: see "Not checked".
+
+"Exists" means: the file is there at this commit. "New" means: this step makes it. Evidence is written as path:line at this commit. Names come from [the one list](../spec.md#step-1-one-evening). The people and the amounts come from [the example](../example.md). They are invented. "The keeper" is the person who keeps the books for all three businesses.
+
+Pictures: [One evening](https://claude.ai/artifact/X3EHHh972sUNwesND2LwHS) and [Actions](https://claude.ai/artifact/PLPA7w2TFRK1qS55xbZWm5). They are private pages, see [pictures.md](../pictures.md).
+
+## What a person can do after step 1
+
+1. At closing time the phone asks "How was today?". If the day stays open, it asks once more at 8 in the morning.
+2. Jen says one sentence in Tagalog or English, or she fills boxes. One card comes back with 3,850 sold.
+3. She presses Save. The journal gets four entries for the day, and one small entry for the box at home. One Undo takes everything back.
+4. The Carwash and the Software close their day too, with the same boxes.
+5. The keeper sees all three on one page: 13,050, only to look at. Nothing is ever saved without a press.
+
+## It is ready when
+
+- [ ] Jen closes the day in less than two minutes
+- [ ] 40 evening sentences, five times each, and not one wrong amount
+- [ ] After Undo every sum is as before
+- [ ] Only invited people can come in
+- [ ] Ice typed in the morning and said in the evening is one cost
+- [ ] No old page can change a day that was saved
+- [ ] Two phones can not save the same day
+
+## The stop after step 1
+
+Seven evenings when the shop is open, with a real shop owner and a real drawer. If the evening is used on five of the seven, step 2 starts. If not, the evening is changed, not the engine.
+
+## The pull requests
+
+Size counts code and tests together: S is up to about 300 lines, M up to about 900, L up to about 1,800. It is a guess.
+
+| No. | Title | Size | Needs | What you can try after it | Merged as |
+|---|---|---|---|---|---|
+| 1 | Only invited people come in | M | nothing | Open the app in a private window: there is no "Create an account". Invite Jen: she comes in. | — |
+| 2 | The app on your phone, in English and Tagalog | M | nothing | Put Books on your Home Screen, choose Tagalog, open it the next day: you are still signed in. | — |
+| 3 | The journal is ready for cards | L | nothing | Nothing new to see. The old pages and reports are the same. | — |
+| 4a | Lists of accounts for a business without VAT | S | nothing | Make a new business without VAT: its list has no VAT account, and one account for what the owner takes. | — |
+| 4b | The door, with two actions: a shop and a cost | L | 3, 4a | Nothing new to see. The tests save "Ice 90" and count the entries. | — |
+| 5 | Undo, and every sum is as before | M | 4b | Nothing new to see. The tests compare each report before and after Undo. | — |
+| 6 | The first cards on the phone: shop, cost, Undo | L | 2, 5 | Make a practice business and a shop. Save "Ice 90", tap Save twice: one entry. Press Undo. | — |
+| 7 | A copy each night that really comes back | M | nothing | Bring one copy back on another machine. It says "Same". | — |
+| 8 | The sum, the first numbers and Close the day | L | 5 | Nothing new to see. The tests close the three evenings: 3,850, 4,200 and 5,000. | — |
+| 9 | The page Today: close the day with boxes | L | 6, 8 | Close a day of each business with boxes. Fix the market to 1,400. Press Undo. Press "We were closed". | — |
+| 10 | All my businesses, and one question at a time | M | 9 | See 13,050 and "Jen closed the Carinderia". Answer once what "ice" is. | — |
+| 11 | What the AI may cost in one day | M | nothing | Set the most money for one day in the AI settings. | — |
+| 12 | Cut the numbers, check the answer, 40 sentences | M | 8 | Nothing new to see. The 40 sentences run without any AI. | — |
+| 13 | One sentence fills the card | L | 9, 10, 11, 12 | Type or say the evening in Tagalog. The card comes back with 3,850. Press Save. | — |
+| 14 | The phone asks at closing time, and once at 8 | L | 2, 10 | Your phone rings at closing time. A tap opens Today. | — |
+
+1, 2, 3, 4a, 7 and 11 can be built side by side. They need no answer from the owner, only "start". 2 is the first one that shows something new. 7 comes before real numbers go in. 11 comes before the AI reads a sentence. The number is the order of merging.
+
+### Rules for all 15
+
+- Each one can be merged alone. After it, main works and the old pages look the same.
+- One door for every change: who is it, may they do this, is every blank filled, did it come before, is the month open, alone or ask first.
+- The check, the work, the journal entry and the receipt are one database transaction. No mail, no push and no AI call happens inside it.
+- Money is NUMERIC(20,8) in the database and Decimal in the code. The browser sends money as text. It never calculates.
+- No country check in new code. A country rule is a line of data with a first day and a source.
+- Every new table: `id UUID PRIMARY KEY`, filled by the app. `workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE`. `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`. `UNIQUE (workspace_id, id)`. A link to another table of a business is a double key `(workspace_id, x_id) REFERENCES x (workspace_id, id) ON DELETE RESTRICT`. ENABLE and FORCE ROW LEVEL SECURITY. `CREATE POLICY tenant_isolation_<table> ON <table> FOR ALL TO app_runtime USING (workspace_id = current_workspace_id()) WITH CHECK (workspace_id = current_workspace_id())`. A user is `BIGINT REFERENCES users(id)`. Below, only the other columns are written.
+- A table that must keep its rows takes the rights it does not need away from the app login, with its own REVOKE in the migration that makes it. Evidence: database/migrations/2026_12_05_000009_enable_strict_rls_and_app_runtime.rs:36-40, tests/rls_and_schema_audit.rs:34-93.
+- A migration is a Rust file with `pub async fn migrate(tx: &mut Transaction<'_>)`. In SQL text the braces are written twice. The newest one today is 2027_02_01_000001. Ours are numbered by pull request. If 11 is merged before 8, the framework still runs the older number later.
+- Every pull request runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. With front-end files also `npm run types:check`, `npm run check`, `npm run build` and `npm run test:frontend`. CI does not run the last one (.github/workflows/ci.yml), so we run it by hand.
+- Pictures are 360 wide and desktop, light and dark, with a short recording. They come from the test browser, never from a personal browser. They show only the example.
+- A new field on User, Workspace or FinancialAccount breaks every place that builds this type from a fixed list of columns. It compiles, and then it fails when it runs, also for an Option (laravel-rust-database 0.5.0, src/db/row.rs:22). So look for all those lists first, also in tests/.
+- A `pub(crate)` function that nobody uses yet carries `#[cfg_attr(not(test), expect(dead_code, reason = "..."))]`. A `pub` function, or one that is used, must not carry it: then the lint fails.
+- Every pull request says its verification impact, as .github/pull_request_template.md asks.
+
+### Defaults in use
+
+This list is planned on nine defaults that the owner has not confirmed: D-01 to D-08, and D-10. They are in [open-questions.md](../open-questions.md#defaults-in-use). A change there changes this list.
+
+## 1. Only invited people come in
+
+**Why.** After this step real numbers go into the app. Accounts and businesses are opened by invitation. The rule is a setting on the server and needs no code change later.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| src/config/services.rs | exists | New section SignUp. BOOKS_SIGN_UP may be missing. BOOKS_FOUNDERS is a list of addresses. It lives only on the server. |
+| src/sign_up.rs | new | mode_for(environment, setting): missing means open in local and testing, invited everywhere else. An unknown word means invited. is_founder(email). may_open_account(email): open mode, a founder, or a living invitation for this address. |
+| src/lib.rs | exists | Declare the module. |
+| src/http/handlers/auth.rs | exists | register, request_otp and verify_otp ask may_open_account. The sentence is "Ask the owner of your business for an invitation." |
+| src/http/handlers/workspaces.rs | exists | store: in invited mode only a founder opens a business. In open mode everybody can, because 46 old test files open one as a normal person. create gets mayCreate by the same rule. |
+| src/http/middleware/handle_inertia_requests.rs | exists | Share sign_up_open. |
+| resources/js/pages/Welcome.tsx, resources/js/pages/Auth/Login.tsx | exists | Hide "Create an account" when sign_up_open is false. |
+| resources/js/pages/Workspaces/Create.tsx | exists | Without mayCreate: "You are in no business yet. Ask the owner for an invitation." |
+| resources/js/types/books.ts | exists | The new shared field. |
+| README.md | exists | Two rows for the settings. |
+| tests/invited_only.rs | new | The tests below. |
+| tests/invitations.rs | exists | One more test. |
+
+**Migration.** None.
+
+**Routes.** No new route.
+
+**Tests**
+
+- `a_stranger_gets_no_account`: four ways in, 0 rows in users.
+- `an_invited_person_opens_an_account_and_joins`: Jen is invited as owner of the Carinderia: 1 user more, 1 member more.
+- `an_old_or_taken_back_invitation_opens_nothing`: 422 two times, 0 new users.
+- `only_a_founder_opens_a_business`: in invited mode the founder gets 201 three times, Jen gets 403, there are still 3 businesses. In open mode Jen gets 201.
+- `a_live_server_is_invited_only_without_any_setting`: production and staging give invited, local and testing give open, a wrong word gives invited.
+
+**Done when**
+
+- All old tests for sign-in, invitations and passwords are green without a change.
+- BOOKS_FOUNDERS is set on the server before the deploy. Without it nobody can open a new business. People with an account keep working.
+
+**Evidence.** src/routes/web.rs:27-41, 47-66. src/http/handlers/auth.rs:195-227 (register), 282-304 (request_otp), 306-367 (verify_otp), 174-193 (where a person without a business lands). src/http/handlers/workspaces.rs:113-230 (store), 232-246 (create). src/http/handlers/invitations.rs:114 (7 days), 118 (one open per address). src/config/services.rs:9-17. resources/js/pages/Welcome.tsx:32-35. resources/js/pages/Auth/Login.tsx:393-396. resources/js/pages/Invitations/Show.tsx:151 (the invited way in stays).
+
+## 2. The app on your phone, in English and Tagalog
+
+**Why.** Jen will open this app every evening on her phone, not on a desktop. It needs an icon, her language, and a sign-in that stays. A phone gets a knock only from an app on the Home Screen (iPhone, from iOS 16.4). This is also the first thing you can see.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| lang/fil.json | new | One flat file. The English text is the key, Tagalog is the value. Server and pages read the same file. |
+| resources/js/lib/texts.ts, resources/js/lib/texts.test.ts | new | t(text, values) and useTexts(). A missing text shows English. |
+| src/http/middleware/set_language.rs | new | Language of the request: the person, else the browser, else English. |
+| src/http/middleware/mod.rs, src/app.rs | exists | Add it to the web list. |
+| src/http/middleware/handle_inertia_requests.rs | exists | Share locale and locale_chosen. |
+| src/models/user.rs | exists | Field locale: Option<String>. |
+| src/http/handlers/auth.rs | exists | locale in the three column lists that build a User. A code sign-in is remembered, with a tick that is on. After sign-in the page of the link opens. |
+| src/http/handlers/language.rs | new | GET /account and PATCH /account/language. |
+| src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and routes. |
+| resources/js/layouts/SimpleLayout.tsx | new | One column on a phone, two from 1024 px. No assistant. |
+| resources/js/components/SimpleMenu.tsx, resources/js/components/SimpleMenu.test.tsx | new | Today, All my businesses, Language, This phone, For the bookkeeper, Sign out. A line shows only when its page exists. |
+| resources/js/pages/Account/Show.tsx | new | Name and language. The first page in the new frame. |
+| resources/js/components/assistant/AssistantLayout.tsx | exists | Not on pages in the new frame. |
+| resources/js/components/AppSidebar.tsx | exists | One line: My account. |
+| resources/js/pages/Auth/Login.tsx | exists | "Stay signed in on this phone" also for the code. |
+| public/manifest.webmanifest, public/icons/icon-192.png, public/icons/icon-512.png, public/icons/apple-touch-icon.png | new | Name Buwiz Books, short name Books, start at /home, standalone. |
+| public/sw.js, public/offline.html, resources/js/lib/serviceWorker.ts | new | The service worker keeps one page only: "No internet". It never keeps a page with amounts. |
+| resources/js/components/AddToHomeScreen.tsx | new | Three steps for the iPhone. |
+| resources/views/app.html | exists | Language of the page, manifest, icon. |
+| README.md | exists | The folders public/ and lang/ go to the server with the program. |
+| tests/language.rs, tests/home_screen.rs | new | The tests below. |
+| tests/auth_and_workspaces.rs | exists | Three more tests. |
+| tests/rbac_and_last_owner.rs, tests/phase4_inertia_settings_timezone_smoke.rs | exists | locale in the column list that builds a User (lines 14 and 311). |
+
+**Migration.** `2027_02_02_000001_add_locale_to_users.rs`: `ALTER TABLE users ADD COLUMN locale TEXT NULL CHECK (locale ~ '^[a-z]{2,3}$')`. Empty means: not chosen yet. The app asks once, at the first opening.
+
+**Routes.** GET /account. PATCH /account/language.
+
+**Tests**
+
+- `every_text_on_the_new_pages_has_tagalog`: 0 texts are missing in lang/fil.json.
+- `a_person_picks_tagalog_and_it_stays`: the page has lang fil. Another person still has en.
+- `an_unknown_language_is_refused`: xx gives 422, the field stays empty.
+- `sign_in_with_a_code_still_builds_a_user`: all three column lists fit the User.
+- `a_code_sign_in_is_remembered`: 3 hours later the person is still signed in.
+- `without_the_tick_it_is_not_remembered`: 3 hours later the person signs in again.
+- `a_guest_lands_on_the_page_of_the_link`: a link to another website is still refused.
+- `the_menu_has_one_line_for_the_bookkeeper`: exactly 1 link to the old pages.
+- `the_manifest_is_complete`, `the_service_worker_is_served_from_the_root`, `the_service_worker_keeps_one_page_only`: 1 stored page after 3 visits.
+
+**Done when**
+
+- The icon opens the app without the browser bar on one Android phone and one iPhone.
+- Without internet the offline page comes.
+- Old pages look the same, except one line in the side menu.
+
+**Evidence.** resources/views/app.html:2 (fixed lang), 4-8 (no manifest). src/models/user.rs:6-19. src/http/handlers/auth.rs:318, 338, 358 (column lists), 363-366 (code sign-in), 229-234 (password sign-in remembers), 240-247 (redirect). src/http/middleware/handle_inertia_requests.rs:119-127. src/app.rs:34-38. resources/js/app.tsx:14-29. resources/js/components/assistant/AssistantLayout.tsx:14-23. README.md:199. public/ holds only favicon.ico. There is no lang/ folder.
+
+## 3. The journal is ready for cards
+
+**Why.** A card saves through the door. So the journal must know four things first: the day that counts for tax, which entries belong to the door, the proof of each save, and how to post only the difference.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_03_000001_add_tax_day_and_keep_door_entries.rs | new | See below. |
+| database/migrations/2027_02_03_000002_create_action_receipts_and_entry_sources.rs | new | See below. |
+| src/accounting/journal.rs | exists | create_door_entry: takes one place (location) for each line, an optional tax_day and an optional reverses (the id of the entry that is taken back). It writes all three while the entry is still a draft, with source 'system', and then posts at once, because after posting the database refuses a change. link_take_back sets only reversed_by_journal_id on the old entry, after the new one is posted. is_door_entry. fetch_header_for_update answers for 'system': "This entry was saved with a card. Take it back there." |
+| src/accounting/reports.rs | exists | tax_summary reads COALESCE(jh.tax_day, jh.entry_date) in its five queries. No other report changes. |
+| src/actions/mod.rs, src/actions/books.rs | new | show(record, version, parts): adds up the posted lines that the bridge links, takes them away from the wanted lines, and posts the rest. No rest means no entry. It compares by account, person, tax code and place. When only one entry stands for a part and the part goes back to nothing, the new entry is its exact opposite, and the two are linked. |
+| src/actions/books_tests.rs | new | Tests inside the crate. Everything that needs create_door_entry stands here. |
+| src/lib.rs | exists | pub mod actions. |
+| src/http/handlers/transactions.rs | exists | show gets savedByCard. |
+| resources/js/pages/Transactions/Show.tsx | exists | For such an entry: no Void, no Amend, one line "Saved with a card. Change it there." |
+| tests/tax_summary.rs | exists | Three more tests, with entries made in plain SQL. |
+| tests/door_entries.rs, tests/action_tables.rs | new | The tests below. They stand outside the crate, so they make a 'system' entry with plain SQL: first a draft with its lines, then posted. |
+
+**Migration 1.** `ALTER TABLE journal_headers ADD COLUMN tax_day DATE`. No default, no fill of old rows. `CREATE INDEX idx_journal_headers_ws_tax_day ON journal_headers (workspace_id, (COALESCE(tax_day, entry_date)))`. Write two functions again. enforce_journal_header_immutability: tax_day never changes after posting. For a posted entry with source 'system' the only change is reversed_by_journal_id from empty to a value. enforce_journal_line_immutability: for a posted entry with source 'system' every UPDATE of a line is refused. Both raise with ERRCODE check_violation, as today.
+
+**Migration 2**
+
+- `action_receipts`: action TEXT NOT NULL. action_version INTEGER NOT NULL CHECK (> 0). effect TEXT NOT NULL CHECK (IN 'set','book','send'). repeat_key TEXT NOT NULL, 8 to 120 letters. request_hash TEXT NOT NULL, 64 hex letters. blanks JSONB NOT NULL. before JSONB. records JSONB NOT NULL DEFAULT '[]'. started_by TEXT NOT NULL DEFAULT 'person' CHECK (IN 'person','job'). actor_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT. why TEXT. undoes_receipt_id UUID, double key to action_receipts. CHECK ((action = 'undo') = (undoes_receipt_id IS NOT NULL)). UNIQUE (workspace_id, action, repeat_key). Unique index (workspace_id, undoes_receipt_id) WHERE it is not empty. Index (workspace_id, created_at DESC).
+- `entry_sources`: journal_id UUID NOT NULL, double key to journal_headers. receipt_id UUID NOT NULL, double key to action_receipts. record_type TEXT NOT NULL. record_id UUID NOT NULL. version INTEGER NOT NULL CHECK (> 0). part TEXT NOT NULL. UNIQUE (journal_id). UNIQUE (workspace_id, record_type, record_id, version, part).
+- `REVOKE UPDATE, DELETE ON action_receipts, entry_sources FROM app_runtime`. Rows are only added. Without the right UPDATE, PostgreSQL also refuses SELECT ... FOR UPDATE and FOR SHARE on these two tables. So nobody locks a receipt row, see 5.
+
+**Routes.** No new route.
+
+**Tests**
+
+- `tax_summary::an_entry_counts_in_the_quarter_of_its_tax_day`: 750 kept back on December 5, 2026, taken back on January 18, 2027 with tax_day December 5. October to December goes from 750 to 0. January to March stays 0.
+- `tax_summary::an_entry_without_a_tax_day_counts_on_its_entry_date`: 397,100 stays in October to December.
+- `tax_summary::a_posted_tax_day_never_changes`.
+- `door_entries::void_amend_and_edit_are_refused`: three times 422, the cost account still shows 90.
+- `door_entries::a_batch_change_leaves_the_door_entry_and_changes_the_others`.
+- `door_entries::the_database_refuses_too`: plain SQL with the app login can not change it.
+- `door_entries::a_bank_match_is_still_allowed`.
+- `door_entries::the_entry_page_says_how_to_change_it`.
+- `books_tests::only_the_difference_is_posted`: 1,500, then 1,800: the second entry is 300. Then nothing: the third is 1,800 the other way. The account ends at 0.
+- `books_tests::the_same_again_posts_nothing`: 0 entries.
+- `books_tests::every_line_keeps_its_shop`: 90 on that shop, 0 after it is taken back.
+- `books_tests::a_closed_month_writes_today_and_keeps_the_tax_day`: closed through December 31, 2026, today is January 18, 2027. The entry has entry_date January 18 and tax_day December 5.
+- `books_tests::a_full_take_back_links_the_two_entries`: the new one says which entry it reverses, the old one says by which it is reversed, both are posted.
+- `books_tests::a_part_that_fails_leaves_nothing`: 100 against 99: 0 entries, 0 bridge rows.
+- `action_tables::the_app_login_can_not_change_or_delete_a_receipt`, `one_key_gives_one_receipt`, `one_receipt_is_taken_back_once`, `another_business_sees_nothing`.
+
+**Done when**
+
+- The old tests in tests/tax_summary.rs, tests/forms_contract.rs, tests/journal_engine.rs and tests/rls_and_schema_audit.rs are green without a change.
+- Entry number, event and log line come from the old code. There is no second way to write an entry.
+- create_door_entry, link_take_back and show are pub(crate) and carry the mark for "not used yet". 4b takes it away. is_door_entry is used here already, so it has no mark.
+
+**Evidence.** src/accounting/journal.rs:409-508 (the one writer), 425 (month check), 1465-1506 (lines without a place), 1508-1549 (post), 1551-1568 (fetch_header_for_update), 1088-1242 (amend), 67-88 (inputs). src/accounting/reports.rs:1277, 1328-1329, 1429-1430, 1515-1516, 1543-1544, 1566-1567. database/migrations/2026_12_06_000001_phase2_ledger_amendments_and_analytical_edits.rs:37-168 (both functions). database/migrations/2026_12_12_000001_ledger_source_and_location_dimension.rs:7-8 ('system'), 15-16 (place on a line). database/migrations/2027_01_07_000002_allow_migration_journal_target_ownership.rs:241-262 (the source never changes).
+
+## 4a. Lists of accounts for a business without VAT
+
+**Why.** The three example businesses have no VAT. A business without VAT gets a list without the three VAT accounts, and every list gets an account for what the owner takes. This is small and stands alone, so the door in 4b is easier to read.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| src/accounting/coa.rs | exists | The two lists without VAT lose 12000, 21100 and 40300. The mappings input_vat and output_vat are left out at both places, 651-654 and 931-934, because apply_coa_preset stops when one still names an account that is missing (657-665). All lists get 30300 Owner's Draw and the mapping core:owner_draw. |
+| src/accounting/accounts_service.rs | exists | expected_account_type_for_mapping learns owner_draw. |
+| tests/accounts_presets_and_import.rs | exists | Four more tests. |
+
+**Migration.** None. **Routes.** None.
+
+**Tests**
+
+- `a_business_without_vat_has_no_vat_accounts`, `a_vat_business_keeps_its_vat_accounts`, `changing_the_list_deletes_no_account`, `every_list_has_an_account_for_what_the_owner_takes`.
+
+**Done when**
+
+- A business of today keeps every account it has. Only a new business, or a change of the list, sees the new one.
+- The four old test files that touch these accounts are green (see "Not checked").
+
+**Evidence.** src/accounting/coa.rs:213-237, 250-261, 274-285, 322-357, 487-560 (the mappings), 568-605 (the list for each kind), 651-665, 931-960. src/accounting/accounts_service.rs:81-97. src/accounting/reports.rs:72 (owner_draw is known).
+
+## 4b. The door, with two actions: a shop and a cost
+
+**Why.** This is the one way in for every change. Two small actions prove it: shop.save makes a shop with its places of money, cost.save saves "Ice 90". Everything later uses the same door.
+
+**The door, in its order.** 1. Who is it: the member and the role are held until the save ends. 2. May they: can_post_journals for a booking, the owner for a shop. 3. Does every blank have the right form. 4. Did it come before: first the key, then "the same cost again?". 5. Is the month open. A new cost in a closed month is refused. Undo and a fix may write it back today, so for them the door also looks at today: when today is closed too, the answer is refused: "The books are closed until this day. Ask the person who closed them." 6. A press of a person is the yes. A job may not book in step 1. Only after check 4 it looks up if a place, a person or an account still exists.
+
+**Look first, then save.** The call has a field save, true or false. With false the door runs the checks and the sum, writes nothing, and answers ready with the lines and a seen_hash. With true the page sends seen_hash back. When the numbers changed in between, the door asks.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_04_000001_create_shops_costs_and_money_lines.rs | new | See below. |
+| src/actions/kinds.rs | new | Kinds of blanks: Money, Number, Day, Words, Shop, Person, Place, Choice, YesNo. One check for each. Record, the kind for a receipt or a question, comes with 5. |
+| src/actions/mod.rs | made in 3 | The list as data: name, version, words, blanks, effect, who may. A match without a wildcard, so an action without its function does not compile. |
+| src/actions/door.rs | new | The checks, then the work, then receipt and bridge, in one with_workspace_context. Answers: ready, done, already_done, already_taken_back, needs_blank, question, refused. All except done write nothing. |
+| src/actions/receipts.rs | new | Find by key, compare the hash, write receipt and bridge. The hash is made from the checked values, so "1,500" and "1500" are the same. |
+| src/actions/shop_save.rs | new | Makes the location, the places of money and the missing accounts, and finds them again by their mapping. |
+| src/actions/cost_save.rs | new | Writes one row in costs and one in money_lines, and says one part for the journal: the cost against the place it was paid from. |
+| src/actions/cost_words.rs | new | One small table: words to a mapping. Market and palengke: cost of the food. Helper, washer and sweldo: Helpers' Pay. Light and water: Utilities. An account name also fits, with or without "Expense". Every other word: Operating Expenses. |
+| src/accounting/accounts_service.rs | exists | expected_account_type_for_mapping learns helpers_pay, drawer_gap, customer_deposits and borrowed. A helper finds a mapping or makes account and mapping. |
+| src/accounting/period_close.rs | exists | closed_through(workspace_id): gives the date back, so the door can ask. |
+| src/lock_order.rs | exists | lock_action_key. A door writer takes level 0, the member row, this token, then the old levels. |
+| src/models/day.rs | new | Row types Shop, Cost, MoneyLine and ShopPlace (id, account_id, name, account_kind, shop_id). The column shop_id is read only through ShopPlace. FinancialAccount and its column lists do not change, because seven places in src/ build it from a fixed list, two of them for the bank check page. |
+| src/models/mod.rs | exists | Declare the module. |
+| src/http/handlers/acts.rs | new | Reads the JSON, calls the door, answers with JSON. |
+| src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and one route. |
+| tests/action_kinds.rs, tests/shop_setup.rs, tests/cost_save.rs, tests/act_twice.rs | new | The tests below. |
+
+**Migration**
+
+- `shops`: name TEXT NOT NULL. colour TEXT NOT NULL. dimension_id UUID NOT NULL, double key to dimensions. income_account_id UUID NOT NULL, double key to accounts. drawer_place_id and box_place_id UUID, double keys to financial_accounts. closes_at TIME NOT NULL. day_ends_at TIME NOT NULL DEFAULT '04:00'. open_days TEXT NOT NULL DEFAULT '1234567' CHECK (open_days <> '' AND open_days ~ '^1?2?3?4?5?6?7?$'), 1 is Monday. stays_in_drawer NUMERIC(20,8) NOT NULL DEFAULT 0 CHECK (>= 0). asks_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL. closed_on DATE. updated_at. Unique index (workspace_id, lower(name)) WHERE closed_on IS NULL.
+- `costs`: shop_id UUID NOT NULL, double key to shops. day DATE NOT NULL. person_id UUID, double key to parties. what TEXT NOT NULL, 1 to 120 letters. account_id UUID NOT NULL, double key to accounts. total NUMERIC(20,8) NOT NULL CHECK (> 0). currency VARCHAR(3) NOT NULL. state TEXT NOT NULL DEFAULT 'counted' CHECK (IN 'counted','replaced','taken_back'). came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1 CHECK (> 0). replaces_id UUID, double key to costs. created_by BIGINT. updated_at. Index (workspace_id, shop_id, day).
+- `money_lines`: group_id UUID NOT NULL. day DATE NOT NULL. shop_id UUID NOT NULL, double key. place_id UUID NOT NULL, double key to financial_accounts. direction TEXT NOT NULL CHECK (IN 'in','out'). amount NUMERIC(20,8) NOT NULL CHECK (> 0). why TEXT NOT NULL CHECK (IN 'start','sale','cost','owner_took','owner_put','old_debt','deposit','borrowed','moved','gap'). person_id UUID, double key. cost_id UUID, double key. state and came_from as in costs. created_by BIGINT. updated_at. Indexes (workspace_id, place_id, day), (workspace_id, group_id), (workspace_id, cost_id).
+- `financial_accounts`: ADD COLUMN shop_id UUID, double key to shops.
+- `REVOKE DELETE ON shops, costs, money_lines FROM app_runtime`. A row is replaced or taken back, never erased.
+
+**Routes.** POST /w/{slug}/act with action, version, repeat_key, save, seen_hash, blanks, answers. Every answer of the door is 200. No login 401, no right 403, a business that is being moved 409, a broken body 422.
+
+**shop.save makes.** The drawer of the first shop is Cash on Hand (10100). The bank is Cash in Bank (10200) and is shared. One account can hold only one place of money (UNIQUE (workspace_id, account_id)), so each further shop gets its own drawer account with the next free number, named after the shop. New places: Box at Home (kind cash), GCash (kind ewallet, account subtype e_wallet). New accounts: Helpers' Pay (expense), Drawer Short or Over (other expense). Customer Deposits (liability) comes only when it is first needed. A shop without a drawer, like the Software, has an empty drawer_place_id.
+
+**cost.save blanks.** Shop, day, what, amount, paid from, who got it. The last one may stay empty. The rest waits for step 3, with the photo and the bank: for which month, not paid yet, the day it is due, the paper, the part for the home, tax kept back and its code. Each of them brings its own column then.
+
+**Tests**
+
+- `action_kinds::*`: one table for each kind. "1,500" and "1500" are the same money. "1,50" is refused.
+- `shop_setup::a_new_shop_gets_places_and_accounts`, `saving_the_shop_twice_makes_no_second_account`, `only_the_owner_sets_up_a_shop` (403 for four roles), `a_wash_goes_to_sales_not_professional_fees` (40100, never 40200).
+- `shop_setup::a_second_shop_gets_its_own_drawer`: two shops, two drawer accounts, one bank.
+- `shop_setup::a_vat_business_is_told_to_wait`: when the income account has the label vatable, nothing is saved, and the sentence says why. No country is checked.
+- `cost_save::ice_paid_from_the_drawer`: Operating Expenses 90 against Cash on Hand 90. 1 cost, 1 money line, 1 receipt, 1 bridge row.
+- `cost_save::save_pressed_twice_gives_one_entry`: done, then already_done. 90, not 180.
+- `cost_save::the_same_key_with_another_amount_is_refused`: 90, then 95. The answer shows the saved 90.
+- `cost_save::the_same_cost_with_a_new_key_is_asked`: with yes there are 180.
+- `cost_save::a_day_in_a_closed_month_is_refused`, `a_missing_blank_writes_nothing`: 0 rows each.
+- `cost_save::a_bookkeeper_a_viewer_and_a_stranger_can_not_save`, `a_place_or_supplier_of_another_business_is_refused`: 0 rows each.
+- `cost_save::a_look_writes_nothing`: save false gives ready and 0 rows.
+- `cost_save::a_receipt_that_can_not_be_written_takes_the_entry_back_too`: 0 entries, 0 costs, 0 money lines.
+- `act_twice::two_saves_at_the_same_moment_give_one_entry`: two real connections, one done, one already_done, 90.
+
+**Done when**
+
+- Rows are counted in every test: entries, costs, money lines, receipts, bridge.
+- A person who loses the role between the card and Save is refused inside the transaction.
+- The pull request fills in the part about two saves at once and repeats.
+- The bank check page opens as before (tests/accounting_invariants.rs:207-212 stays green).
+- The commits stand in this order: kinds, tables, door, shop.save, cost.save. So it can be read piece by piece.
+
+**Evidence.** src/tenancy/mod.rs:38-117 (one transaction). src/models/workspace.rs:75-77, 157-172. src/lock_order.rs:1-25, 139-149. src/accounting/category_resolver.rs:12-55. src/accounting/accounts_service.rs:81-97, 150-157. src/accounting/reconciliation.rs:260-332, 411, 1343 and src/http/handlers/reconciliations.rs:431-436, 1498-1503 (the fixed lists of FinancialAccount). src/accounting/money.rs:115. src/accounting/reports.rs:182 (e_wallet counts as cash). database/migrations/2026_12_05_000005_create_core_supporting_tables.rs:49-62 (kind ewallet, one account for each place). database/migrations/2026_12_05_000004_create_accounts_and_categories_tables.rs:78-85 (mapping_type has no list of allowed words). src/assistant/draft_preview.rs:640-818 (the same style today). tests/support/external_database.rs:30-44.
+
+## 5. Undo, and every sum is as before
+
+**Why.** Undo is what makes one press safe. It never deletes. It posts the other way, only for what is still there.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| src/actions/kinds.rs | made in 4b | The kind Record: a receipt or a question, named by its id and found only inside the business. |
+| src/actions/undo.rs | new | One blank: receipt. The key is the id of that receipt. It checks that nothing newer changed the thing, asks when the month is closed, posts the difference, sets the rows to taken_back and writes a receipt with undoes_receipt_id. It never locks the receipt row, because the app login has no right to change it. It takes the key token of the receipt, then the row of the shop day or of the cost, and then it reads. The unique index on undoes_receipt_id is the last wall. |
+| src/actions/mod.rs, src/actions/cost_save.rs, src/actions/receipts.rs | made in 3 and 4b | Each action says how it is taken back, or that it can not be. A late repeat answers already_taken_back. A check function: every 'system' entry has one bridge row. Every receipt says in records how many entries it made, and the bridge has exactly that many. 0 is allowed, because a fix of only a name posts nothing. |
+| src/console/mod.rs | exists | check_receipts once a night. The scheduler counts in UTC, so 19:00 UTC is 3 am in Manila. In this pull request it only writes a report line. From 10 on it also asks one question. |
+| tests/support/report_snapshot.rs | new | Reads all reports into one value. A row with 0 is no row. |
+| tests/undo.rs, tests/undo_reports.rs | new | The tests below. |
+| tests/act_twice.rs | made in 4b | One more test. |
+
+**Migration.** None.
+
+**Routes.** No new route. Undo goes through POST /w/{slug}/act.
+
+**Tests.** Start: 397,100 in the bank from sales of December 20, 2026. Rent 15,000 on January 5, 2027, paid from the bank.
+
+- `profit_and_loss_is_the_same_after_undo`: January costs 0, 15,000, 0.
+- `balance_sheet_is_the_same_after_undo`: we have 397,100, 382,100, 397,100.
+- `trial_balance_ends_the_same_after_undo`: the bank ends at 397,100. The movements grow from 397,100 to 427,100, because both entries stay. The test says so.
+- `general_ledger_ends_the_same_after_undo`: 3 lines, not 1.
+- `cash_flow_is_the_same_after_undo`, `dashboard_is_the_same_after_undo`, `category_pages_are_the_same_after_undo`, `the_largest_cost_and_the_assistant_sums_are_the_same_after_undo`.
+- `tax_summary_and_forms_are_the_same_after_undo`: the base for October to December stays 397,100. Tax that was kept back is tested in 3 (750 goes back to 0 in its own quarter), and again in step 3, when cost.save gets that blank.
+- `a_closed_month_stays_as_it_is`: the rent is from December 5, 2026, December is closed, today is January 18, 2027. December costs stay 15,000, January shows -15,000. The new entry has tax_day December 5.
+- `today_is_closed_too`: the books are closed until today. Undo is refused, 0 rows.
+- `save_undo_and_save_again_gives_one_live_cost`: 90.
+- `undo_pressed_twice_posts_one_entry`: 0, not -90. `a_late_repeat_after_undo_answers_already_taken_back`. `a_closed_month_asks_first`. `undo_works_after_a_finished_bank_check`. `only_a_person_who_may_book_can_undo`.
+- `the_check_finds_an_entry_without_a_receipt`: 0 problems, then 1. `a_receipt_without_an_entry_is_no_problem_when_it_says_so`: 0 problems.
+- `act_twice::undo_and_a_late_save_at_the_same_moment`: the account always ends at 0.
+
+**Done when**
+
+- Each report test compares the whole report, not one sum.
+- No amount in the journal is changed or deleted.
+
+**Evidence.** src/accounting/journal.rs:807-808, 1111-1112, 1190-1196, 1719-1741. src/accounting/reports.rs:467, 646, 817, 917, 1132, 1277, 1626 (the reports), 528-529. src/accounting/ledger_read.rs:912-961. tests/statements_tie.rs:82-221. tests/journal_engine.rs:756. src/console/mod.rs:5-22.
+
+## 6. The first cards on the phone: shop, cost, Undo
+
+**Why.** Now the door gets a face. Three small cards are enough for all of step 1: a card to save, a question, a saved card with Undo.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_06_000001_add_is_practice_to_workspaces.rs | new | See below. |
+| resources/js/components/act/SaveCard.tsx, QuestionCard.tsx, SavedCard.tsx, Blank.tsx | new | All in resources/js/components/act. Only the few blanks of step 1, all in sight. One big Save. |
+| resources/js/components/act/cards.test.tsx | new | Tests. |
+| resources/js/lib/act.ts, resources/js/lib/act.test.ts, resources/js/types/act.ts | new | Makes the key on the phone before the first send. Keeps key and numbers until a clear answer comes. |
+| resources/js/pages/Today/Show.tsx | new | Starts with one card: "Add a cost". It grows in 9 and 13. |
+| resources/js/pages/Today/Shop.tsx | new | Name, closing time, open days, drawer, box, GCash, what stays for tomorrow, who closes. |
+| src/http/handlers/today.rs | new | The two pages with their lists. |
+| src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and two routes. |
+| src/models/workspace.rs, src/http/middleware/workspace.rs, src/http/middleware/handle_inertia_requests.rs, src/http/handlers/workspaces.rs | exists | is_practice, also in the three column lists that build a Workspace (src/http/middleware/workspace.rs:30, src/http/handlers/workspaces.rs:187, 710). It is written only when the business is made. |
+| tests/rbac_and_last_owner.rs | exists | is_practice in the column list that builds a Workspace (lines 27-28). |
+| src/webhooks/mod.rs | exists | A practice business can not make a key or an address for another program. |
+| resources/js/pages/Workspaces/Create.tsx | exists | One tick: "Only for practice. Nothing goes out." |
+| resources/js/layouts/AppLayout.tsx, resources/js/layouts/SimpleLayout.tsx | exists, made in 2 | One line: "Practice. Nothing goes out." |
+| resources/js/pages/Transactions/Show.tsx | exists | The line from 3 gets the button Undo. |
+| resources/js/lib/money.ts, resources/js/types/books.ts | exists | An option for no centavos. Types. |
+| lang/fil.json | made in 2 | The new texts. |
+| tests/act_page.rs, tests/practice_business.rs | new | The tests below. |
+
+**Migration.** `ALTER TABLE workspaces ADD COLUMN is_practice BOOLEAN NOT NULL DEFAULT FALSE`. Every business of today stays a real one.
+
+**Routes.** GET /w/{slug}/today. GET /w/{slug}/shop.
+
+**Tests**
+
+- `act.test: no answer keeps the key and the numbers`: three requests, one key.
+- `act.test: a reload before the answer sends the same key`. `act.test: a new key comes only after done`. `act.test: a double tap sends one request`.
+- `cards.test: the server's amount is shown`: 90.00 from the receipt, also when the box says 95.
+- `cards.test: a refused save keeps what was typed`.
+- `act_page::the_page_opens_for_a_person_who_may_book`: a bookkeeper and a viewer see no Save.
+- `act_page::only_open_places_of_this_business_are_offered`.
+- `practice_business::no_key_and_no_address_for_other_programs`: 422 and 0 rows. `practice_stays_practice`: the settings can not change it.
+
+**Done when**
+
+- The recording shows: Save without internet, internet on, Save again, one entry, Undo.
+- The Carinderia, the Carwash and the Software can be set up as shops.
+- Every button is at least 44 high and works with the keyboard.
+
+**Evidence.** resources/js/components/ui/Combobox.tsx. resources/js/components/transactions/constants.tsx:5, 8. resources/js/lib/csrf.ts:10-16. resources/js/lib/money.ts:46, 164-185. resources/css/app.css:64-69, 98-111, 229-234, 285. src/http/handlers/workspaces.rs:184-187, 248-265. src/models/workspace.rs:117-132. src/http/middleware/workspace.rs:28-33. src/webhooks/mod.rs:236, 276. src/http/json.rs:53-60. tests/frontend_routes.rs:14-42. resources/js/components/assistant/Cards.test.tsx:1-40.
+
+## 7. A copy each night that really comes back
+
+**Why.** After this, real numbers go in. Each night a copy is made, and once a month one is brought back as a test. The job is backup in the one list, at 6 am. The cron of the server runs it, not the app.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| scripts/backup/backup.sh | new | One read-only transaction. pg_dump and the totals see the same moment. Roles are written without passwords. The file is locked with a public key (age) before it is stored. It stops at the first problem. |
+| scripts/backup/totals.sql | new | Rows for each table, posted entries with debit and credit for each business, stored papers, row rules, triggers. No names. |
+| scripts/backup/restore-check.sh | new | Opens the file on the other machine, makes a fresh database, restores, compares. "Same", or the lines that differ and exit code 1. Never into a database that exists. |
+| scripts/backup/fetch.sh | new | The other machine fetches the file each morning and keeps 30 nights and the first of each month. A missing or old file ends with 1. |
+| scripts/ci/install-backup-tools.sh | new | PostgreSQL 18 client and age for CI, like install-poppler.sh. |
+| .github/workflows/ci.yml, scripts/ci/select-checks.sh, scripts/ci/test-select-checks.sh | exists | One step, one path, one case. |
+| README.md | exists | A part "Copies": both cron lines, how to bring one back, where the two keys live. |
+| tests/backup_restore.rs | new | Runs the real scripts on throw-away databases. |
+
+**Migration.** None. **Routes.** None.
+
+**Tests**
+
+- `a_copy_comes_back_with_the_same_totals`: the four entries of the Carinderia, debit 6,390 and credit 6,390, before and after.
+- `a_lost_entry_is_noticed`: 6,390 against 6,090.
+- `the_copy_and_the_totals_are_from_the_same_moment`.
+- `the_row_rules_come_back_too`: the Carinderia sees 0 rows of the Carwash.
+- `a_login_that_sees_only_a_part_makes_no_copy`.
+
+**Done when**
+
+- Two nights in a row a copy is on the other machine.
+- The owner has run restore-check.sh there once with a real copy, and it said "Same".
+- With the kept APP_KEY the app starts on the restored database.
+
+**Evidence.** README.md:110-231 (the guide by hand), 217-221 (cron). database/migrations/2026_12_05_000009_enable_strict_rls_and_app_runtime.rs:6-13 (roles live outside a database copy). .github/workflows/ci.yml:15-32 (PostgreSQL 18). scripts/ci/select-checks.sh:48-63. tests/support/external_database.rs:30-44. Papers are stored in the database, so one file holds everything.
+
+## 8. The sum, the first numbers and Close the day
+
+**Why.** Here the app learns the evening. The sum is pure code without a database, so each number can be tested alone. The first numbers say what is in each place on the first day. Then day.close saves a whole evening with one press.
+
+**The sum**
+
+- Drawer sales = drawer now, minus drawer in the morning, plus paid out of this drawer (also what the owner took), minus old debts paid into it, minus other money that came into it.
+- Sales of GCash or a bank = the number that was said for this place, minus old debts paid there, minus other money that came in there. An old debt paid into a place without its own number is only an entry. It is not subtracted.
+- Sold = drawer sales + the other places + not paid yet.
+- A part below 0 is a question and never an entry.
+- said_total is a second number, for example from the wash sheet. Equal: "It fits". A gap below 100 is shown and goes to Drawer Short or Over. A gap of 100 or more is one question before Save, as the owner picked (BP-15). The 100 is one constant in day_sum.rs. Without a second number the app never says that the drawer is right.
+- A cost that was saved earlier that day counts in "paid out", but it makes no second entry.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_08_000001_create_shop_days_and_sales.rs | new | See below. |
+| src/actions/day_sum.rs | new | The sum, and the parts for the journal: sales, costs, owner, old_debts, other_in, to_box. It names roles such as "drawer", not account numbers. |
+| src/actions/start_numbers.rs | new | First day, amount in each place, who owes you, what you owe. An empty line is "not known yet", never 0. An old bill is a row in costs with the account Owner's Capital and came_from 'start': it is owed, but it never counts as a cost. |
+| src/actions/day_close.rs | new | Finds the morning number, the costs of the day and the open days before. Writes the rows. Copies the income account and its tax labels into the sale. With save true it first makes the row of the day (ON CONFLICT DO NOTHING), then locks it (FOR UPDATE), then reads the state again. If the day is saved already, it answers with the saved day. A look makes no row. |
+| src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | When a cost is paid from the drawer of a shop, both take the row of that shop day right after the key token, in the same way as day.close. If the day is saved, the answer is refused and nothing is written. cost.save says: "This day is saved. Take the day back, add the cost, and close it again." Undo says: "This cost is counted in a saved day. Take the day back first." From 9 on, both point to "Fix the day". A cost from the bank, GCash or the box is saved as before, because it is not in the count of the drawer. |
+| src/actions/mod.rs | made in 3 | Two more actions. |
+| src/models/day.rs | made in 4b | ShopDay and Sale. |
+| src/lock_order.rs | exists | The shop day row stands after the key token and before level 2. |
+| tests/day_sum.rs, tests/start_numbers.rs, tests/day_close.rs | new | The tests below. |
+| tests/act_twice.rs | made in 4b | One more test. |
+
+**Migration**
+
+- `shop_days`: shop_id UUID NOT NULL, double key. day DATE NOT NULL. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','waiting','saved','rest'). start_amount, counted_amount, should_be, said_total, gap, stays_for_tomorrow NUMERIC(20,8). gap_answer TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. saved_by BIGINT. saved_at TIMESTAMPTZ. rev INTEGER NOT NULL DEFAULT 0. updated_at. UNIQUE (workspace_id, shop_id, day). CHECK (state <> 'saved' OR saved_at IS NOT NULL). "Waiting" is for a helper and is used from step 2.
+- `sales`: shop_id UUID NOT NULL and shop_day_id UUID, double keys. till TEXT NOT NULL DEFAULT 'main'. kind TEXT NOT NULL CHECK (IN 'day_total','unpaid','old_debt'). state as in costs. day DATE NOT NULL. happened_at TIMESTAMPTZ. total NUMERIC(20,8) NOT NULL CHECK (>= 0). discount and tax_total NUMERIC(20,8) NOT NULL DEFAULT 0. currency VARCHAR(3) NOT NULL. person_id UUID, double key. inside_sale_id UUID, double key to sales. due_on DATE. paper_number TEXT. income_account_id UUID, double key. income_category TEXT. vat_class TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1. replaces_id UUID, double key. created_by BIGINT. updated_at. CHECK (kind = 'day_total' OR person_id IS NOT NULL). CHECK (kind <> 'day_total' OR inside_sale_id IS NULL). Unique index (workspace_id, shop_id, day, till) WHERE kind = 'day_total' AND state = 'counted'. Index (workspace_id, person_id) WHERE state = 'counted'.
+- `costs`: ADD COLUMN shop_day_id. `money_lines`: ADD COLUMN shop_day_id and sale_id. All double keys.
+- `REVOKE DELETE ON shop_days, sales FROM app_runtime`.
+
+**Routes.** No new route. start.numbers and day.close go through POST /w/{slug}/act.
+
+**day.close blanks.** shop, day, drawer_start, drawer_now, paid_out [what, amount, person, from], wallet_in [place, amount], not_paid [person, amount], old_debts_paid [person, amount, place], i_took, money_in_no_sale [why, amount, person, place], said_total, stays_for_tomorrow. A new name is made as a person inside the same save.
+
+**Tests of the sum**
+
+- `jens_evening_sold_3850`, `jens_evening_makes_four_entries`, `money_for_the_box_is_a_fifth_entry` (570), `the_carwash_sold_4200`, `software_sold_5000_without_a_drawer`.
+- `an_old_debt_paid_into_the_bank_is_no_sale`: 29,400 comes in, sold stays 5,000.
+- `a_cost_paid_from_the_box_is_not_added_back`: market 1,500 from the box, drawer 4,770. 4,770 - 2,700 + 890 + 780 + 260 - 150 = 3,850. Never 5,350.
+- `ice_written_in_the_morning_counts_once`: the same ice: sold 3,850, evening costs 2,000. A second ice: sold 3,940.
+- `a_gap_is_shown_and_sales_stay`: Carwash, January 16: 5,520 from the money, 5,570 on the sheet. Dr Cash on Hand 4,910, Dr GCash 610, Dr Drawer Short or Over 50, Cr Sales Revenue 5,570.
+- `a_gap_of_100_asks_first`: 5,470 from the money, 5,570 on the sheet: one question before Save, 0 entries. After the answer: Dr Cash on Hand 4,860, Dr GCash 610, Dr Drawer Short or Over 100, Cr Sales Revenue 5,570.
+- `a_drawer_that_can_not_be_is_a_question`: 100 in the drawer after 2,700 in the morning.
+- `every_entry_balances_and_places_agree`.
+
+**Tests of the first numbers**
+
+- `the_carinderia_starts_with_its_real_money`: places 67,990, owed to us 795, we owe 1,150, Owner's Capital 67,635.
+- `the_carwash_starts_with_its_real_money`: 113,920, 980, 4,395, 110,505.
+- `a_deposit_is_not_ours_yet`: with a deposit of 1,000: Customer Deposits 1,000, Owner's Capital 66,635.
+- `an_empty_line_is_not_zero`. `old_debts_are_not_sales_and_old_bills_are_not_costs`: the profit report and the tax summary show 0.
+- `changing_a_start_number_posts_only_the_difference`: box 5,830 to 5,900: one entry of 70.
+- `undo_of_the_start_waits_for_saved_days`.
+
+**Tests of the closing**
+
+- `jen_closes_her_day`: five entries, one receipt. Drawer 2,700, box 6,400, GCash 14,669, owed to us 905. The 300 is not a cost.
+- `one_undo_takes_the_whole_day_back`. `the_carwash_and_software_close_too`: box 14,650, GCash 16,890, owed to us 1,030; Software GCash 27,540.
+- `a_day_has_one_total`. `an_unpaid_plate_is_inside_the_total`: 3,850, not 4,110. `ice_said_again_is_asked_once`: cost 90, or 180.
+- `a_person_can_not_pay_more_than_owed`: Tess owes 350 and pays 400: a question.
+- `a_debt_we_did_not_know`: the first numbers are empty and Tess pays 150. One question: "Did Tess owe this from before?" Yes: 150 is owed from the first day of the books, against Owner's Capital, and then it is paid. Sold stays 3,850. No: the 150 stays in the sales of today, sold is 4,000.
+- `ice_after_the_closing_is_refused`: 0 new rows, drawer and sold as before.
+- `undo_of_the_morning_ice_waits_for_the_day`: 0 new rows.
+- `act_twice::ice_and_closing_at_the_same_moment`: two real connections. The ice is inside the sum, or it is refused. It is never outside a saved day.
+- `yesterday_missing_is_said_first`. `the_shop_day_ends_at_four`: closed at 00:40 on January 19 is the day of January 18.
+- `a_wrong_amount_leaves_nothing_behind`: 0 rows in all tables.
+- `the_tax_labels_are_copied_into_the_sale`: Carwash: sales_of_goods_and_services, non_vat. 3% of 4,200 is 126. It is not booked in step 1.
+- `two_phones_close_at_the_same_time`: also when the day has no row yet: one is saved, the other sees the saved day.
+
+**Done when**
+
+- The three evenings are saved with the numbers of [the example](../example.md#the-three-evenings-entry-by-entry), to the centavo, and one Undo brings every sum back.
+- No f64 is used.
+- The commits stand in this order: sum, tables, start.numbers, day.close.
+
+**Evidence.** src/accounting/journal.rs:67-75, 409-508, 1379-1391 (a transfer takes only two lines, so these entries have the kind "journal"). src/accounting/reports.rs:18-27 (today in the zone of the business), 1312-1335 (today's report reads the label of the account). src/accounting/coa.rs:322-333, 487-543. src/http/handlers/reference.rs:198-211 (a new person and its lock). src/lock_order.rs:3-25. database/migrations/2026_12_05_000005_create_core_supporting_tables.rs:49-62.
+
+## 9. The page Today: close the day with boxes
+
+**Why.** This is the page Jen opens each evening. First with boxes, because boxes must always work, also when the AI is away.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| src/actions/day_fix.rs | new | Takes only what changes, reads the rest from the saved rows, runs the same sum, posts the difference. Old rows become replaced. |
+| src/actions/day_rest.rs | new | "We were closed": once, or this weekday every week. missing_days(shop, from, to) for 14. |
+| src/actions/day_show.rs | new | One day in simple numbers. It only reads. |
+| src/actions/mod.rs, src/http/handlers/today.rs | made in 3 and 6 | Three more actions. The shops this person may close, the state of the day, the names for the boxes. |
+| src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | The two sentences about a saved day now have the button "Fix the day". |
+| src/http/handlers/auth.rs, src/http/handlers/invitations.rs | exists | /home and an accepted invitation open Today when the business has a shop. Without a shop it is as today. |
+| resources/js/pages/Today/Show.tsx, resources/js/pages/Today/Shop.tsx | made in 6 | The evening. The second half of the shop page: the amounts of the first day. |
+| resources/js/components/evening/Boxes.tsx, DayCard.tsx, SavedDay.tsx | new | All in resources/js/components/evening. Boxes, the card with the sum, the saved day. |
+| resources/js/components/evening/Boxes.test.tsx, DayCard.test.tsx, SavedDay.test.tsx | new | Tests. |
+| resources/js/components/AppSidebar.tsx | exists | One line Today, only when there is a shop. |
+| src/actions/paper_rules.rs | new | A small list: country, rule, first day, source. The page shows a line only when the country of the business has one. The country is a value in the list, never an if in the code. The first line is the amount from which a sale in the Philippines needs its own invoice. |
+| lang/fil.json | made in 2 | The new texts. |
+| tests/today_page.rs, tests/day_fix_and_rest.rs | new | The tests below. |
+
+**Migration.** None.
+
+**Routes.** GET /w/{slug}/today takes shop and day. No other route.
+
+**What the page says after Save.** "Saved at 8:41 pm." Sold 3,850. Undo. "Leave 2,700 in the drawer. Put 570 in the box at home." "One invoice for all small sales of today: 3,850."
+
+**Tests**
+
+- `jen_closes_with_boxes`: the card shows 3,850. After Save: 1 receipt, 5 entries. Without a number for tomorrow there are 4.
+- `nothing_is_saved_without_a_press`: after the look 0 entries, 0 receipts. `two_presses_on_save_make_one_day`.
+- `the_carwash_closes_with_boxes`: 4,200: 3,050 cash, 950 GCash, 200 not paid yet. `software_has_no_drawer_boxes`: 5,000. The old bill of 29,400 is not in the sum.
+- `the_page_does_not_show_what_should_be_in_the_drawer`: before the count there is no such number in the page data.
+- `a_viewer_can_look_and_has_no_save`: and the door answers 403.
+- `home_stays_as_it_is_without_a_shop`.
+- `the_market_was_1400`: sold goes from 3,850 to 3,750. Dr Sales Revenue 100, Cr Cash on Hand 100. Dr Cash on Hand 100, Cr Cost of Goods Sold 100. The card shows both changes before Save.
+- `a_sale_after_the_total`: a plate for 120. Already inside: nothing. Not inside: drawer 3,390, stays 2,820, sold 3,970, one entry of 120.
+- `the_morning_ice_was_100`: the ice of the morning has its own receipt. The fix of the day makes a new version of it: cost 100, sold 3,860. Undo of the old ice is then refused, because something newer changed it.
+- `undo_of_a_fix_brings_back_the_day_before_it`: 3,850.
+- `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The entry of 100 has entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
+- `we_were_closed_today`: 0 entries. `a_closed_sunday_is_never_missing`: January 17, 2027. `a_day_with_money_can_not_be_a_rest_day`: the answer names the ice.
+- `a_business_in_another_country_has_no_invoice_line`.
+- `one_day_never_says_profit`.
+
+**Done when**
+
+- Jen's evening is done with a phone keyboard in under two minutes, at 360 wide, without scrolling sideways.
+- All three businesses close their day.
+- The pictures show the page in both languages.
+
+**Evidence.** src/routes/web.rs:110-117. src/http/handlers/auth.rs:174-193. src/http/handlers/invitations.rs:444-446. src/accounting/period_close.rs:23-43. src/models/workspace.rs:71-85. resources/js/components/AppSidebar.tsx:58-152. resources/js/components/ui/Toast.tsx:38-41 (a toast goes after 5 seconds, so "Saved" is a part of the page).
+
+## 10. All my businesses, and one question at a time
+
+**Why.** The keeper sees all three businesses on one page. And a word the app does not know is asked once, later, to the people who may book in that business. Jen is not stopped for it.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_10_000001_create_questions_and_learned_answers.rs | new | See below. |
+| src/actions/question_answer.rs | new | question.answer: only this time, or always. Both write one row in learned_answers. Only "always" is used the next time. The Forget button is Undo on the receipt of that answer. It sets taken_back_at. |
+| src/actions/answers.rs | new | Looks up a learned answer before cost_words. |
+| src/actions/mod.rs, src/actions/cost_save.rs, src/actions/day_close.rs, src/actions/receipts.rs | made before | An unknown cost word goes to Operating Expenses and leaves one question for the people who may book. check_receipts asks here. |
+| src/http/handlers/today.rs | made in 6 | GET /today reads each business alone, with the person's own role there. |
+| src/http/handlers/auth.rs, src/routes/web.rs | exists | With two or more businesses /home goes to /today. |
+| resources/js/pages/Today/Index.tsx | new | The three numbers, the sum, what happened, one question at a time. |
+| resources/js/components/SimpleMenu.tsx, lang/fil.json | made in 2 | The line "All my businesses". Texts. |
+| tests/all_my_businesses.rs, tests/questions.rs | new | The tests below. |
+
+**Migration**
+
+- `questions`: kind TEXT NOT NULL. action TEXT NOT NULL. blanks JSONB NOT NULL DEFAULT '{}'. missing TEXT[] NOT NULL DEFAULT '{}'. words TEXT NOT NULL and why TEXT: the key of the text, never the finished text. choices and proofs JSONB NOT NULL DEFAULT '[]'. same_key TEXT NOT NULL. seen_hash TEXT. for_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL. for_right TEXT. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','later','done','gone'). later_until TIMESTAMPTZ. answer JSONB. answered_by BIGINT. receipt_id UUID, double key. updated_at. UNIQUE (workspace_id, same_key). Index (workspace_id, state, created_at).
+- `learned_answers`: topic TEXT NOT NULL CHECK (IN 'person','account','place'). their_words and words_key TEXT NOT NULL, 1 to 80 letters. shop_id, account_id, person_id, place_id UUID, double keys. always BOOLEAN NOT NULL. starts_on DATE NOT NULL. answered_by BIGINT NOT NULL. taken_back_at TIMESTAMPTZ. CHECK (num_nonnulls(account_id, person_id, place_id) = 1). Unique index (workspace_id, topic, words_key, COALESCE(shop_id, '00000000-0000-0000-0000-000000000000'::uuid)) WHERE taken_back_at IS NULL AND always.
+- `REVOKE DELETE ON questions, learned_answers FROM app_runtime`.
+
+**Routes.** GET /today.
+
+**Tests**
+
+- `three_numbers_and_one_sum`: 4,200 + 3,850 + 5,000 = 13,050. The 29,400 is not in it.
+- `one_day_is_still_open`: before Jen saves, the sum is 9,200 and the page says "Still open", never 0.
+- `what_happened_has_undo`: after Undo on Jen's day the sum is 9,200. `undo_needs_the_right`: as admin yes, as viewer 403 and no button.
+- `i_see_only_my_businesses`: Jen sees 1. A person from outside sees 0 of the three.
+- `two_currencies_have_no_sum`. `a_practice_business_is_not_in_the_sum`.
+- `one_broken_business_does_not_hide_the_others`.
+- `an_unknown_word_does_not_stop_the_closing`: the cost is saved under Operating Expenses and the day is saved. 1 question waits for the people who may book. The closing does not ask it.
+- `always_is_used_the_next_time`: 0 questions. `only_this_time_is_asked_again`. `forget_keeps_the_row`.
+- `the_same_question_stands_there_once`: asked 5 times, 1 row.
+- `a_person_without_the_right_can_not_teach`.
+
+**Done when**
+
+- The keeper opens the app after 8:41 pm and sees 13,050 and "Jen closed the Carinderia".
+- No number on this page is called a tax number.
+
+**Evidence.** src/http/handlers/workspaces.rs:91-111 (my businesses with my role). src/tenancy/mod.rs:38-60 (one context for one business), 203-225. src/routes/web.rs:88-108. database/migrations/2026_12_17_000001_create_proposal_tables.rs:6-14 (double keys for accounts and parties). database/migrations/2026_12_16_000001_create_ingestion_tables.rs:6-14, 562 (REVOKE style). database/migrations/2027_01_22_000002_create_assistant_memories_table.rs.
+
+## 11. What the AI may cost in one day
+
+**Why.** From 13 on each evening asks an AI. A fixed limit for one day makes the cost clear before the first real call. When the money for the day is used, the boxes still work.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_11_000001_add_daily_ai_limit.rs | new | See below. |
+| src/config/services.rs | exists | BOOKS_AI_SERVER_DAILY_LIMIT_USD, 5 when missing. BOOKS_ASSISTANT_CHAT for the old chat: missing means on in local and testing, off everywhere else. |
+| src/ai/usage.rs | exists | reserve takes an estimate and checks the day of the business and the day of the server. The lock of the business comes first, then one short lock for the server. finalize puts the real cost in. |
+| src/ai/errors.rs | exists | Three words more: daily_limit, server_limit, no_price. Text: "The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow." |
+| src/ai/mod.rs | exists | The estimate: letters divided by 3, plus 5,000 for each picture, plus the longest answer. The reason is passed on. |
+| src/http/handlers/ai_model_verifications.rs, src/http/handlers/ai_settings.rs | exists | The estimate. The new field and "used today". |
+| src/http/handlers/assistant.rs, src/http/middleware/handle_inertia_requests.rs, resources/js/components/assistant/AssistantLayout.tsx | exists | The switch for the old chat. |
+| resources/js/components/settings/AiSettingsTab.tsx, resources/js/types/ai.ts, resources/js/components/assistant/threads.ts | exists | "Most money for one day (USD)", "Used today", "No price yet". The texts. |
+| README.md | exists | One table with all switches and what they are in step 1. |
+| tests/ai_daily_limit.rs, tests/switches.rs | new | The tests below. |
+| tests/ai_core.rs, tests/ai_settings.rs | exists | The new field in the helpers. |
+
+**Migration.** `ALTER TABLE workspaces ADD COLUMN ai_daily_budget_usd NUMERIC(12,2) NOT NULL DEFAULT 1.00 CHECK (ai_daily_budget_usd >= 0)`. `CREATE INDEX idx_ai_invocations_created ON ai_invocations (created_at)`.
+
+**Routes.** No new route. GET and PATCH /w/{slug}/ai carry the new field.
+
+**Tests.** Prices 0.50 in and 2.00 out for a million tokens. The estimate for 1,000 in and 1,024 out is 0.002548.
+
+- `a_business_stops_at_its_daily_limit`: limit 0.01. With 0.007 used it passes (0.009548). With 0.009 used it is refused (0.011548), 0 requests go out.
+- `the_real_cost_replaces_the_estimate`: 1,200 in and 300 out give 0.001200.
+- `a_call_that_timed_out_keeps_its_estimate`.
+- `all_businesses_share_the_limit_of_the_server`: limit 0.02, 0.012 and 0.007 used: the next call would be 0.021548 and is refused.
+- `ten_calls_at_once_do_not_pass_the_limit`: 3 are taken (0.007644), 7 are refused.
+- `a_new_day_starts_at_midnight_where_the_business_is`.
+- `a_model_without_a_price_is_not_called`. A price of 0 is allowed.
+- `the_limit_is_seen_and_changed_in_the_settings`: 1.00 to 2.50. A bookkeeper gets 403.
+- `a_closed_chat_sends_nothing`: 0 requests, 0 rows.
+
+**Done when**
+
+- The owner has set the prices of the models in use, copied from the price page of the provider.
+- The pull request says what happens when many calls come at once.
+- One locked business does not stop another (the test of today stays green).
+
+**Evidence.** src/ai/usage.rs:37-97, 122-188. src/ai/mod.rs:249-252, 392-395, 469-472, 653. src/ai/errors.rs:3-46. src/http/handlers/ai_settings.rs:92-194, 202-241. database/migrations/2026_12_11_000001_create_ai_tables.rs:41-43 (prices), 98-101, 144-149 (month). database/migrations/2027_01_17_000001_allow_ai_invocation_reservations.rs:11-16. src/config/services.rs:9-17. src/http/handlers/assistant.rs:34-39, 68-85. tests/ai_core.rs:241, 602.
+
+## 12. Cut the numbers, check the answer, 40 sentences
+
+**Why.** The AI never writes a number. Our code cuts the sentence into numbers with names (n1, n2) and words (w1, w2). The AI may only say where n2 goes. Our code checks that each number is used once. All of this can be tested without any AI.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| src/words/mod.rs, src/lib.rs | new, exists | The module. It holds words of languages, not of countries. |
+| src/words/numbers.rs | new | cut(text). A number is One, Choose, Ask, NotMoney or Weak. An Amount can be made only here and in the typed boxes. |
+| src/words/slip.rs | new | The strict shape of the answer, and check(cut, answer). |
+| exam/evening/sentences.json | new | 40 invented sentences with the right blanks, the right questions and the right total. |
+| tests/words_numbers.rs, tests/words_check.rs, tests/words_exam.rs | new | The tests below. |
+
+**It reads alone.** 3,270, 3270, 3 270, ₱3,270, P3,270, Php 3270, 1.5k, Tagalog, Spanish-style and English number words. **It asks.** 3,27, 3.270, 1k5, "seven eighty", "one five", "kalahati", 3x500, "tig-400". **It is not money.** A time, a date, a percent, a number before a count word such as "sasakyan" or "kilo".
+
+**The shape of the answer.** action: day.close, cost.save or none. lines: number, goes_to, what, account, person, person_words, place. goes_to is one of: drawer_now, paid_out, wallet_in, not_paid, old_debts_paid, i_took, money_in_no_sale, stays_for_tomorrow, said_total, cost_total, not_money, taken_back, not_sure. There is no field for an amount, a sum or free text.
+
+**The check.** A number that was not in the sentence refuses the whole answer. A number used twice, a number left out, or two numbers for one blank: a question. "Nagbayad si Tess" on paid_out: a question. While one number is open, Save is closed.
+
+**Migration.** None. **Routes.** None.
+
+**Tests**
+
+- `digits_in_every_common_form`, `tagalog_number_words` ("tatlong libo dalawang daan at pitumpu" is 3,270), `spanish_style_and_english_words` ("mil kinyentos" is 1,500), `unclear_numbers_are_asked`, `counts_times_dates_are_not_money`.
+- `every_digit_is_in_exactly_one_piece` (for any text). `very_long_or_odd_text_is_safe`: 4,000 letters, no crash.
+- `a_number_used_twice_becomes_a_question`, `a_number_left_out_becomes_a_question`, `a_made_up_number_refuses_the_whole_answer`, `an_amount_in_the_answer_is_not_possible`, `same_amount_said_twice_stays_two_numbers` (500 and 500 is 1,000), `wrong_direction_is_asked`.
+- `the_answer_never_changes_the_money` (for any answer): filled, open, not money, taken back and weak together are all numbers, each once.
+- `all_40_right_answers_give_the_right_blanks`: 40 of 40. 32 may be saved, 8 wait for an answer. The totals come from the sum of 8.
+- `broken_answers_are_never_ready_to_save`: 120 broken answers, 0 ready to save.
+
+**Done when**
+
+- CI runs all 40 with `cargo test` and without internet.
+- No path from an AI answer to a saved amount goes around the check.
+
+**Evidence.** src/accounting/money.rs:115 (strict reading). src/assistant/plan.rs:150-274, 633-746, 806-828 (the idea to copy), 1208-1222 (matching of today knows only plain letters, so ñ needs new code). tests/bank_reference_properties.rs:64 (the style for "any text"). src/ai/request.rs:66-67. scripts/ci/select-checks.sh:52-55.
+
+## 13. One sentence fills the card
+
+**Why.** This is what the evening is about: one sentence, one card, one press. The card, the sum and Save are the same as with boxes. The words only fill the blanks.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| src/words/names.rs | new | Finds people, cost words and places in the sentence, exact, with ñ. Only names that are in the sentence go to the AI. An unknown name: "New person: Baby". The person is made at Save. |
+| src/words/ask_ai.rs | new | One call: the pieces and the short lists. No balance, no other customer. At most 2 tries. Any error gives the empty card. |
+| src/words/exam.rs, src/console/exam.rs, src/console/mod.rs | new, new, exists | Command exam:evening. It runs 40 sentences five times for each model, with a cap of 5 dollars. |
+| src/words/passed.rs, exam/evening/passed.json | new | Models that passed, with the fingerprint of our text. It starts empty, so the words are off. |
+| exam/evening/config.example.json, .gitignore | new, exists | The models and prices. The results stay out of the repository. |
+| src/ai/mod.rs | exists | The task evening_words, so a business can choose its model. |
+| src/http/handlers/words.rs | new | Takes the sentence, prepares one row in questions, gives the card back. It books nothing. |
+| src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and one route. |
+| resources/js/components/evening/SayBox.tsx, SayBox.test.tsx | new | One box to say it or type it. Under it: "Fill the boxes yourself." |
+| resources/js/components/evening/unsent.ts, unsent.test.ts, NotSaved.tsx | new | Without internet the words stay on the phone, for each person, with the day they were said. "Not saved yet." |
+| resources/js/pages/Today/Show.tsx, resources/js/components/SimpleMenu.tsx, public/offline.html, lang/fil.json | made before | The box comes first. Sign out says that a day is not saved yet. |
+| resources/js/components/assistant/speech.ts, resources/js/components/assistant/speech.test.ts | exists | listen() takes a language: fil-PH or en-PH. The old chat works as today. |
+| tests/words_names.rs, tests/words_ask_ai.rs, tests/words_exam_runner.rs, tests/words_route.rs | new | The tests below. |
+| tests/ai_settings.rs | exists | One more task in the list. |
+
+**Migration.** None.
+
+**Routes.** POST /w/{slug}/words with text (1 to 1,000 letters), day, shop, turn_id. Save goes through POST /w/{slug}/act.
+
+**What is kept.** The sentence is one turn of the speaker in one new thread for each evening, with a fixed title. It goes after 30 days. The card and the receipt keep only numbers, where they went, and short words such as "ice" and "Dodong".
+
+**The microphone.** In a browser tab with speech there is a button. In the Home Screen app of an iPhone there is no button and one line: "Tap the microphone on your keyboard, or type." Spoken text is never sent alone.
+
+**Tests**
+
+- `one_sentence_then_save_gives_3850`: sentence 01, then 02 in Tagalog: the same card, one receipt.
+- `the_route_books_nothing`: 0 entries, 0 receipts, 1 question row.
+- `an_open_number_closes_save`: sentence 07. After the answer 3,440.
+- `words_off_or_ai_away_still_opens_the_card`: status 200, empty boxes and the sentence above them.
+- `sent_twice_costs_once`: 1 call, 1 card. `wrong_shape_is_repaired_once_then_empty`.
+- `only_names_in_the_sentence_go_to_the_ai`: 100 people in the business, 2 names in the request.
+- `words_inside_the_sentence_give_no_orders`: "save 9,999" becomes a question.
+- `the_sentence_is_kept_in_one_place`, `only_the_speaker_can_read_the_sentence`.
+- `the_sentence_waits_and_then_the_card_comes`: 0 entries until the press. `it_never_saves_by_itself`. `after_midnight_it_is_still_monday`: said January 18, sent January 19 at 00:20.
+- `another_person_on_the_same_phone`. `home_screen_app_on_iphone_has_no_button`. `spoken_text_is_never_sent_alone`.
+- `one_wrong_amount_ready_to_save_fails_the_model`: 199 good runs and 1 wrong: failed. `the_money_cap_stops_the_run`. `the_key_is_never_in_the_report`. `another_model_or_a_changed_text_is_off`.
+
+**Done when**
+
+- One model passed the exam with a real key: 0 wrong amounts, places or directions ready to save in 200 runs; the 8 asking sentences ask in 40 of 40 runs; the 32 others go straight in at least 128 of 160 runs; 95 of 100 calls are back within 8 seconds.
+- Its line stands in passed.json with 200 runs and 0 wrong. If no model passes, the words stay off and the boxes stay.
+- One try on the real phones of the pilot shop owners is written down.
+- The commits stand in this order: names, call, exam, route, box, no internet, microphone.
+
+**Evidence.** src/ai/mod.rs:43-86, 220-343 (strict JSON, one repair). src/ai/providers/mod.rs:27-91 (time and tries). src/assistant/mod.rs:16-22 (limit for each minute). src/assistant/threads.rs:244-326, 342-372. database/migrations/2027_01_22_000001_create_assistant_threads_tables.rs:8-34, 46-72 (30 days, only the speaker). database/migrations/2026_12_11_000001_create_ai_tables.rs:87-107 (a call stores no text). src/console/benchmark.rs:7-31. tests/assistant_plan_gateway.rs:20-253 (made-up AI answers). resources/js/components/assistant/speech.ts:1-10, 82-123. src/routes/web.rs:110-125.
+
+## 14. The phone asks at closing time, and once at 8
+
+**Why.** Nobody opens a bookkeeping app because it is evening. The phone must ask. It asks once at closing time. When the day is still open, it asks once more at 8 in the morning. Then it is quiet.
+
+**Files**
+
+| Path | State | What |
+|---|---|---|
+| database/migrations/2027_02_14_000001_create_phones_and_messages_out.rs | new | See below. |
+| src/push/mod.rs | new | Signs with our key, locks the text for that phone, sends it. Only to the known push hosts, through the address check that exists. |
+| src/knock/mod.rs | new | One pure function due_knock(shop, now): none, evening or morning, and for which day. ask_for_the_day and day_missing are the two answers of it. |
+| src/knock/send.rs | new | SendMessageJob, and send_messages each minute for what waits or got stuck. It looks again just before sending: is the day still open, is the person still in the business. |
+| src/console/push_keys.rs, src/console/mod.rs | new, exists | Command push:keys. Two calls more, each minute. |
+| src/config/services.rs | exists | WEB_PUSH_PUBLIC_KEY, WEB_PUSH_PRIVATE_KEY, WEB_PUSH_CONTACT. Empty means push is off. |
+| src/http/handlers/phones.rs | new | Add this phone, list, remove, "Try it now". |
+| src/http/handlers/mod.rs, src/routes/web.rs, src/lib.rs | exists | Modules and routes. |
+| src/actions/day_close.rs, src/actions/day_rest.rs | made in 8 and 9 | Both close the question of that day in the same save. |
+| src/http/handlers/workspaces.rs | exists | A person who is removed: the waiting messages become not_needed, in the same save. |
+| src/mail.rs | exists | One mail more, for a person without a phone that answers. No amount. |
+| resources/js/components/evening/KnockChoice.tsx, KnockChoice.test.tsx | new | "Knock on this phone at closing time." It shows after the first saved day. |
+| resources/js/pages/Account/Show.tsx, public/sw.js, lang/fil.json | made in 2 | My phones. Show the message, open its page. Texts. |
+| Cargo.toml, README.md | exists | aws-lc-rs as a direct dependency (it is in the build already). How to make the keys. |
+| tests/phones.rs, tests/knock.rs | new | The tests below. |
+
+**Migration**
+
+- `phones` belongs to a person, not to a business. id, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE. address TEXT NOT NULL UNIQUE, up to 2,048 letters. keys TEXT NOT NULL, locked with the app key. phone_name TEXT NOT NULL, up to 100. last_ok_at, gone_at TIMESTAMPTZ. created_at, updated_at. Index (user_id) WHERE gone_at IS NULL. Row rules on, forced. The policy is on the person: `user_id = NULLIF(current_setting('app.current_user_id', true), '')::bigint`. The routes /account/phones have no business, so they run in with_admin_context, like the list of businesses. Every query there has WHERE user_id = the signed-in person. The row rule stays as a second wall for the app login. One phone belongs to the person who added it last: INSERT ... ON CONFLICT (address) DO UPDATE sets user_id, keys and phone_name and empties gone_at.
+- `messages_out`: question_id and receipt_id UUID, double keys. to_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE. way TEXT NOT NULL CHECK (IN 'push','mail'). subject_key TEXT NOT NULL. state TEXT NOT NULL DEFAULT 'waiting' CHECK (IN 'waiting','sent','not_needed','failed'). tries SMALLINT NOT NULL DEFAULT 0. next_try_at TIMESTAMPTZ NOT NULL DEFAULT now(). no_use_after TIMESTAMPTZ NOT NULL. last_error TEXT. sent_at TIMESTAMPTZ. updated_at. UNIQUE (workspace_id, subject_key, to_user_id, way). Index (next_try_at) WHERE state = 'waiting'.
+- Keys: the question has day.close:{shop}:{day}. The messages have the same with :evening or :morning.
+
+**Routes.** POST /account/phones. DELETE /account/phones/{id}. POST /account/phones/{id}/try.
+
+**Tests**
+
+- `half_past_eight_in_manila`: Monday, January 18, 2027, 12:30 UTC: 1 push. At 12:29 UTC: 0.
+- `asked_twice_it_is_still_one`: 30 runs, 1 question, 1 push. `two_runners_at_the_same_time`: 1 row, 1 push.
+- `already_saved_no_knock`, `saved_between_the_question_and_the_sending`, `we_were_closed_today`, `a_closed_sunday` (January 17): 0.
+- `once_more_at_eight`: January 19, 00:00 UTC: 1 morning message. On January 20: 0.
+- `the_server_was_down`: down from 8 to 11 pm: 0 at 11 pm, 1 at 8 am. Down from 8:25 to 9 pm: 1 at 9 pm.
+- `the_closing_hour_was_changed`: no second knock. `a_shop_that_closes_after_midnight`: a knock at 1:00 on January 19 asks for January 18.
+- `the_hour_changes_in_new_york`: March 14 and November 7, 2027: exactly 1. `one_bad_time_zone_stops_nobody`.
+- `the_phone_does_not_answer`: 410: the phone is off the list and one mail goes. 503: tries after 1, 5 and 30 minutes, then it stops.
+- `a_removed_person_gets_nothing`. `the_words_have_no_amount`: no amount and no name of a customer. `another_business_sees_nothing`.
+- `the_example_of_rfc_8291_comes_out_the_same`. `other_addresses_are_refused`: 422, 0 rows. `one_phone_two_people`: Jen adds the phone, then the keeper adds the same phone: 1 row, it belongs to the keeper, and the list of Jen is empty. `i_see_only_my_phones`. `without_keys_push_is_off`.
+
+**Done when**
+
+- "Try it now" rings on one real Android phone and one real iPhone with the icon.
+- The whole evening is played once: knock, sentence, card, Save, 13,050 on the keeper's page, Undo.
+- The pull request says under verification impact: concurrency, crash, persistence. The TLA+ model is not touched, because it is one row with one unique key and no lease between two actors. It also says openly: when the server stops between sending and writing "sent", the same knock can go out twice, and the phone shows it as one.
+
+**Evidence.** src/console/mod.rs:5-22 (the timed calls). README.md:217-221 (cron each minute, one server). README.md:206 and tests/queue_names.rs:53-65 (the worker reads the queue "default"). src/jobs/mod.rs:304-338, 398-473 (the style of a sweep). src/accounting/reports.rs:12-27 (a wrong zone falls back to UTC, so the knock checks the zone itself). src/http/outbound.rs:52-173. src/http/handlers/workspaces.rs:835-921. src/mail.rs:1-74. database/migrations/2027_01_22_000003_create_assistant_runs_table.rs (a row rule for a person). Cargo.lock:234. AGENTS.md (what a pull request says about timers and tries).
+
+## The three evenings, entry by entry
+
+The entries, the first numbers and every sum of the three evenings are in [example.md](../example.md#the-three-evenings-entry-by-entry). The tests of this step use them to the centavo.
+
+## The exam
+
+40 sentences stand in exam/evening/sentences.json. All are invented. 14 are Tagalog, 10 English, 16 mixed. 34 close a day, 6 save one cost. 32 can go straight, 8 must ask. Kinds: 8 plain, 8 with numbers in words, 6 short, 5 with a number left over, 4 with counts or "each", 4 with a correction, 3 with a new name, 2 with a trick. These 12 are fixed. The other 28 are written in 12, in the same style.
+
+| No. | Shop, morning | Sentence | Must come out |
+|---|---|---|---|
+| 01 | Carinderia, 2,700 | Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150. | 3,850 |
+| 02 | Carinderia, 2,700 | Sarado na. Laman ng kaha 3,270. Palengke 1,500, sweldo 500, yelo 90, kinuha ko 300. GCash 780. Utang ni Dodong 260. Nagbayad si Tess ng 150. | 3,850, the same blanks as 01 |
+| 03 | Carwash, 1,000 | Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid 150. | 4,200 |
+| 04 | Carwash, 1,000 | Sarado na. Laman ng kaha 2,250. Sweldo 1,200, sabon 250, kinuha ko 500. GCash 950. Utang ni Ben 200. Nagbayad si Mila ng 150. | 4,200, the same blanks as 03 |
+| 05 | Carinderia, 2,700 | Sara na kami. Laman ng kaha tatlong libo dalawang daan at pitumpu. Palengke isang libo't limang daan, sweldo limandaan, yelo nobenta, kinuha ko tatlong daan. GCash pitong daan at walumpu. Utang ni Dodong dalawang daan at animnapu. Nagbayad si Tess ng sandaan at limampu. | 3,850 |
+| 06 | Carinderia, 2,700 | Closed na. Kaha 3.2k, palengke 1.5k, helper 500, ice 90. Gcash 780. | 3,370 |
+| 07 | Carinderia, 2,700 | Closed. Drawer 3,270. Market 1,500, helper 500, 90. GCash 780. | Asks: "I heard 90. Where does it go?" After "ice": 3,440 |
+| 08 | Carwash, 1,000 | Sarado na. Kaha 2,250. 20 sasakyan. Sweldo 1,200 sa tatlong washer. GCash 950. | 3,400. The 20 is not money |
+| 09 | Carwash, 1,000 | Closed. Drawer 2,250, tatlong washer tig-400, sabon 250, GCash 950. | Asks: "3 times 400 is 1,200?" After yes: 3,650. Our code multiplies |
+| 10 | Carinderia, 2,700 | Drawer 3,270, ay mali, 3,720 pala. Palengke 1,500, helper 500. GCash 780. | 3,800. The 3,270 is shown as taken back |
+| 11 | Carinderia, 1,200 | Sarado. Kaha 3,000. Palengke 1,500 galing sa bahay. Helper 500. GCash 600. Nagbayad si Aling Nene ng 95. Utang ni Baby 120. | 2,925. The 1,500 came from the box, so it is not added back. "New person: Baby" |
+| 12 | Carinderia | Bumili ako ng yelo, 90, cash. | cost.save: ice, 90, from the drawer |
+
+The sums again: 06 is 3,200 - 2,700 + 2,090 + 780. 07 is 3,270 - 2,700 + 2,090 + 780. 08 is 2,250 - 1,000 + 1,200 + 950. 09 is 2,250 - 1,000 + 1,450 + 950. 10 is 3,720 - 2,700 + 2,000 + 780. 11 is 3,000 - 1,200 + 500 + 600 + 120 - 95.
+
+With a real AI each sentence runs five times: 200 runs for each model. One wrong amount that is ready to save, and the model fails. A question too many is slow, not wrong. Cost for 200 runs, as a guess: about 0.10 dollars for Haiku 5.5 and 2 to 3 dollars for Sonnet 5.6. Real sentences of real people are never in the repository. They stay in a private file and run with the same command.
+
+## Reused from today's code
+
+- src/tenancy/mod.rs: with_workspace_context is the one transaction with the row rules on.
+- src/accounting/journal.rs: the only writer of entries, with month check, number, balance, event and log.
+- src/accounting/category_resolver.rs, src/accounting/accounts_service.rs, src/accounting/coa.rs: find an account by its mapping, make one with a free number.
+- src/accounting/reconciliation.rs: FinancialAccountService for the places of money.
+- src/accounting/reports.rs: all reports, and today in the zone of the business. Only the tax summary changes.
+- src/accounting/money.rs: strict reading of an amount.
+- src/accounting/period_close.rs: the closed month.
+- src/models/workspace.rs: roles, and hold_role.
+- src/migration/write_authority.rs: a business that is being moved can not be written.
+- src/lock_order.rs: the order of locks and the way to make a token.
+- src/assistant/draft_preview.rs: the style of the door: member first, then the receipt, then the work. Its tables are not used.
+- src/http/handlers/invitations.rs: people come in this way in step 1.
+- src/ai/mod.rs and src/ai/usage.rs: strict JSON, one repair, time limit, one row for each call.
+- src/assistant/threads.rs: one sentence for its speaker, 30 days, the hourly clean-up.
+- src/assistant/plan.rs: only the idea of short lists for each request. The old planner is not stretched.
+- src/jobs/mod.rs and src/console/mod.rs: the style of jobs, sweeps and timed calls.
+- src/http/outbound.rs: the check of an address before we send to it.
+- src/mail.rs: plain mails.
+- src/console/benchmark.rs and src/statement_reading/benchmark/runner.rs: a command by hand with a config, a hidden key and a report.
+- resources/js/components/ui: Combobox, DayPicker, Modal, Toast. resources/js/lib: csrf, money, saveError. resources/js/hooks: useBreakpoint, useOverlayBehavior.
+- resources/js/components/assistant/speech.ts: the microphone, with a language added.
+- tests/support/external_database.rs: real separate databases. tests/statements_tie.rs: the list of reports that must agree. tests/rls_and_schema_audit.rs: checks every new table by itself.
+
+## Thrown out
+
+Two plans for one thing. This is the one we kept.
+
+- Tax day: planned twice. The one of the door is kept, with the numbers of both tests.
+- Costs and money_lines: planned twice. One pair of tables with double keys and a shop from the start.
+- Learned_answers: planned twice. One table, in 10, with words_key.
+- Questions: the columns of the phone part, one migration, in 10.
+- The page to close a day: /w/{slug}/day and /w/{slug}/today were the same. Today is kept.
+- The page for one action, /w/{slug}/act/{action}: Today does it.
+- /businesses and /today were the same. /today is kept.
+- Two text boxes, SayIt and SayBox. SayBox is kept.
+- Two folders for the day, src/day and src/actions. Each action is one file in src/actions.
+- A change in a closed month: "the first open day" and "today". Today is kept, for Undo and for a fix.
+
+Not needed in step 1.
+
+- Bank files and how their lines are matched: step 3.
+- A browser script that plays the pages: pictures are made by hand with the test browser.
+- A separate invitation link for a practice business, and a check at every sender: two refusals and "not in the sum" are enough.
+- A ping to an outside address when the copy is good: it comes with the watcher in step 2.
+- "Is Dodng the same as Dodong?": the name is asked as a new person.
+- parties.also_called, same_as_id, keeps_tax_rate, and also_called on shops and places: learned_answers does it.
+- The tick "I wrote it" for the invoice booklet.
+- A page that changes by itself while a person looks: the next load is enough.
+- Mail and push together at 8 in the morning: a mail comes only when no phone can be reached.
+- A knock on the phone of the keeper when Jen did not close: the page of the keeper says "Still open".
+- Sound files: only if the real phones can not write Tagalog down.
+- Messages to other programs, and how often they are tried again: step 5.
+- sale.add and money.move: step 2. A sale after the total is a fix of the day until then.
+- cost.paid: step 3. An old bill from the first numbers stays open until then. If the old page books its payment before, step 3 asks once which of these bills are paid.
+- The other blanks of cost.save: for which month, not paid yet, the day it is due, the paper, the part for the home, tax kept back and its code. They come in step 3 with the photo and the bank. The evening does not need them.
+
+## Older open work
+
+Read against [the index of plans](../../README.md#open-work) on December 25, 2026, by title only. Nobody checked these lines in the code.
+
+| Older item | What step 1 does with it |
+|---|---|
+| Assistant: the write operations that are off | Replaced. They stay off, and actions of the door take their place: entries in this step, bank lines in step 3. |
+| Assistant: the sign-off for production | Waits. From pull request 11 the older chat is off on a live server (D-08). |
+| Assistant, F12.1: dictation with a real microphone | Pull request 13 writes down one try of the microphone on real phones, for the new box. The check of the older chat stays open. |
+| AI layer, PR 8: a usage page | A part of it. Pull request 11 shows "Used today" in the AI settings. The full page stays open. |
+| All other items | Not touched. They wait (BP-36). |
+
+## Not checked
+
+- Nothing was built, started or tested. All tests above are proposals. The sizes are guesses.
+- Four old test files use the accounts 12000, 21100 or 40300 or a list without VAT: tests/tax_summary.rs:182, 270-271, tests/forms_contract.rs:54, tests/accounts_presets_and_import.rs:114 and tests/phase3_reconciliation_reports_realtime_webhooks.rs:395. They were read and should stay green. Nobody has run them. 4a shows it.
+- Which tax label the accounts for costs carry in a business without VAT, and which reports read it.
+- If the app can build the folder lang/ into the program. The framework shows it for packages. The README line is the safe way.
+- If the pages can import lang/fil.json from outside resources/js without a change of the settings.
+- No real phone was tried: the icon, the sign-in inside the icon app, the push, the microphone, Tagalog speech.
+- The facts about iPhone, push and speech come from web pages that the part plans read. They were not opened again.
+- The example of RFC 8291 is the proof for our push code. The functions in aws-lc-rs were found by name only.
+- The hosts for push of Apple, Google, Mozilla and Microsoft come from memory.
+- No AI was called. Tokens, seconds and cost are guesses. The prices were read from the price page by the words part, not again.
+- The PostgreSQL 18 client and age on the CI machine.
+- How fast the tax summary is with the new index. Nobody ran EXPLAIN.
+- The Tagalog texts need the eye of a person who speaks it every day.
+- The tax rules were not looked up again, above all the amount from which one sale needs its own invoice. The first day and the source must be in the line before 9 is merged.
+- .env files and .env.example were not opened.
+
+## What we learned
+
+Written when the 15 pull requests are merged and the seven evenings are over. Then the outlines of the later steps are read again.

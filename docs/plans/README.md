@@ -4,6 +4,10 @@ Where every plan in this folder stands, checked against `main` on 2026-12-19.
 
 **Built** means the pull requests that carry an item are merged and its code is on `main`. **Not found** means a search of `main` turned up no code for it. Nothing was re-tested for this page.
 
+## The plan from here on
+
+[blueprint/](blueprint/README.md) is the plan Buwiz Books is built from since 2026-12-25: the engine first, in six steps. It is a plan: nothing of it is built yet. The open work below is not cancelled. It waits while that plan runs, and the exact list of each step says which item it finishes or replaces.
+
 ## Open work
 
 ### AI layer — [ai-inference-layer-plan.md](ai-inference-layer-plan.md)
@@ -50,6 +54,7 @@ Where every plan in this folder stands, checked against `main` on 2026-12-19.
 
 | Plan | State |
 |---|---|
+| [blueprint/](blueprint/README.md) | The plan from 2026-12-25 on. Step 1 is an exact list of 15 pull requests, steps 2 to 6 are outlines. Nothing built. |
 | [ai-inference-layer-plan.md](ai-inference-layer-plan.md) | PRs 1–3 and 5 built, PR 4 partly, PRs 6–8 not started |
 | [statement-vision-extraction-plan.md](statement-vision-extraction-plan.md) | PRs 1, 2, 4 and 5 built, PR 3 partly, PRs 6 and 7 not started |
 | [assistant-capability-tracker.md](assistant-capability-tracker.md) | F0–F13 built and merged; sign-offs and four write operations open |
