@@ -868,12 +868,13 @@ impl ReconciliationService {
                     )));
                 }
                 if let Some(existing) = existing_rows.into_iter().next() {
+                    // A line that stays when its statement is removed loses its place on the page.
+                    let has_no_place = existing.bbox.is_none() && existing.page.is_none();
                     let same_semantics = existing.transaction_date == tx_date
                         && existing.description == description
                         && existing.reference == reference
                         && existing.amount == amount
-                        && existing.bbox == bbox
-                        && existing.page == page
+                        && (has_no_place || (existing.bbox == bbox && existing.page == page))
                         && existing.confidence == Some(confidence.clone())
                         && existing.extraction_id == Some(extraction_id);
                     if !same_semantics {
@@ -882,6 +883,14 @@ impl ReconciliationService {
                         )));
                     }
                     let existing_id = existing.id;
+                    if has_no_place && (bbox.is_some() || page.is_some()) {
+                        db::query!(
+                            "UPDATE statement_lines SET bbox = {bbox}, page = {page}, updated_at = now()
+                             WHERE workspace_id = {workspace_id} AND id = {existing_id}"
+                        )
+                        .update()
+                        .await?;
+                    }
                     let line: StatementLine = db::query!(
                         "SELECT id, workspace_id, reconciliation_id, transaction_date, description,
                                 reference, amount, external_id, is_ignored, bbox, page, created_at, updated_at

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::db;
 use laravel::numeric::Decimal;
@@ -21,7 +21,7 @@ use crate::ingestion::{
 };
 use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::assert_operational_write_allowed;
-use crate::statement_reading::bridge::{lock_reads_of_file, other_imported_read};
+use crate::statement_reading::bridge::{OtherImport, PrintedLine, lines_added_by_other_reads, lock_reads_of_file};
 use crate::statement_reading::extraction::valid_bbox;
 
 #[derive(Debug, Clone)]
@@ -357,6 +357,15 @@ impl StagedReconciliationCommitService {
         )
         .select_as()
         .await?;
+        let printed = rows
+            .iter()
+            .map(|row| PrintedLine {
+                index: row.row_index,
+                transaction_date: row.transaction_date,
+                description: row.description.clone(),
+                amount: statement_line_amount(&account.account_kind, row.amount.clone()),
+            })
+            .collect();
         let mut rows = rows
             .into_iter()
             .filter(|row| requested_ids.contains(&row.id))
@@ -459,29 +468,46 @@ impl StagedReconciliationCommitService {
             retry_rows.push((row, bbox, commit_key));
         }
 
-        if !retry_rows.is_empty()
-            && other_imported_read(workspace_id, extraction_id, &file_sha256)
-                .await?
-                .is_some()
-        {
-            return Err(laravel::Error::msg(
-                "Another read of this statement file is already imported into a reconciliation, \
-                 so these lines were not added a second time. Reject them.",
-            ));
-        }
+        let added = lines_added_by_other_reads(
+            workspace_id,
+            financial_account_id,
+            extraction_id,
+            &file_sha256,
+            printed,
+            None,
+        )
+        .await?;
 
         retry_rows.sort_by_key(|(row, _, _)| row.row_index);
         transition_rows_to_commit_in_progress(workspace_id, envelope_id, &retry_rows, actor).await?;
+        let (repeated_rows, new_rows): (Vec<_>, Vec<_>) = retry_rows
+            .into_iter()
+            .partition(|(row, _, _)| added.contains_key(&row.row_index));
+        let mut results = replay_results;
+        let mut reasons = BTreeMap::new();
+        for (row, _, commit_key) in repeated_rows {
+            let holder = added[&row.row_index];
+            let reason = match reasons.get(&holder) {
+                Some(reason) => String::clone(reason),
+                None => {
+                    let reason = OtherImport::find(workspace_id, holder, &file_sha256)
+                        .await?
+                        .line_message();
+                    reasons.insert(holder, reason.clone());
+                    reason
+                }
+            };
+            results.push(fail_row(context, &row, commit_key, reason, actor).await?);
+        }
         let committed_results = commit_rows_batched(
             context,
             &reconciliation,
             workspace_row.books_closed_through,
-            retry_rows,
+            new_rows,
             actor,
         )
         .await?;
 
-        let mut results = replay_results;
         results.extend(committed_results);
         results.sort_by_key(|result| (result.row, result.item_id));
         let has_lines = results
@@ -1082,33 +1108,43 @@ async fn commit_one_row(
         }
         Err(error) => {
             let reason = batch_item::failure_message(error);
-            let result = StagedReconciliationCommitRowResult {
-                item_id: row.id,
-                row: row_index,
-                outcome: StagedReconciliationRowOutcome::Failed,
-                replayed: false,
-                statement_line_id: None,
-                reconciliation_id: Some(context.reconciliation_id),
-                external_id: row.external_line_id.clone(),
-                error: Some(reason.clone()),
-            };
-            super::IngestionService::record_commit_transition(
-                context.workspace_id,
-                row.id,
-                CommitState::CommitFailed,
-                CommitLinkage::Failure {
-                    failure_reason: reason,
-                    idempotency_key: Some(commit_key),
-                    source: Some(CommitSource::StagedBridge),
-                },
-                actor,
-                Some("staged reconciliation commit row failed".to_string()),
-            )
-            .await?;
-            write_outcome_event(context.workspace_id, context.envelope_id, row.id, &result, actor).await?;
-            Ok(result)
+            fail_row(context, &row, commit_key, reason, actor).await
         }
     }
+}
+
+async fn fail_row(
+    context: CommitRowContext<'_>,
+    row: &BridgeItemRow,
+    commit_key: String,
+    reason: String,
+    actor: IngestionActor,
+) -> laravel::Result<StagedReconciliationCommitRowResult> {
+    let result = StagedReconciliationCommitRowResult {
+        item_id: row.id,
+        row: row_index_usize(row.row_index)?,
+        outcome: StagedReconciliationRowOutcome::Failed,
+        replayed: false,
+        statement_line_id: None,
+        reconciliation_id: Some(context.reconciliation_id),
+        external_id: row.external_line_id.clone(),
+        error: Some(reason.clone()),
+    };
+    super::IngestionService::record_commit_transition(
+        context.workspace_id,
+        row.id,
+        CommitState::CommitFailed,
+        CommitLinkage::Failure {
+            failure_reason: reason,
+            idempotency_key: Some(commit_key),
+            source: Some(CommitSource::StagedBridge),
+        },
+        actor,
+        Some("staged reconciliation commit row failed".to_string()),
+    )
+    .await?;
+    write_outcome_event(context.workspace_id, context.envelope_id, row.id, &result, actor).await?;
+    Ok(result)
 }
 
 async fn write_outcome_event(

@@ -1,0 +1,54 @@
+import type { ComponentProps } from 'react';
+import { expect, it, vi } from 'vitest';
+import { ReconciliationDocumentViewer } from './ReconciliationDocumentViewer';
+import { mount } from './testMount';
+
+vi.mock('react', async (original) => ({
+    ...(await original<object>()),
+    ...(await import('./testMount')).testHooks,
+}));
+
+function viewer(props: Partial<ComponentProps<typeof ReconciliationDocumentViewer>>) {
+    const onRemoveStatement = vi.fn();
+    const page = mount(
+        <ReconciliationDocumentViewer
+            imageUrl={null}
+            boundingBoxes={[]}
+            activeLineId={null}
+            selectedLineId={null}
+            currentPage={1}
+            totalPages={1}
+            readOnly={false}
+            onPageChange={vi.fn()}
+            onLineHover={vi.fn()}
+            onLineSelect={vi.fn()}
+            onRemoveStatement={onRemoveStatement}
+            {...props}
+        />,
+    );
+    return { page, onRemoveStatement };
+}
+
+it('removes the lines that stayed after their statement was removed', () => {
+    const { page, onRemoveStatement } = viewer({ unmatchedLineCount: 2 });
+    page.click('Remove Unmatched Lines');
+    expect(page.text()).toContain('Delete 2 unmatched statement lines? Matched and ignored lines stay.');
+    expect(page.text()).not.toContain('Also delete unmatched statement lines');
+    expect(onRemoveStatement).not.toHaveBeenCalled();
+    page.click('Delete Lines');
+    expect(onRemoveStatement).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it('offers no removal of lines when none are left or the reconciliation is read-only', () => {
+    expect(viewer({ unmatchedLineCount: 0 }).page.text()).not.toContain('Remove Unmatched Lines');
+    expect(viewer({ unmatchedLineCount: 2, readOnly: true }).page.text()).not.toContain('Remove Unmatched Lines');
+});
+
+it('keeps the lines of a statement that is attached unless the person asks for it', () => {
+    const { page, onRemoveStatement } = viewer({ documentUrl: '/statement.pdf', unmatchedLineCount: 2 });
+    expect(page.text()).not.toContain('Remove Unmatched Lines');
+    const trash = page.find((props) => props['aria-label'] === 'Remove statement document');
+    (trash.onClick as () => void)();
+    page.click('Remove Statement');
+    expect(onRemoveStatement).toHaveBeenCalledExactlyOnceWith(false);
+});

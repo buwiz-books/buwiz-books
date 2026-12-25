@@ -1,8 +1,8 @@
-use app::accounting::PeriodCloseService;
 use app::accounting::reconciliation::{
     ExtractedStatementLineDisposition, ExtractedStatementLineInput, ReconciliationService,
     ReconfigureReconciliationInput,
 };
+use app::accounting::{CreateJournalInput, JournalLineInput, JournalService, PeriodCloseService, TransactionKind};
 use app::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
 use app::ingestion::reconciliation_commit::{StagedReconciliationCommitInput, StagedReconciliationCommitService};
 use app::ingestion::{CommitState, IngestionActor, IngestionService, ReviewState};
@@ -166,8 +166,18 @@ fn completed_result(lines: Vec<ExtractedLine>, account_id: Uuid) -> StatementExt
 }
 
 async fn seed_extraction(workspace_id: Uuid, user_id: i64, result: StatementExtraction) -> laravel::Result<Uuid> {
+    let original = format!("original-bytes-{}", str::uuid());
+    seed_extraction_of_file(workspace_id, user_id, result, &original).await
+}
+
+async fn seed_extraction_of_file(
+    workspace_id: Uuid,
+    user_id: i64,
+    result: StatementExtraction,
+    original: &str,
+) -> laravel::Result<Uuid> {
     let extraction_id = str::uuid();
-    let original = format!("original-bytes-{extraction_id}").into_bytes();
+    let original = original.as_bytes().to_vec();
     let file_sha256 = hex::encode(Sha256::digest(&original));
     let filename = format!("reconciliation-bridge-{extraction_id}.jpg");
     let content_type = "image/jpeg".to_string();
@@ -196,8 +206,8 @@ async fn seed_extraction(workspace_id: Uuid, user_id: i64, result: StatementExtr
         let page_count = 1_i32;
         db::query!(
             "INSERT INTO statement_extractions
-             (id, workspace_id, uploaded_by, file_sha256, filename, content_type, file_data, page_count, status, model, prompt_version, result)
-             VALUES ({extraction_id}, {workspace_id}, {user_id}, {file_sha256}, {filename}, {content_type}, {original}, {page_count}, {extraction_status}, {result_model}, {result_prompt_version}, {stored_result})"
+             (id, workspace_id, uploaded_by, file_sha256, filename, content_type, file_data, page_count, status, model, prompt_version, result, created_at)
+             VALUES ({extraction_id}, {workspace_id}, {user_id}, {file_sha256}, {filename}, {content_type}, {original}, {page_count}, {extraction_status}, {result_model}, {result_prompt_version}, {stored_result}, clock_timestamp())"
         )
         .insert()
         .await?;
@@ -224,8 +234,19 @@ async fn stage_ready_rows(
     financial_account_id: Uuid,
     lines: Vec<ExtractedLine>,
 ) -> laravel::Result<(Uuid, Uuid, Vec<Uuid>)> {
+    let original = format!("original-bytes-{}", str::uuid());
+    stage_ready_rows_of_file(workspace_id, user_id, financial_account_id, lines, &original).await
+}
+
+async fn stage_ready_rows_of_file(
+    workspace_id: Uuid,
+    user_id: i64,
+    financial_account_id: Uuid,
+    lines: Vec<ExtractedLine>,
+    original: &str,
+) -> laravel::Result<(Uuid, Uuid, Vec<Uuid>)> {
     let result = completed_result(lines, financial_account_id);
-    let extraction_id = seed_extraction(workspace_id, user_id, result).await?;
+    let extraction_id = seed_extraction_of_file(workspace_id, user_id, result, original).await?;
     NormalizeStatementExtractionJob {
         workspace_id,
         extraction_id,
@@ -1653,6 +1674,200 @@ async fn half_committed_statement(
     response.assert_status(200);
     assert_eq!(response.json()["commit"]["inserted"], json!(1));
     Ok((reconciliation_id, extraction_id, envelope_id, item_ids))
+}
+
+async fn commit_from_review_page_after_another_read(
+    app: &Application,
+    user: &User,
+    slug: &str,
+    reconciliation_id: Uuid,
+    (envelope_id, item_ids): (Uuid, &[Uuid]),
+) -> (Vec<Value>, Vec<Value>) {
+    let commit = commit_from_review_page(app, user, slug, envelope_id, reconciliation_id, item_ids).await;
+    let results = commit["results"].as_array().expect("results");
+    let column = |name: &str| results.iter().map(|row| row[name].clone()).collect();
+    (column("outcome"), column("error"))
+}
+
+const IN_THE_BOOKS: &str = "Another read of this file already added this line to Reconciliation Bridge Bank, \
+                            2025-11-01 to 2025-11-30, so it was not added again.";
+
+#[laravel::test]
+async fn a_second_read_adds_the_lines_that_the_first_one_left_out(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-second-read";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let lines = |step| (0..10).step_by(step).map(|index| line(index, "10.00")).collect();
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, lines(2), "one file").await?;
+    commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+    assert_eq!(line_count(ws, rec).await?, 5);
+
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, lines(1), "one file").await?;
+    let commit = async |item_ids: &[Uuid]| {
+        commit_from_review_page_after_another_read(&app, &user, slug, rec, (envelope_id, item_ids)).await
+    };
+    let (outcomes, errors) = commit(&item_ids).await;
+    for (index, (outcome, error)) in outcomes.iter().zip(&errors).enumerate() {
+        let expected = if index % 2 == 0 {
+            (json!("failed"), json!(IN_THE_BOOKS))
+        } else {
+            (json!("inserted"), Value::Null)
+        };
+        assert_eq!((outcome.clone(), error.clone()), expected, "row {index}");
+    }
+    assert_eq!(line_count(ws, rec).await?, 10);
+
+    assert_eq!(commit(&item_ids[..2]).await.0, [json!("failed"), json!("existing")]);
+    assert_eq!(line_count(ws, rec).await?, 10);
+    Ok(())
+}
+
+#[laravel::test]
+async fn of_two_equal_printed_lines_one_is_new_when_one_is_in_the_books(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-equal-lines";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = card_account(ws).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let equal = |count| vec![line(0, "-10.00"); count];
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, equal(1), "one file").await?;
+    let first = commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+    assert_eq!(first["inserted"], json!(1), "{first}");
+
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, equal(2), "one file").await?;
+    for (rows, expected) in [
+        (&item_ids[..1], vec!["failed"]),
+        (&item_ids[1..], vec!["inserted"]),
+        (&item_ids[..], vec!["failed", "existing"]),
+    ] {
+        let read = (envelope_id, rows);
+        let (outcomes, _) = commit_from_review_page_after_another_read(&app, &user, slug, rec, read).await;
+        assert_eq!(outcomes, expected);
+    }
+    assert_eq!(stored_lines(ws, rec).await?, ["Line 0: 10.00", "Line 0: 10.00"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn lines_in_the_wrong_account_do_not_stop_the_right_one(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-right-account";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let wrong = financial_account_on_ledger(ws, "10100").await?;
+    let right = financial_account(ws, user_id).await?;
+    for (account, inserted) in [(wrong, 1), (right, 1), (right, 0)] {
+        let rec = reconciliation(ws, user_id, account).await?;
+        let lines = vec![line(0, "10.00")];
+        let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, account, lines, "one file").await?;
+        let commit = commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+        assert_eq!(commit["inserted"], json!(inserted), "{commit}");
+        assert_eq!(line_count(ws, rec).await?, inserted);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_linked_read_without_lines_does_not_stop_another_read(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-empty-read";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let empty = seed_extraction_of_file(ws, user_id, completed_result(Vec::new(), fa), "one file").await?;
+    let imported = commit_from_reconciliations_page(&app, &user, slug, fa, empty, "2025-11-30").await;
+    imported.assert_status(200);
+    assert_eq!(imported.json()["reconciliation_id"], json!(rec));
+
+    let lines = vec![line(0, "10.00")];
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, lines, "one file").await?;
+    let commit = commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+    assert_eq!(commit["inserted"], json!(1), "{commit}");
+    Ok(())
+}
+
+async fn post_deposit(workspace_id: Uuid, user_id: i64) -> laravel::Result<Uuid> {
+    let mut accounts = Vec::new();
+    for number in ["10200", "40100"] {
+        let id: Option<Uuid> =
+            db::query!("SELECT id FROM accounts WHERE workspace_id = {workspace_id} AND account_number = {number}")
+                .scalar()
+                .await?;
+        accounts.push(id.expect("ledger account"));
+    }
+    let line = |account_id, debit: &str, credit: &str| JournalLineInput {
+        account_id,
+        description: None,
+        debit: debit.parse().unwrap(),
+        credit: credit.parse().unwrap(),
+        party_id: None,
+        tax_code_id: None,
+        dimension_id: None,
+    };
+    let input = CreateJournalInput {
+        entry_date: "2025-11-03".parse().unwrap(),
+        transaction_type: TransactionKind::Journal,
+        description: "Deposit".into(),
+        reference: None,
+        currency_code: "PHP".into(),
+        exchange_rate: None,
+        party_id: None,
+        idempotency_key: None,
+        lines: vec![line(accounts[0], "10", "0"), line(accounts[1], "0", "10")],
+    };
+    with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+        let posted = JournalService::create_journal(workspace_id, "PHP", user_id, input, true).await?;
+        Ok(posted.lines[0].id)
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_matched_line_that_stayed_when_its_statement_was_removed_is_recognized(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "recon-commit-kept-line";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let lines = vec![line(0, "10.00"), line(1, "20.00")];
+    let (extraction_id, envelope_id, item_ids) = stage_ready_rows(ws, user_id, fa, lines).await?;
+    let imported = commit_from_reconciliations_page(&app, &user, slug, fa, extraction_id, "2025-11-30").await;
+    imported.assert_status(200);
+    let kept: Option<Uuid> =
+        db::query!("SELECT id FROM statement_lines WHERE reconciliation_id = {rec} AND description = 'Line 0'")
+            .scalar()
+            .await?;
+    let kept = kept.expect("line");
+    let entry = post_deposit(ws, user_id).await?;
+    app.post(format!("/w/{slug}/reconciliations/{rec}/statement-lines/{kept}/match"))
+        .acting_as(&user)
+        .json(json!({ "journal_line_ids": [entry] }))
+        .await
+        .assert_status(200);
+    app.delete(format!(
+        "/w/{slug}/reconciliations/{rec}/statement-document?clear_lines=true"
+    ))
+    .acting_as(&user)
+    .await
+    .assert_status(200);
+    assert_eq!(line_count(ws, rec).await?, 1);
+
+    for outcomes in [["existing", "inserted"], ["existing", "existing"]] {
+        let commit = commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+        let results = &commit["results"];
+        assert_eq!([&results[0]["outcome"], &results[1]["outcome"]], outcomes, "{commit}");
+        assert_eq!(results[0]["statement_line_id"], json!(kept));
+        assert_eq!(line_count(ws, rec).await?, 2);
+    }
+    Ok(())
 }
 
 async fn stop_staged_commits(workspace_id: Uuid, user_id: i64) -> laravel::Result<()> {

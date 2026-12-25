@@ -2544,25 +2544,6 @@ async fn a_new_read_without_lines_does_not_replace_a_read_with_lines(app: Applic
     Ok(())
 }
 
-/// How many staged lines of a read are marked as imported already.
-async fn lines_marked_as_imported(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<i64> {
-    with_admin_context(async move || {
-        Ok(db::query!(
-            "SELECT COUNT(DISTINCT i.id) FROM ingestion_items i
-             JOIN ingestion_events e ON e.workspace_id = i.workspace_id AND e.item_id = i.id
-             WHERE i.workspace_id = {ws_id} AND i.extraction_id = {extraction_id}
-               AND i.review_state = 'needs_review'
-               AND i.duplicate_metadata ->> 'duplicate_detected' = 'true'
-               AND e.axis = 'review'
-               AND strpos(e.reason, 'Another read of this file is already imported into a reconciliation') > 0"
-        )
-        .scalar()
-        .await?
-        .unwrap_or(0))
-    })
-    .await
-}
-
 #[laravel::test]
 async fn a_read_imported_from_the_upload_card_stays_and_marks_the_lines_of_a_newer_read(
     app: Application,
@@ -2597,8 +2578,8 @@ async fn a_read_imported_from_the_upload_card_stays_and_marks_the_lines_of_a_new
     let staged = staged_states(ws_id).await?;
     assert_eq!(staged[&first], ("normalized".to_string(), 2));
     assert_eq!(staged[&second], ("normalized".to_string(), 2));
-    assert_eq!(lines_marked_as_imported(ws_id, first).await?, 0);
-    assert_eq!(lines_marked_as_imported(ws_id, second).await?, 2);
+    assert_eq!(lines_waiting_after_an_import(ws_id, first).await?, 0);
+    assert_eq!(lines_waiting_after_an_import(ws_id, second).await?, 2);
     Ok(())
 }
 
@@ -2811,11 +2792,10 @@ async fn statement_line_count(ws_id: Uuid) -> laravel::Result<i64> {
     .await
 }
 
-const ANOTHER_READ_IMPORTED: &str = "Another read of this statement file is already imported into a reconciliation, \
-                                     so these lines were not added a second time. Reject them.";
-
 #[laravel::test]
-async fn staged_lines_are_refused_after_another_read_of_the_file_is_imported(app: Application) -> laravel::Result<()> {
+async fn staged_lines_that_another_read_of_the_file_imported_are_not_added_again(
+    app: Application,
+) -> laravel::Result<()> {
     let slug = "statement-staged-after-import";
     let (ws_id, owner) = configured_reader(&app, slug).await?;
     create_financial_account(ws_id, owner).await?;
@@ -2862,8 +2842,8 @@ async fn staged_lines_are_refused_after_another_read_of_the_file_is_imported(app
     };
 
     let refused = commit(second).await?;
-    assert_eq!(refused.status(), 422, "body: {}", refused.text());
-    assert_eq!(refused.json()["message"], json!(ANOTHER_READ_IMPORTED));
+    assert_eq!(refused.status(), 200, "body: {}", refused.text());
+    assert_eq!(refused.json()["commit"]["failed"], json!(2), "{}", refused.text());
     assert_eq!(statement_line_count(ws_id).await?, 2);
 
     let equal_rows = commit(other_file).await?;
@@ -2931,7 +2911,7 @@ async fn a_read_is_not_imported_elsewhere_after_staged_lines_of_the_file_are_com
     let message = refused["message"].as_str().expect("message");
     assert!(
         message.ends_with(
-            "Its lines were committed from the review list and stay there, so continue in that reconciliation."
+            "It has lines that were committed from the review list and stay there, so continue in that reconciliation."
         ),
         "{message}"
     );
@@ -3063,7 +3043,7 @@ async fn a_read_with_a_committed_line_marks_the_lines_of_a_newer_read(app: Appli
     let second = upload(ws_id, owner, &original, true).await?;
     StatementReading::run(ws_id, second).await?;
     stage(ws_id, second).await?;
-    assert_eq!(lines_marked_as_imported(ws_id, second).await?, 2);
+    assert_eq!(lines_waiting_after_an_import(ws_id, second).await?, 2);
     Ok(())
 }
 

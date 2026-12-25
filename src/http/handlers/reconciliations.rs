@@ -26,7 +26,9 @@ use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
 use crate::statement_reading::StatementReading;
-use crate::statement_reading::bridge::{lock_reads_of_file, mark_lines_of_other_reads, other_import_elsewhere};
+use crate::statement_reading::bridge::{
+    OtherImport, PrintedLine, lines_added_by_other_reads, lock_reads_of_file, mark_lines_of_other_reads,
+};
 use crate::statement_reading::extraction::StatementExtraction;
 use crate::statement_reading::pdf::{prepare_pdf, read_text_layer_for_manual_metadata};
 use crate::tenancy::with_workspace_context;
@@ -1892,7 +1894,6 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         let mut fa_choice = override_fa_id;
         let mut start_choice = override_start;
         let mut end_choice = override_end;
-        let mut adds_lines = true;
         if let Some(rec_id) = committed_reconciliation_id {
             let linked: LinkedReconciliationRow = db::query!(
                 "SELECT r.financial_account_id, fa.name AS account_name, r.status,
@@ -1953,7 +1954,6 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
                     message: format!("{already_imported}, which is finalized{next_step}"),
                 }));
             }
-            adds_lines = missing_lines > 0;
             fa_choice = Some(linked.financial_account_id);
             start_choice = Some(linked.statement_start_date);
             end_choice = Some(linked.statement_end_date);
@@ -2031,11 +2031,21 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
             }
             existing.map(|rec| rec.id)
         };
-        if adds_lines
-            && let Some(other) = other_import_elsewhere(ws_id, extraction_id, &file_sha256, existing_rec_id).await?
-        {
+        let mut printed = Vec::with_capacity(extraction.lines.len());
+        for (index, line) in (0..).zip(&extraction.lines) {
+            printed.push(PrintedLine {
+                index,
+                transaction_date: line.transaction_date,
+                description: line.description.clone(),
+                amount: statement_line_amount(&account_kind, parse_strict_decimal(&line.amount)?),
+            });
+        }
+        let added =
+            lines_added_by_other_reads(ws_id, fa_id, extraction_id, &file_sha256, printed, existing_rec_id).await?;
+        if let Some(&reconciliation_id) = added.values().next() {
+            let other = OtherImport::find(ws_id, reconciliation_id, &file_sha256).await?;
             return Ok(Err(ExtractionCommitRejection::AlreadyImported {
-                reconciliation_id: other.reconciliation_id,
+                reconciliation_id,
                 message: other.message(),
             }));
         }

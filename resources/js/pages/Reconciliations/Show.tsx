@@ -255,6 +255,13 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         [reconciliation.statement_lines],
     );
 
+    // A line whose entry was voided counts as open here, but its match still keeps it.
+    const removableLineCount = useMemo(() => {
+        const matched = new Set(reconciliation.matches.map((match) => match.statement_line_id));
+        return reconciliation.statement_lines.filter((line) => line.status !== 'ignored' && !matched.has(line.id))
+            .length;
+    }, [reconciliation.matches, reconciliation.statement_lines]);
+
     const boundingBoxes = useMemo<StatementBoundingBox[]>(() => {
         const byLineId = new Map<string, StatementBoundingBox>();
         for (const b of reconciliation.statement_line_bounding_boxes ?? []) {
@@ -857,9 +864,10 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 'DELETE',
             );
             setStatementPage(1);
-            showToast(clearLines ? 'Statement and unmatched lines removed' : 'Statement document removed', {
-                icon: 'info',
-            });
+            const removed = reconciliation.statement_document_url
+                ? 'Statement and unmatched lines removed'
+                : 'Unmatched lines removed';
+            showToast(clearLines ? removed : 'Statement document removed', { icon: 'info' });
         } catch (err) {
             showToast(requestErrorMessage(err, 'Could not remove statement document'), { icon: 'error' });
         } finally {
@@ -1317,6 +1325,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                     selectedLineId={selectedStatementId}
                                     readOnly={readOnly}
                                     isBusy={isBusy}
+                                    unmatchedLineCount={removableLineCount}
                                     onLineHover={handleHoverFromViewer}
                                     onLineSelect={handleSelectFromViewer}
                                     onUploadStatement={(file) => void handleUploadStatement(file)}
@@ -1394,6 +1403,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                             matchCandidateByLineId={matchCandidateByLineId}
                                             readOnly={readOnly}
                                             isBusy={isBusy}
+                                            unmatchedLineCount={removableLineCount}
                                             onLineHover={handleHoverFromViewer}
                                             onLineSelect={handleSelectFromViewer}
                                             onQuickMatchFromBbox={(slId, jlId) => void handleMatchPair(slId, jlId)}

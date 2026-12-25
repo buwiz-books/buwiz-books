@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
@@ -426,7 +428,7 @@ impl StatementExtractionBridge {
         }
 
         // The upload card imports a read without its staged lines, so another read of the file repeats them.
-        let imported_read = other_imported_read(workspace_id, extraction_id, &payload_sha256).await?;
+        let another_is_imported = is_another_read_imported(workspace_id, extraction_id, &payload_sha256).await?;
 
         let mut line_plans = Vec::new();
         if hard_errors.is_empty()
@@ -449,13 +451,9 @@ impl StatementExtractionBridge {
                 match plan_line(workspace_id, extraction_id, index, line, &currency, &pages) {
                     Ok(mut plan) => {
                         plan.review_reasons.extend(global_review_reasons.iter().cloned());
-                        if let Some(imported_read) = imported_read {
+                        // The evidence of a staged line has no `duplicate_metadata`: a line with it cannot be committed.
+                        if another_is_imported {
                             plan.review_reasons.push(IMPORTED_READ_REASON.to_string());
-                            plan.item.duplicate_metadata = json!({
-                                "schema": "books.statement-extraction.duplicate-metadata.v1",
-                                "duplicate_detected": true,
-                                "imported_extraction_id": imported_read,
-                            });
                         }
                         line_plans.push(plan);
                     }
@@ -661,48 +659,168 @@ pub(crate) async fn lock_reads_of_file(workspace_id: Uuid, file_sha256: &str) ->
     Ok(())
 }
 
-/// The newest other read of a file that has lines in a reconciliation. The caller holds `lock_reads_of_file`.
-pub(crate) async fn other_imported_read(
-    workspace_id: Uuid,
-    extraction_id: Uuid,
-    file_sha256: &str,
-) -> laravel::Result<Option<Uuid>> {
-    db::query!(
-        "SELECT read.id FROM statement_extractions read
-         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
-           AND read.id <> {extraction_id}
-           AND (read.reconciliation_id IS NOT NULL OR EXISTS (
-               SELECT 1 FROM ingestion_items line
-               WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
-                 AND line.commit_state = 'statement_line_committed'
-           ))
-         ORDER BY read.created_at DESC, read.id DESC LIMIT 1"
+/// Whether another read of a file is linked to a reconciliation or has committed lines. The caller holds
+/// `lock_reads_of_file`.
+async fn is_another_read_imported(workspace_id: Uuid, extraction_id: Uuid, file_sha256: &str) -> laravel::Result<bool> {
+    let imported = db::query!(
+        "SELECT EXISTS (
+             SELECT 1 FROM statement_extractions read
+             WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
+               AND read.id <> {extraction_id}
+               AND (read.reconciliation_id IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM ingestion_items line
+                   WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
+                     AND line.commit_state = 'statement_line_committed'
+               ))
+         )"
     )
     .scalar()
-    .await
+    .await?;
+    Ok(imported.unwrap_or(false))
 }
 
-/// A reconciliation that has another read of a file.
+/// A line of a read as it is stored in a reconciliation: the amount has the sign of the account.
+pub(crate) struct PrintedLine {
+    pub(crate) index: i32,
+    pub(crate) transaction_date: Date,
+    pub(crate) description: String,
+    pub(crate) amount: Decimal,
+}
+
+/// The lines of a read that another read of its file already added to the account, each with the reconciliation that has
+/// it. `printed` holds all the lines of the read. Those that are not stored yet are paired in their order with the stored
+/// lines, one to one, so of two equal lines the second one is new when the books have one. The lines in `target` do not
+/// count. The caller holds `lock_reads_of_file`.
+pub(crate) async fn lines_added_by_other_reads(
+    workspace_id: Uuid,
+    financial_account_id: Uuid,
+    extraction_id: Uuid,
+    file_sha256: &str,
+    mut printed: Vec<PrintedLine>,
+    target: Option<Uuid>,
+) -> laravel::Result<BTreeMap<i32, Uuid>> {
+    #[derive(db::FromRow)]
+    struct StoredLineRow {
+        extraction_id: Uuid,
+        external_id: Option<String>,
+        reconciliation_id: Uuid,
+        transaction_date: Date,
+        description: String,
+        amount: Decimal,
+    }
+
+    let stored: Vec<StoredLineRow> = db::query!(
+        "SELECT line.extraction_id, line.external_id, line.reconciliation_id, line.transaction_date, line.description,
+                line.amount
+         FROM statement_extractions read
+         JOIN statement_lines line ON line.workspace_id = read.workspace_id AND line.extraction_id = read.id
+         JOIN reconciliations rec ON rec.workspace_id = line.workspace_id AND rec.id = line.reconciliation_id
+         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
+           AND rec.financial_account_id = {financial_account_id}
+         ORDER BY read.created_at, read.id, line.id"
+    )
+    .select_as()
+    .await?;
+    let (own, others): (Vec<_>, Vec<_>) = stored.into_iter().partition(|line| line.extraction_id == extraction_id);
+    let own: HashSet<String> = own.into_iter().filter_map(|line| line.external_id).collect();
+    let mut open: HashMap<(Date, String), Vec<(Decimal, Uuid)>> = HashMap::new();
+    for line in others {
+        if Some(line.reconciliation_id) != target {
+            open.entry((line.transaction_date, line.description))
+                .or_default()
+                .push((line.amount, line.reconciliation_id));
+        }
+    }
+
+    printed.sort_by_key(|line| line.index);
+    let mut added = BTreeMap::new();
+    for line in printed {
+        if own.contains(&format!("extraction:{extraction_id}:line:{}", line.index)) {
+            continue;
+        }
+        let key = (line.transaction_date, line.description.trim().to_string());
+        if let Some(equal) = open.get_mut(&key)
+            && let Some(position) = equal.iter().position(|(amount, _)| *amount == line.amount)
+        {
+            added.insert(line.index, equal.remove(position).1);
+        }
+    }
+    Ok(added)
+}
+
+/// A reconciliation that has lines of another read of a file.
 #[derive(db::FromRow)]
 pub(crate) struct OtherImport {
-    pub(crate) reconciliation_id: Uuid,
     account_name: String,
     status: String,
     statement_start_date: Date,
     statement_end_date: Date,
     has_committed_lines: bool,
+    has_ignored_lines: bool,
+    has_document: bool,
 }
 
 impl OtherImport {
+    pub(crate) async fn find(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        file_sha256: &str,
+    ) -> laravel::Result<OtherImport> {
+        db::query!(
+            "SELECT account.name AS account_name, rec.status, rec.statement_start_date, rec.statement_end_date,
+                    EXISTS (
+                        SELECT 1 FROM ingestion_items item
+                        JOIN statement_lines line
+                          ON line.workspace_id = item.workspace_id AND line.id = item.committed_statement_line_id
+                        WHERE item.workspace_id = rec.workspace_id AND item.commit_state = 'statement_line_committed'
+                          AND line.reconciliation_id = rec.id
+                    ) AS has_committed_lines,
+                    EXISTS (
+                        SELECT 1 FROM statement_lines line
+                        JOIN statement_extractions read
+                          ON read.workspace_id = line.workspace_id AND read.id = line.extraction_id
+                        WHERE line.workspace_id = rec.workspace_id AND line.reconciliation_id = rec.id
+                          AND line.is_ignored AND read.file_sha256 = {file_sha256}
+                    ) AS has_ignored_lines,
+                    EXISTS (
+                        SELECT 1 FROM reconciliation_statement_documents document
+                        WHERE document.workspace_id = rec.workspace_id AND document.reconciliation_id = rec.id
+                    ) AS has_document
+             FROM reconciliations rec
+             JOIN financial_accounts account
+               ON account.workspace_id = rec.workspace_id AND account.id = rec.financial_account_id
+             WHERE rec.workspace_id = {workspace_id} AND rec.id = {reconciliation_id}"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("Reconciliation not found"))
+    }
+
+    fn place(&self) -> String {
+        format!(
+            "{}, {} to {}",
+            self.account_name, self.statement_start_date, self.statement_end_date
+        )
+    }
+
+    /// Why a line is not added a second time.
+    pub(crate) fn line_message(&self) -> String {
+        format!(
+            "Another read of this file already added this line to {}, so it was not added again.",
+            self.place()
+        )
+    }
+
+    /// Why a read is not imported next to this one, and what to do. Each step is one that the reconciliation page has.
     pub(crate) fn message(&self) -> String {
         let imported = format!(
-            "This statement was already imported into {}, {} to {}, from another read of the same file.",
-            self.account_name, self.statement_start_date, self.statement_end_date
+            "This statement was already imported into {}, from another read of the same file.",
+            self.place()
         );
         // Lines that were committed from staging cannot be removed with the statement.
         if self.has_committed_lines {
             return format!(
-                "{imported} Its lines were committed from the review list and stay there, \
+                "{imported} It has lines that were committed from the review list and stay there, \
                  so continue in that reconciliation."
             );
         }
@@ -711,46 +829,22 @@ impl OtherImport {
         } else {
             "reopen it, "
         };
+        // Ignored lines stay when the statement is removed.
+        let restore = if self.has_ignored_lines {
+            "restore its ignored lines, "
+        } else {
+            ""
+        };
+        let remove = if self.has_document {
+            "remove the statement with its lines"
+        } else {
+            "remove its unmatched lines"
+        };
         format!(
-            "{imported} Open that reconciliation, {reopen}unmatch its lines, remove the statement with its lines, \
+            "{imported} Open that reconciliation, {reopen}{restore}unmatch its lines, {remove}, \
              then import this one again."
         )
     }
-}
-
-/// The reconciliation other than `target` that has another read of a file. All the other reads count, not only the newest
-/// one, which can be in `target` itself. The caller holds `lock_reads_of_file`.
-pub(crate) async fn other_import_elsewhere(
-    workspace_id: Uuid,
-    extraction_id: Uuid,
-    file_sha256: &str,
-    target: Option<Uuid>,
-) -> laravel::Result<Option<OtherImport>> {
-    db::query!(
-        "SELECT rec.id AS reconciliation_id, account.name AS account_name, rec.status,
-                rec.statement_start_date, rec.statement_end_date,
-                EXISTS (
-                    SELECT 1 FROM ingestion_items item
-                    JOIN statement_lines line
-                      ON line.workspace_id = item.workspace_id AND line.id = item.committed_statement_line_id
-                    WHERE item.workspace_id = read.workspace_id AND item.extraction_id = read.id
-                      AND item.commit_state = 'statement_line_committed' AND line.reconciliation_id = rec.id
-                ) AS has_committed_lines
-         FROM statement_extractions read
-         JOIN reconciliations rec
-           ON rec.workspace_id = read.workspace_id
-          AND (rec.id = read.reconciliation_id OR EXISTS (
-              SELECT 1 FROM statement_lines line
-              WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
-                AND line.reconciliation_id = rec.id
-          ))
-         JOIN financial_accounts account ON account.workspace_id = rec.workspace_id AND account.id = rec.financial_account_id
-         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
-           AND read.id <> {extraction_id} AND rec.id IS DISTINCT FROM {target}
-         ORDER BY read.created_at DESC, read.id DESC, rec.id LIMIT 1"
-    )
-    .select_one_as()
-    .await
 }
 
 /// Sends the open staged lines of the other reads of a file to review, after one read was imported without its staged

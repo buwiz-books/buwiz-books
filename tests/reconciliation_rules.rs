@@ -686,27 +686,28 @@ async fn a_committed_statement_stays_with_its_account_and_period(app: Applicatio
 #[laravel::test]
 async fn another_read_of_a_file_is_not_imported_into_a_second_reconciliation(app: Application) -> laravel::Result<()> {
     let books = Books::open(&app, "another-read").await?;
-    let savings = books.add_bank_account("10100", "Savings", "bank").await?;
-    let november = ["2026-11-01", "2026-11-30"];
-    let december = ["2026-12-01", "2026-12-31"];
+    let november = ["2026-11-01", "2026-11-12"];
+    let december = ["2026-11-12", "2026-12-31"];
     let first = books.store_reading_of_file(november_reading(), "one-file").await?;
-    let second = books.store_reading_of_file(november_reading(), "one-file").await?;
+    let second = books
+        .store_reading_of_file(late_reading("Power bill"), "one-file")
+        .await?;
     let imported = books.commit_reading(first, books.fa_id, november).await;
     assert_eq!(imported.status(), 200, "body: {}", imported.text());
     let rec = id_of(&imported.json()["reconciliation_id"]);
 
-    let into = "This statement was already imported into Operating account, 2026-11-01 to 2026-11-30, \
+    let into = "This statement was already imported into Operating account, 2026-11-01 to 2026-11-12, \
                 from another read of the same file. Open that reconciliation, ";
-    let remove = "unmatch its lines, remove the statement with its lines, then import this one again.";
-    let assert_refused = |refused: TestResponse, next_step: String| {
+    let remove = "remove the statement with its lines, then import this one again.";
+    let assert_refused = async |next_step: String| {
+        let refused = books.commit_reading(second, books.fa_id, december).await;
         assert_eq!(refused.status(), 409, "body: {}", refused.text());
         let refused = refused.json();
         assert_eq!(refused["message"], format!("{into}{next_step}"));
         assert_eq!(refused["reconciliation_id"], rec.to_string());
         assert_eq!(refused["redirect_url"], books.url(&format!("reconciliations/{rec}")));
     };
-    assert_refused(books.commit_reading(second, savings, november).await, remove.into());
-    assert_refused(books.commit_reading(second, books.fa_id, december).await, remove.into());
+    assert_refused(format!("unmatch its lines, {remove}")).await;
     let all = books.reconciliations().await;
     assert_eq!(all.len(), 1);
     assert_eq!(all[0]["statement_line_count"], 2);
@@ -721,17 +722,78 @@ async fn another_read_of_a_file_is_not_imported_into_a_second_reconciliation(app
     assert_eq!(repeated.status(), 200, "body: {}", repeated.text());
 
     set_reconciliation_status(rec, "completed").await?;
-    assert_refused(
-        books.commit_reading(second, savings, november).await,
-        format!("reopen it, {remove}"),
-    );
+    assert_refused(format!("reopen it, unmatch its lines, {remove}")).await;
     set_reconciliation_status(rec, "in_progress").await?;
 
+    let show = format!("reconciliations/{rec}");
+    let bill = id_of(&books.get(&show).await.json()["statement_lines"][1]["id"]);
+    let ignore = async |ignored: bool| {
+        let line = format!("{show}/statement-lines/{bill}/ignore");
+        books
+            .post(&line, json!({ "ignored": ignored }))
+            .await
+            .assert_status(200);
+    };
+    ignore(true).await;
+    assert_refused(format!("restore its ignored lines, unmatch its lines, {remove}")).await;
     books.remove_document(rec, true).await.assert_status(200);
-    let moved = books.commit_reading(second, savings, november).await;
+    let remove = "remove its unmatched lines, then import this one again.";
+    assert_refused(format!("restore its ignored lines, unmatch its lines, {remove}")).await;
+    ignore(false).await;
+    assert_refused(format!("unmatch its lines, {remove}")).await;
+    books.remove_document(rec, true).await.assert_status(200);
+
+    let moved = books.commit_reading(second, books.fa_id, december).await;
     assert_eq!(moved.status(), 200, "body: {}", moved.text());
     assert_eq!(moved.json()["created"], true);
     assert_eq!(moved.json()["lines_added"], 2);
+    Ok(())
+}
+
+/// A reading of the last lines of the file that `november_reading` begins.
+fn late_reading(first_line: &str) -> Value {
+    page_reading(
+        "bank_statement",
+        "1500.00",
+        "1350.00",
+        &[("2026-11-12", first_line, "-200.00"), ("2026-12-02", "Refund", "50.00")],
+    )
+}
+
+#[laravel::test]
+async fn another_read_without_a_repeated_line_is_imported_into_a_second_reconciliation(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "another-read-new-lines").await?;
+    let first = books.store_reading_of_file(november_reading(), "one-file").await?;
+    let second = books
+        .store_reading_of_file(late_reading("Water bill"), "one-file")
+        .await?;
+    for (read, period) in [
+        (first, ["2026-11-01", "2026-11-12"]),
+        (second, ["2026-11-12", "2026-12-31"]),
+    ] {
+        let imported = books.commit_reading(read, books.fa_id, period).await;
+        assert_eq!(imported.status(), 200, "body: {}", imported.text());
+        assert_eq!(imported.json()["created"], true);
+        assert_eq!(imported.json()["lines_added"], 2);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn another_read_corrects_an_import_into_the_wrong_account(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "another-read-account").await?;
+    let savings = books.add_bank_account("10100", "Savings", "bank").await?;
+    for account in [savings, books.fa_id] {
+        let read = books.store_reading_of_file(november_reading(), "one-file").await?;
+        let imported = books.commit_reading(read, account, ["2026-11-01", "2026-11-30"]).await;
+        assert_eq!(imported.status(), 200, "body: {}", imported.text());
+        assert_eq!(imported.json()["lines_added"], 2);
+    }
+    let all = books.reconciliations().await;
+    let lines: Vec<&Value> = all.iter().map(|rec| &rec["statement_line_count"]).collect();
+    assert_eq!(lines, [2, 2]);
     Ok(())
 }
 
