@@ -4,7 +4,7 @@ use laravel::http::{Json, Request, StatusCode};
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ai::providers::validate_systemone_base_url;
 use crate::http::handlers::ai_models::{Prune, prune_from_chains};
@@ -96,6 +96,20 @@ fn origin(base_url: Option<&str>) -> Option<(String, String, u16)> {
     Some((scheme.to_ascii_lowercase(), url.host, url.port))
 }
 
+/// Adds one entry to the activity log. Call it in the transaction of the change that it records. `details` never holds
+/// the key.
+async fn log_connection(admin: AiAdmin, action: &str, id: Uuid, details: Value) -> laravel::Result<()> {
+    let log_id = str::uuid();
+    let AiAdmin { ws_id, user_id, .. } = admin;
+    db::query!(
+        "INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+         VALUES ({log_id}, {ws_id}, {user_id}, {action}, 'ai_connection', {id}, {details})"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(StatusCode, Json<Value>)> {
     let admin = AiAdmin::from_request(&auth, &request).await?;
     let payload: StoreConnectionPayload = parse_json(&request)?;
@@ -125,6 +139,8 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
             )
             .insert()
             .await?;
+            let details = json!({ "kind": kind, "label": label, "base_url": base_url });
+            log_connection(admin, "ai_connection.created", id, details).await?;
             settings_payload(ws_id).await
         })
         .await?;
@@ -155,7 +171,7 @@ pub async fn update(
                 None => connection.base_url.clone(),
             };
             let endpoint_changed = base_url != connection.base_url;
-            let (encrypted, mask, reset_status) = match payload.api_key.as_deref() {
+            let (encrypted, mask, key_replaced) = match payload.api_key.as_deref() {
                 Some(raw) if !raw.trim().is_empty() => {
                     let key = clean_api_key(raw)?;
                     (encrypt_api_key(&key)?, mask_api_key(&key), true)
@@ -165,7 +181,7 @@ pub async fn update(
                 }
                 _ => (connection.api_key_encrypted.clone(), connection.key_mask.clone(), false),
             };
-            let reset_status = reset_status || endpoint_changed;
+            let reset_status = key_replaced || endpoint_changed;
             let supports_json_schema = payload.supports_json_schema.unwrap_or(connection.supports_json_schema);
 
             db::query!(
@@ -189,6 +205,13 @@ pub async fn update(
                 .update()
                 .await?;
             }
+            let details = json!({
+                "kind": connection.kind,
+                "label": label,
+                "base_url": base_url,
+                "key_replaced": key_replaced,
+            });
+            log_connection(admin, "ai_connection.updated", id, details).await?;
             settings_payload(ws_id).await
         })
         .await?;
@@ -205,7 +228,7 @@ pub async fn destroy(
 
     let payload = admin
         .run(async move || {
-            find_connection(ws_id, id).await?;
+            let connection = find_connection(ws_id, id).await?;
             let cascaded_models: Vec<Uuid> =
                 db::query!("SELECT id FROM ai_models WHERE workspace_id = {ws_id} AND connection_id = {id}")
                     .select_as()
@@ -214,6 +237,12 @@ pub async fn destroy(
                 .delete()
                 .await?;
             prune_from_chains(ws_id, Prune::Gone(&cascaded_models)).await?;
+            let details = json!({
+                "kind": connection.kind,
+                "label": connection.label,
+                "base_url": connection.base_url,
+            });
+            log_connection(admin, "ai_connection.deleted", id, details).await?;
             settings_payload(ws_id).await
         })
         .await?;

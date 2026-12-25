@@ -12,12 +12,14 @@ import {
     TYPE_LABELS,
 } from '@/components/transactions/constants';
 import {
-    buildJournalPayloadLines,
+    buildDraftUpdate,
     computeJournalBalance,
     createDraftKey,
+    draftError,
     hasPositiveMoney,
+    incompleteJournalLine,
     isInClosedPeriod,
-    todayInTimezone,
+    reversalDate,
     type JournalDraftLine,
 } from '@/components/transactions/helpers';
 import { JournalForm } from '@/components/transactions/JournalForm';
@@ -61,6 +63,7 @@ function toDraftLines(entry: JournalEntryDetail, functionalCurrency: string): Jo
         const rawCredit = useForeign && hasPositiveMoney(l.foreign_credit, lineCurrency) ? l.foreign_credit : l.credit;
         return {
             key: l.id ?? `line-${idx}`,
+            line_id: l.id,
             account_id: l.account_id,
             description: l.description ?? '',
             debit: hasPositiveMoney(rawDebit, lineCurrency) ? rawDebit : '',
@@ -78,7 +81,16 @@ function toDraftLines(entry: JournalEntryDetail, functionalCurrency: string): Jo
     });
 }
 
-export default function TransactionsShow({
+export default function TransactionsShow(props: TransactionsShowProps) {
+    return (
+        <AppLayout>
+            {/* A new version of the entry starts a new form, so that the fields always belong to the version they send. */}
+            <EntryForm key={`${props.entry.id}:${props.entry.updated_at}`} {...props} />
+        </AppLayout>
+    );
+}
+
+function EntryForm({
     entry,
     accounts = EMPTY_ACCOUNTS,
     parties = EMPTY_PARTIES,
@@ -109,11 +121,12 @@ export default function TransactionsShow({
     const [isBusy, setIsBusy] = useState(false);
     const [confirmAction, setConfirmAction] = useState<'delete' | 'void' | null>(null);
     const [amendOpen, setAmendOpen] = useState(false);
-    const [amendmentDate, setAmendmentDate] = useState(() => todayInTimezone(workspace?.timezone));
+    const [amendmentDate, setAmendmentDate] = useState(() => reversalDate(entry.entry_date, workspace?.timezone));
     const [amendReason, setAmendReason] = useState('');
 
     const periodLocked = isInClosedPeriod(entryDate, workspace?.closed_through);
-    const canVoid = isPosted && canPost && !periodLocked && !entry.reverses_journal_id && !entry.reversed_by_journal_id;
+    const isPartOfReversal = Boolean(entry.reverses_journal_id || entry.reversed_by_journal_id);
+    const canVoid = isPosted && canPost && !periodLocked && !isPartOfReversal;
     const balance = useMemo(() => computeJournalBalance(lines, currency), [lines, currency]);
 
     const { hasPendingUpdate, lastEvent, refreshNow, dismissUpdate } = useWorkspaceRealtime({
@@ -123,31 +136,22 @@ export default function TransactionsShow({
 
     const handleSaveDraft = () => {
         if (!editable || !description.trim() || periodLocked) return;
+        const incomplete = incompleteJournalLine(lines, currency);
+        if (incomplete) {
+            showToast(incomplete, { icon: 'error' });
+            return;
+        }
         setIsBusy(true);
-        const payloadLines = buildJournalPayloadLines({
-            lines,
-            entryCurrency: currency,
-            functionalCurrency,
-            exchangeRate: entryExchangeRate,
-        }).map((l) => ({ ...l }));
-
         router.put(
             workspacePath(slug, `/transactions/${entry.id}`),
-            {
-                entry_date: entryDate,
-                description: description.trim(),
-                reference: reference.trim() || null,
-                currency_code: currency,
-                exchange_rate: currency !== functionalCurrency ? entryExchangeRate : null,
-                lines: payloadLines,
-            },
+            buildDraftUpdate({ entry, entryDate, description, reference, lines, functionalCurrency }),
             {
                 preserveScroll: true,
                 onSuccess: () => {
                     setIsDirty(false);
                     showToast('Draft updated', { icon: 'success' });
                 },
-                onError: (errors) => showToast(saveError(errors, 'Could not update draft'), { icon: 'error' }),
+                onError: (errors) => showToast(draftError(errors, 'save'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );
@@ -158,11 +162,11 @@ export default function TransactionsShow({
         setIsBusy(true);
         router.post(
             workspacePath(slug, `/transactions/${entry.id}/post`),
-            {},
+            { expected_updated_at: entry.updated_at },
             {
                 preserveScroll: true,
                 onSuccess: () => showToast('Entry posted to ledger', { icon: 'success' }),
-                onError: (errors) => showToast(saveError(errors, 'Could not post entry'), { icon: 'error' }),
+                onError: (errors) => showToast(draftError(errors, 'post'), { icon: 'error' }),
                 onFinish: () => setIsBusy(false),
             },
         );
@@ -221,7 +225,7 @@ export default function TransactionsShow({
     };
 
     return (
-        <AppLayout>
+        <>
             <Head title={`${entry.entry_number} · ${entry.description}`} />
             <div className="min-h-dvh bg-[linear-gradient(135deg,var(--color-app-bg-start)_0%,var(--color-app-bg-mid)_50%,var(--color-app-bg-end)_100%)] p-4 sm:p-6">
                 <div className="mx-auto max-w-5xl">
@@ -273,7 +277,9 @@ export default function TransactionsShow({
                                     <div className="flex items-center gap-2">
                                         <Lock className="h-4 w-4 shrink-0" />
                                         <span>
-                                            Posted entry is immutable. To amend, create a reversing entry or void it.
+                                            {isPartOfReversal
+                                                ? 'Posted entry is immutable.'
+                                                : 'Posted entry is immutable. To amend, create a reversing entry or void it.'}
                                         </span>
                                     </div>
                                     {entry.reversed_by_journal_id && (
@@ -462,7 +468,7 @@ export default function TransactionsShow({
                                             Post Entry
                                         </button>
                                     )}
-                                    {isPosted && canPost && !entry.reversed_by_journal_id && (
+                                    {isPosted && canPost && !isPartOfReversal && (
                                         <>
                                             <button
                                                 type="button"
@@ -512,6 +518,7 @@ export default function TransactionsShow({
                             id="amend-date"
                             type="date"
                             value={amendmentDate}
+                            min={entry.entry_date}
                             onChange={(e) => setAmendmentDate(e.target.value)}
                             required
                             className={`${inputClass} tabular-figures font-mono`}
@@ -564,6 +571,6 @@ export default function TransactionsShow({
                 destructive
                 isLoading={isBusy}
             />
-        </AppLayout>
+        </>
     );
 }

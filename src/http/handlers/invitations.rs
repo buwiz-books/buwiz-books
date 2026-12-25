@@ -1,9 +1,10 @@
 use laravel::auth::{Auth, Authorizable};
 use laravel::db;
-use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{Inertia, props};
 use laravel::mail;
 use laravel::prelude::Params;
+use laravel::rate_limit::{self, Limit, TooManyAttempts};
 use laravel::str::{self, Uuid};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -11,9 +12,10 @@ use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::auth::sha256_hex;
 use crate::http::handlers::workspaces::current_workspace;
-use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
+use crate::http::json::{is_inertia, saved, try_again_in, wants_inertia_or_html};
 use crate::mail::WorkspaceInvitationMailable;
 use crate::models::{User, WorkspaceInvitation, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
@@ -56,10 +58,9 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
     user.authorize(WorkspacePolicy::manage_members, &current.workspace)
         .await?;
 
-    let invite_role: WorkspaceRole = input
-        .role
-        .parse()
-        .map_err(|_| laravel::Error::msg("Invalid workspace role"))?;
+    let Ok(invite_role) = input.role.parse::<WorkspaceRole>() else {
+        laravel::abort!(422, "Invalid workspace role");
+    };
 
     if invite_role == WorkspaceRole::Owner {
         user.authorize(WorkspacePolicy::manage_owners, &current.workspace)
@@ -97,6 +98,14 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
         ensure_can_be_invited(ws_id, &invitee, actor_role).await
     })
     .await?;
+
+    let workspace_limit = format!("invitations:workspace:{ws_id}");
+    // An invitation that the limit of the address refuses must not count for the workspace.
+    rate_limit::check(&workspace_limit, Limit::per_day(100)).await??;
+    AccountLimit::count(AccountAction::SendInvitation, &email, input.request())
+        .await
+        .map_err(name_the_address)?;
+    rate_limit::attempt(&workspace_limit, Limit::per_day(100)).await??;
 
     // The new invitation replaces the last one, which has to keep working when the email can't be sent. A spawned task
     // finishes even when the sender leaves the page, so a link that was sent is stored too.
@@ -154,6 +163,19 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
             })),
         ),
     ))
+}
+
+/// Says that the limit is about the invited address, so that the sender doesn't look for the reason in their own use.
+fn name_the_address(error: laravel::Error) -> laravel::Error {
+    let Some(limit) = error.downcast_ref::<TooManyAttempts>() else {
+        return error;
+    };
+    let wait = limit.retry_after().as_secs_f64().ceil().max(1.0) as u64;
+    let message = format!(
+        "This address has received too many invitations today. {}",
+        try_again_in(wait)
+    );
+    laravel::abort_with(StatusCode::TOO_MANY_REQUESTS, message).with_header(header::RETRY_AFTER, wait.to_string())
 }
 
 /// Refuses someone who is a member already, and an invitation as an owner that only an owner may replace.
@@ -422,6 +444,16 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
              VALUES ({member_id}, {ws_id}, {user_id}, {invite_role})"
         )
         .insert()
+        .await?;
+
+        crate::events::MemberUpdated {
+            workspace_id: ws_id,
+            member_user_id: user_id,
+            action: "joined".into(),
+            role: Some(row.role.clone()),
+            occurred_at: crate::events::now_iso8601(),
+        }
+        .dispatch()
         .await?;
 
         Ok(Ok((row.workspace_slug, row.role)))

@@ -122,7 +122,6 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
 
         let child_power = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(parent_exp),
                 account_number: "60410".to_string(),
@@ -141,7 +140,6 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
 
         let child_fiber = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(parent_exp),
                 account_number: "60420".to_string(),
@@ -708,4 +706,82 @@ async fn test_manila_trading_seed_populates_category_detail_demo_data(_app: Appl
     })
     .await
     .expect("manila trading category seed verification");
+}
+
+#[laravel::test]
+async fn a_category_whose_parents_form_a_loop_still_opens(app: Application) {
+    let owner = create_user("cat-loop@example.com", "Loop Owner").await;
+    let slug = "cat-loop-co";
+    let ws_id = create_workspace(&app, &owner, "Loop Co", slug).await;
+    let (first, second) = with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts a SET parent_id = b.id FROM accounts b
+             WHERE a.workspace_id = {ws_id} AND b.workspace_id = {ws_id}
+               AND (a.account_number, b.account_number) IN (('60200', '60400'), ('60400', '60200'))"
+        )
+        .update()
+        .await?;
+        let first: Option<Uuid> =
+            db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '60200'")
+                .scalar()
+                .await?;
+        let second: Option<Uuid> =
+            db::query!("SELECT parent_id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '60200'")
+                .scalar()
+                .await?;
+        Ok((first.expect("first"), second.expect("second")))
+    })
+    .await
+    .expect("write a loop");
+
+    let page = app
+        .get(format!("/w/{slug}/accounts/category/{first}?include_children=true"))
+        .acting_as(&owner)
+        .header("Accept", "application/json")
+        .await;
+    page.assert_status(200);
+    let children = page.json()["children"].clone();
+    assert_eq!(children.as_array().map(Vec::len), Some(1));
+    assert_eq!(children[0]["id"], second.to_string());
+    assert_eq!(children[0]["children"], json!([]));
+}
+
+#[laravel::test]
+async fn a_category_page_shows_a_limited_number_of_levels(app: Application) {
+    let owner = create_user("cat-levels@example.com", "Levels Owner").await;
+    let slug = "cat-levels-co";
+    let ws_id = create_workspace(&app, &owner, "Levels Co", slug).await;
+    let top = str::uuid();
+    with_admin_context(async move || {
+        let mut parent: Option<Uuid> = None;
+        for level in 0..60_i64 {
+            let id = if level == 0 { top } else { str::uuid() };
+            let number = (90000 + level).to_string();
+            db::query!(
+                "INSERT INTO accounts (id, workspace_id, parent_id, account_number, name, account_type, normal_balance)
+                 VALUES ({id}, {ws_id}, {parent}, {number}, {number}, 'expense', 'debit')"
+            )
+            .insert()
+            .await?;
+            parent = Some(id);
+        }
+        Ok(())
+    })
+    .await
+    .expect("write a chain");
+
+    let page = app
+        .get(format!("/w/{slug}/accounts/category/{top}"))
+        .acting_as(&owner)
+        .header("Accept", "application/json")
+        .await;
+    page.assert_status(200);
+    let body = page.json();
+    let mut levels = 0;
+    let mut children = &body["children"];
+    while let Some(child) = children.get(0) {
+        levels += 1;
+        children = &child["children"];
+    }
+    assert_eq!(levels, 50);
 }

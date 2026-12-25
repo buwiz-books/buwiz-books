@@ -7,7 +7,9 @@ use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::accounting::accounts_service::normalize_subtype;
 use crate::accounting::money::normalize_currency;
+use crate::accounting::reports::is_cash_account;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
 use crate::migration::write_authority::assert_operational_write_allowed;
 
@@ -94,6 +96,12 @@ pub struct CoaPresetPlannedMap {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CoaPresetPlannedTaxCode {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct CoaPresetConflict {
     pub account_number: String,
     pub existing_account_type: String,
@@ -110,6 +118,8 @@ pub struct CoaPresetPreview {
     pub will_reuse: Vec<CoaPresetPlannedReuse>,
     pub will_fill_subtype: Vec<CoaPresetPlannedFillSubtype>,
     pub will_map: Vec<CoaPresetPlannedMap>,
+    pub will_add_tax_codes: Vec<CoaPresetPlannedTaxCode>,
+    pub changes_preset: bool,
     pub keeps_existing_mappings: usize,
     pub conflicts: Vec<CoaPresetConflict>,
     pub warnings: Vec<String>,
@@ -119,6 +129,7 @@ pub struct CoaPresetPreview {
 pub struct CoaPresetApplyResult {
     pub created: usize,
     pub mappings_written: usize,
+    pub tax_codes_added: usize,
     pub preset_id: String,
 }
 
@@ -703,6 +714,13 @@ struct ExistingMappingRow {
     source_key: String,
 }
 
+#[derive(Debug, Clone, laravel::db::FromRow)]
+struct ExistingTaxCodeRow {
+    code: String,
+    tax_type: String,
+    is_active: bool,
+}
+
 struct PlannedPresetInternal {
     preview: CoaPresetPreview,
     create_specs: Vec<(usize, String)>,
@@ -738,13 +756,33 @@ fn allocate_non_conflicting_number(base: &str, used: &mut HashSet<String>) -> St
     }
 }
 
-/// The number of a withheld tax account can already belong to an unrelated asset account. Its movements must not become
-/// tax credits, so an account without a subtype counts only when it has the name from the preset.
+/// The number of a preset account can already belong to an unrelated account of the same type. Its movements must not
+/// become cash or tax credits, so an account without a subtype counts only when it has the name from the preset.
 fn has_other_use(account: &ExistingAccountRow, name: &str, subtype: &str) -> bool {
     match account.subtype.as_deref().map(str::trim) {
         None | Some("") => !account.name.trim().eq_ignore_ascii_case(name),
         Some(existing) => existing != subtype,
     }
+}
+
+/// One name for the subtypes of the same kind, which the form, an import and the presets can name differently.
+fn subtype_kind(subtype: &str) -> &str {
+    match subtype {
+        "account_receivable" => "accounts_receivable",
+        "owners_equity" => "owner_equity",
+        "sales_revenue" => "sales",
+        "cost_of_goods" => "cogs",
+        "general_operations" => "operating_expense",
+        cash if is_cash_account("asset", Some(cash)) => "cash",
+        other => other,
+    }
+}
+
+/// Whether an account that has the number of a preset account has another name and a subtype of another kind.
+fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
+    !account.name.trim().eq_ignore_ascii_case(spec.name)
+        && normalize_subtype(account.subtype.as_deref())
+            .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
 fn other_use_of_cwt_account<'a>(
@@ -824,6 +862,8 @@ async fn build_preset_plan(
     let mut create_specs = Vec::new();
     let mut fill_subtype_ids = Vec::new();
     let mut resolved_spec_accounts: HashMap<&'static str, PlannedAccountTarget> = HashMap::new();
+    let mut explained_numbers: HashSet<&'static str> = HashSet::new();
+    let mut other_accounts: HashMap<&'static str, (&ExistingAccountRow, &'static str)> = HashMap::new();
 
     for (idx, spec) in specs.iter().enumerate() {
         if let Some(existing) = by_number.get(spec.number) {
@@ -833,22 +873,37 @@ async fn build_preset_plan(
                     account_number: Some(existing.account_number.clone()),
                     matched_by: "number".into(),
                 });
-                if existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty())
-                    && !spec.subtype.is_empty()
-                    && !(matches!(spec.number, CWT_ACCOUNT_NUMBER | PERCENTAGE_TAX_WITHHELD_NUMBER)
-                        && has_other_use(existing, spec.name, spec.subtype))
-                {
+                let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
+                let other_use = has_other_use(existing, spec.name, spec.subtype);
+                if lacks_subtype && !spec.subtype.is_empty() && !other_use {
                     will_fill_subtype.push(CoaPresetPlannedFillSubtype {
                         name: existing.name.clone(),
                         subtype: spec.subtype.to_string(),
                     });
                     fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
                 }
-                if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_other_use(existing, spec.name, spec.subtype) {
+                if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && other_use {
                     warnings.push(format!(
                         "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
                         existing.name, existing.account_number
                     ));
+                } else if spec.number != CWT_ACCOUNT_NUMBER && lacks_subtype && other_use {
+                    warnings.push(format!(
+                        "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+                        existing.name, existing.account_number, spec.name
+                    ));
+                    explained_numbers.insert(spec.number);
+                    continue;
+                } else if !existing.is_active {
+                    warnings.push(format!(
+                        "{} {} is deactivated. Activate it to use it.",
+                        existing.account_number, existing.name
+                    ));
+                    explained_numbers.insert(spec.number);
+                    continue;
+                }
+                if is_another_kind(existing, spec) {
+                    other_accounts.insert(spec.number, (existing, spec.name));
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
             } else if let Some(named) = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type)) {
@@ -945,6 +1000,11 @@ async fn build_preset_plan(
                 "Cannot set mapping {}:{} because account {} ({name}) is not marked as creditable withholding tax",
                 mapping.mapping_type, mapping.source_key, mapping.account_number
             ));
+        } else if let Some((account, preset_name)) = other_accounts.get(mapping.account_number) {
+            warnings.push(format!(
+                "{} ({}) is not {preset_name} from the template, so it gets no category mapping.",
+                account.name, account.account_number
+            ));
         } else if resolved_spec_accounts.contains_key(mapping.account_number) {
             will_map.push(CoaPresetPlannedMap {
                 mapping_type: mapping.mapping_type.to_string(),
@@ -952,7 +1012,7 @@ async fn build_preset_plan(
                 source: "preset".into(),
             });
             mappings_to_write.push(mapping);
-        } else {
+        } else if !explained_numbers.contains(mapping.account_number) {
             warnings.push(format!(
                 "Cannot set mapping {}:{} because account {} was skipped",
                 mapping.mapping_type, mapping.source_key, mapping.account_number
@@ -997,7 +1057,50 @@ async fn build_preset_plan(
         }
     }
 
-    let is_noop = will_create.is_empty() && will_fill_subtype.is_empty() && will_map.is_empty();
+    // The template does not use these accounts, so apply links no tax code to them.
+    resolved_spec_accounts.retain(|number, _| !other_accounts.contains_key(number));
+
+    let existing_tax_codes: Vec<ExistingTaxCodeRow> = db::query!(
+        "SELECT code, tax_type, is_active
+         FROM tax_codes
+         WHERE workspace_id = {workspace_id}
+         ORDER BY code ASC"
+    )
+    .select_as()
+    .await?;
+    let preset_codes = preset_tax_codes(preset);
+    let will_add_tax_codes: Vec<CoaPresetPlannedTaxCode> = preset_codes
+        .iter()
+        .filter(|spec| existing_tax_codes.iter().all(|t| t.code != spec.code))
+        .map(|spec| CoaPresetPlannedTaxCode {
+            code: spec.code.to_string(),
+            name: spec.name.to_string(),
+        })
+        .collect();
+    let kept_vat_codes: Vec<&str> = existing_tax_codes
+        .iter()
+        .filter(|t| t.is_active && t.tax_type == "vat")
+        .map(|t| t.code.as_str())
+        .collect();
+    if !kept_vat_codes.is_empty() && preset_codes.iter().all(|spec| spec.tax_type != "vat") {
+        warnings.push(format!(
+            "This template has no VAT codes, but {} stay and can still be chosen in a transaction.",
+            kept_vat_codes.join(", ")
+        ));
+    }
+
+    let preset_name = preset.as_str();
+    let changes_preset: Option<bool> =
+        db::query!("SELECT coa_preset IS DISTINCT FROM {preset_name} FROM workspaces WHERE id = {workspace_id}")
+            .scalar()
+            .await?;
+    let changes_preset = changes_preset.unwrap_or(false);
+
+    let is_noop = will_create.is_empty()
+        && will_fill_subtype.is_empty()
+        && will_map.is_empty()
+        && will_add_tax_codes.is_empty()
+        && !changes_preset;
 
     let hash_payload = serde_json::json!({
         "preset_id": preset.as_str(),
@@ -1006,6 +1109,8 @@ async fn build_preset_plan(
         "will_reuse": &will_reuse,
         "will_fill_subtype": &will_fill_subtype,
         "will_map": &will_map,
+        "will_add_tax_codes": &will_add_tax_codes,
+        "changes_preset": changes_preset,
         "keeps_existing_mappings": keeps_existing_mappings,
         "conflicts": &conflicts,
     });
@@ -1022,6 +1127,8 @@ async fn build_preset_plan(
         will_reuse,
         will_fill_subtype,
         will_map,
+        will_add_tax_codes,
+        changes_preset,
         keeps_existing_mappings,
         conflicts,
         warnings,
@@ -1047,18 +1154,19 @@ pub async fn preview_coa_preset(
 
 pub async fn apply_coa_preset_with_options(
     workspace_id: Uuid,
-    currency_code: &str,
     preset: CoaPreset,
     expected_plan_hash: Option<&str>,
     on_conflict: &str,
 ) -> laravel::Result<CoaPresetApplyResult> {
     assert_operational_write_allowed(workspace_id).await?;
-    let currency = normalize_currency(currency_code)?;
 
-    // Lock the workspace row so concurrent preset applications serialize.
-    let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
-        .scalar()
-        .await?;
+    // Lock the workspace row so concurrent preset applications and changes of the functional currency serialize.
+    let functional_currency: String =
+        db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
+            .scalar()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+    let currency = normalize_currency(&functional_currency)?;
 
     let plan = build_preset_plan(workspace_id, preset, on_conflict).await?;
     if let Some(expected) = expected_plan_hash
@@ -1107,16 +1215,23 @@ pub async fn apply_coa_preset_with_options(
         .await?;
     }
 
+    let account_ids: HashMap<&'static str, Uuid> = plan
+        .resolved_spec_accounts
+        .iter()
+        .filter_map(|(number, target)| {
+            let id = match target {
+                PlannedAccountTarget::Existing(id) => id,
+                PlannedAccountTarget::NewNumber(assigned) => created_by_number.get(assigned)?,
+            };
+            Some((*number, *id))
+        })
+        .collect();
+
     let mut mappings_written = 0usize;
     let mut last_mapping: Option<(Uuid, String, String, Uuid)> = None;
     for mapping in &plan.mappings_to_write {
-        let account_id = match plan.resolved_spec_accounts.get(mapping.account_number) {
-            Some(PlannedAccountTarget::Existing(id)) => *id,
-            Some(PlannedAccountTarget::NewNumber(num)) => match created_by_number.get(num) {
-                Some(id) => *id,
-                None => continue,
-            },
-            None => continue,
+        let Some(&account_id) = account_ids.get(mapping.account_number) else {
+            continue;
         };
 
         let id = str::uuid();
@@ -1146,7 +1261,7 @@ pub async fn apply_coa_preset_with_options(
     .update()
     .await?;
 
-    seed_preset_tax_codes(workspace_id, preset).await?;
+    insert_tax_codes(workspace_id, &preset_tax_codes(preset), &account_ids).await?;
 
     if let Some(&first_account_id) = created_by_number
         .values()
@@ -1179,6 +1294,7 @@ pub async fn apply_coa_preset_with_options(
     Ok(CoaPresetApplyResult {
         created: created_by_number.len(),
         mappings_written,
+        tax_codes_added: plan.preview.will_add_tax_codes.len(),
         preset_id: preset_name.to_string(),
     })
 }
@@ -1278,36 +1394,54 @@ const PH_BIR_TAX_CODES: &[TaxCodeSpec] = &[
 ];
 
 /// A seller who is not registered for VAT must not charge it, so only the VAT preset has VAT codes.
-pub async fn seed_preset_tax_codes(workspace_id: Uuid, preset: CoaPreset) -> laravel::Result<usize> {
-    match preset {
-        CoaPreset::PhilippinesSmb => seed_tax_codes(workspace_id, |_| true).await,
-        CoaPreset::PhilippinesSmbNonVat => seed_tax_codes(workspace_id, |spec| spec.tax_type != "vat").await,
-        CoaPreset::PhilippinesSmbEightPercent => {
-            seed_tax_codes(workspace_id, |spec| !matches!(spec.tax_type, "vat" | "percentage")).await
-        }
-        CoaPreset::GeneralSmallBusiness => Ok(0),
-    }
+fn preset_tax_codes(preset: CoaPreset) -> Vec<&'static TaxCodeSpec> {
+    PH_BIR_TAX_CODES
+        .iter()
+        .filter(|spec| match preset {
+            CoaPreset::PhilippinesSmb => true,
+            CoaPreset::PhilippinesSmbNonVat => spec.tax_type != "vat",
+            CoaPreset::PhilippinesSmbEightPercent => !matches!(spec.tax_type, "vat" | "percentage"),
+            CoaPreset::GeneralSmallBusiness => false,
+        })
+        .collect()
 }
 
 pub async fn seed_ph_bir_tax_codes(workspace_id: Uuid) -> laravel::Result<usize> {
     seed_preset_tax_codes(workspace_id, CoaPreset::PhilippinesSmb).await
 }
 
-async fn seed_tax_codes(workspace_id: Uuid, wanted: fn(&TaxCodeSpec) -> bool) -> laravel::Result<usize> {
+pub async fn seed_preset_tax_codes(workspace_id: Uuid, preset: CoaPreset) -> laravel::Result<usize> {
+    let specs = preset_tax_codes(preset);
+    if specs.is_empty() {
+        return Ok(0);
+    }
     assert_operational_write_allowed(workspace_id).await?;
-    let specs: Vec<&TaxCodeSpec> = PH_BIR_TAX_CODES.iter().filter(|spec| wanted(spec)).collect();
-    for spec in &specs {
-        let account_id: Option<Uuid> = if let Some(num) = spec.account_number {
-            db::query!(
-                "SELECT id FROM accounts
-                 WHERE workspace_id = {workspace_id} AND account_number = {num}"
-            )
-            .scalar()
-            .await?
-        } else {
-            None
-        };
+    let mut account_ids = HashMap::new();
+    for number in specs.iter().filter_map(|spec| spec.account_number) {
+        let account_id: Option<Uuid> = db::query!(
+            "SELECT id FROM accounts
+             WHERE workspace_id = {workspace_id} AND account_number = {number}"
+        )
+        .scalar()
+        .await?;
+        if let Some(account_id) = account_id {
+            account_ids.insert(number, account_id);
+        }
+    }
+    insert_tax_codes(workspace_id, &specs, &account_ids).await?;
 
+    Ok(specs.len())
+}
+
+/// Adds the codes that the workspace does not have. `account_ids` has the account for each preset number. A code
+/// whose number is not in it gets no account.
+async fn insert_tax_codes(
+    workspace_id: Uuid,
+    specs: &[&TaxCodeSpec],
+    account_ids: &HashMap<&str, Uuid>,
+) -> laravel::Result<()> {
+    for spec in specs {
+        let account_id = spec.account_number.and_then(|number| account_ids.get(number)).copied();
         let id = str::uuid();
         let rate = Decimal::from_str(spec.rate).map_err(|e| laravel::Error::msg(format!("invalid tax rate: {e}")))?;
 
@@ -1326,5 +1460,5 @@ async fn seed_tax_codes(workspace_id: Uuid, wanted: fn(&TaxCodeSpec) -> bool) ->
         .await?;
     }
 
-    Ok(specs.len())
+    Ok(())
 }

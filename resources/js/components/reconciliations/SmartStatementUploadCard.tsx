@@ -1,6 +1,7 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { AlertCircle, ArrowRight, CheckCircle2, FileUp, Loader2, RefreshCw, Upload, X } from 'lucide-react';
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { refusal } from '@/components/assistant/api';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { useToast } from '@/components/ui/Toast';
 import { getCsrfHeaders, getJsonHeaders } from '@/lib/csrf';
@@ -13,7 +14,8 @@ import {
     type StatementExtractionResponse,
     workspacePath,
 } from '@/types/books';
-import { EDITABLE_DECIMAL_RE, formatEditableDecimal } from './helpers';
+import { EDITABLE_DECIMAL_RE, findReconciliationForPeriod, formatEditableDecimal, uploadSummary } from './helpers';
+import { classifyProbeError, offersManualEntry, type SmartUploadErrorKind, uploadErrorTitle } from './probeError';
 
 interface SmartStatementUploadCardProps {
     slug: string;
@@ -25,28 +27,6 @@ const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const EXTRACTION_POLL_INTERVAL_MS = 1500;
 const EXTRACTION_POLL_TIMEOUT_MS = 300_000;
 const EMPTY_RECONS: ReconciliationSummary[] = [];
-
-type SmartUploadErrorKind = 'not-statement' | 'pdf-runtime' | 'generic';
-
-function classifyProbeError(message: string): SmartUploadErrorKind {
-    const lower = message.toLowerCase();
-    if (lower.includes('does not appear to be a bank statement')) return 'not-statement';
-    if (lower.startsWith('pdf runtime unavailable:') || lower.startsWith('pdf runtime unsupported:')) {
-        return 'pdf-runtime';
-    }
-    return 'generic';
-}
-
-function uploadErrorTitle(kind: SmartUploadErrorKind): string {
-    switch (kind) {
-        case 'not-statement':
-            return "This doesn't look like a bank statement";
-        case 'pdf-runtime':
-            return 'PDF extraction is unavailable right now';
-        case 'generic':
-            return "This file couldn't be processed";
-    }
-}
 
 function formatCompactPeriod(start: string, end: string): string {
     const startDate = new Date(`${start}T00:00:00Z`);
@@ -91,6 +71,7 @@ export default function SmartStatementUploadCard({
     const [committing, setCommitting] = useState(false);
     const [probe, setProbe] = useState<SmartUploadProbeResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [importedUrl, setImportedUrl] = useState<string | null>(null);
     const [probeErrorKind, setProbeErrorKind] = useState<SmartUploadErrorKind | null>(null);
     const [pdfRuntimeManualMessage, setPdfRuntimeManualMessage] = useState<string | null>(null);
     const [extractionState, setExtractionState] = useState<StatementExtractionResponse | null>(null);
@@ -227,6 +208,7 @@ export default function SmartStatementUploadCard({
         setFile(null);
         setProbe(null);
         setError(null);
+        setImportedUrl(null);
         setProbeErrorKind(null);
         setPdfRuntimeManualMessage(null);
         setAccountId('');
@@ -261,6 +243,7 @@ export default function SmartStatementUploadCard({
             clearExtractionState();
         }
         setError(null);
+        setImportedUrl(null);
         setProbeErrorKind(null);
         setPdfRuntimeManualMessage(null);
         if (!preserveCurrentReview) {
@@ -294,12 +277,14 @@ export default function SmartStatementUploadCard({
             if (!res.ok) {
                 const payload = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
                 if (seq !== probeSeqRef.current) return;
-                if (res.status === 422) {
-                    setProbeErrorKind(classifyProbeError(payload?.error || payload?.message || ''));
-                    setError(payload?.error || payload?.message || null);
+                const reason = refusal(res) || payload?.error || payload?.message || null;
+                const errorKind = classifyProbeError(res.status, reason ?? '');
+                if (errorKind) {
+                    setProbeErrorKind(errorKind);
+                    setError(reason);
                     return;
                 }
-                throw new Error(payload?.error || payload?.message || `HTTP ${res.status}`);
+                throw new Error(reason ?? `HTTP ${res.status}`);
             }
             const data = (await res.json()) as SmartUploadProbeResult;
             if (seq !== probeSeqRef.current) return;
@@ -373,15 +358,7 @@ export default function SmartStatementUploadCard({
     // Dynamically match any existing reconciliation overlapping the currently selected account & period
     const overlappingRecon = useMemo(() => {
         if (!accountId || !startDate || !endDate || startDate > endDate) return null;
-        return (
-            reconciliations.find(
-                (r) =>
-                    r.financial_account_id === accountId &&
-                    r.status !== 'cancelled' &&
-                    r.statement_start_date <= endDate &&
-                    r.statement_end_date >= startDate,
-            ) ?? null
-        );
+        return findReconciliationForPeriod(reconciliations, accountId, startDate, endDate);
     }, [reconciliations, accountId, startDate, endDate]);
 
     const probeSelectionUnchanged = Boolean(
@@ -508,6 +485,7 @@ export default function SmartStatementUploadCard({
     };
 
     const handleCommit = async () => {
+        setImportedUrl(null);
         if (!file || !accountId || !startDate || !endDate) {
             setError('Select an account and statement date range before uploading.');
             return;
@@ -590,20 +568,16 @@ export default function SmartStatementUploadCard({
                 });
             }
             if (!res.ok) {
-                const payload = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
-                throw new Error(payload?.error || payload?.message || `HTTP ${res.status}`);
+                const payload = (await res.json().catch(() => null)) as {
+                    error?: string;
+                    message?: string;
+                    redirect_url?: string;
+                } | null;
+                setImportedUrl(payload?.redirect_url ?? null);
+                throw new Error(refusal(res) || payload?.error || payload?.message || `HTTP ${res.status}`);
             }
             const result = (await res.json()) as SmartUploadCommitResult;
-            if (result.matched_count > 0) {
-                showToast(
-                    `Statement uploaded · Auto-matched ${result.matched_count} ${
-                        result.matched_count === 1 ? 'line' : 'lines'
-                    }`,
-                    { icon: 'success' },
-                );
-            } else {
-                showToast('Statement uploaded and ready for matching', { icon: 'success' });
-            }
+            showToast(uploadSummary(result), { icon: 'success' });
             router.visit(result.redirect_url);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not upload statement.');
@@ -612,7 +586,7 @@ export default function SmartStatementUploadCard({
         }
     };
 
-    const startPdfRuntimeManualFallback = () => {
+    const startManualEntry = () => {
         clearExtractionState();
         setProbe({
             extraction_id: null,
@@ -1360,10 +1334,10 @@ export default function SmartStatementUploadCard({
                         </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {probeErrorKind === 'pdf-runtime' && (
+                        {offersManualEntry(probeErrorKind) && (
                             <button
                                 type="button"
-                                onClick={startPdfRuntimeManualFallback}
+                                onClick={startManualEntry}
                                 className="inline-flex cursor-pointer items-center rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 shadow-2xs hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-200 dark:hover:bg-rose-950/60"
                             >
                                 Enter manually without extraction
@@ -1388,6 +1362,11 @@ export default function SmartStatementUploadCard({
                 >
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                     {error}
+                    {importedUrl && (
+                        <Link href={importedUrl} className="font-semibold underline">
+                            Open that reconciliation
+                        </Link>
+                    )}
                 </div>
             )}
 
@@ -1405,6 +1384,9 @@ export default function SmartStatementUploadCard({
                                 When the new extraction starts, it replaces the saved review shown here. New extracted
                                 values may overwrite the prefilled account, period, balance, and lines. Nothing is
                                 imported or posted automatically.
+                            </p>
+                            <p>
+                                The new read also replaces the rows of the earlier read that are still open for review.
                             </p>
                         </div>
                     }

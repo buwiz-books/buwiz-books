@@ -5,6 +5,7 @@ import type { LedgerAccountGroup } from '@/types/books';
 import LedgerEmptyState from './LedgerEmptyState';
 import type { LedgerColumnVisibility } from './ledgerColumns';
 import LedgerRow, { type InlineRowEdit, LedgerColumnHeader, type LedgerInlinePickerOptions } from './LedgerRow';
+import { reversalLockReason } from './reversalLock';
 
 interface AccountGroupedListProps {
     groups: LedgerAccountGroup[];
@@ -120,7 +121,8 @@ export default function AccountGroupedList({
                             r.status !== 'void' &&
                             r.status !== 'voided' &&
                             !(r.status === 'posted' && !canPost) &&
-                            !(closedThroughDate && r.entry_date <= closedThroughDate),
+                            !(closedThroughDate && r.entry_date <= closedThroughDate) &&
+                            !reversalLockReason(r),
                     )
                     .map((r) => r.id);
                 const allGroupChecked =
@@ -213,14 +215,15 @@ export default function AccountGroupedList({
                                     const isClosed = Boolean(closedThroughDate && row.entry_date <= closedThroughDate);
                                     const isVoid = row.status === 'void' || row.status === 'voided';
                                     const isPostedLocked = row.status === 'posted' && !canPost;
-                                    const isLocked = isClosed || isVoid || isPostedLocked;
+                                    const reversalReason = reversalLockReason(row);
+                                    const isLocked = isClosed || isVoid || isPostedLocked || Boolean(reversalReason);
                                     const lockReason = isClosed
                                         ? `Closed period (through ${closedThroughDate})`
                                         : isVoid
                                           ? 'Voided journal'
                                           : isPostedLocked
                                             ? 'Requires post_journals permission to edit posted journals'
-                                            : undefined;
+                                            : reversalReason;
                                     const editKey = `${row.id}::${group.account_id}`;
 
                                     return (

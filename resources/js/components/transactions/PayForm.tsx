@@ -3,6 +3,7 @@ import React, { useMemo } from 'react';
 import { Combobox } from '@/components/ui/Combobox';
 import { formatMoney } from '@/lib/money';
 import type { AccountItem, DimensionOption, PartyOption, TaxCodeOption } from '@/types/books';
+import { AmountInput } from './AmountInput';
 import { inputClass, labelClass } from './constants';
 import {
     buildAccountComboboxOptions,
@@ -11,7 +12,6 @@ import {
     buildPartyOptions,
     buildTaxCodeOptions,
     computePaySplitsTotal,
-    sanitizeDecimalInput,
     type PaySplitLine,
 } from './helpers';
 
@@ -88,6 +88,7 @@ export const PayForm: React.FC<PayFormProps> = ({
                         options={partyOptions}
                         value={partyId}
                         onChange={onPartyChange}
+                        allowClear
                         placeholder={partyOptions.length > 0 ? 'Select party (optional)…' : 'No parties yet'}
                         ariaLabel={mode === 'pay_in' ? 'Received from party' : 'Paid to party'}
                         disabled={readOnly}
@@ -135,18 +136,14 @@ export const PayForm: React.FC<PayFormProps> = ({
                                     />
                                 </div>
                                 <div className="md:col-span-3">
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
+                                    <AmountInput
                                         value={split.amount}
                                         data-assistant={`draft:${split.key}:amount`}
-                                        onChange={(e) =>
-                                            onUpdateSplit(split.key, 'amount', sanitizeDecimalInput(e.target.value))
-                                        }
+                                        onChange={(val) => onUpdateSplit(split.key, 'amount', val)}
                                         placeholder="0.00"
                                         aria-label={`Split ${idx + 1} amount`}
                                         disabled={readOnly}
-                                        className={`${inputClass} tabular-figures text-right font-mono`}
+                                        className="text-right"
                                     />
                                 </div>
                                 {!readOnly && (
@@ -172,6 +169,7 @@ export const PayForm: React.FC<PayFormProps> = ({
                                                 options={taxCodeOptions}
                                                 value={split.tax_code_id}
                                                 onChange={(val) => onUpdateSplit(split.key, 'tax_code_id', val)}
+                                                allowClear
                                                 placeholder="Tax / ATC code (optional)"
                                                 ariaLabel={`Split ${idx + 1} tax code`}
                                                 disabled={readOnly}
@@ -184,6 +182,7 @@ export const PayForm: React.FC<PayFormProps> = ({
                                                 options={dimensionOptions}
                                                 value={split.dimension_id}
                                                 onChange={(val) => onUpdateSplit(split.key, 'dimension_id', val)}
+                                                allowClear
                                                 placeholder="Dimension (optional)"
                                                 ariaLabel={`Split ${idx + 1} dimension`}
                                                 disabled={readOnly}

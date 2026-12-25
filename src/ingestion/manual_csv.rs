@@ -11,8 +11,10 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::accounting::bank_reference::{
-    BankReferenceMatch, find_bank_reference_match, normalize_bank_reference, strong_bank_reference,
+    BankReferenceMatch, PossibleDuplicate, RepeatCandidate, find_bank_reference_match, find_possible_duplicates,
+    normalize_bank_reference, strong_bank_reference,
 };
+use crate::accounting::ledger_transfer::resolve_import_date_format;
 use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
 use crate::accounting::{parse_import_date, parse_import_decimal};
 use crate::ingestion::{
@@ -25,7 +27,9 @@ use crate::models::IngestionEnvelope;
 pub const MANUAL_CSV_PARSER_VERSION: &str = "books.manual-csv-parser.v1";
 pub const MANUAL_CSV_NORMALIZER_VERSION: &str = "books.manual-csv-normalizer.v1";
 pub const MAX_MANUAL_CSV_BYTES: i64 = 10 * 1024 * 1024;
-const MAX_MANUAL_CSV_ROWS: usize = 5_000;
+/// The Review page lists at most this many rows of one upload.
+const MAX_MANUAL_CSV_ROWS: usize = 500;
+const DUPLICATE_REVIEW_REASON: &str = "duplicate or strong-reference metadata requires review";
 const MAX_STORED_VALIDATION_ERRORS: usize = 100;
 const MAX_RAW_PAYLOAD_JSON_BYTES: usize = 64 * 1024;
 
@@ -269,12 +273,18 @@ pub fn parse_manual_csv(
 
     let mut rows = Vec::new();
     if error_count == 0 {
-        for (row_index, record) in reader.records().enumerate() {
+        let records: Vec<_> = reader.records().take(MAX_MANUAL_CSV_ROWS + 1).collect();
+        let dates = records
+            .iter()
+            .flatten()
+            .filter_map(|record| record.get(*columns.get(&Column::Date)?));
+        let date_format = resolve_import_date_format(date_format, dates);
+        for (row_index, record) in records.iter().enumerate() {
             if row_index >= MAX_MANUAL_CSV_ROWS {
                 push_error(
                     ManualCsvValidationError::structural(
                         "row_limit_exceeded",
-                        format!("CSV cannot contain more than {MAX_MANUAL_CSV_ROWS} data rows in v1"),
+                        format!("A CSV file can have at most {MAX_MANUAL_CSV_ROWS} rows. Split it into smaller files."),
                     ),
                     &mut errors,
                     &mut error_count,
@@ -300,7 +310,7 @@ pub fn parse_manual_csv(
             };
             match parse_row(
                 &headers,
-                &record,
+                record,
                 &columns,
                 row_index,
                 date_format,
@@ -362,6 +372,10 @@ fn canonical_header(raw: &str) -> Option<Column> {
         "external_line_id" | "line_id" | "transaction_id" | "id" => Some(Column::ExternalLineId),
         _ => None,
     }
+}
+
+fn is_zero(raw: &str) -> bool {
+    parse_import_decimal(raw).is_ok_and(|amount| amount == Decimal::from(0))
 }
 
 fn parse_row(
@@ -499,6 +513,12 @@ fn parse_row(
             }
         }
     } else {
+        // Many banks print a zero in the column that a row doesn't use.
+        let (debit_text, credit_text) = match (debit_text, credit_text) {
+            (Some(debit), Some(credit)) if is_zero(debit) && !is_zero(credit) => (None, Some(credit)),
+            (Some(debit), Some(credit)) if is_zero(credit) && !is_zero(debit) => (Some(debit), None),
+            filled => filled,
+        };
         match (debit_text, credit_text) {
             (Some(_), Some(_)) => errors.push(ManualCsvValidationError::row(
                 row_index,
@@ -743,6 +763,12 @@ impl ManualCsvStagingService {
             .await?;
 
         if let Some(existing) = find_accepted_upload_identity(workspace_id, &idempotency_key).await? {
+            if existing.ingestion_state == EnvelopeIngestionState::Removed.as_str() {
+                return Err(laravel::abort_with(
+                    StatusCode::CONFLICT,
+                    "This upload was removed. Choose the file again to upload it as a new one.",
+                ));
+            }
             let (Some(original_payload_sha256), Some(original_date_format), Some(original_positive_is_inflow)) = (
                 existing.payload_sha256.as_deref(),
                 existing.date_format.as_deref(),
@@ -879,10 +905,12 @@ impl ManualCsvStagingService {
         )
         .await?;
 
-        let dedupe_groups = grouped_indexes(parsed.rows.iter().map(|row| {
-            (
-                row.row_index,
-                item_dedupe_hash(ItemDedupeHashInput {
+        let compared = parsed
+            .rows
+            .iter()
+            .map(|row| ComparedRow {
+                row_index: row.row_index,
+                dedupe_hash: item_dedupe_hash(ItemDedupeHashInput {
                     workspace_id,
                     target_kind: IngestionTargetKind::LedgerTransactionCandidate.as_str(),
                     financial_account_id: input.financial_account_id,
@@ -892,41 +920,17 @@ impl ManualCsvStagingService {
                     description_normalized: &row.description_normalized,
                     strong_reference: row.strong_reference.as_deref(),
                 }),
-            )
-        }));
-        let strong_groups = grouped_indexes(parsed.rows.iter().filter_map(|row| {
-            row.strong_reference
-                .as_ref()
-                .map(|reference| (row.row_index, reference.clone()))
-        }));
-
-        for row in parsed.rows {
-            let dedupe_hash = item_dedupe_hash(ItemDedupeHashInput {
-                workspace_id,
-                target_kind: IngestionTargetKind::LedgerTransactionCandidate.as_str(),
-                financial_account_id: input.financial_account_id,
                 transaction_date: row.transaction_date,
+                description: row.description.clone(),
+                reference: row.reference.clone(),
+                strong_reference: row.strong_reference.clone(),
                 amount: row.amount.clone(),
-                direction: row.direction.as_str(),
-                description_normalized: &row.description_normalized,
-                strong_reference: row.strong_reference.as_deref(),
-            });
-            let duplicate_metadata = duplicate_metadata(
-                workspace_id,
-                envelope.id,
-                bank_ledger_account_id,
-                &row,
-                &dedupe_hash,
-                dedupe_groups.get(&dedupe_hash),
-                row.strong_reference
-                    .as_ref()
-                    .and_then(|reference| strong_groups.get(reference)),
-            )
-            .await?;
-            let needs_review = duplicate_metadata
-                .get("duplicate_detected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            })
+            .collect::<Vec<_>>();
+        let duplicates = compare_rows(workspace_id, envelope.id, bank_ledger_account_id, &compared).await?;
+
+        for (row, duplicate_metadata) in parsed.rows.into_iter().zip(duplicates) {
+            let needs_review = duplicate_detected(&duplicate_metadata);
 
             let item = IngestionService::create_item(
                 NewItem {
@@ -962,7 +966,7 @@ impl ManualCsvStagingService {
                     item.id,
                     ReviewState::NeedsReview,
                     actor,
-                    Some("duplicate or strong-reference metadata requires review".to_string()),
+                    Some(DUPLICATE_REVIEW_REASON.to_string()),
                 )
                 .await?;
             }
@@ -1021,6 +1025,7 @@ async fn find_payload_reuse(workspace_id: Uuid, payload_sha256: &str) -> laravel
          WHERE workspace_id = {workspace_id}
            AND source_channel = 'manual_csv'
            AND payload_sha256 = {payload_sha256}
+           AND ingestion_state <> 'removed'
          ORDER BY created_at ASC, id ASC
          LIMIT 25"
     )
@@ -1033,7 +1038,8 @@ async fn find_payload_reuse(workspace_id: Uuid, payload_sha256: &str) -> laravel
         "SELECT COUNT(*) FROM ingestion_envelopes
          WHERE workspace_id = {workspace_id}
            AND source_channel = 'manual_csv'
-           AND payload_sha256 = {payload_sha256}"
+           AND payload_sha256 = {payload_sha256}
+           AND ingestion_state <> 'removed'"
     )
     .scalar()
     .await?
@@ -1052,6 +1058,7 @@ struct AcceptedUploadIdentity {
     filename: Option<String>,
     date_format: Option<String>,
     positive_is_inflow: Option<bool>,
+    ingestion_state: String,
 }
 
 async fn find_accepted_upload_identity(
@@ -1064,7 +1071,8 @@ async fn find_accepted_upload_identity(
                 CAST(a.normalized_transform ->> 'financial_account_id' AS uuid) AS financial_account_id,
                 a.normalized_transform ->> 'filename' AS filename,
                 a.normalized_transform ->> 'date_format' AS date_format,
-                CAST(a.normalized_transform ->> 'positive_is_inflow' AS boolean) AS positive_is_inflow
+                CAST(a.normalized_transform ->> 'positive_is_inflow' AS boolean) AS positive_is_inflow,
+                e.ingestion_state
          FROM ingestion_envelopes e
          LEFT JOIN ingestion_artifacts a
            ON a.workspace_id = e.workspace_id
@@ -1178,12 +1186,185 @@ fn grouped_indexes(values: impl Iterator<Item = (i32, String)>) -> HashMap<Strin
     groups
 }
 
-async fn duplicate_metadata(
+/// What the comparison with the books and with other staged rows needs from a row.
+#[derive(db::FromRow)]
+struct ComparedRow {
+    row_index: i32,
+    dedupe_hash: String,
+    transaction_date: Date,
+    description: String,
+    reference: Option<String>,
+    strong_reference: Option<String>,
+    amount: Decimal,
+}
+
+/// The `duplicate_metadata` of each row of one upload.
+async fn compare_rows(
     workspace_id: Uuid,
     envelope_id: Uuid,
     bank_ledger_account_id: Option<Uuid>,
-    row: &ParsedManualCsvRow,
-    dedupe_hash: &str,
+    rows: &[ComparedRow],
+) -> laravel::Result<Vec<Value>> {
+    let dedupe_groups = grouped_indexes(rows.iter().map(|row| (row.row_index, row.dedupe_hash.clone())));
+    let strong_groups = grouped_indexes(rows.iter().filter_map(|row| {
+        row.strong_reference
+            .as_ref()
+            .map(|reference| (row.row_index, reference.clone()))
+    }));
+    let possible_duplicates = match bank_ledger_account_id {
+        Some(account_id) => {
+            let candidates = rows
+                .iter()
+                .map(|row| {
+                    Some(RepeatCandidate {
+                        entry_date: row.transaction_date,
+                        signed_amount: row.amount.clone(),
+                        description: row.description.clone(),
+                        reference: row.reference.clone(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            find_possible_duplicates(workspace_id, account_id, &candidates).await?
+        }
+        None => vec![None; rows.len()],
+    };
+
+    let mut compared = Vec::with_capacity(rows.len());
+    for (row, possible_duplicate) in rows.iter().zip(possible_duplicates) {
+        let existing_journal =
+            existing_journal_match(workspace_id, bank_ledger_account_id, row, possible_duplicate).await?;
+        compared.push(
+            duplicate_metadata(
+                workspace_id,
+                envelope_id,
+                existing_journal,
+                row,
+                dedupe_groups.get(&row.dedupe_hash),
+                row.strong_reference
+                    .as_ref()
+                    .and_then(|reference| strong_groups.get(reference)),
+            )
+            .await?,
+        );
+    }
+    Ok(compared)
+}
+
+fn duplicate_detected(duplicate_metadata: &Value) -> bool {
+    duplicate_metadata["duplicate_detected"].as_bool().unwrap_or(false)
+}
+
+/// Compares the staged rows of an upload again after it got another account. The caller holds the row locks.
+pub(super) async fn compare_staged_rows(
+    workspace_id: Uuid,
+    envelope_id: Uuid,
+    financial_account_id: Uuid,
+    actor: IngestionActor,
+) -> laravel::Result<()> {
+    let (_, bank_ledger_account_id) =
+        account_currency_and_ledger_account(workspace_id, Some(financial_account_id)).await?;
+    let rows: Vec<ComparedRow> = db::query!(
+        "SELECT row_index, dedupe_hash, transaction_date, description, reference, strong_reference, amount
+         FROM ingestion_items
+         WHERE workspace_id = {workspace_id} AND envelope_id = {envelope_id}
+         ORDER BY row_index"
+    )
+    .select_as()
+    .await?;
+    let duplicates = compare_rows(workspace_id, envelope_id, bank_ledger_account_id, &rows).await?;
+
+    #[derive(db::FromRow)]
+    struct UpdatedRow {
+        id: Uuid,
+        review_state: String,
+    }
+    for (row, duplicate_metadata) in rows.into_iter().zip(duplicates) {
+        let needs_review = duplicate_detected(&duplicate_metadata);
+        let updated: Option<UpdatedRow> = db::query!(
+            "UPDATE ingestion_items
+             SET duplicate_metadata = {duplicate_metadata}, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND envelope_id = {envelope_id} AND row_index = {row.row_index}
+             RETURNING id, review_state"
+        )
+        .update_returning_as()
+        .await?;
+        let Some(updated) = updated else {
+            return Err(laravel::Error::msg("Ingestion item not found"));
+        };
+        if needs_review
+            && !matches!(
+                ReviewState::parse(&updated.review_state)?,
+                ReviewState::NeedsReview | ReviewState::Rejected
+            )
+        {
+            IngestionService::transition_review_state(
+                workspace_id,
+                updated.id,
+                ReviewState::NeedsReview,
+                actor,
+                Some(DUPLICATE_REVIEW_REASON.to_string()),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn existing_journal_match(
+    workspace_id: Uuid,
+    bank_ledger_account_id: Option<Uuid>,
+    row: &ComparedRow,
+    possible_duplicate: Option<PossibleDuplicate>,
+) -> laravel::Result<Value> {
+    if let (Some(account_id), Some(strong_reference)) = (bank_ledger_account_id, row.strong_reference.as_deref()) {
+        match find_bank_reference_match(
+            workspace_id,
+            account_id,
+            row.transaction_date,
+            row.amount.abs(),
+            row.amount > Decimal::from(0),
+            strong_reference,
+        )
+        .await?
+        {
+            BankReferenceMatch::None => {}
+            BankReferenceMatch::Duplicate(existing) => {
+                return Ok(json!({
+                    "match_type": "duplicate",
+                    "journal_id": existing.journal_id,
+                    "entry_number": existing.entry_number,
+                    "status": existing.status,
+                }));
+            }
+            BankReferenceMatch::Conflict {
+                existing,
+                mismatched_fields,
+            } => {
+                return Ok(json!({
+                    "match_type": "conflict",
+                    "journal_id": existing.journal_id,
+                    "entry_number": existing.entry_number,
+                    "status": existing.status,
+                    "mismatched_fields": mismatched_fields,
+                }));
+            }
+        }
+    }
+    Ok(possible_duplicate.map_or(Value::Null, |existing| {
+        json!({
+            "match_type": "possible_duplicate",
+            "journal_id": existing.journal_id,
+            "entry_number": existing.entry_number,
+            "status": existing.status,
+        })
+    }))
+}
+
+async fn duplicate_metadata(
+    workspace_id: Uuid,
+    envelope_id: Uuid,
+    existing_journal: Value,
+    row: &ComparedRow,
     within_dedupe_indexes: Option<&Vec<i32>>,
     within_strong_indexes: Option<&Vec<i32>>,
 ) -> laravel::Result<Value> {
@@ -1197,47 +1378,13 @@ async fn duplicate_metadata(
         "SELECT id, envelope_id FROM ingestion_items
          WHERE workspace_id = {workspace_id}
            AND envelope_id <> {envelope_id}
-           AND dedupe_hash = {dedupe_hash}
+           AND dedupe_hash = {row.dedupe_hash}
+           AND ingestion_state <> 'removed'
          ORDER BY created_at ASC, id ASC
          LIMIT 10"
     )
     .select_as()
     .await?;
-
-    let existing_journal =
-        if let (Some(account_id), Some(strong_reference)) = (bank_ledger_account_id, row.strong_reference.as_deref()) {
-            let absolute_amount = row.amount.abs();
-            match find_bank_reference_match(
-                workspace_id,
-                account_id,
-                row.transaction_date,
-                absolute_amount,
-                row.direction == ItemDirection::Inflow,
-                strong_reference,
-            )
-            .await?
-            {
-                BankReferenceMatch::None => Value::Null,
-                BankReferenceMatch::Duplicate(existing) => json!({
-                    "match_type": "duplicate",
-                    "journal_id": existing.journal_id,
-                    "entry_number": existing.entry_number,
-                    "status": existing.status,
-                }),
-                BankReferenceMatch::Conflict {
-                    existing,
-                    mismatched_fields,
-                } => json!({
-                    "match_type": "conflict",
-                    "journal_id": existing.journal_id,
-                    "entry_number": existing.entry_number,
-                    "status": existing.status,
-                    "mismatched_fields": mismatched_fields,
-                }),
-            }
-        } else {
-            Value::Null
-        };
 
     let duplicate_detected = !existing_staging.is_empty()
         || within_dedupe_indexes.is_some()
@@ -1247,7 +1394,7 @@ async fn duplicate_metadata(
     Ok(json!({
         "schema": "books.manual-csv.duplicate-metadata.v1",
         "duplicate_detected": duplicate_detected,
-        "dedupe_hash": dedupe_hash,
+        "dedupe_hash": row.dedupe_hash,
         "strong_reference_normalized": row.strong_reference.as_deref().map(normalize_bank_reference),
         "within_upload": {
             "dedupe_row_indexes": within_dedupe_indexes.cloned().unwrap_or_default(),

@@ -212,7 +212,7 @@ impl ReferenceDataApplicationService {
             let (target_id, action) = match mapping.decision_type.as_str() {
                 "create_new" => {
                     ensure_create_unique_key_available(workspace_id, &mapping, &attrs).await?;
-                    let created = create_target(workspace_id, &batch, &mapping, &attrs, &resolved_accounts).await?;
+                    let created = create_target(workspace_id, &mapping, &attrs, &resolved_accounts).await?;
                     if mapping.subject_type == "account" {
                         resolved_accounts.insert(mapping.object_identity_id, created);
                     }
@@ -346,7 +346,6 @@ impl ReferenceDataApplicationService {
 struct BatchRow {
     status: String,
     root_batch_id: Uuid,
-    functional_currency: String,
 }
 
 async fn revalidate_application_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Result<()> {
@@ -366,7 +365,7 @@ async fn revalidate_application_actor(workspace_id: Uuid, actor_user_id: i64) ->
 
 async fn load_batch_for_update(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<BatchRow> {
     db::query!(
-        "SELECT status, root_batch_id, functional_currency
+        "SELECT status, root_batch_id
          FROM migration_batches
          WHERE workspace_id = {workspace_id} AND id = {batch_id}
          FOR UPDATE"
@@ -550,7 +549,6 @@ async fn validate_reuse_target(
 
 async fn create_target(
     workspace_id: Uuid,
-    batch: &BatchRow,
     mapping: &ApprovedMappingRow,
     attrs: &Value,
     resolved_accounts: &BTreeMap<Uuid, Uuid>,
@@ -572,7 +570,6 @@ async fn create_target(
             };
             AccountService::create_with_migration_authority(
                 workspace_id,
-                &batch.functional_currency,
                 input,
                 &MigrationProductionWriteAuthority::issue(),
             )
@@ -662,7 +659,6 @@ async fn create_target(
             };
             FinancialAccountService::create_with_migration_authority(
                 workspace_id,
-                &batch.functional_currency,
                 input,
                 &MigrationProductionWriteAuthority::issue(),
             )

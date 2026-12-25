@@ -1169,28 +1169,47 @@ async fn commit_linkage_is_target_aware_mutually_exclusive_and_extraction_scoped
     let (other_ws, other_user) = setup_workspace("ingestion-linkage-other", "PHP").await?;
     let other_journal_id = draft_journal_id(other_ws, other_user, "JE-TARGET-OTHER").await?;
     let (other_reconciliation_id, other_statement_line_id) = statement_line_ids(other_ws).await?;
+    // The linkage triggers refuse a row of another workspace first. Switch them off to reach the keys themselves.
+    db::query!("ALTER TABLE ingestion_items DISABLE TRIGGER USER")
+        .statement()
+        .await?;
     let cross_workspace_journal = db::query!(
         "UPDATE ingestion_items
          SET committed_journal_id = {other_journal_id}
          WHERE workspace_id = {ws_id} AND id = {ledger_item.id}"
     )
     .update()
-    .await;
+    .await
+    .unwrap_err();
     assert!(
-        cross_workspace_journal.is_err(),
-        "journal linkage must use a tenant-aware composite foreign key"
+        db::is_foreign_key_violation(&cross_workspace_journal),
+        "{cross_workspace_journal}"
     );
-    let cross_workspace_statement = db::query!(
+    let cross_workspace_statement_line = db::query!(
         "UPDATE ingestion_items
          SET committed_statement_line_id = {other_statement_line_id},
+             committed_reconciliation_id = {reconciliation_id}
+         WHERE workspace_id = {ws_id} AND id = {reconciliation_item.id}"
+    )
+    .update()
+    .await
+    .unwrap_err();
+    assert!(
+        db::is_foreign_key_violation(&cross_workspace_statement_line),
+        "{cross_workspace_statement_line}"
+    );
+    let cross_workspace_reconciliation = db::query!(
+        "UPDATE ingestion_items
+         SET committed_statement_line_id = {statement_line_id},
              committed_reconciliation_id = {other_reconciliation_id}
          WHERE workspace_id = {ws_id} AND id = {reconciliation_item.id}"
     )
     .update()
-    .await;
+    .await
+    .unwrap_err();
     assert!(
-        cross_workspace_statement.is_err(),
-        "statement linkage must use tenant-aware composite foreign keys"
+        db::is_foreign_key_violation(&cross_workspace_reconciliation),
+        "{cross_workspace_reconciliation}"
     );
 
     Ok(())

@@ -5,7 +5,7 @@ use laravel::inertia::{Inertia, props};
 use laravel::prelude::{Params, Query};
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
-use laravel::validation::{Sometimes, ValidRequest, Validate};
+use laravel::validation::{Sometimes, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -14,6 +14,7 @@ use crate::accounting::{
     is_valid_timezone, normalize_country, normalize_currency, seed_preset_tax_codes,
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
+use crate::lock_order::lock_financial_account_scopes;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_admin_context, with_workspace_context};
@@ -119,17 +120,17 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     let chosen_country: Option<String> = match input.country_code.as_deref() {
         Some(raw) => match normalize_country(raw) {
             Ok(code) => Some(code),
-            Err(err) => laravel::abort!(422, "{err}"),
+            Err(err) => invalid!(country_code => err),
         },
         None => None,
     };
     let is_abroad = chosen_country.as_deref().is_some_and(|code| code != PHILIPPINES);
     if is_abroad && input.functional_currency.is_none() {
-        laravel::abort!(422, "Choose the currency of the business");
+        invalid!(functional_currency => "Choose the currency of the business");
     }
     let currency = match normalize_currency(input.functional_currency.as_deref().unwrap_or("PHP")) {
         Ok(code) => code,
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => invalid!(functional_currency => err.to_string()),
     };
     let timezone = input
         .timezone
@@ -139,7 +140,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         .unwrap_or(if is_abroad { "UTC" } else { "Asia/Manila" })
         .to_string();
     if !is_valid_timezone(&timezone) {
-        laravel::abort!(422, "Invalid IANA timezone: {timezone}");
+        invalid!(timezone => format!("Invalid IANA timezone: {timezone}"));
     }
 
     let slug = input
@@ -150,13 +151,13 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         .unwrap_or_else(|| slugify(&input.name));
 
     if slug.is_empty() {
-        laravel::abort!(422, "Workspace slug could not be derived from name");
+        invalid!(slug => "Workspace slug could not be derived from name");
     }
 
     let blank_for_migration = input.blank_for_migration;
     let chosen_preset = match input.coa_preset.as_deref().map(str::parse::<CoaPreset>) {
         Some(Ok(preset)) if !blank_for_migration => Some(preset),
-        Some(Err(err)) if !blank_for_migration => return Err(laravel::Error::msg(err)),
+        Some(Err(err)) if !blank_for_migration => invalid!(coa_preset => err),
         _ => None,
     };
     let wants_philippine_accounts = chosen_preset.is_some_and(CoaPreset::is_philippine);
@@ -164,7 +165,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         chosen_country.or_else(|| (currency == "PHP" || wants_philippine_accounts).then(|| PHILIPPINES.to_string()));
     let is_philippine = country.as_deref() == Some(PHILIPPINES);
     if wants_philippine_accounts && !is_philippine {
-        laravel::abort!(422, "This chart of accounts is only for a business in the Philippines");
+        invalid!(coa_preset => "This chart of accounts is only for a business in the Philippines");
     }
     let preset = (!blank_for_migration).then(|| {
         chosen_preset.unwrap_or(if is_philippine {
@@ -209,7 +210,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     let workspace = match workspace_res {
         Ok(ws) => ws,
         Err(err) if db::is_unique_violation(&err) => {
-            laravel::abort!(422, "A workspace with this slug already exists");
+            invalid!(slug => "A workspace with this slug already exists");
         }
         Err(err) => return Err(err),
     };
@@ -352,6 +353,7 @@ pub async fn settings(
         revoked_at: Option<Timestamp>,
         expires_at: Timestamp,
         created_at: Timestamp,
+        invited_by: Option<i64>,
         invited_by_name: Option<String>,
     }
 
@@ -395,7 +397,7 @@ pub async fn settings(
                 db::query!(
                     "SELECT wi.id, wi.email, wi.role, (wi.expires_at <= now()) AS is_expired,
                             wi.accepted_at, wi.revoked_at, wi.expires_at, wi.created_at,
-                            u.name AS invited_by_name
+                            wi.invited_by, u.name AS invited_by_name
                      FROM workspace_invitations wi
                      LEFT JOIN users u ON u.id = wi.invited_by
                      WHERE wi.workspace_id = {ws_id}
@@ -477,6 +479,7 @@ pub async fn settings(
                 "status": status,
                 "expires_at": i.expires_at.to_string(),
                 "created_at": i.created_at.to_string(),
+                "invited_by": i.invited_by.map(|id| id.to_string()),
                 "invited_by_name": i.invited_by_name,
             })
         })
@@ -592,6 +595,44 @@ pub async fn settings(
     .into_response())
 }
 
+/// Locks the financial accounts of a workspace. Take this before the workspace row, see `lock_order`.
+async fn lock_financial_accounts(ws_id: Uuid) -> laravel::Result<()> {
+    let ids: Vec<Uuid> = db::query!("SELECT id FROM financial_accounts WHERE workspace_id = {ws_id}")
+        .select_as()
+        .await?;
+    lock_financial_account_scopes(ws_id, ids).await?;
+    db::query!("SELECT id FROM financial_accounts WHERE workspace_id = {ws_id} ORDER BY id FOR UPDATE")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+async fn has_bank_lines(ws_id: Uuid, currency: &str) -> laravel::Result<bool> {
+    let found: Option<bool> = db::query!(
+        "SELECT EXISTS (
+             SELECT 1 FROM ingestion_items
+             WHERE workspace_id = {ws_id} AND currency_code = {currency}
+               AND ingestion_state NOT IN ('superseded', 'removed')
+         )"
+    )
+    .scalar()
+    .await?;
+    Ok(found == Some(true))
+}
+
+async fn has_reconciliation(ws_id: Uuid, currency: &str) -> laravel::Result<bool> {
+    let found: Option<bool> = db::query!(
+        "SELECT EXISTS (
+             SELECT 1 FROM reconciliations rec
+             INNER JOIN financial_accounts fa ON fa.id = rec.financial_account_id AND fa.workspace_id = rec.workspace_id
+             WHERE rec.workspace_id = {ws_id} AND fa.currency_code = {currency}
+         )"
+    )
+    .scalar()
+    .await?;
+    Ok(found == Some(true))
+}
+
 pub async fn update_settings(
     auth: Auth<User>,
     input: ValidRequest<UpdateWorkspaceSettingsInput>,
@@ -607,7 +648,7 @@ pub async fn update_settings(
     let next_name: Option<String> = match input.name.as_deref() {
         Some(raw) => {
             let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.len() > 160 {
+            if trimmed.is_empty() || trimmed.chars().count() > 160 {
                 laravel::abort!(422, "Workspace name must be between 1 and 160 characters");
             }
             Some(trimmed.to_string())
@@ -667,10 +708,16 @@ pub async fn update_settings(
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
+    let moves_currency = next_currency
+        .as_ref()
+        .is_some_and(|next| *next != current.workspace.functional_currency);
 
     let res: laravel::Result<Workspace> = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         if next_currency.is_some() || next_timezone.is_some() || next_fiscal_year_start_month.is_some() {
             assert_operational_write_allowed(ws_id).await?;
+        }
+        if moves_currency {
+            lock_financial_accounts(ws_id).await?;
         }
         let current_currency: String =
             db::query!("SELECT functional_currency FROM workspaces WHERE id = {ws_id} FOR UPDATE")
@@ -694,6 +741,30 @@ pub async fn update_settings(
                     "Functional currency cannot be changed after journal entries exist",
                 ));
             }
+            if has_bank_lines(ws_id, &current_currency).await? {
+                return Err(laravel::Error::msg(format!(
+                    "Functional currency cannot be changed while bank lines in {current_currency} are staged or imported"
+                )));
+            }
+            if has_reconciliation(ws_id, &current_currency).await? {
+                return Err(laravel::Error::msg(format!(
+                    "Functional currency cannot be changed while a bank account in {current_currency} has a reconciliation"
+                )));
+            }
+            db::query!(
+                "UPDATE financial_accounts
+                 SET currency_code = {requested_currency}, updated_at = now()
+                 WHERE workspace_id = {ws_id} AND currency_code = {current_currency}"
+            )
+            .update()
+            .await?;
+            db::query!(
+                "UPDATE accounts
+                 SET currency_code = {requested_currency}, updated_at = now()
+                 WHERE workspace_id = {ws_id} AND currency_code = {current_currency}"
+            )
+            .update()
+            .await?;
         }
 
         db::query!(
@@ -768,17 +839,16 @@ pub async fn members_update_role(
     user.authorize(WorkspacePolicy::manage_members, &current.workspace)
         .await?;
 
-    let target_role: WorkspaceRole = input
-        .role
-        .parse()
-        .map_err(|_| laravel::Error::msg("Invalid workspace role"))?;
+    let Ok(target_role) = input.role.parse::<WorkspaceRole>() else {
+        laravel::abort!(422, "Invalid workspace role");
+    };
 
     let ws_id = current.workspace.id;
-    let actor_user_id = Some(user.id as i64);
+    let actor_user_id = user.id as i64;
     let actor_role = current.role;
 
     let target_member: Option<WorkspaceMember> =
-        with_workspace_context(ws_id, actor_user_id, actor_role, async move |_ctx| {
+        with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
             db::query!(
                 "SELECT id, workspace_id, user_id, role, created_at, updated_at
                  FROM workspace_members
@@ -800,11 +870,25 @@ pub async fn members_update_role(
     }
 
     let role_str = target_role.as_str().to_string();
-    let updated: WorkspaceMember = with_workspace_context(ws_id, actor_user_id, actor_role, async move |_ctx| {
+    let updated: WorkspaceMember = with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
         if existing_role == WorkspaceRole::Owner && target_role != WorkspaceRole::Owner {
             WorkspaceMember::ensure_not_last_owner(ws_id, member_id).await?;
         }
 
+        db::query!(
+            "WITH changed AS (
+                 SELECT id, user_id, role
+                 FROM workspace_members
+                 WHERE id = {member_id} AND role <> {role_str}
+                 FOR UPDATE
+             )
+             INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+             SELECT gen_random_uuid(), {ws_id}, {actor_user_id}, 'member.role_changed', 'workspace_member', id,
+                    jsonb_build_object('user_id', user_id, 'from', role, 'to', {role_str}::text)
+             FROM changed"
+        )
+        .insert()
+        .await?;
         let updated: WorkspaceMember = db::query!(
             "UPDATE workspace_members
                  SET role = {role_str}, updated_at = now()
@@ -814,6 +898,12 @@ pub async fn members_update_role(
         .update_returning_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("Member not found"))?;
+
+        revoke_invitations(ws_id, updated.user_id, Some(target_role), actor_user_id).await?;
+        if !target_role.can_manage_webhooks() {
+            WorkspaceApiTokenService::revoke_all_by(ws_id, updated.user_id, actor_user_id).await?;
+            WebhookService::pause_all_by(ws_id, updated.user_id, actor_user_id).await?;
+        }
 
         crate::events::MemberUpdated {
             workspace_id: ws_id,
@@ -877,30 +967,19 @@ pub async fn members_destroy(
         }
 
         let removed_user_id = target_member.user_id;
-        db::query!("DELETE FROM workspace_members WHERE id = {member_id}")
-            .delete()
-            .await?;
-
-        // An invitation to or from the removed person could bring them back.
         db::query!(
-            "WITH revoked AS (
-                 UPDATE workspace_invitations
-                 SET revoked_at = now(), updated_at = now()
-                 WHERE workspace_id = {ws_id}
-                   AND accepted_at IS NULL
-                   AND revoked_at IS NULL
-                   AND expires_at > now()
-                   AND (invited_by = {removed_user_id}
-                        OR LOWER(email) = (SELECT LOWER(email) FROM users WHERE id = {removed_user_id}))
-                 RETURNING id, role
+            "WITH removed AS (
+                 DELETE FROM workspace_members WHERE id = {member_id} RETURNING id, user_id, role
              )
              INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
-             SELECT gen_random_uuid(), {ws_id}, {actor_user_id}, 'invitation.revoked', 'workspace_invitation', id,
-                    jsonb_build_object('role', role)
-             FROM revoked"
+             SELECT gen_random_uuid(), {ws_id}, {actor_user_id}, 'member.removed', 'workspace_member', id,
+                    jsonb_build_object('user_id', user_id, 'role', role)
+             FROM removed"
         )
         .insert()
         .await?;
+
+        revoke_invitations(ws_id, removed_user_id, None, actor_user_id).await?;
         WorkspaceApiTokenService::revoke_all_by(ws_id, removed_user_id, actor_user_id).await?;
         WebhookService::pause_all_by(ws_id, removed_user_id, actor_user_id).await?;
 
@@ -918,6 +997,41 @@ pub async fn members_destroy(
     .await?;
 
     Ok(saved(is_inertia, Redirect::back(), Json(json!({ "deleted": true }))))
+}
+
+/// Revokes the open invitations that a member could not send in their new role. Without a role, they were removed: then
+/// an invitation to them could bring them back too.
+async fn revoke_invitations(
+    ws_id: Uuid,
+    member_user_id: i64,
+    new_role: Option<WorkspaceRole>,
+    actor_user_id: i64,
+) -> laravel::Result<()> {
+    let is_removed = new_role.is_none();
+    let can_invite = new_role.is_some_and(WorkspaceRole::can_manage_members);
+    let can_invite_owners = new_role.is_some_and(WorkspaceRole::can_manage_owners);
+    db::query!(
+        "WITH revoked AS (
+             UPDATE workspace_invitations
+             SET revoked_at = now(), updated_at = now()
+             WHERE workspace_id = {ws_id}
+               AND accepted_at IS NULL
+               AND revoked_at IS NULL
+               AND expires_at > now()
+               AND ((invited_by = {member_user_id}
+                     AND (NOT {can_invite} OR (role = 'owner' AND NOT {can_invite_owners})))
+                    OR ({is_removed}
+                        AND LOWER(email) = (SELECT LOWER(email) FROM users WHERE id = {member_user_id})))
+             RETURNING id, role
+         )
+         INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+         SELECT gen_random_uuid(), {ws_id}, {actor_user_id}, 'invitation.revoked', 'workspace_invitation', id,
+                jsonb_build_object('role', role)
+         FROM revoked"
+    )
+    .insert()
+    .await?;
+    Ok(())
 }
 
 pub fn current_workspace(request: &Request) -> laravel::Result<CurrentWorkspace> {

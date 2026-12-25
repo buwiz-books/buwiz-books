@@ -7,6 +7,7 @@ use laravel::time::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::accounting::ledger_transfer::csv_file;
 use crate::accounting::{
     ExportProblem, FormsPayload, ReportService, TaxExportService, TaxSummaryReport, full_tin, mtd_range_in_timezone,
 };
@@ -70,8 +71,15 @@ fn parse_date(raw: &str, field: &str) -> laravel::Result<Date> {
     }
 }
 
-fn csv_response(filename: &str, body: String) -> laravel::Result<Response> {
-    let mut resp = Response::new((StatusCode::OK, body));
+fn refuse_reversed_period(from: Date, to: Date) -> laravel::Result<()> {
+    if to < from {
+        laravel::abort!(422, "Report end date must be on or after start date");
+    }
+    Ok(())
+}
+
+fn csv_response(filename: &str, csv: &str) -> laravel::Result<Response> {
+    let mut resp = Response::new((StatusCode::OK, csv_file(csv)));
     resp.headers_mut().insert(
         laravel::http::header::CONTENT_TYPE,
         laravel::http::header::HeaderValue::from_static("text/csv; charset=utf-8"),
@@ -112,7 +120,7 @@ pub async fn trial_balance(
 
     if q.format.as_deref() == Some("csv") {
         let csv = ReportService::trial_balance_csv(&report);
-        return csv_response("trial-balance.csv", csv);
+        return csv_response("trial-balance.csv", &csv);
     }
 
     Ok(laravel::http::IntoResponse::into_response(Json(json!(report))))
@@ -131,20 +139,18 @@ pub async fn profit_and_loss(
 
     let from = parse_date(&q.from, "from")?;
     let to = parse_date(&q.to, "to")?;
+    refuse_reversed_period(from, to)?;
 
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+    let report = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         ReportService::profit_and_loss(ws_id, from, to).await
     })
-    .await;
+    .await?;
 
-    match res {
-        Ok(report) => Ok(Json(json!(report))),
-        Err(e) => laravel::abort!(422, "{e}"),
-    }
+    Ok(Json(json!(report)))
 }
 
 pub async fn balance_sheet(
@@ -185,25 +191,21 @@ pub async fn general_ledger(
 
     let from = parse_date(&q.from, "from")?;
     let to = parse_date(&q.to, "to")?;
+    refuse_reversed_period(from, to)?;
     let account_id = q.account_id;
 
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+    let report = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         ReportService::general_ledger(ws_id, account_id, from, to).await
     })
-    .await;
-
-    let report = match res {
-        Ok(r) => r,
-        Err(e) => laravel::abort!(422, "{e}"),
-    };
+    .await?;
 
     if q.format.as_deref() == Some("csv") {
         let csv = ReportService::general_ledger_csv(&report);
-        return csv_response("general-ledger.csv", csv);
+        return csv_response("general-ledger.csv", &csv);
     }
 
     Ok(laravel::http::IntoResponse::into_response(Json(json!(report))))
@@ -222,20 +224,18 @@ pub async fn cash_flow(
 
     let from = parse_date(&q.from, "from")?;
     let to = parse_date(&q.to, "to")?;
+    refuse_reversed_period(from, to)?;
 
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+    let report = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         ReportService::cash_flow(ws_id, from, to).await
     })
-    .await;
+    .await?;
 
-    match res {
-        Ok(report) => Ok(Json(json!(report))),
-        Err(e) => laravel::abort!(422, "{e}"),
-    }
+    Ok(Json(json!(report)))
 }
 
 /// The tax page: the report, and either the file for Buwiz Forms or the reasons why there is none.
@@ -274,20 +274,16 @@ pub async fn tax_summary(
         Some(raw) => parse_date(raw, "to")?,
         None => default_to,
     };
+    refuse_reversed_period(from, to)?;
 
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
     let role = current.role;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+    let report = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         TaxExportService::tax_summary(ws_id, from, to).await
     })
-    .await;
-
-    let report = match res {
-        Ok(report) => report,
-        Err(e) => laravel::abort!(422, "{e}"),
-    };
+    .await?;
 
     let (forms_payload, export_problems) = match FormsPayload::from_summary(&report) {
         Ok(payload) => (Some(payload), Vec::new()),
@@ -362,16 +358,12 @@ pub async fn api_tax_summary(
     };
     let from = parse_date(&from, "period_start")?;
     let to = parse_date(&to, "period_end")?;
+    refuse_reversed_period(from, to)?;
 
-    let res = with_workspace_context(ws_id, None, WorkspaceRole::Viewer, async move |_ctx| {
+    let report = with_workspace_context(ws_id, None, WorkspaceRole::Viewer, async move |_ctx| {
         TaxExportService::tax_summary(ws_id, from, to).await
     })
-    .await;
-
-    let report = match res {
-        Ok(report) => report,
-        Err(e) => laravel::abort!(422, "{e}"),
-    };
+    .await?;
     let refuse = |problems: &[ExportProblem]| {
         let message = problems
             .iter()
@@ -435,9 +427,7 @@ pub async fn financials(
         Some(raw) => parse_date(raw, "to")?,
         None => default_to,
     };
-    if to < from {
-        laravel::abort!(422, "Report end date must be on or after start date");
-    }
+    refuse_reversed_period(from, to)?;
 
     let ws_id = current.workspace.id;
     let uid = Some(current.member.user_id);
@@ -516,6 +506,7 @@ pub async fn financials(
         "liabilities": bs.liabilities.iter().map(map_line).collect::<Vec<_>>(),
         "total_liabilities": bs.total_liabilities,
         "equity": bs.equity.iter().map(map_line).collect::<Vec<_>>(),
+        "retained_earnings": bs.retained_earnings,
         "current_period_net_income": bs.current_earnings,
         "total_equity": bs.total_equity,
         "total_liabilities_and_equity": bs.liabilities_and_equity,

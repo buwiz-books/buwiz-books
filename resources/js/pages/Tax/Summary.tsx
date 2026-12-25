@@ -1,6 +1,7 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import { Copy, Download, FileJson, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { UncodedTaxNotice } from '@/components/financials/UncodedTaxNotice';
 import { inputClass } from '@/components/transactions/constants';
 import { todayInTimezone } from '@/components/transactions/helpers';
 import { useToast } from '@/components/ui/Toast';
@@ -295,6 +296,12 @@ export default function TaxSummaryPage({
                                 </ul>
                             </section>
                         )}
+
+                        <UncodedTaxNotice
+                            accounts={summary.uncoded_tax_accounts ?? []}
+                            currency={currency}
+                            slug={slug}
+                        />
 
                         {/* VAT and withheld tax totals */}
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

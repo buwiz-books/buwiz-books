@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::batch_item::refusal_message;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::parse_json;
 use crate::ingestion::bank_import_commit::{StagedBankImportCommitInput, StagedBankImportCommitService};
 use crate::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
 use crate::ingestion::manual_csv::{ManualCsvStagingService, ManualCsvUploadInput};
 use crate::ingestion::reconciliation_commit::{StagedReconciliationCommitInput, StagedReconciliationCommitService};
+use crate::ingestion::uploads::remove_upload;
+use crate::ingestion::{IngestionActor, IngestionService};
 use crate::models::{
     IngestionEnvelope, IngestionEvent, IngestionItem, IngestionItemStagingAssignment, User, WorkspacePolicy,
 };
@@ -35,6 +38,8 @@ pub struct CommitStagedBankImportPayload {
     pub default_category_id: Uuid,
     #[serde(default)]
     pub post: bool,
+    #[serde(default)]
+    pub different_payment_item_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +64,11 @@ pub struct UploadManualCsvPayload {
     pub date_format: Option<String>,
     #[serde(default = "default_positive_is_inflow")]
     pub positive_is_inflow: bool,
+}
+
+#[derive(Deserialize)]
+pub struct AssignFinancialAccountPayload {
+    pub financial_account_id: Uuid,
 }
 
 fn default_positive_is_inflow() -> bool {
@@ -340,6 +350,7 @@ pub async fn store_bank_import_commit(auth: Auth<User>, request: Request) -> lar
         item_ids: payload.item_ids,
         default_category_id: payload.default_category_id,
         post: payload.post,
+        different_payment_item_ids: payload.different_payment_item_ids,
     };
 
     let result = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
@@ -364,7 +375,7 @@ pub async fn store_bank_import_commit(auth: Auth<User>, request: Request) -> lar
             .into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -406,7 +417,7 @@ pub async fn store_reconciliation_commit(auth: Auth<User>, request: Request) -> 
             .into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -430,7 +441,7 @@ pub async fn envelopes_index(
     let envelopes = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         let envelopes: Vec<IngestionEnvelope> = db::query!(
             "SELECT * FROM ingestion_envelopes
-             WHERE workspace_id = {ws_id}
+             WHERE workspace_id = {ws_id} AND ingestion_state <> 'removed'
              ORDER BY created_at DESC, id DESC
              LIMIT {limit}"
         )
@@ -479,7 +490,7 @@ pub async fn envelopes_show(
         .await?;
         let events: Vec<IngestionEvent> = db::query!(
             "SELECT * FROM ingestion_events
-             WHERE workspace_id = {ws_id} AND envelope_id = {envelope_id}
+             WHERE workspace_id = {ws_id} AND envelope_id = {envelope_id} AND item_id IS NULL
              ORDER BY created_at ASC, id ASC
              LIMIT 200"
         )
@@ -492,12 +503,19 @@ pub async fn envelopes_show(
         .scalar()
         .await?
         .unwrap_or(0);
+        let currency_code: Option<String> = db::query!(
+            "SELECT currency_code FROM ingestion_items
+             WHERE workspace_id = {ws_id} AND envelope_id = {envelope_id}
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
         let extraction_provenance = extraction_provenance_payload(ws_id, &envelope, &artifacts).await?;
-        Ok(Some((envelope, artifacts, events, item_count, extraction_provenance)))
+        Ok(Some((envelope, artifacts, events, item_count, currency_code, extraction_provenance)))
     })
     .await?;
 
-    let Some((envelope, artifacts, events, item_count, extraction_provenance)) = result else {
+    let Some((envelope, artifacts, events, item_count, currency_code, extraction_provenance)) = result else {
         laravel::abort!(404, "Ingestion envelope not found");
     };
     Ok(Json(json!({
@@ -505,8 +523,77 @@ pub async fn envelopes_show(
         "artifacts": artifacts,
         "events": events,
         "item_count": item_count,
+        "currency_code": currency_code,
         "extraction_provenance": extraction_provenance,
     })))
+}
+
+/// Gives an upload the financial account that its rows belong to.
+pub async fn envelopes_update_financial_account(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceIngestionParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
+        .await?;
+    let payload: AssignFinancialAccountPayload = parse_json(&request)?;
+
+    let ws_id = current.workspace.id;
+    let actor_id = user.id as i64;
+    let envelope_id = params.id;
+    let assigned = with_workspace_context(ws_id, Some(actor_id), current.role, async move |_ctx| {
+        IngestionService::set_financial_account(
+            ws_id,
+            envelope_id,
+            payload.financial_account_id,
+            IngestionActor::user(actor_id, str::uuid()),
+        )
+        .await?;
+        let envelope: Option<IngestionEnvelope> = db::query!(
+            "SELECT * FROM ingestion_envelopes
+             WHERE workspace_id = {ws_id} AND id = {envelope_id}"
+        )
+        .select_one_as()
+        .await?;
+        Ok(envelope)
+    })
+    .await;
+
+    match assigned {
+        Ok(envelope) => Ok(Json(json!({ "envelope": envelope })).into_response()),
+        Err(err) => {
+            let status = match err.status() {
+                status @ (StatusCode::CONFLICT | StatusCode::NOT_FOUND) => status,
+                _ => StatusCode::UNPROCESSABLE_ENTITY,
+            };
+            Ok((status, Json(json!({ "message": refusal_message(err)? }))).into_response())
+        }
+    }
+}
+
+pub async fn envelopes_destroy(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceIngestionParam>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
+        .await?;
+
+    let ws_id = current.workspace.id;
+    let actor_id = user.id as i64;
+    with_workspace_context(ws_id, Some(actor_id), current.role, async move |_ctx| {
+        remove_upload(ws_id, params.id, IngestionActor::user(actor_id, str::uuid())).await
+    })
+    .await?;
+    Ok(Json(json!({ "removed": true })))
 }
 
 pub async fn items_index(
@@ -525,10 +612,19 @@ pub async fn items_index(
     let role = current.role;
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
     let items = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
+        // Without the staged commit, nothing is left to do for a row whose line is in its reconciliation.
+        let mode = CompatibilityService::current_mode(ws_id).await?;
+        let with_reconciled = CompatibilityService::capabilities(mode).staging_commit_bridge_permitted;
         let items: Vec<IngestionItem> = if let Some(envelope_id) = query.envelope_id {
             db::query!(
-                "SELECT * FROM ingestion_items
+                "SELECT * FROM ingestion_items item
                  WHERE workspace_id = {ws_id} AND envelope_id = {envelope_id}
+                   AND ingestion_state NOT IN ('superseded', 'removed')
+                   AND ({with_reconciled} OR NOT EXISTS (
+                       SELECT 1 FROM statement_lines line
+                       WHERE line.workspace_id = item.workspace_id AND line.extraction_id = item.extraction_id
+                         AND line.external_id = item.external_line_id
+                   ))
                  ORDER BY row_index ASC, id ASC
                  LIMIT {limit}"
             )
@@ -536,8 +632,13 @@ pub async fn items_index(
             .await?
         } else {
             db::query!(
-                "SELECT * FROM ingestion_items
-                 WHERE workspace_id = {ws_id}
+                "SELECT * FROM ingestion_items item
+                 WHERE workspace_id = {ws_id} AND ingestion_state NOT IN ('superseded', 'removed')
+                   AND ({with_reconciled} OR NOT EXISTS (
+                       SELECT 1 FROM statement_lines line
+                       WHERE line.workspace_id = item.workspace_id AND line.extraction_id = item.extraction_id
+                         AND line.external_id = item.external_line_id
+                   ))
                  ORDER BY created_at DESC, id DESC
                  LIMIT {limit}"
             )
@@ -743,8 +844,16 @@ pub async fn compatibility_show(auth: Auth<User>, request: Request) -> laravel::
     };
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::view, &current.workspace).await?;
-    let state = compatibility_state_json(current.workspace.id, user.id as i64, current.role).await?;
-    Ok(Json(state))
+    let ws_id = current.workspace.id;
+    let actor_id = Some(user.id as i64);
+    let mode = with_workspace_context(ws_id, actor_id, current.role, async move |_ctx| {
+        CompatibilityService::current_mode(ws_id).await
+    })
+    .await?;
+    Ok(Json(json!({
+        "mode": mode.as_str(),
+        "capabilities": CompatibilityService::capabilities(mode),
+    })))
 }
 
 pub async fn compatibility_update_mode(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
@@ -772,7 +881,7 @@ pub async fn compatibility_update_mode(auth: Auth<User>, request: Request) -> la
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
                 "code": "ingestion_compatibility_mode_rejected",
-                "message": err.to_string(),
+                "message": refusal_message(err)?,
             })),
         )
             .into_response());

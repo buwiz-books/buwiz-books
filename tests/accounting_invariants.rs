@@ -306,12 +306,38 @@ async fn money_and_exchange_rate_service_use_exact_decimals_with_inverse_lookup(
 
     // Inverse lookup works when only USD->PHP is stored
     let inverse = ExchangeRateService::resolve_rate(ws_id, "PHP", "USD", rate_date).await?;
-    assert!(inverse > Decimal::from(0_i64));
+    assert_eq!(inverse, Decimal::from_str("0.01709402").expect("one over 58.50"));
 
     // Currency mismatch on Money::checked_add fails
     let php = Money::parse("10.00", "PHP")?;
     assert!(usd.checked_add(&php).is_err());
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_newest_rate_of_a_pair_is_used_in_whichever_direction_it_is_stored(
+    _app: Application,
+) -> laravel::Result<()> {
+    let ws_id = setup_workspace("fx-newest", "PHP").await?;
+    let decimal = |value: &str| Decimal::from_str(value).expect("valid decimal");
+    let old = Date::new(2024, 1, 1).expect("valid date");
+    let new = Date::new(2026, 12, 1).expect("valid date");
+    let entry_date = Date::new(2026, 12, 15).expect("valid date");
+
+    ExchangeRateService::upsert_rate(ws_id, "USD", "PHP", decimal("55"), old, "manual").await?;
+    ExchangeRateService::upsert_rate(ws_id, "PHP", "USD", decimal("0.0172"), new, "manual").await?;
+    let newest = ExchangeRateService::resolve_rate(ws_id, "USD", "PHP", entry_date).await?;
+    assert_eq!(newest, decimal("58.13953488"));
+    let before_the_new_rate = ExchangeRateService::resolve_rate(ws_id, "USD", "PHP", old).await?;
+    assert_eq!(before_the_new_rate, decimal("55"));
+
+    // On the same date, the rate that needs no conversion wins.
+    ExchangeRateService::upsert_rate(ws_id, "USD", "PHP", decimal("58.20"), new, "manual").await?;
+    let direct = ExchangeRateService::resolve_rate(ws_id, "USD", "PHP", entry_date).await?;
+    assert_eq!(direct, decimal("58.20"));
+    let other_direction = ExchangeRateService::resolve_rate(ws_id, "PHP", "USD", entry_date).await?;
+    assert_eq!(other_direction, decimal("0.0172"));
     Ok(())
 }
 

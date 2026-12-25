@@ -9,6 +9,7 @@ export interface RefusedStatementCsvRow {
 }
 
 interface ImportStatementCsvModalProps {
+    accountKind: string;
     open: boolean;
     onClose: () => void;
     /** Resolves with the lines that were left out, or with null when nothing was saved at all. */
@@ -16,11 +17,18 @@ interface ImportStatementCsvModalProps {
     isBusy?: boolean;
 }
 
-export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = false }: ImportStatementCsvModalProps) {
+export function ImportStatementCsvModal({
+    accountKind,
+    open,
+    onClose,
+    onImport,
+    isBusy = false,
+}: ImportStatementCsvModalProps) {
     const [rawCsv, setRawCsv] = useState('');
     const [refusedRows, setRefusedRows] = useState<RefusedStatementCsvRow[]>([]);
     const [savedCount, setSavedCount] = useState(0);
-    const parsedRows = parseStatementCsv(rawCsv);
+    const { rows: parsedRows, unreadable } = parseStatementCsv(rawCsv);
+    const canImport = parsedRows.length > 0 && unreadable.length === 0;
 
     const startWith = (csv: string) => {
         setRawCsv(csv);
@@ -50,7 +58,7 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (isBusy || parsedRows.length === 0) return;
+        if (isBusy || !canImport) return;
         const refused = await onImport(parsedRows);
         if (!refused) return;
         if (refused.length === 0) {
@@ -70,8 +78,10 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
                 <p className="text-xs text-slate-600 dark:text-slate-400">
                     Upload or paste a CSV with columns{' '}
-                    <code className="font-mono">date,description,reference,amount</code>. Positive amounts represent
-                    deposits; negative amounts represent withdrawals.
+                    <code className="font-mono">date,description,reference,amount</code>.{' '}
+                    {accountKind === 'credit_card'
+                        ? 'Positive amounts represent charges; negative amounts represent payments and refunds.'
+                        : 'Positive amounts represent deposits; negative amounts represent withdrawals.'}
                 </p>
 
                 {(savedCount === 0 || refusedRows.length === 0) && (
@@ -108,6 +118,25 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
                     </div>
                 )}
 
+                {unreadable.length > 0 && (
+                    <div
+                        role="alert"
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800/50 dark:bg-rose-950/40 dark:text-rose-200"
+                    >
+                        <p className="font-medium">
+                            {unreadable.length === 1 ? 'One line' : `${unreadable.length} lines`} cannot be read.
+                            Correct the text below, or choose a corrected file.
+                        </p>
+                        <ul className="mt-1 max-h-32 list-disc space-y-0.5 overflow-y-auto pl-4 wrap-anywhere">
+                            {unreadable.map(({ line, reason }) => (
+                                <li key={line}>
+                                    Line {line}: {reason}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+
                 <textarea
                     aria-label="CSV text"
                     readOnly={isBusy}
@@ -122,9 +151,11 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
 
                 <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
                     <span>
-                        {parsedRows.length > 0
-                            ? `${parsedRows.length} statement ${parsedRows.length === 1 ? 'line' : 'lines'} ready to import`
-                            : 'Waiting for valid CSV header + rows'}
+                        {unreadable.length > 0
+                            ? 'Nothing is imported until every line can be read'
+                            : parsedRows.length > 0
+                              ? `${parsedRows.length} statement ${parsedRows.length === 1 ? 'line' : 'lines'} ready to import`
+                              : 'Waiting for valid CSV header + rows'}
                     </span>
                 </div>
 
@@ -140,7 +171,7 @@ export function ImportStatementCsvModal({ open, onClose, onImport, isBusy = fals
                     <button
                         type="submit"
                         aria-disabled={isBusy}
-                        disabled={parsedRows.length === 0}
+                        disabled={!canImport}
                         className="cursor-pointer rounded-lg bg-[var(--color-app-header-teal)] px-4 py-2 text-sm font-semibold text-white hover:bg-[#248f82] disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                     >
                         {isBusy

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { bankCommitEligibility, latestBankCommitOutcomeEvidence, outcomeHasJournalLinkage } from './bankCommit';
+import {
+    bankCommitEligibility,
+    bankCommitRequest,
+    latestBankCommitOutcomeEvidence,
+    outcomeHasJournalLinkage,
+} from './bankCommit';
 import type { IngestionEvent } from '@/types/books';
 
 const eligibleInput = {
@@ -47,6 +52,28 @@ describe('bankCommitEligibility', () => {
                 .reason,
         ).toContain('approved');
         expect(bankCommitEligibility({ ...eligibleInput, canDraft: false }).reason).toContain('cannot draft');
+    });
+});
+
+describe('bankCommitRequest', () => {
+    const row = { envelopeId: 'envelope-1', itemId: 'item-1', defaultCategoryId: 'category-1', post: false };
+    const held = { warnings: [], conflict: { code: 'possible_duplicate' } };
+
+    it('sends the row as a different payment only when the user confirmed a possible repeat', () => {
+        expect(bankCommitRequest({ ...row, evidence: held, differentPayment: true })).toEqual({
+            envelope_id: 'envelope-1',
+            item_ids: ['item-1'],
+            default_category_id: 'category-1',
+            post: false,
+            different_payment_item_ids: ['item-1'],
+        });
+        for (const unconfirmed of [
+            { evidence: held, differentPayment: false },
+            { evidence: null, differentPayment: true },
+            { evidence: { warnings: [], conflict: { code: 'strong_reference_conflict' } }, differentPayment: true },
+        ]) {
+            expect(bankCommitRequest({ ...row, ...unconfirmed }).different_payment_item_ids).toEqual([]);
+        }
     });
 });
 

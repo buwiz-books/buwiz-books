@@ -6,7 +6,7 @@ use laravel::hash::Password;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
 use laravel::str::{self, Uuid};
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::prelude::*;
 use serde_json::{Map, Value, json};
 
 #[path = "support/external_database.rs"]
@@ -959,5 +959,458 @@ async fn an_import_over_the_row_limit_is_refused_with_the_limit(app: Application
             "This import has 1001 rows. The limit is 1000. Split the file and import each part."
         );
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn validation_over_the_ai_request_limit_keeps_the_preview_without_a_call(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-limit@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-limit").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let conn = connection(ws_id, "subq", None).await?;
+    let model_id = model(ws_id, conn, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[model_id]).await?;
+    let candidates = ai_candidates(ws_id, owner_id, bank_id).await;
+    let mut labels: Vec<String> = candidates.iter().map(|(label, _, _, _)| label.clone()).collect();
+    labels.push("no_confident_match".to_string());
+    let answer = choice_answer(&labels, &labels[0], 0.94, 0.93, 0.05);
+    let http = client::fake()
+        .with(
+            "api.subq.ai/v1/systemone",
+            decision_response(vec![("row_1".to_string(), answer)]),
+        )
+        .prevent_stray_requests();
+    let validate = async |rows: Value| {
+        let response = app
+            .post("/w/bank-ai-limit/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, rows))
+            .await;
+        response.assert_status(200);
+        response.json()
+    };
+
+    app.freeze_time();
+    // A business without a model sends no request, so its previews do not count for the user.
+    let plain_id = create_workspace(&app, &owner, "bank-ai-no-model").await;
+    let plain_bank_id = account_id(plain_id, owner_id, "10200").await;
+    let plain_expense_id = account_id(plain_id, owner_id, "60100").await;
+    for _ in 0..21 {
+        let response = app
+            .post("/w/bank-ai-no-model/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(
+                plain_bank_id,
+                plain_expense_id,
+                json!([row(1, "Office supplies")]),
+            ))
+            .await;
+        response.assert_status(200);
+        assert_eq!(
+            response.json()["rows"][0]["category_suggestion"]["reason"],
+            "ai_unconfigured"
+        );
+    }
+    for _ in 0..20 {
+        let body = validate(json!([row(1, "Office supplies")])).await;
+        assert_eq!(body["rows"][0]["category_suggestion"]["status"], "suggested");
+    }
+    http.assert_sent_count(20);
+
+    let body = validate(json!([row(1, "Office supplies"), row(2, "Bank fee")])).await;
+    assert_eq!(body["valid_count"], 2);
+    for row in body["rows"].as_array().unwrap() {
+        assert_eq!(row["category_suggestion"]["status"], "unavailable");
+        assert_eq!(row["category_suggestion"]["reason"], "rate_limited");
+    }
+    http.assert_sent_count(20);
+    Ok(())
+}
+
+fn app_without_a_cache_table() -> Application {
+    app::testing::configure()
+        .with_envs([("CACHE_STORE", "database"), ("DB_CACHE_TABLE", "missing_cache")])
+        .create()
+}
+
+#[laravel::test(app = app_without_a_cache_table)]
+async fn validation_keeps_the_preview_when_the_ai_requests_cannot_be_counted(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-uncounted@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-uncounted").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let conn = connection(ws_id, "subq", None).await?;
+    let model_id = model(ws_id, conn, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[model_id]).await?;
+    let http = client::fake().prevent_stray_requests();
+
+    let response = app
+        .post("/w/bank-ai-uncounted/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(
+            bank_id,
+            expense_id,
+            json!([row(1, "Office supplies"), row(2, "Bank fee")]),
+        ))
+        .await;
+    response.assert_status(200);
+    let body: Value = response.json();
+    assert_eq!(body["valid_count"], 2);
+    for row in body["rows"].as_array().unwrap() {
+        assert_eq!(row["category_suggestion"]["status"], "unavailable");
+        assert_eq!(row["category_suggestion"]["reason"], "classification_infrastructure");
+    }
+    http.assert_sent_count(0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_choice_that_is_not_the_most_probable_label_abstains(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-margin@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-margin").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let conn = connection(ws_id, "subq", None).await?;
+    let model_id = model(ws_id, conn, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[model_id]).await?;
+    let candidates = ai_candidates(ws_id, owner_id, bank_id).await;
+    let mut labels: Vec<String> = candidates.iter().map(|(label, _, _, _)| label.clone()).collect();
+    labels.push("no_confident_match".to_string());
+    let answers = vec![
+        (
+            "row_1".to_string(),
+            choice_answer(&labels, &labels[1], 0.95, 0.05, 0.90),
+        ),
+        (
+            "row_2".to_string(),
+            choice_answer(&labels, &labels[1], 0.95, 0.90, 0.05),
+        ),
+    ];
+    let _http = client::fake()
+        .with("api.subq.ai/v1/systemone", decision_response(answers))
+        .prevent_stray_requests();
+
+    let response = app
+        .post("/w/bank-ai-margin/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(
+            bank_id,
+            expense_id,
+            json!([row(1, "Less probable choice"), row(2, "Most probable choice")]),
+        ))
+        .await;
+    response.assert_status(200);
+    let rows = response.json()["rows"].clone();
+    assert_eq!(rows[0]["category_suggestion"]["status"], "abstained");
+    assert_eq!(rows[0]["category_suggestion"]["reason"], "unclear_margin");
+    assert_eq!(rows[1]["category_suggestion"]["status"], "suggested");
+    Ok(())
+}
+
+#[laravel::test]
+async fn long_numbers_are_masked_in_the_text_that_goes_to_a_provider(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-mask@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-mask").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let subq_conn = connection(ws_id, "subq", None).await?;
+    let subq_model = model(ws_id, subq_conn, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[subq_model]).await?;
+    let anthropic_conn = connection(ws_id, "anthropic", None).await?;
+    let anthropic_model = model(ws_id, anthropic_conn, "claude-haiku-5-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[anthropic_model]).await?;
+    let http = client::fake()
+        .with("api.subq.ai/v1/systemone", decision_response(vec![]))
+        .with("api.anthropic.com/v1/messages", 500)
+        .prevent_stray_requests();
+
+    let mut transfer = row(1, "TRANSFER TO 1234567890123");
+    transfer["reference"] = json!("4111 1111 1111 1234");
+    transfer["party"] = json!("GCash 0917-123-4567");
+    let response = app
+        .post("/w/bank-ai-mask/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(bank_id, expense_id, json!([transfer])))
+        .await;
+    response.assert_status(200);
+
+    for provider in ["api.subq.ai", "api.anthropic.com"] {
+        http.assert_sent(|request: &Request| {
+            let sent = request.data().to_string();
+            request.url().contains(provider)
+                && [
+                    "TRANSFER TO ****0123",
+                    "****1234",
+                    "GCash ****4567",
+                    "2026-12-01",
+                    "1500.25",
+                ]
+                .iter()
+                .all(|text| sent.contains(text))
+        });
+    }
+    http.assert_not_sent(|request: &Request| {
+        let sent = request.data().to_string();
+        ["1234567890123", "4111 1111", "0917-123"]
+            .iter()
+            .any(|number| sent.contains(number))
+    });
+    Ok(())
+}
+
+#[laravel::test]
+async fn long_numbers_are_masked_in_the_accounts_that_a_provider_can_choose(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-mask-accounts@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-mask-accounts").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    for (number, name) in [("10201", "Savings 1234567890123"), ("10202", "Savings 9876543210123")] {
+        app.post("/w/bank-ai-mask-accounts/accounts")
+            .acting_as(&owner)
+            .json(json!({ "account_number": number, "name": name, "account_type": "asset" }))
+            .await
+            .assert_status(201);
+    }
+    let subq_conn = connection(ws_id, "subq", None).await?;
+    let subq_model = model(ws_id, subq_conn, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[subq_model]).await?;
+    let text_conn = connection(ws_id, "openai_compatible", Some("https://text.example.test/v1")).await?;
+    let text_model = model(ws_id, text_conn, "text-test", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text_model]).await?;
+
+    let (chosen, savings_id, _, _) = ai_candidates(ws_id, owner_id, bank_id)
+        .await
+        .into_iter()
+        .find(|(_, _, number, _)| number == "10202")
+        .expect("savings candidate");
+    let answers = json!({ "answers": [{ "row": 1, "choice": chosen, "confidence": 0.95,
+                                        "choice_probability": 0.95, "runner_up_probability": 0.02 }] });
+    let http = client::fake()
+        .with("api.subq.ai/v1/systemone", decision_response(vec![]))
+        .with(
+            "text.example.test/*",
+            json!({
+                "choices": [{ "message": { "role": "assistant", "content": answers.to_string() } }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 50 },
+            }),
+        )
+        .prevent_stray_requests();
+
+    let response = app
+        .post("/w/bank-ai-mask-accounts/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(bank_id, expense_id, json!([row(1, "To savings")])))
+        .await;
+    response.assert_status(200);
+    let suggestion = &response.json()["rows"][0]["category_suggestion"];
+    assert_eq!(suggestion["account_id"], savings_id.to_string());
+    assert_eq!(suggestion["account_name"], "Savings 9876543210123");
+
+    for provider in ["api.subq.ai", "text.example.test"] {
+        http.assert_sent(|request: &Request| {
+            let sent = request.data().to_string();
+            request.url().contains(provider)
+                && ["10201 · Savings ****0123", "10202 · Savings ****0123"]
+                    .iter()
+                    .all(|text| sent.contains(text))
+        });
+    }
+    http.assert_not_sent(|request: &Request| {
+        let sent = request.data().to_string();
+        sent.contains("1234567890123") || sent.contains("9876543210123")
+    });
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_key_that_is_refused_for_two_chunks_in_a_row_is_not_sent_again(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-refused@example.com").await;
+    let rows = (1..=60).map(|index| row(index, "Office supplies")).collect::<Vec<_>>();
+    // Each case is (slug, the decision provider, the status of its text model, requests, suggestions).
+    for (slug, decision_kind, text_works, requests, suggested) in [
+        ("bank-ai-refused", "subq", false, 6, 0),
+        ("bank-ai-refused-text", "openai", false, 4, 0),
+        ("bank-ai-refused-decision", "subq", true, 5, 60),
+    ] {
+        let ws_id = create_workspace(&app, &owner, slug).await;
+        let owner_id = owner.id as i64;
+        let bank_id = account_id(ws_id, owner_id, "10200").await;
+        let expense_id = account_id(ws_id, owner_id, "60100").await;
+        let conn = connection(ws_id, decision_kind, None).await?;
+        let decision_model = model(ws_id, conn, "subq-snap-test", json!(["decision"])).await?;
+        set_default(ws_id, "decision", &[decision_model]).await?;
+        let mut text_models = Vec::new();
+        for host in ["first", "second"] {
+            let url = format!("https://{host}.example.test/v1");
+            let conn = connection(ws_id, "openai_compatible", Some(&url)).await?;
+            text_models.push(model(ws_id, conn, "text-test", json!(["text"])).await?);
+        }
+        set_default(ws_id, "text", &text_models).await?;
+
+        let target = ai_candidates(ws_id, owner_id, bank_id).await[0].0.clone();
+        let answers: Vec<Value> = (1..=60)
+            .map(|row| {
+                json!({ "row": row, "choice": target, "confidence": 0.95,
+                        "choice_probability": 0.95, "runner_up_probability": 0.02 })
+            })
+            .collect();
+        let reply = json!({
+            "choices": [{ "message": { "role": "assistant", "content": json!({ "answers": answers }).to_string() } }],
+            "usage": { "prompt_tokens": 100, "completion_tokens": 50 },
+        });
+        let http = client::fake().with("api.subq.ai/v1/systemone", 401);
+        let http = if text_works {
+            http.with("first.example.test/*", reply)
+        } else {
+            http.with("first.example.test/*", 401)
+                .with("second.example.test/*", 401)
+        }
+        .prevent_stray_requests();
+
+        let response = app
+            .post(format!("/w/{slug}/transactions/import/bank/validate"))
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!(rows)))
+            .await;
+        response.assert_status(200);
+        let body: Value = response.json();
+        assert_eq!(body["valid_count"], 60);
+        let reasons: Vec<&str> = body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["category_suggestion"]["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            reasons.iter().filter(|reason| **reason == "suggested").count(),
+            suggested,
+            "{slug}"
+        );
+        assert_eq!(
+            reasons.iter().filter(|reason| **reason == "provider_auth").count(),
+            60 - suggested,
+            "{slug}"
+        );
+        http.assert_sent_count(requests);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_refused_key_of_a_fallback_model_does_not_stop_the_first_model(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-fallback@example.com").await;
+    let rows = (1..=60).map(|index| row(index, "Office supplies")).collect::<Vec<_>>();
+    for (slug, kind, url, capability) in [
+        (
+            "bank-ai-fallback-text",
+            "openai_compatible",
+            Some("https://text.example.test/v1"),
+            "text",
+        ),
+        ("bank-ai-fallback-decision", "subq", None, "decision"),
+    ] {
+        let ws_id = create_workspace(&app, &owner, slug).await;
+        let owner_id = owner.id as i64;
+        let bank_id = account_id(ws_id, owner_id, "10200").await;
+        let expense_id = account_id(ws_id, owner_id, "60100").await;
+        let mut models = Vec::new();
+        for _ in ["first", "second"] {
+            let conn = connection(ws_id, kind, url).await?;
+            models.push(model(ws_id, conn, "subq-snap-test", json!([capability])).await?);
+        }
+        set_default(ws_id, capability, &models).await?;
+
+        let mut labels: Vec<String> = ai_candidates(ws_id, owner_id, bank_id)
+            .await
+            .into_iter()
+            .map(|(label, _, _, _)| label)
+            .collect();
+        labels.push("no_confident_match".to_string());
+        let reply = if capability == "decision" {
+            let answer = choice_answer(&labels, &labels[0], 0.94, 0.93, 0.05);
+            decision_response((1..=60).map(|row| (format!("row_{row}"), answer.clone())).collect())
+        } else {
+            let answers: Vec<Value> = (1..=60)
+                .map(|row| {
+                    json!({ "row": row, "choice": labels[0], "confidence": 0.95,
+                            "choice_probability": 0.95, "runner_up_probability": 0.02 })
+                })
+                .collect();
+            json!({
+                "choices": [{ "message": { "role": "assistant", "content": json!({ "answers": answers }).to_string() } }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 50 },
+            })
+        };
+        // For the first chunk the first model is busy, three tries long, and the second model refuses its key. After
+        // that the first model answers.
+        let replies = client::sequence()
+            .push(429)
+            .push(429)
+            .push(429)
+            .push(401)
+            .when_empty(reply);
+        let http = client::fake().with("*", replies).prevent_stray_requests();
+
+        let response = app
+            .post(format!("/w/{slug}/transactions/import/bank/validate"))
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!(rows)))
+            .await;
+        response.assert_status(200);
+        let body: Value = response.json();
+        let reasons: Vec<&str> = body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["category_suggestion"]["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(reasons[..25], ["provider_auth"; 25], "{slug}");
+        assert_eq!(reasons[25..], ["suggested"; 35], "{slug}");
+        http.assert_sent_count(6);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_unusable_decision_does_not_stop_the_other_rows(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-one-bad@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-one-bad").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let conn = connection(ws_id, "subq", None).await?;
+    let model_id = model(ws_id, conn, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[model_id]).await?;
+    let candidates = ai_candidates(ws_id, owner_id, bank_id).await;
+    let mut labels: Vec<String> = candidates.iter().map(|(label, _, _, _)| label.clone()).collect();
+    labels.push("no_confident_match".to_string());
+    let answer = choice_answer(&labels, &labels[0], 0.94, 0.93, 0.05);
+    let _http = client::fake()
+        .with(
+            "api.subq.ai/v1/systemone",
+            client::sequence()
+                .push(decision_response(vec![]))
+                .push(decision_response(vec![("row_26".to_string(), answer)])),
+        )
+        .prevent_stray_requests();
+
+    let rows = (1..=26).map(|index| row(index, "Office supplies")).collect::<Vec<_>>();
+    let response = app
+        .post("/w/bank-ai-one-bad/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(bank_id, expense_id, Value::Array(rows)))
+        .await;
+    response.assert_status(200);
+    let rows = response.json()["rows"].clone();
+    assert_eq!(rows[0]["category_suggestion"]["reason"], "schema_invalid");
+    assert_eq!(rows[25]["category_suggestion"]["status"], "suggested");
     Ok(())
 }

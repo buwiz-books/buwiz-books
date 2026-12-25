@@ -1073,7 +1073,6 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
         assert_hard_read_only_block(
             AccountService::create(
                 workspace_id,
-                "PHP",
                 CreateAccountInput {
                     parent_id: None,
                     account_number: "19999".into(),
@@ -1092,7 +1091,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
             "account create",
         );
         assert_hard_read_only_block(
-            AccountService::import_atomic(workspace_id, "PHP", Vec::<ImportAccountRowInput>::new()).await,
+            AccountService::import_atomic(workspace_id, Vec::<ImportAccountRowInput>::new()).await,
             "account import",
         );
         assert_hard_read_only_block(
@@ -1132,7 +1131,6 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
         assert_hard_read_only_block(
             FinancialAccountService::create(
                 workspace_id,
-                "PHP",
                 CreateFinancialAccountInput {
                     account_id: random_id,
                     name: "Blocked financial account".into(),
@@ -1154,6 +1152,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
                     name: "Blocked financial account update".into(),
                     institution_name: None,
                     account_mask: None,
+                    currency_code: None,
                     is_active: None,
                 },
             )
@@ -1198,6 +1197,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
                     item_ids: vec![other_id],
                     default_category_id: random_id,
                     post: false,
+                    different_payment_item_ids: Vec::new(),
                 },
                 WorkspaceRole::Owner,
                 IngestionActor::user(actor, str::uuid()),
@@ -1490,7 +1490,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
             "exchange-rate upsert",
         );
         assert_hard_read_only_block(
-            apply_coa_preset_with_options(workspace_id, "PHP", CoaPreset::PhilippinesSmb, None, "keep_existing").await,
+            apply_coa_preset_with_options(workspace_id, CoaPreset::PhilippinesSmb, None, "keep_existing").await,
             "chart preset application",
         );
         assert_hard_read_only_block(seed_ph_bir_tax_codes(workspace_id).await, "tax-code seeding");

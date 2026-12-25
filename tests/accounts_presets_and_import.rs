@@ -219,7 +219,7 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
     .await?;
 
     // Create a conflicting account using preset number "10100" (preset expects asset) with type expense,
-    // plus a same-type account "10200" with missing subtype to verify reuse + will_fill_subtype.
+    // plus a same-type account "10200" with another name and no subtype, which the preset only reuses.
     app.post("/w/preset-co/accounts")
         .acting_as(&owner)
         .json(json!({
@@ -265,7 +265,8 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
     assert_eq!(preview["conflicts"][0]["existing_account_type"], "expense");
     assert_eq!(preview["conflicts"][0]["preset_account_type"], "asset");
     assert_eq!(preview["will_reuse"].as_array().unwrap().len(), 1);
-    assert_eq!(preview["will_fill_subtype"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["will_fill_subtype"].as_array().unwrap().len(), 0);
+    assert!(warns_about(&preview, "Primary Checking (10200)"), "{preview}");
     assert!(
         preview["will_create"]
             .as_array()
@@ -275,6 +276,18 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
     );
     let plan_hash = preview["plan_hash"].as_str().unwrap().to_string();
     assert!(!plan_hash.is_empty());
+
+    // Without renumbering, the template has no account for the mapping of the conflicting number.
+    let skipping: Value = app
+        .post("/w/preset-co/accounts/presets/preview")
+        .acting_as(&owner)
+        .json(json!({ "preset_id": "philippines_smb", "options": { "on_conflict": "skip" } }))
+        .await
+        .json();
+    assert!(
+        warns_about(&skipping, "core:default_cash because account 10100 was skipped"),
+        "{skipping}"
+    );
 
     // Mismatched expected_plan_hash returns 409 Conflict
     app.post("/w/preset-co/accounts/presets/apply")
@@ -552,5 +565,299 @@ async fn accounts_import_is_atomic_and_matches_single_account_validation(app: Ap
         .assert_status(422);
     assert_eq!(count_accounts().await?, initial_count + 4);
 
+    Ok(())
+}
+
+async fn blank_workspace(app: &Application, slug: &str) -> laravel::Result<User> {
+    let owner = make_user("Template Owner", &format!("{slug}@example.com")).await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": slug, "slug": slug, "country_code": "PH", "blank_for_migration": true }))
+        .await
+        .assert_status(201);
+    Ok(owner)
+}
+
+async fn import_rows(app: &Application, owner: &User, slug: &str, rows: Value) -> Value {
+    let resp = app
+        .post(format!("/w/{slug}/accounts/import"))
+        .acting_as(owner)
+        .json(json!({ "rows": rows }))
+        .await;
+    resp.assert_status(201);
+    resp.json()["accounts"].clone()
+}
+
+async fn preview_preset(app: &Application, owner: &User, slug: &str, preset: &str) -> Value {
+    let resp = app
+        .post(format!("/w/{slug}/accounts/presets/preview"))
+        .acting_as(owner)
+        .json(json!({ "preset_id": preset }))
+        .await;
+    resp.assert_status(200);
+    resp.json()
+}
+
+async fn apply_preset(app: &Application, owner: &User, slug: &str, preview: &Value) -> Value {
+    let resp = app
+        .post(format!("/w/{slug}/accounts/presets/apply"))
+        .acting_as(owner)
+        .json(json!({ "preset_id": preview["preset_id"], "expected_plan_hash": preview["plan_hash"] }))
+        .await;
+    resp.assert_status(200);
+    resp.json()
+}
+
+fn planned_mappings(preview: &Value) -> Vec<&str> {
+    preview["will_map"]
+        .as_array()
+        .expect("will_map")
+        .iter()
+        .map(|m| m["source_key"].as_str().expect("source_key"))
+        .collect()
+}
+
+fn warns_about(preview: &Value, text: &str) -> bool {
+    preview["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .any(|w| w.as_str().is_some_and(|w| w.contains(text)))
+}
+
+#[laravel::test]
+async fn a_template_uses_an_account_without_a_subtype_only_when_the_name_matches(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "template-names";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Land", "account_number": "10100", "account_type": "asset" },
+        { "name": "cash in bank", "account_number": "10200", "account_type": "asset" },
+        { "name": "Equipment", "account_number": "11000", "account_type": "asset" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let preview = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert_eq!(
+        preview["will_fill_subtype"],
+        json!([{ "name": "cash in bank", "subtype": "bank" }])
+    );
+    let mapped = planned_mappings(&preview);
+    assert!(mapped.contains(&"default_bank"), "{preview}");
+    assert!(!mapped.contains(&"default_cash"), "{preview}");
+    assert!(!mapped.contains(&"accounts_receivable"), "{preview}");
+    assert!(warns_about(&preview, "Land (10100)"), "{preview}");
+    assert!(warns_about(&preview, "Equipment (11000)"), "{preview}");
+    assert!(!warns_about(&preview, "Cannot set mapping"), "{preview}");
+
+    apply_preset(&app, &owner, slug, &preview).await;
+    let used: Option<i64> = with_admin_context(async move || {
+        db::query!(
+            "SELECT COUNT(*) FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+             WHERE w.slug = 'template-names' AND a.name IN ('Land', 'Equipment')
+               AND (a.subtype IS NOT NULL OR EXISTS (SELECT 1 FROM category_mappings m WHERE m.account_id = a.id))"
+        )
+        .scalar()
+        .await
+    })
+    .await?;
+    assert_eq!(used, Some(0));
+    let again = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert_eq!(again["is_noop"], true, "{again}");
+    Ok(())
+}
+
+/// The name of the account that a tax code posts to.
+async fn tax_code_account(slug: &str, code: &str) -> laravel::Result<Option<String>> {
+    let (slug, code) = (slug.to_string(), code.to_string());
+    let account: Option<(Option<String>,)> = with_admin_context(async move || {
+        db::query!(
+            "SELECT a.name
+             FROM tax_codes t
+             JOIN workspaces w ON w.id = t.workspace_id
+             LEFT JOIN accounts a ON a.id = t.account_id
+             WHERE w.slug = {slug} AND t.code = {code}"
+        )
+        .select_one_as()
+        .await
+    })
+    .await?;
+    Ok(account.expect("tax code").0)
+}
+
+#[laravel::test]
+async fn a_template_links_its_tax_codes_to_the_accounts_that_it_uses(app: Application) -> laravel::Result<()> {
+    let slug = "template-tax-codes";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Customer Deposits", "account_number": "21100", "account_type": "liability" },
+        { "name": "Deposits Paid", "account_number": "21300", "account_type": "asset" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert!(warns_about(&preview, "Customer Deposits (21100)"), "{preview}");
+    apply_preset(&app, &owner, slug, &preview).await;
+
+    assert_eq!(tax_code_account(slug, "VAT-12").await?, None);
+    assert_eq!(
+        tax_code_account(slug, "EWT-WC100").await?.as_deref(),
+        Some("Expanded Withholding Tax Payable")
+    );
+    assert_eq!(
+        tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
+        Some("Percentage Tax Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_template_maps_an_account_with_another_name_only_when_its_subtype_is_the_same_kind(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "template-kinds";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Land", "account_number": "10100", "account_type": "asset", "subtype": "fixed_assets" },
+        { "name": "BDO Checking", "account_number": "10200", "account_type": "asset", "subtype": "bank_accounts" },
+        { "name": "Customers", "account_number": "11000", "account_type": "asset", "subtype": "account_receivable" },
+        { "name": "Supplies", "account_number": "12000", "account_type": "asset", "subtype": "inventory" },
+        { "name": "Accounts Payable", "account_number": "20100", "account_type": "liability", "subtype": "accrued_expenses" },
+        { "name": "SSS Payable", "account_number": "21200", "account_type": "liability", "subtype": "payroll_liabilities" },
+        { "name": "Capital", "account_number": "30100", "account_type": "equity", "subtype": "owners_equity" },
+        { "name": "Product Sales", "account_number": "40100", "account_type": "revenue", "subtype": "sales_revenue" },
+        { "name": "Consulting", "account_number": "40200", "account_type": "revenue", "subtype": "partner_revenue" },
+        { "name": "Purchases", "account_number": "50100", "account_type": "cost_of_revenue", "subtype": "cost_of_goods" },
+        { "name": "Office Costs", "account_number": "60100", "account_type": "expense", "subtype": "general_operations" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    let mapped = planned_mappings(&preview);
+    for used in [
+        "default_bank",
+        "accounts_receivable",
+        "accounts_payable",
+        "owner_equity",
+        "default_revenue",
+        "default_cogs",
+        "default_expense",
+    ] {
+        assert!(mapped.contains(&used), "{used}: {preview}");
+    }
+    for unused in ["default_cash", "input_vat", "withholding_tax_payable"] {
+        assert!(!mapped.contains(&unused), "{unused}: {preview}");
+    }
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "Land (10100) is not Cash on Hand from the template, so it gets no category mapping.",
+            "Supplies (12000) is not Input VAT Receivable from the template, so it gets no category mapping.",
+            "SSS Payable (21200) is not Expanded Withholding Tax Payable from the template, so it gets no category mapping."
+        ])
+    );
+
+    apply_preset(&app, &owner, slug, &preview).await;
+    assert_eq!(tax_code_account(slug, "EWT-WC100").await?, None);
+    assert_eq!(
+        tax_code_account(slug, "VAT-12").await?.as_deref(),
+        Some("Output VAT Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_template_does_not_map_to_a_deactivated_account(app: Application) -> laravel::Result<()> {
+    let slug = "template-inactive";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Cash in Bank", "account_number": "10200", "account_type": "asset", "status": "deactivated" }
+    ]);
+    let bank = import_rows(&app, &owner, slug, rows).await[0]["id"].clone();
+
+    let preview = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert!(warns_about(&preview, "10200 Cash in Bank is deactivated"), "{preview}");
+    assert!(!warns_about(&preview, "Cannot set mapping"), "{preview}");
+    assert!(!planned_mappings(&preview).contains(&"default_bank"), "{preview}");
+
+    app.put(format!("/w/{slug}/accounts/{}/active", bank.as_str().expect("id")))
+        .acting_as(&owner)
+        .json(json!({ "is_active": true }))
+        .await
+        .assert_status(200);
+    let preview = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert!(!warns_about(&preview, "is deactivated"), "{preview}");
+    assert!(planned_mappings(&preview).contains(&"default_bank"), "{preview}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_template_adds_the_tax_codes_that_the_business_does_not_have(app: Application) -> laravel::Result<()> {
+    let slug = "vat-registered";
+    let owner = make_user("Owner VAT", "vat-registered@example.com").await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": slug, "slug": slug, "coa_preset": "philippines_smb_non_vat" }))
+        .await
+        .assert_status(201);
+    let tax_codes = |preview: &Value| -> Vec<String> {
+        preview["will_add_tax_codes"]
+            .as_array()
+            .expect("will_add_tax_codes")
+            .iter()
+            .map(|t| t["code"].as_str().expect("code").to_string())
+            .collect()
+    };
+
+    let current = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_eq!(current["is_noop"], true, "{current}");
+    assert_eq!(current["changes_preset"], false);
+
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["is_noop"], false, "{preview}");
+    assert_eq!(preview["changes_preset"], true);
+    assert_eq!(tax_codes(&preview), ["VAT-12", "VAT-ZERO", "VAT-EXEMPT"]);
+
+    let applied = apply_preset(&app, &owner, slug, &preview).await;
+    assert_eq!(applied["tax_codes_added"], 3);
+    let stored: Option<i64> = with_admin_context(async move || {
+        db::query!(
+            "SELECT COUNT(*) FROM tax_codes t JOIN workspaces w ON w.id = t.workspace_id
+             WHERE w.slug = 'vat-registered' AND t.code IN ('VAT-12', 'VAT-ZERO', 'VAT-EXEMPT')"
+        )
+        .scalar()
+        .await
+    })
+    .await?;
+    assert_eq!(stored, Some(3));
+    let again = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(again["is_noop"], true, "{again}");
+    assert!(!warns_about(&again, "VAT-12"), "{again}");
+
+    let back = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_eq!(back["is_noop"], false, "{back}");
+    assert!(tax_codes(&back).is_empty());
+    assert!(warns_about(&back, "VAT-12, VAT-EXEMPT, VAT-ZERO"), "{back}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_import_names_the_row_number_that_was_sent(app: Application) -> laravel::Result<()> {
+    let slug = "import-rows";
+    let owner = blank_workspace(&app, slug).await?;
+    let refused = app
+        .post(format!("/w/{slug}/accounts/import"))
+        .acting_as(&owner)
+        .json(json!({
+            "rows": [
+                { "row": 7, "name": "Rent", "account_number": "60200", "account_type": "expense" },
+                { "row": 9, "name": "Lease", "account_number": "60200", "account_type": "expense" }
+            ]
+        }))
+        .await;
+    refused.assert_status(422);
+    let body = refused.json().to_string();
+    assert!(body.contains("Row 9:"), "{body}");
     Ok(())
 }

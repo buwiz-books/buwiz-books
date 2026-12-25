@@ -25,6 +25,7 @@ import {
     StateBadge,
 } from '@/components/review/ingestionUi';
 import ManualCsvUploadCard from '@/components/review/ManualCsvUploadCard';
+import { rememberStagedCommit, useStagedCommitPermitted } from '@/components/review/stagedCommit';
 import { AppLayout } from '@/layouts/AppLayout';
 import { formatMoney } from '@/lib/money';
 import type {
@@ -95,6 +96,7 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
         if (queryIndex < 0) return 'all';
         return new URLSearchParams(page.url.slice(queryIndex + 1)).get('envelope_id') || 'all';
     });
+    const stagedCommitPermitted = useStagedCommitPermitted(slug);
     const [inspectedEnvelope, setInspectedEnvelope] = useState<IngestionEnvelope | null>(null);
     const [inspectedItem, setInspectedItem] = useState<IngestionItem | null>(null);
     const loadSequenceRef = useRef(0);
@@ -150,6 +152,7 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
             }
             if (compatibilityResult.status === 'fulfilled') {
                 setCompatibility(compatibilityResult.value);
+                rememberStagedCommit(slug, compatibilityResult.value.capabilities.staging_commit_bridge_permitted);
                 setCompatibilityError(null);
             } else {
                 setCompatibility(null);
@@ -310,10 +313,16 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
                     </button>
                 </header>
 
-                <div className="mt-4 grid grid-cols-2 divide-x divide-y overflow-hidden rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900 md:grid-cols-5 md:divide-y-0">
+                <div
+                    className={`mt-4 grid grid-cols-2 divide-x divide-y overflow-hidden rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900 md:divide-y-0 ${
+                        stagedCommitPermitted ? 'md:grid-cols-5' : 'md:grid-cols-4'
+                    }`}
+                >
                     {[
                         { label: 'Rows in read window', value: stats.rows, icon: Rows3 },
-                        { label: 'Rows awaiting review', value: stats.needsReview, icon: AlertTriangle },
+                        ...(stagedCommitPermitted
+                            ? [{ label: 'Rows awaiting review', value: stats.needsReview, icon: AlertTriangle }]
+                            : []),
                         { label: 'Normalized uploads', value: stats.normalizedUploads, icon: Files },
                         { label: 'Quarantined uploads', value: stats.quarantinedUploads, icon: ShieldAlert },
                         { label: 'Unassigned uploads', value: stats.unassignedUploads, icon: Inbox },
@@ -333,15 +342,17 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
                     })}
                 </div>
 
-                <div className="mt-4">
-                    <ManualCsvUploadCard
-                        slug={slug}
-                        canUpload={canUpload}
-                        financialAccounts={financialAccounts}
-                        accountsError={accountsError}
-                        onUploaded={handleUploaded}
-                    />
-                </div>
+                {stagedCommitPermitted && (
+                    <div className="mt-4">
+                        <ManualCsvUploadCard
+                            slug={slug}
+                            canUpload={canUpload}
+                            financialAccounts={financialAccounts}
+                            accountsError={accountsError}
+                            onUploaded={handleUploaded}
+                        />
+                    </div>
+                )}
 
                 {queueError && (
                     <div className="mt-4">
@@ -390,7 +401,9 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
                                     No manual uploads yet
                                 </p>
                                 <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                                    Choose a CSV above to create the first durable review envelope.
+                                    {stagedCommitPermitted
+                                        ? 'Choose a CSV above to create the first durable review envelope.'
+                                        : 'Statements that you upload under Reconciliations are listed here.'}
                                 </p>
                             </div>
                         ) : (
@@ -523,7 +536,9 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
                                 <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                                     {selectedEnvelope?.ingestion_state === 'quarantined'
                                         ? 'This upload was quarantined before rows were materialized. Inspect upload provenance for validation errors.'
-                                        : 'Upload a manual CSV to stage rows for review. Rows stay staged here until explicit review and commit workflows complete.'}
+                                        : stagedCommitPermitted
+                                          ? 'Upload a manual CSV to stage rows for review. Rows stay staged here until explicit review and commit workflows complete.'
+                                          : 'Rows of a statement are listed here until the statement has its reconciliation.'}
                                 </p>
                                 {selectedEnvelope && (
                                     <button
@@ -719,7 +734,14 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
                 </div>
             </div>
 
-            <EnvelopeInspector slug={slug} envelope={inspectedEnvelope} onClose={() => setInspectedEnvelope(null)} />
+            <EnvelopeInspector
+                slug={slug}
+                envelope={inspectedEnvelope}
+                canChange={canUpload}
+                financialAccounts={financialAccounts}
+                onChanged={handleQueueChanged}
+                onClose={() => setInspectedEnvelope(null)}
+            />
             <ItemInspector
                 slug={slug}
                 item={inspectedItem}

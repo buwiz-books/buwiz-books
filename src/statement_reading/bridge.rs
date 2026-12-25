@@ -1,6 +1,9 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -8,10 +11,11 @@ use unicode_normalization::UnicodeNormalization;
 use crate::accounting::money::normalize_currency;
 use crate::ingestion::{
     ArtifactKind, EnvelopeIngestionState, IngestionActor, IngestionService, IngestionTargetKind, NewArtifact,
-    NewEnvelope, NewItem, RetentionState, ReviewState, SourceChannel, StorageBackend,
+    NewEnvelope, NewItem, RetentionState, ReviewState, SourceChannel, StorageBackend, lock_items_in_canonical_order,
 };
+use crate::proposals::lock_assignment_advisory_in_canonical_order;
 use crate::statement_reading::extraction::{
-    ExtractionSource, ExtractionStatus, Severity, StatementExtraction, parse_money, valid_bbox,
+    ExtractionSource, ExtractionStatus, Severity, StatementExtraction, money_digits, parse_money, valid_bbox,
 };
 
 pub const EXTRACTION_BRIDGE_VERSION: &str = "statement-extraction-bridge.v1";
@@ -23,6 +27,7 @@ const MAX_TEXT_CHARS: usize = 1024;
 const EXTRACTION_EVIDENCE_SCHEMA_VERSION: &str = "books.ingestion.extraction_evidence.v3";
 const LINE_IDENTITY_ALGORITHM: &str = "books.ingestion.extraction-line-sha256-chain.v2";
 const LINE_IDENTITY_DOMAIN: &[u8] = b"books.ingestion.extraction_line_identity.v3|";
+const IMPORTED_READ_REASON: &str = "Another read of this file is already imported into a reconciliation";
 const LINE_CHAIN_DOMAIN: &[u8] = b"books.ingestion.extraction_line_chain.v3|";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +142,7 @@ impl StatementExtractionBridge {
         let source_key = extraction_source_key(extraction_id);
         let idempotency_key = extraction_idempotency_key(extraction_id);
         let payload_sha256 = extraction.file_sha256.clone();
+        lock_reads_of_file(workspace_id, &payload_sha256).await?;
 
         let pages: Vec<ExtractionPageBridgeRow> = db::query!(
             "SELECT page_index, png, width, height, status, result, model
@@ -421,6 +427,9 @@ impl StatementExtractionBridge {
             }
         }
 
+        // The upload card imports a read without its staged lines, so another read of the file repeats them.
+        let another_is_imported = is_another_read_imported(workspace_id, extraction_id, &payload_sha256).await?;
+
         let mut line_plans = Vec::new();
         if hard_errors.is_empty()
             && let Some(currency) = currency.clone()
@@ -442,6 +451,10 @@ impl StatementExtractionBridge {
                 match plan_line(workspace_id, extraction_id, index, line, &currency, &pages) {
                     Ok(mut plan) => {
                         plan.review_reasons.extend(global_review_reasons.iter().cloned());
+                        // The evidence of a staged line has no `duplicate_metadata`: a line with it cannot be committed.
+                        if another_is_imported {
+                            plan.review_reasons.push(IMPORTED_READ_REASON.to_string());
+                        }
                         line_plans.push(plan);
                     }
                     Err(reason) => hard_errors.push(format!("line:{index}:{reason}")),
@@ -627,12 +640,357 @@ impl StatementExtractionBridge {
             }),
         )
         .await?;
+        supersede_older_reads(workspace_id, envelope.id, actor).await?;
 
         Ok(BridgeOutcome {
             disposition: BridgeDisposition::Bridged,
             envelope_id: Some(envelope.id),
         })
     }
+}
+
+/// Staging, importing and committing the reads of one file run one after another, so each one sees the others. The caller
+/// holds the row of its own read.
+pub(crate) async fn lock_reads_of_file(workspace_id: Uuid, file_sha256: &str) -> laravel::Result<()> {
+    let lock_key = format!("statement-bridge:{workspace_id}:{file_sha256}");
+    db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+/// Whether another read of a file is linked to a reconciliation or has committed lines. The caller holds
+/// `lock_reads_of_file`.
+async fn is_another_read_imported(workspace_id: Uuid, extraction_id: Uuid, file_sha256: &str) -> laravel::Result<bool> {
+    let imported = db::query!(
+        "SELECT EXISTS (
+             SELECT 1 FROM statement_extractions read
+             WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
+               AND read.id <> {extraction_id}
+               AND (read.reconciliation_id IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM ingestion_items line
+                   WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
+                     AND line.commit_state = 'statement_line_committed'
+               ))
+         )"
+    )
+    .scalar()
+    .await?;
+    Ok(imported.unwrap_or(false))
+}
+
+/// A line of a read as it is stored in a reconciliation: the amount has the sign of the account.
+pub(crate) struct PrintedLine {
+    pub(crate) index: i32,
+    pub(crate) transaction_date: Date,
+    pub(crate) description: String,
+    pub(crate) amount: Decimal,
+}
+
+/// A stored line of another read that is the partner of a line.
+pub(crate) struct AddedLine {
+    pub(crate) reconciliation_id: Uuid,
+    /// The description of the stored line, when it is not the one of its partner.
+    pub(crate) other_text: Option<String>,
+}
+
+/// The lines of a read that another read of its file already added to the account, by their index. `printed` holds all
+/// the lines of the read. Those that are not stored yet are paired one to one with the stored lines of the same date and
+/// amount: first those with the same text, `target` before other reconciliations, then the others in print order,
+/// because two reads can spell one printed line differently. A line without a partner is new. The caller holds
+/// `lock_reads_of_file`.
+pub(crate) async fn lines_added_by_other_reads(
+    workspace_id: Uuid,
+    financial_account_id: Uuid,
+    extraction_id: Uuid,
+    file_sha256: &str,
+    mut printed: Vec<PrintedLine>,
+    target: Option<Uuid>,
+) -> laravel::Result<BTreeMap<i32, AddedLine>> {
+    #[derive(db::FromRow)]
+    struct StoredLineRow {
+        extraction_id: Uuid,
+        external_id: Option<String>,
+        reconciliation_id: Uuid,
+        transaction_date: Date,
+        description: String,
+        amount: Decimal,
+    }
+
+    // A stored line loses its page when the document is removed, so the place comes from the read.
+    let stored: Vec<StoredLineRow> = db::query!(
+        "SELECT line.extraction_id, line.external_id, line.reconciliation_id, line.transaction_date, line.description,
+                line.amount
+         FROM statement_extractions read
+         JOIN statement_lines line ON line.workspace_id = read.workspace_id AND line.extraction_id = read.id
+         JOIN reconciliations rec ON rec.workspace_id = line.workspace_id AND rec.id = line.reconciliation_id
+         CROSS JOIN LATERAL (SELECT substring(line.external_id FROM ':line:([0-9]+)$') AS position) place
+         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
+           AND rec.financial_account_id = {financial_account_id}
+         ORDER BY (read.result #>> ARRAY['lines', place.position, 'page'])::int, place.position::int,
+                  read.created_at, read.id, line.id"
+    )
+    .select_as()
+    .await?;
+    let (own, others): (Vec<_>, Vec<_>) = stored.into_iter().partition(|line| line.extraction_id == extraction_id);
+    let own: HashSet<String> = own.into_iter().filter_map(|line| line.external_id).collect();
+    let mut open: HashMap<Date, Vec<(String, StoredLineRow)>> = HashMap::new();
+    for line in others {
+        let text = normalize_extraction_text(&line.description);
+        open.entry(line.transaction_date).or_default().push((text, line));
+    }
+
+    printed.retain(|line| !own.contains(&format!("extraction:{extraction_id}:line:{}", line.index)));
+    printed.sort_by_key(|line| line.index);
+    let mut unpaired: Vec<(String, PrintedLine)> = printed
+        .into_iter()
+        .map(|line| (normalize_extraction_text(&line.description), line))
+        .collect();
+    let mut added = BTreeMap::new();
+    for (same_text, in_target) in [(true, true), (true, false), (false, false)] {
+        unpaired.retain(|(text, line)| {
+            let Some(candidates) = open.get_mut(&line.transaction_date) else {
+                return true;
+            };
+            let partner = candidates.iter().position(|(stored_text, stored)| {
+                stored.amount == line.amount
+                    && (!same_text || stored_text == text)
+                    && (!in_target || Some(stored.reconciliation_id) == target)
+            });
+            let Some(partner) = partner else {
+                return true;
+            };
+            let (_, stored) = candidates.remove(partner);
+            let partner = AddedLine {
+                reconciliation_id: stored.reconciliation_id,
+                other_text: (!same_text).then_some(stored.description),
+            };
+            added.insert(line.index, partner);
+            false
+        });
+    }
+    Ok(added)
+}
+
+/// A reconciliation that has lines of another read of a file.
+#[derive(db::FromRow)]
+pub(crate) struct OtherImport {
+    account_name: String,
+    status: String,
+    statement_start_date: Date,
+    statement_end_date: Date,
+    pub(crate) has_committed_lines: bool,
+    has_ignored_lines: bool,
+    has_document: bool,
+}
+
+impl OtherImport {
+    pub(crate) async fn find(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        file_sha256: &str,
+    ) -> laravel::Result<OtherImport> {
+        db::query!(
+            "SELECT account.name AS account_name, rec.status, rec.statement_start_date, rec.statement_end_date,
+                    EXISTS (
+                        SELECT 1 FROM ingestion_items item
+                        JOIN statement_lines line
+                          ON line.workspace_id = item.workspace_id AND line.id = item.committed_statement_line_id
+                        WHERE item.workspace_id = rec.workspace_id AND item.commit_state = 'statement_line_committed'
+                          AND line.reconciliation_id = rec.id
+                    ) AS has_committed_lines,
+                    EXISTS (
+                        SELECT 1 FROM statement_lines line
+                        JOIN statement_extractions read
+                          ON read.workspace_id = line.workspace_id AND read.id = line.extraction_id
+                        WHERE line.workspace_id = rec.workspace_id AND line.reconciliation_id = rec.id
+                          AND line.is_ignored AND read.file_sha256 = {file_sha256}
+                    ) AS has_ignored_lines,
+                    EXISTS (
+                        SELECT 1 FROM reconciliation_statement_documents document
+                        WHERE document.workspace_id = rec.workspace_id AND document.reconciliation_id = rec.id
+                    ) AS has_document
+             FROM reconciliations rec
+             JOIN financial_accounts account
+               ON account.workspace_id = rec.workspace_id AND account.id = rec.financial_account_id
+             WHERE rec.workspace_id = {workspace_id} AND rec.id = {reconciliation_id}"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("Reconciliation not found"))
+    }
+
+    fn place(&self) -> String {
+        format!(
+            "{}, {} to {}",
+            self.account_name, self.statement_start_date, self.statement_end_date
+        )
+    }
+
+    /// Why a line is not added a second time.
+    pub(crate) fn line_message(&self, other_text: Option<&str>) -> String {
+        let place = self.place();
+        match other_text {
+            None => {
+                format!("Another read of this file already added this line to {place}, so it was not added again.")
+            }
+            Some(text) => format!(
+                "Another read of this file already added a line with this date and amount to {place}: \"{text}\". \
+                 It was not added again. If this is a different line, add it with Import Statement CSV on the page of \
+                 the reconciliation."
+            ),
+        }
+    }
+
+    /// Why a read is not imported next to this one, and what to do. Each step is one that the reconciliation page has.
+    pub(crate) fn message(&self) -> String {
+        let imported = format!(
+            "This statement was already imported into {}, from another read of the same file.",
+            self.place()
+        );
+        // Lines that were committed from staging cannot be removed with the statement.
+        if self.has_committed_lines {
+            return format!(
+                "{imported} It has lines that were committed from the review list and stay there, \
+                 so continue in that reconciliation."
+            );
+        }
+        let reopen = if self.status == "in_progress" {
+            ""
+        } else {
+            "reopen it, "
+        };
+        // Ignored lines stay when the statement is removed.
+        let restore = if self.has_ignored_lines {
+            "restore its ignored lines, "
+        } else {
+            ""
+        };
+        let remove = if self.has_document {
+            "remove the statement with its lines"
+        } else {
+            "remove its unmatched lines"
+        };
+        format!(
+            "{imported} Open that reconciliation, {reopen}{restore}unmatch its lines, {remove}, \
+             then import this one again."
+        )
+    }
+}
+
+/// Sends the open staged lines of the other reads of a file to review, after one read was imported without its staged
+/// lines. The content of a staged line cannot change, so its `duplicate_metadata` stays empty.
+pub(crate) async fn mark_lines_of_other_reads(
+    workspace_id: Uuid,
+    imported_read: Uuid,
+    file_sha256: &str,
+    actor: IngestionActor,
+) -> laravel::Result<()> {
+    let item_ids = open_lines_of_other_reads(workspace_id, imported_read, file_sha256).await?;
+    lock_assignment_advisory_in_canonical_order(workspace_id, &item_ids).await?;
+    lock_items_in_canonical_order(workspace_id, item_ids).await?;
+    // A line can be committed while this waits for its lock.
+    for item_id in open_lines_of_other_reads(workspace_id, imported_read, file_sha256).await? {
+        IngestionService::require_review(workspace_id, item_id, actor, IMPORTED_READ_REASON.to_string()).await?;
+    }
+    Ok(())
+}
+
+async fn open_lines_of_other_reads(
+    workspace_id: Uuid,
+    imported_read: Uuid,
+    file_sha256: &str,
+) -> laravel::Result<Vec<Uuid>> {
+    db::query!(
+        "SELECT line.id FROM ingestion_items line
+         JOIN statement_extractions read ON read.workspace_id = line.workspace_id AND read.id = line.extraction_id
+         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256} AND read.id <> {imported_read}
+           AND line.ingestion_state = 'normalized'
+           AND line.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
+         ORDER BY line.id"
+    )
+    .select_as()
+    .await
+}
+
+/// Keeps the newest read of a file that has lines as the only one staged for review. An older read
+/// stays when it is imported into a reconciliation, or when some of its lines are being committed or
+/// are committed already.
+async fn supersede_older_reads(workspace_id: Uuid, envelope_id: Uuid, actor: IngestionActor) -> laravel::Result<()> {
+    #[derive(db::FromRow)]
+    struct StagedReadRow {
+        id: Uuid,
+        has_lines: bool,
+        imported: bool,
+    }
+
+    // Proposals lock a line before its envelope, so the tokens of the lines come before the envelopes here too.
+    let item_ids: Vec<Uuid> = db::query!(
+        "SELECT i.id
+         FROM ingestion_envelopes envelope
+         JOIN ingestion_envelopes staged
+           ON staged.workspace_id = envelope.workspace_id
+          AND staged.source_channel = envelope.source_channel
+          AND staged.payload_sha256 = envelope.payload_sha256
+          AND staged.id <> envelope.id
+         JOIN ingestion_items i ON i.workspace_id = staged.workspace_id AND i.envelope_id = staged.id
+         WHERE envelope.workspace_id = {workspace_id} AND envelope.id = {envelope_id}
+           AND staged.ingestion_state = 'normalized'"
+    )
+    .select_as()
+    .await?;
+    lock_assignment_advisory_in_canonical_order(workspace_id, &item_ids).await?;
+
+    let staged: Vec<StagedReadRow> = db::query!(
+        "SELECT staged.id,
+                EXISTS (
+                    SELECT 1 FROM ingestion_items i
+                    WHERE i.workspace_id = staged.workspace_id AND i.envelope_id = staged.id
+                ) AS has_lines,
+                e.reconciliation_id IS NOT NULL AS imported
+         FROM ingestion_envelopes envelope
+         JOIN ingestion_envelopes staged
+           ON staged.workspace_id = envelope.workspace_id
+          AND staged.source_channel = envelope.source_channel
+          AND staged.payload_sha256 = envelope.payload_sha256
+         JOIN statement_extractions e
+           ON e.workspace_id = staged.workspace_id AND e.id = staged.source_extraction_id
+         WHERE envelope.workspace_id = {workspace_id} AND envelope.id = {envelope_id}
+           AND staged.ingestion_state = 'normalized'
+         ORDER BY e.created_at DESC, e.id DESC
+         FOR UPDATE OF staged"
+    )
+    .select_as()
+    .await?;
+    let Some(newest) = staged.iter().position(|read| read.has_lines) else {
+        return Ok(());
+    };
+    let newest_id = staged[newest].id;
+    for read in staged[newest + 1..].iter().filter(|read| !read.imported) {
+        let read_id = read.id;
+        let in_commit: Option<bool> = db::query!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM ingestion_items
+                 WHERE workspace_id = {workspace_id} AND envelope_id = {read_id}
+                   AND commit_state IN (
+                       'commit_in_progress', 'journal_draft_committed', 'journal_post_committed', 'statement_line_committed'
+                   )
+             )"
+        )
+        .scalar()
+        .await?;
+        if in_commit != Some(true) {
+            IngestionService::supersede_envelope(
+                workspace_id,
+                read_id,
+                newest_id,
+                actor,
+                Some("a newer read of the same file is staged".to_string()),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 struct ArtifactCopyInput<'a> {
@@ -1451,33 +1809,8 @@ fn normalized_payload_hash(
 }
 
 fn money_fractional_digits(raw: &str) -> Option<usize> {
-    let upper = raw.trim().to_uppercase();
-    let (body, _) = match upper.strip_suffix("DR").or_else(|| upper.strip_suffix("CR")) {
-        Some(rest) => (rest.trim_end(), true),
-        None => (upper.as_str(), false),
-    };
-    let (body, _) = match body.strip_prefix('(').and_then(|body| body.strip_suffix(')')) {
-        Some(inner) => (inner.trim(), true),
-        None => (body, false),
-    };
-    let mut core = String::new();
-    let mut minus = false;
-    for character in body.chars() {
-        match character {
-            '0'..='9' | '.' => core.push(character),
-            ',' | ' ' if !core.is_empty() => {}
-            '-' | '\u{2212}' | '\u{2013}' if core.is_empty() && !minus => minus = true,
-            '+' | ' ' if core.is_empty() => {}
-            character
-                if core.is_empty()
-                    && (character.is_ascii_alphabetic() || character == '$' || !character.is_ascii()) => {}
-            _ => return None,
-        }
-    }
-    if core.is_empty() || core.matches('.').count() > 1 {
-        return None;
-    }
-    Some(core.split_once('.').map(|(_, fraction)| fraction.len()).unwrap_or(0))
+    let (digits, _) = money_digits(raw)?;
+    Some(digits.split_once('.').map_or(0, |(_, fraction)| fraction.len()))
 }
 
 fn extraction_source_key(extraction_id: Uuid) -> String {

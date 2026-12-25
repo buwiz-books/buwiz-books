@@ -1,22 +1,23 @@
 use std::str::FromStr;
 
 use laravel::auth::{Auth, Authorizable};
-use laravel::db;
+use laravel::db::{self, DatabaseError};
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{Inertia, props};
 use laravel::prelude::Params;
 use laravel::str::Uuid;
 use laravel::validation::{ValidRequest, Validate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounting::{
     AccountService, CategoryMappingService, CoaPreset, CreateAccountInput, ImportAccountRowInput, UpdateAccountInput,
     apply_coa_preset_with_options, preset_catalog, preview_coa_preset,
 };
+use crate::batch_item::refusal_message;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
-use crate::models::{User, WorkspacePolicy};
+use crate::models::{Account, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
 #[derive(Deserialize)]
@@ -74,6 +75,12 @@ pub struct UpdateAccountPayload {
     pub default_atc_code: Option<String>,
 }
 
+#[derive(Deserialize, Validate)]
+#[validate(authenticated)]
+pub struct UpdateAccountActivePayload {
+    pub is_active: bool,
+}
+
 #[derive(Deserialize, Default, Validate)]
 pub struct CoaPresetOptionsPayload {
     #[serde(default)]
@@ -127,6 +134,24 @@ pub struct CategoryMappingAccount {
     pub account_id: Uuid,
 }
 
+#[derive(Serialize)]
+struct AccountListItem {
+    #[serde(flatten)]
+    account: Account,
+    has_transactions: bool,
+}
+
+/// The answer to a refused change. An error that already has a status keeps it, such as the freeze of a migration.
+fn refused(err: laravel::Error) -> laravel::Error {
+    if err.status() != StatusCode::INTERNAL_SERVER_ERROR && !err.is::<DatabaseError>() {
+        return err;
+    }
+    match refusal_message(err) {
+        Ok(message) => laravel::abort_with(StatusCode::UNPROCESSABLE_ENTITY, message),
+        Err(failure) => failure,
+    }
+}
+
 pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
@@ -137,7 +162,15 @@ pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> lara
     let is_inertia = wants_inertia_or_html(&request);
     let ws_id = current.workspace.id;
     let accounts = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-        AccountService::list(ws_id).await
+        let used = AccountService::ids_with_journal_lines(ws_id).await?;
+        let accounts = AccountService::list(ws_id).await?;
+        Ok(accounts
+            .into_iter()
+            .map(|account| AccountListItem {
+                has_transactions: used.contains(&account.id),
+                account,
+            })
+            .collect::<Vec<_>>())
     })
     .await?;
 
@@ -173,7 +206,6 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateAccountPayload>) 
 
     let ws_id = current.workspace.id;
     let ws_slug = current.workspace.slug.clone();
-    let func_ccy = current.workspace.functional_currency.clone();
     let payload = CreateAccountInput {
         parent_id: input.parent_id,
         account_number: input.account_number.clone().unwrap_or_default(),
@@ -189,7 +221,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateAccountPayload>) 
     };
 
     let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-        AccountService::create(ws_id, &func_ccy, payload).await
+        AccountService::create(ws_id, payload).await
     })
     .await;
 
@@ -198,7 +230,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateAccountPayload>) 
         Err(err) if db::is_unique_violation(&err) => {
             laravel::abort!(422, "An account with this account_number already exists");
         }
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     if is_inertia {
@@ -240,7 +272,39 @@ pub async fn update(
     let account = match res {
         Ok(a) => a,
         Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
+    };
+
+    Ok(saved(is_inertia, Redirect::back(), Json(json!({ "account": account }))))
+}
+
+pub async fn active_update(
+    auth: Auth<User>,
+    Params(WorkspaceItemParam { id, .. }): Params<WorkspaceItemParam>,
+    input: ValidRequest<UpdateAccountActivePayload>,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
+    user.authorize(WorkspacePolicy::manage_coa, &current.workspace).await?;
+
+    let ws_id = current.workspace.id;
+    let is_active = input.is_active;
+    let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
+        if is_active {
+            AccountService::activate(ws_id, id).await
+        } else {
+            AccountService::deactivate(ws_id, id).await
+        }
+    })
+    .await;
+
+    let account = match res {
+        Ok(a) => a,
+        Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(saved(is_inertia, Redirect::back(), Json(json!({ "account": account }))))
@@ -260,14 +324,14 @@ pub async fn destroy(
 
     let ws_id = current.workspace.id;
     let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-        AccountService::deactivate(ws_id, id).await
+        AccountService::delete(ws_id, id).await
     })
     .await;
 
     let account = match res {
         Ok(a) => a,
         Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(saved(is_inertia, Redirect::back(), Json(json!({ "account": account }))))
@@ -312,7 +376,7 @@ pub async fn mappings_update(
     let mapping = match res {
         Ok(m) => m,
         Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(Json(json!({ "category_mapping": mapping })))
@@ -339,7 +403,7 @@ pub async fn mappings_update_many(
 
     let mappings = match res {
         Ok(m) => m,
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(saved(
@@ -397,7 +461,7 @@ pub async fn presets_preview(
 
     let preview = match res {
         Ok(p) => p,
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(Json(serde_json::to_value(preview)?))
@@ -429,16 +493,15 @@ pub async fn presets_apply(auth: Auth<User>, input: ValidRequest<ApplyPresetPayl
         .to_string();
 
     let ws_id = current.workspace.id;
-    let func_ccy = current.workspace.functional_currency.clone();
     let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-        apply_coa_preset_with_options(ws_id, &func_ccy, preset, expected_plan_hash.as_deref(), &on_conflict).await
+        apply_coa_preset_with_options(ws_id, preset, expected_plan_hash.as_deref(), &on_conflict).await
     })
     .await;
 
     let applied = match res {
         Ok(a) => a,
         Err(err) if err.to_string().contains("plan_hash mismatch") => laravel::abort!(409, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     if is_inertia {
@@ -458,11 +521,10 @@ pub async fn import(auth: Auth<User>, input: ValidRequest<ImportAccountsPayload>
 
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let ws_id = current.workspace.id;
-    let func_ccy = current.workspace.functional_currency.clone();
     let rows = input.rows.clone();
 
     let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-        AccountService::import_atomic(ws_id, &func_ccy, rows).await
+        AccountService::import_atomic(ws_id, rows).await
     })
     .await;
 
@@ -471,7 +533,7 @@ pub async fn import(auth: Auth<User>, input: ValidRequest<ImportAccountsPayload>
         Err(err) if db::is_unique_violation(&err) => {
             laravel::abort!(422, "An account with a duplicate account_number already exists");
         }
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     if is_inertia {

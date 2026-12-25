@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchWorkspaceJson, postWorkspaceJson } from '@/components/review/api';
 import { ErrorPanel, Field, JsonDetails, shortHash, stateLabel } from '@/components/review/ingestionUi';
+import { useStagedCommitPermitted } from '@/components/review/stagedCommit';
 import { RulesNotActiveNotice } from '@/components/rules/RulesNotActiveNotice';
 import { AppLayout } from '@/layouts/AppLayout';
 import { formatMoney } from '@/lib/money';
@@ -349,6 +350,7 @@ export default function ReviewApprovals({ can_approve: canApprove = false }: Rev
     const page = usePage<SharedProps>();
     const { workspace } = page.props;
     const slug = workspace?.slug ?? '';
+    const stagedCommitPermitted = useStagedCommitPermitted(slug);
     const requestedProposalId = useMemo(() => {
         const queryIndex = page.url.indexOf('?');
         if (queryIndex < 0) return null;
@@ -724,12 +726,14 @@ export default function ReviewApprovals({ can_approve: canApprove = false }: Rev
                                     Staged rows are still review-only until backend rule or ingestion proposal
                                     generation creates approval batches.
                                 </p>
-                                <Link
-                                    href={`/w/${slug}/review/transactions`}
-                                    className="mt-4 inline-flex min-h-10 items-center rounded-md border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                                >
-                                    Open transaction review
-                                </Link>
+                                {stagedCommitPermitted && (
+                                    <Link
+                                        href={`/w/${slug}/review/transactions`}
+                                        className="mt-4 inline-flex min-h-10 items-center rounded-md border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                    >
+                                        Open transaction review
+                                    </Link>
+                                )}
                             </div>
                         )}
                     </aside>

@@ -93,6 +93,14 @@ impl EmailOtpCode {
         .await?;
         Ok(matched.unwrap_or(false))
     }
+
+    /// Codes are also sent to people who never sign in, so their addresses must not stay.
+    pub async fn purge_expired() -> laravel::Result<()> {
+        db::query!("DELETE FROM email_otp_codes WHERE expires_at < now() - INTERVAL '1 day'")
+            .delete()
+            .await?;
+        Ok(())
+    }
 }
 
 fn hash_code(email: &str, code: &str) -> String {

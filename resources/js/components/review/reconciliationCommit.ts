@@ -143,3 +143,11 @@ export function reconciliationFailureKind(error: string | null | undefined): Rec
     if (error.includes('outside the reconciliation statement period')) return 'outside_period';
     return 'other';
 }
+
+/** The reason of a failed row as the user reads it. API callers keep the code of the server. */
+export function reconciliationFailureText(error: string | null | undefined): string | null {
+    if (reconciliationFailureKind(error) === 'external_conflict') {
+        return 'This bank line is already in the reconciliation with another amount or other details. Remove the statement with its lines and import it again.';
+    }
+    return error ?? null;
+}

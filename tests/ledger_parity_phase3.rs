@@ -1,3 +1,6 @@
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Cursor, Read};
+
 use app::accounting::{CreateJournalInput, JournalLineInput, JournalService, PeriodCloseService, TransactionKind};
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
@@ -143,7 +146,7 @@ async fn test_ledger_phase3_csv_export_and_financial_package_zip(app: Applicatio
     let csv_text = csv_resp.text();
     assert!(
         csv_text.starts_with(
-            "Date,Entry #,Type,Status,Source,Party,Description,Reference,Category,Department,Location,Debit,Credit,Currency\r\n"
+            "\u{FEFF}Date,Entry #,Type,Status,Source,Party,Description,Reference,Account Number,Account Name,Counter Account,Department,Location,Debit,Credit,Currency\r\n"
         ),
         "unexpected CSV header: {csv_text}"
     );
@@ -623,6 +626,8 @@ async fn test_ledger_phase3_bank_and_journal_csv_imports(app: Application) {
         .await;
     j_recommit.assert_status(200);
     let j_recommit_body: Value = j_recommit.json();
+    assert_eq!(j_recommit_body["imported"], 0);
+    assert_eq!(j_recommit_body["already_imported"], 1);
     assert_eq!(
         j_recommit_body["results"][0]["entry_number"],
         j_commit_body["results"][0]["entry_number"]
@@ -654,4 +659,237 @@ async fn test_ledger_phase3_bank_and_journal_csv_imports(app: Application) {
     assert!(app::accounting::parse_import_date("2026-257-01", "YYYY-MM-DD").is_err());
     assert!(app::accounting::parse_import_date("Dec 5, 26", "MMM D, YYYY").is_err());
     assert!(app::accounting::parse_import_date("Dec 5, 2026", "MMM D, YYYY").is_ok());
+}
+
+/// Enters a journal of (account number, debit, credit) lines and returns its header.
+async fn enter_journal(
+    app: &Application,
+    owner: &User,
+    slug: &str,
+    ws_id: Uuid,
+    fields: Value,
+    lines: &[(&str, &str, &str)],
+) -> Value {
+    let mut body = json!({ "entry_date": "2026-12-05", "transaction_type": "journal", "post": true, "lines": [] });
+    for (account_number, debit, credit) in lines {
+        let account_id = find_account_id(ws_id, owner.id as i64, account_number).await;
+        let line = json!({ "account_id": account_id, "debit": debit, "credit": credit });
+        body["lines"].as_array_mut().expect("lines").push(line);
+    }
+    for (name, value) in fields.as_object().expect("fields") {
+        body[name] = value.clone();
+    }
+    let created = app
+        .post(format!("/w/{slug}/transactions"))
+        .acting_as(owner)
+        .json(body)
+        .await;
+    created.assert_status(201);
+    created.json()["transaction"]["header"].clone()
+}
+
+async fn export_csv(app: &Application, owner: &User, slug: &str, query: &str) -> Vec<u8> {
+    let exported = app
+        .get(format!(
+            "/w/{slug}/transactions/export.csv?date_from=2026-12-01&date_to=2026-12-31{query}"
+        ))
+        .acting_as(owner)
+        .await;
+    exported.assert_status(200);
+    exported.bytes().to_vec()
+}
+
+async fn package_files(app: &Application, owner: &User, slug: &str) -> HashMap<String, Vec<u8>> {
+    let package = app
+        .post(format!("/w/{slug}/transactions/financial-package"))
+        .acting_as(owner)
+        .json(json!({ "date_from": "2026-12-01", "date_to": "2026-12-31" }))
+        .await;
+    package.assert_status(200);
+    let mut archive = zip::ZipArchive::new(Cursor::new(package.bytes().to_vec())).expect("ZIP archive");
+    (0..archive.len())
+        .map(|index| {
+            let mut file = archive.by_index(index).expect("ZIP entry");
+            let mut content = Vec::new();
+            file.read_to_end(&mut content).expect("ZIP content");
+            (file.name().expect("ZIP entry name").to_string(), content)
+        })
+        .collect()
+}
+
+fn csv_rows(content: &[u8]) -> Vec<HashMap<String, String>> {
+    csv::Reader::from_reader(content)
+        .deserialize()
+        .collect::<Result<_, _>>()
+        .expect("CSV rows")
+}
+
+/// The sum of the debit column and of the credit column for each account number.
+fn movements(rows: &[HashMap<String, String>], debit: &str, credit: &str) -> BTreeMap<String, (Decimal, Decimal)> {
+    let mut movements = BTreeMap::new();
+    for row in rows {
+        let (debits, credits) = movements
+            .entry(row["Account Number"].clone())
+            .or_insert((dec("0"), dec("0")));
+        *debits += dec(&row[debit]);
+        *credits += dec(&row[credit]);
+    }
+    movements
+}
+
+#[laravel::test]
+async fn test_ledger_phase3_csv_files_start_with_the_utf8_mark(app: Application) {
+    let owner = create_user("p3-mark-owner@example.com", "Mark Owner").await;
+    let slug = "ledger-p3-mark";
+    let ws_id = create_workspace(&app, &owner, "Ledger P3 Mark Co", slug).await;
+    let party = app
+        .post(format!("/w/{slug}/parties"))
+        .acting_as(&owner)
+        .json(json!({ "name": "Peñafrancia Trading", "party_type": "vendor" }))
+        .await;
+    party.assert_status(201);
+    let fields = json!({ "description": "Rent", "party_id": party.json()["party"]["id"] });
+    let lines = [("60100", "500.00", "0"), ("10200", "0", "500.00")];
+    enter_journal(&app, &owner, slug, ws_id, fields, &lines).await;
+
+    let export = export_csv(&app, &owner, slug, "").await;
+    let mut files = package_files(&app, &owner, slug).await;
+    assert_eq!(files.len(), 5);
+    files.insert("ledger.csv".to_string(), export);
+    for (report, query) in [
+        ("trial-balance", "to=2026-12-31"),
+        ("general-ledger", "from=2026-12-01&to=2026-12-31"),
+    ] {
+        let downloaded = app
+            .get(format!("/w/{slug}/reports/{report}?{query}&format=csv"))
+            .acting_as(&owner)
+            .await;
+        downloaded.assert_status(200);
+        files.insert(format!("report {report}"), downloaded.bytes().to_vec());
+    }
+    for (name, content) in &files {
+        let text = std::str::from_utf8(content).expect("UTF-8");
+        assert!(content.starts_with(b"\xEF\xBB\xBF"), "{name}: {text}");
+        assert_eq!(text.matches('\u{FEFF}').count(), 1, "{name}");
+    }
+    for name in ["ledger.csv", "transaction-list.csv"] {
+        let rows = csv_rows(&files[name]);
+        assert_eq!(rows[0]["Date"], "2026-12-05", "{name}");
+        assert_eq!(rows[0]["Party"], "Peñafrancia Trading", "{name}");
+    }
+}
+
+#[laravel::test]
+async fn test_ledger_phase3_each_exported_line_names_its_own_account(app: Application) {
+    let owner = create_user("p3-account-owner@example.com", "Account Owner").await;
+    let slug = "ledger-p3-account";
+    let ws_id = create_workspace(&app, &owner, "Ledger P3 Account Co", slug).await;
+    let sale = [
+        ("10200", "1120.00", "0"),
+        ("40100", "0", "1000.00"),
+        ("20100", "0", "120.00"),
+    ];
+    enter_journal(&app, &owner, slug, ws_id, json!({ "description": "Sale" }), &sale).await;
+    let rent = [("60100", "500.00", "0"), ("10200", "0", "500.00")];
+    enter_journal(&app, &owner, slug, ws_id, json!({ "description": "Rent" }), &rent).await;
+
+    let files = package_files(&app, &owner, slug).await;
+    let mut trial_balance = csv_rows(&files["trial-balance.csv"]);
+    trial_balance.retain(|row| !row["Account Number"].is_empty());
+    let expected = movements(&trial_balance, "Total Debit", "Total Credit");
+    assert_eq!(expected.len(), 4);
+    let export = csv_rows(&export_csv(&app, &owner, slug, "").await);
+    for rows in [&export, &csv_rows(&files["transaction-list.csv"])] {
+        assert_eq!(rows.len(), 5);
+        assert_eq!(movements(rows, "Debit", "Credit"), expected);
+        for row in rows {
+            let account = trial_balance
+                .iter()
+                .find(|account| account["Account Number"] == row["Account Number"])
+                .expect("account in the trial balance");
+            assert_eq!(row["Account Name"], account["Account Name"]);
+            if row["Description"] == "Rent" {
+                assert_ne!(row["Counter Account"], row["Account Name"]);
+            } else {
+                assert_eq!(row["Counter Account"], "Split (2 accounts)");
+            }
+        }
+    }
+
+    let bank_id = find_account_id(ws_id, owner.id as i64, "10200").await;
+    let bank_rows = csv_rows(&export_csv(&app, &owner, slug, &format!("&account_id={bank_id}")).await);
+    assert_eq!(movements(&bank_rows, "Debit", "Credit")["10200"], expected["10200"]);
+    assert_eq!(bank_rows.len(), 2);
+}
+
+#[laravel::test]
+async fn test_ledger_phase3_package_lists_posted_entries_only(app: Application) {
+    let owner = create_user("p3-posted-owner@example.com", "Posted Owner").await;
+    let slug = "ledger-p3-posted";
+    let ws_id = create_workspace(&app, &owner, "Ledger P3 Posted Co", slug).await;
+    let lines = [("60100", "500.00", "0"), ("10200", "0", "500.00")];
+    let posted = enter_journal(&app, &owner, slug, ws_id, json!({ "description": "Rent" }), &lines).await;
+    let draft = json!({ "description": "Rent draft", "post": false });
+    enter_journal(&app, &owner, slug, ws_id, draft, &lines).await;
+    let twice = enter_journal(
+        &app,
+        &owner,
+        slug,
+        ws_id,
+        json!({ "description": "Rent twice" }),
+        &lines,
+    )
+    .await;
+    let twice_id = twice["id"].as_str().expect("journal id");
+    app.post(format!("/w/{slug}/transactions/{twice_id}/void"))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await
+        .assert_status(200);
+
+    let files = package_files(&app, &owner, slug).await;
+    let listed = csv_rows(&files["transaction-list.csv"]);
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed.iter().all(|row| row["Entry #"] == posted["entry_number"]),
+        "{listed:?}"
+    );
+    let mut trial_balance = csv_rows(&files["trial-balance.csv"]);
+    trial_balance.retain(|row| !row["Account Number"].is_empty());
+    assert_eq!(
+        movements(&listed, "Debit", "Credit"),
+        movements(&trial_balance, "Total Debit", "Total Credit")
+    );
+
+    // The ledger page exports what its own filter shows.
+    assert_eq!(csv_rows(&export_csv(&app, &owner, slug, "").await).len(), 6);
+}
+
+#[laravel::test]
+async fn test_ledger_phase3_package_splits_the_earnings_by_fiscal_year(app: Application) {
+    let owner = create_user("p3-earnings-owner@example.com", "Earnings Owner").await;
+    let slug = "ledger-p3-earnings";
+    let ws_id = create_workspace(&app, &owner, "Ledger P3 Earnings Co", slug).await;
+    for (date, debited, credited, amount) in [
+        ("2025-06-10", "10200", "30100", "5000.00"),
+        ("2025-06-15", "10200", "40100", "1000.00"),
+        ("2026-12-05", "60100", "10200", "300.00"),
+    ] {
+        let fields = json!({ "entry_date": date, "description": "Entry" });
+        let lines = [(debited, amount, "0"), (credited, "0", amount)];
+        enter_journal(&app, &owner, slug, ws_id, fields, &lines).await;
+    }
+
+    let files = package_files(&app, &owner, slug).await;
+    let rows = csv_rows(&files["balance-sheet.csv"]);
+    let amount = |name: &str| {
+        let row = rows.iter().find(|row| row["Account Name"] == name);
+        dec(&row.unwrap_or_else(|| panic!("{name}: {rows:?}"))["Amount"])
+    };
+    assert_eq!(amount("Retained earnings, earlier years"), dec("1000"));
+    assert_eq!(amount("Net income, this fiscal year"), dec("-300"));
+    let equity = rows.iter().filter(|row| row["Section"] == "Equity");
+    let sum = equity.fold(dec("0"), |sum, row| sum + dec(&row["Amount"]));
+    assert_eq!(sum, dec("5700"));
+    assert_eq!(sum, amount("Total Equity"));
 }

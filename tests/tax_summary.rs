@@ -1,7 +1,7 @@
 use app::accounting::{
-    AccountService, CoaPreset, CreateAccountInput, CreateJournalInput, JournalLineInput, JournalService,
-    TaxExportService, TransactionKind, UpdateAccountInput, apply_coa_preset, apply_coa_preset_with_options,
-    preview_coa_preset, seed_ph_bir_tax_codes,
+    AccountService, AmendJournalInput, CoaPreset, CreateAccountInput, CreateJournalInput, JournalLineInput,
+    JournalService, LedgerTransferService, ReportService, TaxExportService, TransactionKind, UpdateAccountInput,
+    apply_coa_preset, apply_coa_preset_with_options, preview_coa_preset, seed_ph_bir_tax_codes,
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
@@ -12,7 +12,11 @@ use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
 use laravel::time::civil::Date;
+use reversal_chain::store_reversal;
 use serde_json::{Value, json};
+
+#[path = "support/reversal_chain.rs"]
+mod reversal_chain;
 
 const SLUG: &str = "tax-co";
 
@@ -71,7 +75,7 @@ async fn owner_and_workspace() -> laravel::Result<(User, i64, Uuid)> {
 }
 
 /// Posts one entry in June 2026. Each line is (account number, tax code, debit, credit).
-async fn post(ws_id: Uuid, user_id: i64, lines: &[(&str, Option<&str>, &str, &str)]) -> laravel::Result<()> {
+async fn post(ws_id: Uuid, user_id: i64, lines: &[(&str, Option<&str>, &str, &str)]) -> laravel::Result<Uuid> {
     let mut input_lines = Vec::new();
     for &(number, code, debit, credit) in lines {
         let account_id: Option<Uuid> =
@@ -107,8 +111,18 @@ async fn post(ws_id: Uuid, user_id: i64, lines: &[(&str, Option<&str>, &str, &st
         idempotency_key: None,
         lines: input_lines,
     };
-    JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
-    Ok(())
+    let journal = JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
+    Ok(journal.header.id)
+}
+
+async fn reverse(ws_id: Uuid, user_id: i64, journal_id: Uuid, date: &str) -> laravel::Result<Uuid> {
+    let amendment = AmendJournalInput {
+        amendment_date: dt(date),
+        reason: "Correction".into(),
+        replacement: None,
+    };
+    let result = JournalService::amend_journal(ws_id, "PHP", user_id, journal_id, amendment).await?;
+    Ok(result.reversal.header.id)
 }
 
 fn account_input(number: &str, name: &str, account_type: &str, subtype: Option<&str>) -> CreateAccountInput {
@@ -193,7 +207,7 @@ async fn only_lines_on_tax_accounts_count_as_tax(_app: Application) -> laravel::
 
         // Tax kept on an account with an ordinary subtype is pointed out, and counts once the subtype says so.
         let handmade = account_input("21900", "VAT owed", "liability", Some("other_current_liabilities"));
-        let handmade = AccountService::create(ws_id, "PHP", handmade).await?;
+        let handmade = AccountService::create(ws_id, handmade).await?;
         post(
             ws_id,
             user_id,
@@ -219,11 +233,179 @@ async fn only_lines_on_tax_accounts_count_as_tax(_app: Application) -> laravel::
     .await
 }
 
+async fn uncoded_tax(ws_id: Uuid, from: &str, to: &str) -> laravel::Result<Vec<(String, Decimal)>> {
+    let report = TaxExportService::tax_summary(ws_id, dt(from), dt(to)).await?;
+    let accounts = report.uncoded_tax_accounts.into_iter();
+    Ok(accounts.map(|a| (a.account_number, a.amount)).collect())
+}
+
+/// Tax on a line without a code is in no total, so the report names the account and the amount. The two together are
+/// all the tax that the ledger has on the account. Paying the tax changes neither.
+#[laravel::test]
+async fn tax_without_a_tax_code_is_listed_next_to_the_totals(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let (from, to) = (dt("2026-06-01"), dt("2026-06-30"));
+        let coded = [
+            ("10200", None, "560", "0"),
+            ("40100", Some("VAT-12"), "0", "500"),
+            ("21100", Some("VAT-12"), "0", "60"),
+        ];
+        post(ws_id, user_id, &coded).await?;
+        assert_eq!(uncoded_tax(ws_id, "2026-06-01", "2026-06-30").await?, []);
+
+        let uncoded = [
+            ("10200", None, "1120", "0"),
+            ("40100", None, "0", "1000"),
+            ("21100", None, "0", "120"),
+        ];
+        let payment = [("21100", None, "120", "0"), ("10200", None, "0", "120")];
+        for entry in [&uncoded[..], &payment[..]] {
+            post(ws_id, user_id, entry).await?;
+            let report = TaxExportService::tax_summary(ws_id, from, to).await?;
+            assert_eq!(report.output_vat_total, d("60"));
+            assert_eq!(report.net_vat_payable, d("60"));
+            let [listed] = report.uncoded_tax_accounts.as_slice() else {
+                panic!("one account: {:?}", report.uncoded_tax_accounts);
+            };
+            assert_eq!(listed.account_name, "Output VAT Payable");
+            assert_eq!(listed.amount, d("120"));
+
+            let ledger = ReportService::general_ledger(ws_id, Some(listed.account_id), from, to).await?;
+            let lines = ledger.accounts[0].lines.iter();
+            let credited = lines.fold(d("0"), |sum, line| sum + line.credit.clone());
+            assert_eq!(report.output_vat_total + listed.amount.clone(), credited);
+        }
+
+        // Rows of the journal import have no tax code.
+        let rows = json!([
+            { "row": 2, "category_number": "10200", "debit": "1120" },
+            { "row": 3, "category_number": "40100", "credit": "1000" },
+            { "row": 4, "category_number": "21100", "credit": "120" },
+        ]);
+        let mut request = json!({ "post": true, "rows": rows });
+        for row in request["rows"].as_array_mut().expect("rows") {
+            row["reference_number"] = json!("OR-1");
+            row["date"] = json!("2026-08-15");
+        }
+        let request = serde_json::from_value(request).expect("import request");
+        let import =
+            LedgerTransferService::commit_journal_import(ws_id, "PHP", user_id, WorkspaceRole::Owner, &request).await?;
+        assert_eq!(import.imported, 1, "{import:?}");
+        let august = TaxExportService::tax_summary(ws_id, dt("2026-08-01"), dt("2026-08-31")).await?;
+        assert_eq!(august.output_vat_total, d("0"));
+        assert_eq!(
+            uncoded_tax(ws_id, "2026-08-01", "2026-08-31").await?,
+            [("21100".into(), d("120"))]
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_reversal_takes_back_tax_without_a_tax_code(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let june = async || uncoded_tax(ws_id, "2026-06-01", "2026-06-30").await;
+        let july = async || uncoded_tax(ws_id, "2026-07-01", "2026-07-31").await;
+
+        let sale_and_purchase = [
+            ("10200", None, "784", "0"),
+            ("60100", None, "300", "0"),
+            ("12000", None, "36", "0"),
+            ("40100", None, "0", "994"),
+            ("21100", None, "0", "120"),
+            ("21200", None, "0", "6"),
+        ];
+        let entry = post(ws_id, user_id, &sale_and_purchase).await?;
+        let settlement = [
+            ("21100", None, "120", "0"),
+            ("21200", None, "6", "0"),
+            ("12000", None, "0", "36"),
+            ("10200", None, "0", "90"),
+        ];
+        let settlement = post(ws_id, user_id, &settlement).await?;
+        let all = |sign: &str| -> Vec<(String, Decimal)> {
+            [("12000", "36"), ("21100", "120"), ("21200", "6")]
+                .map(|(number, amount)| (number.into(), d(&format!("{sign}{amount}"))))
+                .into()
+        };
+        assert_eq!(june().await?, all(""));
+
+        reverse(ws_id, user_id, settlement, "2026-07-01").await?;
+        assert_eq!(july().await?, []);
+
+        let reversal = reverse(ws_id, user_id, entry, "2026-07-02").await?;
+        assert_eq!(june().await?, all(""));
+        assert_eq!(july().await?, all("-"));
+        let entry_again = store_reversal(ws_id, user_id, reversal, "2026-07-03").await?;
+        assert_eq!(july().await?, []);
+        store_reversal(ws_id, user_id, entry_again, "2026-07-04").await?;
+        assert_eq!(july().await?, all("-"));
+        Ok(())
+    })
+    .await
+}
+
+/// Income tax that customers withheld is used on the income tax to pay. A returned sale lowers it.
+#[laravel::test]
+async fn income_tax_withheld_is_the_same_after_it_is_used(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let income_tax = account_input("21400", "Income Tax Payable", "liability", Some("tax_liability"));
+        let income_tax_id = AccountService::create(ws_id, income_tax).await?.id;
+        let withheld = async || -> laravel::Result<Decimal> {
+            let june = TaxExportService::tax_summary(ws_id, dt("2026-06-01"), dt("2026-06-30")).await?;
+            Ok(june.creditable_withholdings)
+        };
+
+        let sale = [
+            ("10200", None, "1100", "0"),
+            ("12100", None, "20", "0"),
+            ("40100", None, "0", "1000"),
+            ("21100", Some("VAT-12"), "0", "120"),
+        ];
+        post(ws_id, user_id, &sale).await?;
+        let income_tax_return = [
+            ("21400", None, "50", "0"),
+            ("12100", None, "0", "20"),
+            ("10200", None, "0", "30"),
+        ];
+        post(ws_id, user_id, &income_tax_return).await?;
+        assert_eq!(withheld().await?, d("20"));
+
+        let returned = [
+            ("40100", None, "100", "0"),
+            ("21100", Some("VAT-12"), "12", "0"),
+            ("12100", None, "0", "2"),
+            ("10200", None, "0", "110"),
+        ];
+        post(ws_id, user_id, &returned).await?;
+        assert_eq!(withheld().await?, d("18"));
+
+        // An account that is mapped as a tax account is a tax payable account without the subtype.
+        let mapping_id = str::uuid();
+        db::query!(
+            "INSERT INTO category_mappings (id, workspace_id, mapping_type, source_key, account_id)
+             VALUES ({mapping_id}, {ws_id}, 'tax', 'percentage_tax_payable', {income_tax_id})"
+        )
+        .insert()
+        .await?;
+        db::query!("UPDATE accounts SET subtype = NULL WHERE id = {income_tax_id}")
+            .update()
+            .await?;
+        assert_eq!(withheld().await?, d("18"));
+        Ok(())
+    })
+    .await
+}
+
 async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> laravel::Result<()> {
     let (_, user_id, ws_id) = blank_workspace().await?;
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         let prepaid = account_input("12100", "Prepaid rent", "asset", subtype);
-        AccountService::create(ws_id, "PHP", prepaid).await?;
+        AccountService::create(ws_id, prepaid).await?;
         let preview = preview_coa_preset(ws_id, CoaPreset::PhilippinesSmb, "renumber").await?;
         assert!(
             preview
@@ -232,7 +414,7 @@ async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> lara
                 .any(|w| w.contains("tax:cwt_receivable") && w.contains("Prepaid rent"))
         );
 
-        apply_coa_preset_with_options(ws_id, "PHP", CoaPreset::PhilippinesSmb, None, "renumber").await?;
+        apply_coa_preset_with_options(ws_id, CoaPreset::PhilippinesSmb, None, "renumber").await?;
         post(
             ws_id,
             user_id,

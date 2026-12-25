@@ -114,6 +114,9 @@ fn config(fixture_id: &str, provider: BenchmarkProvider, repetitions: u32, max_c
     }
 }
 
+// Rendering tests take turns, because only a few PDFs are prepared at once and a slow machine runs out of wait time.
+static PDF_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn fixture(fixture_id: &str) -> BenchmarkFixture {
     load_corpus(&corpus_dir())
         .await
@@ -265,6 +268,7 @@ async fn cost_cap_stops_repeat_runs_deterministically(app: Application) -> larav
 
 #[laravel::test]
 async fn text_assisted_rendering_includes_pdf_text_evidence(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-001").await;
     let reply = provider_output(&truth).to_string();
@@ -302,6 +306,7 @@ async fn text_assisted_rendering_includes_pdf_text_evidence(app: Application) ->
 
 #[laravel::test]
 async fn rendered_multipage_outputs_merge_rows_and_pages_deterministically(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-003").await;
     let page_one = page_provider_output(&truth, 1, true).to_string();
@@ -474,6 +479,7 @@ async fn schema_range_invalid_output_is_repaired_rather_than_scored_valid(app: A
 
 #[laravel::test]
 async fn rendered_multipage_conflicting_document_class_is_scored_incorrectly(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-003").await;
     let page_one_output = page_provider_output(&truth, 1, true);
@@ -505,6 +511,7 @@ async fn rendered_multipage_conflicting_document_class_is_scored_incorrectly(app
 
 #[laravel::test]
 async fn rendered_multipage_wrong_row_page_is_not_treated_as_correct(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-003").await;
     let mut page_one_output = page_provider_output(&truth, 1, true);
@@ -537,6 +544,7 @@ async fn rendered_multipage_wrong_row_page_is_not_treated_as_correct(app: Applic
 
 #[laravel::test]
 async fn rendered_multipage_contradictory_totals_are_conflicts_not_first_wins(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-003").await;
     let page_one_output = page_provider_output(&truth, 1, true);
@@ -568,6 +576,7 @@ async fn rendered_multipage_contradictory_totals_are_conflicts_not_first_wins(ap
 
 #[laravel::test]
 async fn rendered_multipage_mixed_dispositions_are_conflict_telemetry(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-003").await;
     let page_one_output = page_provider_output(&truth, 1, true);
@@ -639,6 +648,7 @@ async fn repair_failure_preserves_first_response_usage_and_stops_cost_unknown_ru
 
 #[laravel::test]
 async fn later_rendered_page_failure_preserves_prior_page_usage(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let _app = app;
     let truth = fixture("PDF-BD-003").await;
     let page_one_output = page_provider_output(&truth, 1, true);

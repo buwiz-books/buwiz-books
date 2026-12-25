@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { FileSearch, Loader2 } from 'lucide-react';
 import { fetchWorkspaceJson } from '@/components/review/api';
+import { AssignAccountForm } from '@/components/review/AssignAccountForm';
+import { canRemoveUpload } from '@/components/review/manualCsvUpload';
+import { RemoveUploadControl } from '@/components/review/RemoveUploadControl';
 import { BankCommitPanel, type IngestionCompatibilityState } from '@/components/review/BankCommitPanel';
 import { ReconciliationCommitPanel } from '@/components/review/ReconciliationCommitPanel';
 import { RuleFeedbackPanel } from '@/components/review/RuleFeedbackPanel';
@@ -110,15 +113,22 @@ function LoadingDetail() {
 export function EnvelopeInspector({
     slug,
     envelope,
+    canChange,
+    financialAccounts,
+    onChanged,
     onClose,
 }: {
     slug: string;
     envelope: IngestionEnvelope | null;
+    canChange: boolean;
+    financialAccounts: FinancialAccountOption[] | null;
+    onChanged: () => void;
     onClose: () => void;
 }) {
     const [detail, setDetail] = useState<IngestionEnvelopeDetail | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
+    const [revision, setRevision] = useState(0);
 
     useEffect(() => {
         if (!envelope) {
@@ -143,7 +153,7 @@ export function EnvelopeInspector({
         return () => {
             cancelled = true;
         };
-    }, [slug, envelope]);
+    }, [slug, envelope, revision]);
 
     const current = detail?.envelope ?? envelope;
     const title = current?.filename ?? 'Manual upload detail';
@@ -153,7 +163,7 @@ export function EnvelopeInspector({
             open={Boolean(envelope)}
             onClose={onClose}
             title={title}
-            description="Read-only source provenance, artifact hashes, and ingestion audit history."
+            description="Source provenance, artifact hashes, and ingestion audit history."
             size="xl"
         >
             {!current ? null : loading ? (
@@ -199,6 +209,31 @@ export function EnvelopeInspector({
                             )}
                             {current.removed_reason && <Field label="Removed reason">{current.removed_reason}</Field>}
                         </dl>
+                        {canChange &&
+                            detail?.currency_code &&
+                            !current.financial_account_id &&
+                            current.ingestion_state === 'normalized' && (
+                                <AssignAccountForm
+                                    slug={slug}
+                                    envelopeId={current.id}
+                                    currencyCode={detail.currency_code}
+                                    financialAccounts={financialAccounts}
+                                    onAssigned={() => {
+                                        setRevision((value) => value + 1);
+                                        onChanged();
+                                    }}
+                                />
+                            )}
+                        {canChange && canRemoveUpload(current) && (
+                            <RemoveUploadControl
+                                slug={slug}
+                                envelopeId={current.id}
+                                onRemoved={() => {
+                                    onChanged();
+                                    onClose();
+                                }}
+                            />
+                        )}
                     </Section>
 
                     <Section title="Extraction provenance">

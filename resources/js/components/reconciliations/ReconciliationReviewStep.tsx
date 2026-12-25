@@ -14,13 +14,15 @@ import {
 import { useState } from 'react';
 import { formatMoney } from '@/lib/money';
 import type { ReconciliationCommentItem, ReconciliationDetail, StatementLineItem } from '@/types/books';
-import type { ReconComputedSummary } from './helpers';
+import { type ReconComputedSummary, statementLineIdsWithVoidedEntry } from './helpers';
 import { ReconciliationActivityTab, ReconciliationNotesTab } from './ReconciliationNotesActivityTabs';
+import { VoidedEntryBadge } from './StatementLinesList';
 
 interface ReconciliationReviewStepProps {
     reconciliation: ReconciliationDetail;
     currency: string;
     summary: ReconComputedSummary;
+    statementConfirmed: boolean;
     pageCount: number;
     pageByLineId: Map<string, number>;
     unmatchedStatementLines: StatementLineItem[];
@@ -28,6 +30,7 @@ interface ReconciliationReviewStepProps {
     matchedCount: number;
     totalCount: number;
     readOnly: boolean;
+    allowFinalize: boolean;
     allowReopen: boolean;
     allowComment: boolean;
     canDeleteAnyComment: boolean;
@@ -51,6 +54,7 @@ export default function ReconciliationReviewStep({
     reconciliation,
     currency,
     summary,
+    statementConfirmed,
     pageCount,
     pageByLineId,
     unmatchedStatementLines,
@@ -58,6 +62,7 @@ export default function ReconciliationReviewStep({
     matchedCount,
     totalCount,
     readOnly,
+    allowFinalize,
     allowReopen,
     allowComment,
     canDeleteAnyComment,
@@ -77,7 +82,8 @@ export default function ReconciliationReviewStep({
     const [tab, setTab] = useState<ReviewSidebarTab>('summary');
     const isCompleted = reconciliation.status === 'completed';
     const allLinesResolved = unmatchedStatementLines.length === 0;
-    const isReadyToFinalize = !isCompleted && summary.isBalanced;
+    const withVoidedEntry = statementLineIdsWithVoidedEntry(reconciliation.matches);
+    const isReadyToFinalize = !isCompleted && summary.isBalanced && allLinesResolved;
 
     return (
         <div
@@ -110,7 +116,7 @@ export default function ReconciliationReviewStep({
                             <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[#1E7E5F] dark:bg-emerald-950/60 dark:text-emerald-300">
                                 <Lock className="h-4 w-4" />
                             </span>
-                        ) : isReadyToFinalize && allLinesResolved ? (
+                        ) : isReadyToFinalize ? (
                             <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[#1E7E5F] dark:bg-emerald-950/60 dark:text-emerald-300">
                                 <CheckCircle2 className="h-4 w-4" />
                             </span>
@@ -123,7 +129,7 @@ export default function ReconciliationReviewStep({
                             <h3 className="text-base font-bold text-slate-900 dark:text-white">
                                 {isCompleted
                                     ? 'Reconciliation finalized.'
-                                    : isReadyToFinalize && allLinesResolved
+                                    : isReadyToFinalize
                                       ? 'Your statement and books agree.'
                                       : unmatchedStatementLines.length > 0
                                         ? `${unmatchedStatementLines.length} statement ${unmatchedStatementLines.length === 1 ? 'line still needs' : 'lines still need'} matching`
@@ -132,10 +138,10 @@ export default function ReconciliationReviewStep({
                             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                                 {isCompleted
                                     ? 'All matched ledger lines for this period are locked.'
-                                    : isReadyToFinalize && allLinesResolved
+                                    : isReadyToFinalize
                                       ? `All ${totalCount} lines are matched. Review the totals, then finalize.`
                                       : unmatchedStatementLines.length > 0
-                                        ? 'Match or ignore the remaining lines to bring the difference to zero before finalizing.'
+                                        ? 'Match or ignore each remaining line before finalizing.'
                                         : 'Review the ending balance or check matched entries to bring the difference to zero.'}
                             </p>
                         </div>
@@ -247,6 +253,7 @@ export default function ReconciliationReviewStep({
                                                 </div>
                                             </div>
                                             <div className="flex w-full shrink-0 items-center justify-end gap-3 sm:w-auto">
+                                                {withVoidedEntry.has(line.id) && <VoidedEntryBadge />}
                                                 <span
                                                     className={`tabular-figures font-mono text-xs font-semibold ${
                                                         line.amount.startsWith('-')
@@ -459,7 +466,11 @@ export default function ReconciliationReviewStep({
                                 </p>
                                 <ul className="space-y-1.5 text-xs">
                                     <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                                        <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                        {statementConfirmed ? (
+                                            <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                        ) : (
+                                            <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                        )}
                                         <span>Statement confirmed</span>
                                     </li>
                                     <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
@@ -538,7 +549,7 @@ export default function ReconciliationReviewStep({
                                 View matched entries
                             </button>
                         </>
-                    ) : isReadyToFinalize && !readOnly ? (
+                    ) : isReadyToFinalize && !readOnly && allowFinalize ? (
                         <>
                             <button
                                 type="button"
@@ -577,9 +588,11 @@ export default function ReconciliationReviewStep({
                                 Finalize reconciliation
                             </button>
                             <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
-                                {unmatchedStatementLines.length > 0
-                                    ? `Resolve the ${unmatchedStatementLines.length} remaining ${unmatchedStatementLines.length === 1 ? 'line' : 'lines'} first.`
-                                    : 'Bring the difference to zero first.'}
+                                {isReadyToFinalize
+                                    ? 'An owner, admin or accountant can finalize it.'
+                                    : unmatchedStatementLines.length > 0
+                                      ? `Resolve the ${unmatchedStatementLines.length} remaining ${unmatchedStatementLines.length === 1 ? 'line' : 'lines'} first.`
+                                      : 'Bring the difference to zero first.'}
                             </p>
                         </>
                     )}

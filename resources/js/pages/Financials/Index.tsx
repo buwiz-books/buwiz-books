@@ -2,7 +2,7 @@ import { Head, router, usePage } from '@inertiajs/react';
 import { Download, Printer } from 'lucide-react';
 import { useEffect, useState, useMemo } from 'react';
 import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
-import { buildReportCsv, downloadCsv } from '@/components/financials/csvExport';
+import { buildReportCsv, downloadCsv, reportCsvFilename } from '@/components/financials/csvExport';
 import {
     BalanceSheetView,
     CashFlowView,
@@ -62,8 +62,9 @@ export default function FinancialsIndex({
     const defaultStart = `${defaultToday.slice(0, 7)}-01`;
 
     const [activeTab, setActiveTab] = useState<FinancialReportTab>(initialTab);
-    const [dateFrom, setDateFrom] = useState(initialFrom || defaultStart);
-    const [dateTo, setDateTo] = useState(initialTo || defaultToday);
+    const loaded = { from: initialFrom || defaultStart, to: initialTo || defaultToday };
+    const [dateFrom, setDateFrom] = useState(loaded.from);
+    const [dateTo, setDateTo] = useState(loaded.to);
     useAssistantSource(
         useMemo<AssistantSource>(
             () => ({
@@ -106,6 +107,8 @@ export default function FinancialsIndex({
         );
     };
 
+    const csvFilename = reportCsvFilename(slug, activeTab, { loaded, selected: { from: dateFrom, to: dateTo } });
+
     const handleExportCsv = () => {
         const csv = buildReportCsv({
             tab: activeTab,
@@ -115,8 +118,8 @@ export default function FinancialsIndex({
             generalLedger,
             cashFlow,
         });
-        if (!csv) return;
-        downloadCsv(`${slug}-${activeTab}-${dateFrom}-to-${dateTo}.csv`, csv);
+        if (!csv || !csvFilename) return;
+        downloadCsv(csvFilename, csv);
     };
 
     return (
@@ -163,8 +166,9 @@ export default function FinancialsIndex({
                         </div>
                         <button
                             type="button"
+                            disabled={!csvFilename}
                             onClick={handleExportCsv}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                         >
                             <Download className="h-3.5 w-3.5" />
                             Export CSV

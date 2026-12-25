@@ -1,0 +1,159 @@
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mount } from '@/components/reconciliations/testMount';
+import type { WebhookDeliveryItem, WebhookEndpointItem, WorkspaceApiTokenItem } from '@/types/books';
+import WorkspaceSettings from './Settings';
+
+const showToast = vi.hoisted(() => vi.fn());
+
+vi.mock('react', async (original) => ({
+    ...(await original<object>()),
+    ...(await import('@/components/reconciliations/testMount')).testHooks,
+}));
+vi.mock('@inertiajs/react', () => ({
+    Head: 'title',
+    Link: 'a',
+    router: { reload: vi.fn() },
+    usePage: () => ({
+        props: { workspace: { slug: 'acme', role: 'owner', functional_currency: 'PHP', timezone: 'Asia/Manila' } },
+    }),
+    useForm: (data: object) => ({ data, setData: vi.fn(), errors: {}, processing: false }),
+}));
+vi.mock('@/layouts/AppLayout', () => ({ AppLayout: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
+vi.mock('@/components/ui/Modal', () => ({
+    Modal: ({ open, children, footer }: { open: boolean; children: ReactNode; footer?: ReactNode }) =>
+        open ? [children, footer] : null,
+}));
+vi.mock('@/components/ui/Combobox', () => ({ Combobox: () => null }));
+vi.mock('@/components/ui/MultiCheckboxCombobox', () => ({ MultiCheckboxCombobox: () => null }));
+
+const fetch = vi.fn();
+
+beforeEach(() => vi.stubGlobal('fetch', fetch));
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+});
+
+const hook: WebhookEndpointItem = {
+    id: 'hook',
+    url: 'https://example.com/hook',
+    events: ['journal.posted'],
+    is_active: true,
+    created_at: '2026-12-01T00:00:00Z',
+};
+const delivery: WebhookDeliveryItem = {
+    id: 'sent',
+    webhook_endpoint_id: 'hook',
+    event_name: 'journal.posted',
+    status: 'failed',
+    attempt_count: 1,
+    created_at: '2026-12-01T00:00:00Z',
+};
+const token: WorkspaceApiTokenItem = {
+    id: 'token',
+    name: 'Tax export',
+    token_last4: '1234',
+    scopes: ['tax:read'],
+    created_at: '2026-12-01T00:00:00Z',
+};
+
+type Page = ReturnType<typeof mount>;
+
+const actions: Array<[string, 'webhooks' | 'tokens', (page: Page) => void]> = [
+    [
+        'Could not create webhook endpoint',
+        'webhooks',
+        (page) => {
+            page.click('Add Endpoint');
+            page.change('webhook-url', 'https://example.com/other');
+            page.click('Create Webhook');
+        },
+    ],
+    ['Could not update webhook endpoint', 'webhooks', (page) => page.click('Pause')],
+    [
+        'Could not delete webhook endpoint',
+        'webhooks',
+        (page) => {
+            const remove = page.find((props) => props['aria-label'] === `Delete webhook ${hook.url}`);
+            (remove.onClick as () => void)();
+            page.click('Delete Webhook');
+        },
+    ],
+    ['Could not replay webhook delivery', 'webhooks', (page) => page.click('Replay')],
+    ['Could not load webhook deliveries', 'webhooks', (page) => page.click('Deliveries')],
+    [
+        'Could not create API token',
+        'tokens',
+        (page) => {
+            page.click('New API Token');
+            page.change('api-token-name', 'Second');
+            page.click('Generate Token');
+        },
+    ],
+    [
+        'Could not revoke API token',
+        'tokens',
+        (page) => {
+            page.click('Revoke');
+            page.click('Revoke Token');
+        },
+    ],
+];
+
+it.each(actions)("%s: shows the server's reason, or only this when there is none", async (general, tab, run) => {
+    const shown = async () => {
+        showToast.mockClear();
+        const loads = general.includes('load');
+        const page = mount(
+            <WorkspaceSettings
+                initialTab={tab}
+                countryCodes={[]}
+                webhooks={[hook]}
+                apiTokens={[token]}
+                initialWebhookDeliveries={loads ? {} : { hook: [delivery] }}
+                initialExpandedWebhookId={loads ? null : 'hook'}
+            />,
+        );
+        run(page);
+        await vi.waitFor(() => expect(showToast).toHaveBeenCalled());
+        return showToast.mock.lastCall?.[0];
+    };
+    fetch.mockResolvedValueOnce(Response.json({ message: 'Ask an owner' }, { status: 422 }));
+    expect(await shown()).toBe('Ask an owner');
+    fetch.mockResolvedValueOnce(Response.json({ message: 'Server Error' }, { status: 500 }));
+    expect(await shown()).toBe(general);
+    fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await shown()).toBe(general);
+});
+
+it('says when a waiting delivery is tried again', () => {
+    const replay = (change: Partial<WebhookDeliveryItem>, is_active = true) => {
+        const page = mount(
+            <WorkspaceSettings
+                initialTab="webhooks"
+                countryCodes={[]}
+                webhooks={[{ ...hook, is_active }]}
+                initialWebhookDeliveries={{ hook: [{ ...delivery, status: 'pending', ...change }] }}
+                initialExpandedWebhookId="hook"
+            />,
+        );
+        const { disabled, title } = page.find((props) => /replay|deliver|next try/i.test(String(props.title)));
+        return { text: page.text(), disabled, title };
+    };
+    const next = 'Next try at 2026-12-01 01:05:09 UTC';
+    const next_retry_at = '2026-12-01T01:05:09.123456Z';
+
+    const waiting = replay({ next_retry_at });
+    expect(waiting.text).toContain(next);
+    expect(waiting).toMatchObject({ disabled: true, title: next });
+
+    const queued = replay({ next_retry_at: null });
+    expect(queued.text).not.toContain('Next try');
+    expect(queued).toMatchObject({ disabled: true, title: 'Delivery is already queued' });
+
+    const paused = replay({ next_retry_at }, false);
+    expect(paused.text).not.toContain('Next try');
+    expect(paused).toMatchObject({ disabled: true, title: 'Resume endpoint before replaying deliveries' });
+});

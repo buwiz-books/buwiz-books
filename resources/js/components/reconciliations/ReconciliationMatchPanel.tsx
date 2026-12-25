@@ -24,6 +24,7 @@ import type {
 } from '@/types/books';
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
+import { statementLineIdsWithVoidedEntry } from './helpers';
 import ReconciliationExceptionsTab from './ReconciliationExceptionsTab';
 import {
     ReconciliationMatchPreviewCard,
@@ -40,6 +41,7 @@ import {
     type ReconciliationMatchReceipt,
     type ReconciliationUnmatchPreview,
 } from './reconciliationMatchApproval';
+import { VoidedEntryBadge } from './StatementLinesList';
 
 interface ReconciliationMatchPanelProps {
     reconciliation: ReconciliationDetail;
@@ -137,6 +139,7 @@ export default function ReconciliationMatchPanel({
     const [unmatchPreview, setUnmatchPreview] = useState<ReconciliationUnmatchPreview | null>(null);
     const [lastUnmatchReceipt, setLastUnmatchReceipt] = useState<ReconciliationMatchReceipt | null>(null);
 
+    const withVoidedEntry = statementLineIdsWithVoidedEntry(reconciliation.matches);
     const receiptsByStatementLine = gatedReceiptsByStatementLine ?? localReceiptsByStatementLine;
 
     function saveReceipt(receipt: ReconciliationMatchReceipt) {
@@ -437,53 +440,74 @@ export default function ReconciliationMatchPanel({
                                 </div>
 
                                 {/* Matched state */}
-                                {selectedStatementLine.status === 'matched' && matchedLedgerLine ? (
+                                {selectedStatementLine.status === 'matched' && (matchedLedgerLine || matchedRecord) ? (
                                     <div className="space-y-3">
-                                        <div className="overflow-hidden rounded-xl border border-emerald-200 bg-white dark:border-emerald-800/60 dark:bg-slate-900">
-                                            <div className="p-3">
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                                                        Bank statement
-                                                    </span>
-                                                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                                        Matched
+                                        {matchedLedgerLine ? (
+                                            <div className="overflow-hidden rounded-xl border border-emerald-200 bg-white dark:border-emerald-800/60 dark:bg-slate-900">
+                                                <div className="p-3">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                                                            Bank statement
+                                                        </span>
+                                                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                                            Matched
+                                                        </span>
+                                                    </div>
+                                                    <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
+                                                        {selectedStatementLine.description}
+                                                    </p>
+                                                    <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px]">
+                                                        <span className="truncate text-slate-500 dark:text-slate-400">
+                                                            {selectedStatementLine.reference ||
+                                                                selectedStatementLine.transaction_date}
+                                                        </span>
+                                                        <span className="tabular-figures shrink-0 font-bold text-slate-900 dark:text-white">
+                                                            {formatMoney(selectedStatementLine.amount, currency)}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="relative flex items-center justify-center border-y border-emerald-100 bg-emerald-50/40 py-1 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+                                                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#1E7E5F] ring-1 ring-emerald-200 dark:bg-slate-800 dark:text-emerald-300 dark:ring-emerald-800">
+                                                        <Link2 className="h-3 w-3" />
                                                     </span>
                                                 </div>
-                                                <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
-                                                    {selectedStatementLine.description}
-                                                </p>
-                                                <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px]">
-                                                    <span className="truncate text-slate-500 dark:text-slate-400">
-                                                        {selectedStatementLine.reference ||
-                                                            selectedStatementLine.transaction_date}
+                                                <div className="bg-emerald-50/30 p-3 dark:bg-emerald-950/10">
+                                                    <span className="text-[10px] font-semibold tracking-wider text-[#1E7E5F] uppercase dark:text-emerald-400">
+                                                        Journal · {matchedLedgerLine.entry_number}
                                                     </span>
-                                                    <span className="tabular-figures shrink-0 font-bold text-slate-900 dark:text-white">
+                                                    <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
+                                                        {matchedLedgerLine.description ||
+                                                            matchedLedgerLine.entry_number}
+                                                    </p>
+                                                    <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px]">
+                                                        <span className="truncate text-slate-500 dark:text-slate-400">
+                                                            {matchedLedgerLine.reference ||
+                                                                matchedLedgerLine.entry_date}
+                                                        </span>
+                                                        <span className="tabular-figures shrink-0 font-bold text-slate-900 dark:text-white">
+                                                            {formatMoney(matchedLedgerLine.signed_amount, currency)}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-800/60 dark:bg-amber-950/20">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                                        {matchedRecord?.entry_status === 'void'
+                                                            ? 'This entry was voided'
+                                                            : 'The matched entry is not in the ledger list'}
+                                                    </span>
+                                                    <span className="tabular-figures shrink-0 font-mono text-[11px] font-bold text-slate-900 dark:text-white">
                                                         {formatMoney(selectedStatementLine.amount, currency)}
                                                     </span>
                                                 </div>
-                                            </div>
-                                            <div className="relative flex items-center justify-center border-y border-emerald-100 bg-emerald-50/40 py-1 dark:border-emerald-900/60 dark:bg-emerald-950/20">
-                                                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#1E7E5F] ring-1 ring-emerald-200 dark:bg-slate-800 dark:text-emerald-300 dark:ring-emerald-800">
-                                                    <Link2 className="h-3 w-3" />
-                                                </span>
-                                            </div>
-                                            <div className="bg-emerald-50/30 p-3 dark:bg-emerald-950/10">
-                                                <span className="text-[10px] font-semibold tracking-wider text-[#1E7E5F] uppercase dark:text-emerald-400">
-                                                    Journal · {matchedLedgerLine.entry_number}
-                                                </span>
-                                                <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
-                                                    {matchedLedgerLine.description || matchedLedgerLine.entry_number}
+                                                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                                                    Unmatch it, then match this line to the right entry.
                                                 </p>
-                                                <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px]">
-                                                    <span className="truncate text-slate-500 dark:text-slate-400">
-                                                        {matchedLedgerLine.reference || matchedLedgerLine.entry_date}
-                                                    </span>
-                                                    <span className="tabular-figures shrink-0 font-bold text-slate-900 dark:text-white">
-                                                        {formatMoney(matchedLedgerLine.signed_amount, currency)}
-                                                    </span>
-                                                </div>
                                             </div>
-                                        </div>
+                                        )}
 
                                         {activeReceipt && (
                                             <ReconciliationMatchReceiptCard
@@ -833,6 +857,7 @@ export default function ReconciliationMatchPanel({
                                             <p className="mt-0.5 truncate text-xs font-medium text-slate-800 dark:text-slate-200">
                                                 {line.description}
                                             </p>
+                                            {withVoidedEntry.has(line.id) && <VoidedEntryBadge />}
                                         </button>
                                     ))}
                                 </div>

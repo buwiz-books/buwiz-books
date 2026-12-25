@@ -5,7 +5,6 @@ pub mod benchmark;
 pub mod extraction;
 pub mod pdf;
 
-use std::collections::HashMap;
 use std::io::Cursor;
 use std::time::Duration;
 
@@ -14,8 +13,10 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use laravel::db::{self, Json};
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 use self::extraction::{
     AccountCandidate, ExtractionPage, ExtractionStatus, PROMPT_VERSION, PageInput, PageReading, StatementExtraction,
@@ -37,8 +38,12 @@ pub const STATEMENT_EXTRACTION: AiTask = AiTask {
 };
 pub const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 const MAX_SOURCE_PIXELS: u32 = 12_000;
+const MAX_PICTURE_PIXELS: u64 = 60_000_000;
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
+const MAX_DECODED_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_EDGE: u32 = 2000;
+const DECODE_WAIT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_DECODES: usize = 2;
 // Dense statements can legitimately take most of a minute to emit thousands of structured
 // tokens. `send` also caps the whole provider call at twice this value, including its retries.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -54,6 +59,8 @@ deposits and credits; never compute or guess values, use null when a value is no
 account_mask_last4 is the last four digits of the account or card number. For every transaction row \
 give bbox as [ymin, xmin, ymax, xmax] on a 0-1000 scale of the page, tightly covering that row only. \
 List rows in printed order. If the page is not a statement return an empty lines array.";
+
+static DECODE_SLOTS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_DECODES);
 
 #[derive(Debug, Clone)]
 pub struct NormalizedImage {
@@ -81,6 +88,13 @@ pub fn normalize_image(bytes: &[u8]) -> laravel::Result<NormalizedImage> {
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(unreadable)?;
+    // The decoder's own limits don't count the picture it hands back.
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_PICTURE_PIXELS || decoder.total_bytes() > MAX_DECODED_BYTES {
+        return Err(laravel::Error::msg(
+            "The picture has too many pixels to read; upload a smaller one",
+        ));
+    }
     let orientation = decoder.orientation().map_err(unreadable)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
     image.apply_orientation(orientation);
@@ -197,6 +211,13 @@ fn consistent_completed_page_model(pages: &[PageRow]) -> Option<String> {
     }
 }
 
+fn first_page_rejected(pages: &[PageRow]) -> bool {
+    pages
+        .first()
+        .and_then(|page| page.result.as_ref())
+        .is_some_and(|Json(reading)| !reading.is_statement)
+}
+
 #[derive(db::FromRow)]
 struct ExtractionRow {
     status: String,
@@ -208,13 +229,9 @@ struct ExtractionRow {
 }
 
 #[derive(db::FromRow)]
-struct IdRow {
-    id: Uuid,
-}
-
-#[derive(db::FromRow)]
 struct ClosingRow {
     financial_account_id: Uuid,
+    statement_end_date: Date,
     statement_ending_balance: Decimal,
 }
 
@@ -234,7 +251,34 @@ pub struct StatementExtractionStart {
     pub reused: bool,
 }
 
+/// Decodes an uploaded picture away from the request threads, a few at a time.
+async fn decode_in_turn(bytes: Vec<u8>) -> laravel::Result<NormalizedImage> {
+    let Ok(Ok(slot)) = tokio::time::timeout(DECODE_WAIT, DECODE_SLOTS.acquire()).await else {
+        return Err(laravel::Error::msg(
+            "Picture preparation is busy; retry the upload in a few seconds",
+        ));
+    };
+    // The decode keeps its slot until it ends, also when the request is gone before that.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        normalize_image(&bytes)
+    })
+    .await?
+}
+
 impl StatementReading {
+    /// Prepares an uploaded picture for a read. Returns `None`, without decoding it, when the
+    /// workspace has no vision model.
+    pub async fn prepare_image(workspace_id: Uuid, bytes: Vec<u8>) -> laravel::Result<Option<NormalizedImage>> {
+        if !Ai::for_workspace(workspace_id, None)
+            .has_candidate(STATEMENT_EXTRACTION)
+            .await?
+        {
+            return Ok(None);
+        }
+        decode_in_turn(bytes).await.map(Some)
+    }
+
     /// Stores the uploaded pages and queues the read. Returns `None` when the
     /// workspace has no vision model, so callers keep the manual flow.
     pub async fn start(
@@ -289,44 +333,6 @@ impl StatementReading {
             hex::encode(hasher.finalize())
         };
 
-        let existing = file_sha256.clone();
-        let current_prompt_version = PROMPT_VERSION;
-        let reused: Option<IdRow> = if force_re_read {
-            None
-        } else {
-            with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
-                db::query!(
-                    "SELECT id FROM statement_extractions
-                 WHERE workspace_id = {workspace_id} AND file_sha256 = {existing}
-                   AND prompt_version = {current_prompt_version}
-                   AND status IN ('processing', 'completed') AND expires_at > now()
-                 ORDER BY created_at DESC LIMIT 1"
-                )
-                .select_one_as()
-                .await
-            })
-            .await?
-        };
-        if let Some(row) = reused {
-            let reused_id = row.id;
-            if let Some(bytes) = file_data {
-                with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
-                    db::query!(
-                        "UPDATE statement_extractions
-                         SET file_data = {bytes}, updated_at = now()
-                         WHERE workspace_id = {workspace_id} AND id = {reused_id} AND file_data IS NULL"
-                    )
-                    .update()
-                    .await
-                })
-                .await?;
-            }
-            return Ok(Some(StatementExtractionStart {
-                extraction_id: reused_id,
-                reused: true,
-            }));
-        }
-
         let id = str::uuid();
         let filename = filename.to_string();
         let content_type = content_type.to_string();
@@ -344,7 +350,26 @@ impl StatementReading {
                 })
                 .collect(),
         ));
-        with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+        let reused = with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            // Uploads of the same file take turns, so the second one finds the read that the first one starts.
+            let lock_key = format!("statement-upload:{workspace_id}:{file_sha256}");
+            db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+                .statement()
+                .await?;
+            if !force_re_read
+                && let Some(reused_id) = Self::reusable_read(workspace_id, &file_sha256).await?
+            {
+                if let Some(bytes) = file_data {
+                    db::query!(
+                        "UPDATE statement_extractions
+                         SET file_data = {bytes}, updated_at = now()
+                         WHERE workspace_id = {workspace_id} AND id = {reused_id} AND file_data IS NULL"
+                    )
+                    .update()
+                    .await?;
+                }
+                return Ok(Some(reused_id));
+            }
             db::query!(
                 "INSERT INTO statement_extractions
                      (id, workspace_id, uploaded_by, file_sha256, filename, content_type, file_data, page_count, prompt_version, result)
@@ -365,9 +390,15 @@ impl StatementReading {
                 .insert()
                 .await?;
             }
-            Ok(())
+            Ok(None)
         })
         .await?;
+        if let Some(extraction_id) = reused {
+            return Ok(Some(StatementExtractionStart {
+                extraction_id,
+                reused: true,
+            }));
+        }
 
         ExtractStatementJob {
             workspace_id,
@@ -379,6 +410,23 @@ impl StatementReading {
             extraction_id: id,
             reused: false,
         }))
+    }
+
+    /// An unfinished read is reused for one hour; after that a new upload starts a new read.
+    /// A finished read without lines is reused only when there is no other.
+    async fn reusable_read(workspace_id: Uuid, file_sha256: &str) -> laravel::Result<Option<Uuid>> {
+        let prompt_version = PROMPT_VERSION;
+        db::query!(
+            "SELECT id FROM statement_extractions
+             WHERE workspace_id = {workspace_id} AND file_sha256 = {file_sha256}
+               AND prompt_version = {prompt_version}
+               AND (status = 'completed' OR (status = 'processing' AND created_at > now() - interval '1 hour'))
+               AND expires_at > now()
+             ORDER BY (status = 'completed' AND COALESCE(result -> 'lines', '[]'::jsonb) = '[]'::jsonb), created_at DESC
+             LIMIT 1"
+        )
+        .scalar()
+        .await
     }
 
     /// Reads every pending page, then validates and stores the result. Pages
@@ -395,7 +443,11 @@ impl StatementReading {
         let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
 
-        for page in pages.iter_mut().filter(|page| page.status == "pending") {
+        let already_rejected = first_page_rejected(&pages);
+        for page in pages
+            .iter_mut()
+            .filter(|page| !already_rejected && page.status == "pending")
+        {
             let image = NormalizedImage {
                 png: page.png.clone().unwrap_or_default(),
                 width: page.width as u32,
@@ -438,13 +490,10 @@ impl StatementReading {
         }
 
         let completed_page_model = consistent_completed_page_model(&pages);
-        let first_page_rejected = pages
-            .first()
-            .and_then(|page| page.result.as_ref())
-            .is_some_and(|Json(reading)| !reading.is_statement);
+        let rejected = first_page_rejected(&pages);
         let inputs: Vec<PageInput> = pages
             .into_iter()
-            .filter(|page| !first_page_rejected || page.page_index == 0)
+            .filter(|page| !rejected || page.page_index == 0)
             .map(|page| PageInput {
                 index: page.page_index,
                 width: page.width,
@@ -455,7 +504,14 @@ impl StatementReading {
 
         let text_lines = if extraction.content_type == "application/pdf" {
             match extraction.file_data.as_deref() {
-                Some(bytes) => pdf_text_evidence(read_text_layer(bytes).await?),
+                Some(bytes) => match read_text_layer(bytes).await {
+                    Ok(text) => pdf_text_evidence(text),
+                    // The text layer only adds evidence to pages that are already read and paid for.
+                    Err(error) => {
+                        tracing::warn!(%extraction_id, %error, "statement text layer could not be read");
+                        Vec::new()
+                    }
+                },
                 None => Vec::new(),
             }
         } else {
@@ -466,9 +522,15 @@ impl StatementReading {
             FinancialAccountService::list(workspace_id).await
         })
         .await?;
-        let closings = Self::previous_closings(workspace_id).await?;
+        let closings = Self::completed_closings(workspace_id).await?;
+        let previous_closing = |account_id: Uuid, start: Date| {
+            closings
+                .iter()
+                .find(|closing| closing.financial_account_id == account_id && closing.statement_end_date <= start)
+                .map(|closing| closing.statement_ending_balance.clone())
+        };
         let accounts: Vec<AccountCandidate> = accounts.iter().map(AccountCandidate::from).collect();
-        let mut result = assemble_with_text_lines(&inputs, &accounts, |id| closings.get(&id).cloned(), &text_lines);
+        let mut result = assemble_with_text_lines(&inputs, &accounts, previous_closing, &text_lines);
         result.model = completed_page_model;
         Self::finish(workspace_id, extraction_id, &result, None).await?;
         Ok(result)
@@ -719,22 +781,49 @@ impl StatementReading {
         Ok(())
     }
 
-    async fn previous_closings(workspace_id: Uuid) -> laravel::Result<HashMap<Uuid, Decimal>> {
-        let rows: Vec<ClosingRow> =
-            with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
-                db::query!(
-                    "SELECT DISTINCT ON (financial_account_id) financial_account_id, statement_ending_balance
+    /// The closing balances of every completed reconciliation, newest first.
+    async fn completed_closings(workspace_id: Uuid) -> laravel::Result<Vec<ClosingRow>> {
+        with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
+            db::query!(
+                "SELECT financial_account_id, statement_end_date, statement_ending_balance
                  FROM reconciliations
                  WHERE workspace_id = {workspace_id} AND status = 'completed'
-                 ORDER BY financial_account_id, statement_end_date DESC"
-                )
-                .select_as()
+                 ORDER BY statement_end_date DESC, completed_at DESC"
+            )
+            .select_as()
+            .await
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_decodes_take_turns() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut picture = Vec::new();
+            DynamicImage::new_rgb8(20, 10)
+                .write_to(&mut Cursor::new(&mut picture), ImageFormat::Png)
+                .unwrap();
+            let slots = DECODE_SLOTS
+                .acquire_many(MAX_CONCURRENT_DECODES as u32)
                 .await
-            })
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.financial_account_id, row.statement_ending_balance))
-            .collect())
+                .expect("every slot");
+            let error = decode_in_turn(picture.clone())
+                .await
+                .expect_err("a picture must wait while every slot is taken");
+            assert!(error.to_string().contains("busy"));
+            drop(slots);
+            let image = decode_in_turn(picture).await.expect("a free slot");
+            assert_eq!((image.width, image.height), (20, 10));
+            assert_eq!(DECODE_SLOTS.available_permits(), MAX_CONCURRENT_DECODES);
+        });
     }
 }

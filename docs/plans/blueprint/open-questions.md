@@ -20,6 +20,7 @@ The owner has not confirmed these. The plan is written on them. Each one is easy
 | D-08 | The older chat is off on a live server. | Step 1, pull request 11 | |
 | D-09 | "Always ask me above" starts at 20,000. | Step 3 | |
 | D-10 | The few fixed screens of step 1 look like the page "One evening". | Step 1, pull requests 6, 9 and 13 | A look at that page |
+| D-11 | When a person is removed from a business, the hourly task deletes their private assistant threads, memories and runs in that business. Nobody else can read them. | The assistant, already built | The owner can overrule it |
 
 ## Not decided
 

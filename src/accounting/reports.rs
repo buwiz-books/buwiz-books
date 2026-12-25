@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
 
 use crate::accounting::ledger_read::JournalRef;
@@ -31,6 +31,12 @@ pub fn mtd_range_in_timezone(now: Timestamp, tz_name: &str) -> (Date, Date) {
     let today = date_in_timezone(now, tz_name);
     let first_of_month = Date::new(today.year(), today.month(), 1).unwrap_or(today);
     (first_of_month, today)
+}
+
+/// First day of the fiscal year that holds `date`, for fiscal years that start in `start_month` (1 to 12).
+fn fiscal_year_start(date: Date, start_month: i16) -> laravel::Result<Date> {
+    let year = date.year() - i16::from(i16::from(date.month()) < start_month);
+    Ok(Date::new(year, i8::try_from(start_month)?, 1)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,14 +199,14 @@ impl FromStr for CanonicalSubtype {
             "percentage_tax_withheld" => Ok(Self::PercentageTaxWithheld),
             "fixed_asset" | "fixed_assets" => Ok(Self::FixedAsset),
             "accumulated_depreciation" => Ok(Self::AccumulatedDepreciation),
-            "intangible_asset" | "intangible_assets" => Ok(Self::IntangibleAsset),
-            "investment" | "investments" => Ok(Self::Investment),
+            "intangible_asset" | "intangible_assets" | "goodwill" => Ok(Self::IntangibleAsset),
+            "investment" | "investments" | "other_long_term_assets" | "shareholder_loans" => Ok(Self::Investment),
             "accounts_payable" => Ok(Self::AccountsPayable),
             "credit_card" => Ok(Self::CreditCard),
             "credit_cards" => Ok(Self::CreditCards),
             "tax_liability" => Ok(Self::TaxLiability),
             "short_term_loan" | "short_term_debt" => Ok(Self::ShortTermLoan),
-            "long_term_debt" => Ok(Self::LongTermDebt),
+            "long_term_debt" | "convertible_notes" | "other_long_term_liabilities" => Ok(Self::LongTermDebt),
             "owner_equity" => Ok(Self::OwnerEquity),
             "owner_draw" => Ok(Self::OwnerDraw),
             "common_stock" => Ok(Self::CommonStock),
@@ -224,6 +230,10 @@ impl FromStr for CanonicalSubtype {
 }
 
 pub fn classify_cash_flow_section(account_type: &str, subtype: Option<&str>) -> CashFlowSection {
+    // The same name is a loan to an owner on an asset account and a loan from an owner on a liability account.
+    if (account_type, subtype) == ("liability", Some("shareholder_loans")) {
+        return CashFlowSection::Financing;
+    }
     if let Some(raw) = subtype
         && let Ok(parsed) = raw.parse::<CanonicalSubtype>()
     {
@@ -301,6 +311,9 @@ pub struct BalanceSheetReport {
     pub assets: Vec<AccountAmountRow>,
     pub liabilities: Vec<AccountAmountRow>,
     pub equity: Vec<AccountAmountRow>,
+    /// Profit of the fiscal years before the one that holds `as_of`.
+    pub retained_earnings: Decimal,
+    /// Profit from the first day of that fiscal year up to `as_of`.
     pub current_earnings: Decimal,
     pub total_assets: Decimal,
     pub total_liabilities: Decimal,
@@ -387,6 +400,16 @@ pub struct UnlabelledIncome {
     pub gross_amount: Decimal,
 }
 
+/// Tax on a mapped VAT or withholding account that has no tax code. The totals count only lines with a code, so this
+/// amount is listed next to them.
+#[derive(Debug, Clone, Serialize, db::FromRow)]
+pub struct UncodedTaxAccount {
+    pub account_id: Uuid,
+    pub account_number: String,
+    pub account_name: String,
+    pub amount: Decimal,
+}
+
 /// An asset or liability account that has lines with a tax code but is not a tax account. Its lines count as the
 /// taxed amount, so it is reported in case it holds the tax itself.
 #[derive(Debug, Clone, Serialize)]
@@ -430,6 +453,7 @@ pub struct TaxSummaryReport {
     pub unlabelled_income: Vec<UnlabelledIncome>,
     pub tax_code_aggregates: Vec<TaxCodeAggregate>,
     pub tagged_other_accounts: Vec<TaggedAccount>,
+    pub uncoded_tax_accounts: Vec<UncodedTaxAccount>,
     /// Income tax withheld by customers.
     pub creditable_withholdings: Decimal,
     pub percentage_tax_withheld: Decimal,
@@ -815,22 +839,41 @@ impl ReportService {
 
     /// Balance Sheet as of `as_of`, from posted journals only, like every other report.
     pub async fn balance_sheet(workspace_id: Uuid, as_of: Date) -> laravel::Result<BalanceSheetReport> {
-        let raw_rows: Vec<AccountAggRow> = db::query!(
+        #[derive(db::FromRow)]
+        struct BalanceRow {
+            account_id: Uuid,
+            account_number: String,
+            account_name: String,
+            account_type: String,
+            subtype: Option<String>,
+            total_debit: Decimal,
+            total_credit: Decimal,
+            earlier_net_credit: Decimal,
+        }
+
+        let start_month: i16 = db::query!("SELECT fiscal_year_start_month FROM workspaces WHERE id = {workspace_id}")
+            .scalar()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+        let fiscal_start = fiscal_year_start(as_of, start_month)?;
+
+        let raw_rows: Vec<BalanceRow> = db::query!(
             "SELECT a.id AS account_id,
                     a.account_number,
                     a.name AS account_name,
                     a.account_type,
                     a.subtype,
-                    a.normal_balance,
                     COALESCE(SUM(jl.debit), 0) AS total_debit,
-                    COALESCE(SUM(jl.credit), 0) AS total_credit
+                    COALESCE(SUM(jl.credit), 0) AS total_credit,
+                    COALESCE(SUM(jl.credit - jl.debit) FILTER (WHERE jh.entry_date < {fiscal_start}), 0)
+                        AS earlier_net_credit
              FROM accounts a
              INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
              INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
              WHERE a.workspace_id = {workspace_id}
                AND jh.entry_date <= {as_of}
                AND jh.status = 'posted'
-             GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype, a.normal_balance
+             GROUP BY a.id, a.account_number, a.name, a.account_type, a.subtype
              ORDER BY a.account_number ASC"
         )
         .select_as()
@@ -843,6 +886,7 @@ impl ReportService {
         let mut total_assets = Decimal::from(0);
         let mut total_liabilities = Decimal::from(0);
         let mut equity_accounts_total = Decimal::from(0);
+        let mut retained_earnings = Decimal::from(0);
         let mut current_earnings = Decimal::from(0);
 
         for r in raw_rows {
@@ -884,13 +928,14 @@ impl ReportService {
                     });
                 }
                 "revenue" | "cost_of_revenue" | "expense" | "other_income" | "other_expense" => {
-                    current_earnings += r.total_credit - r.total_debit;
+                    current_earnings += r.total_credit - r.total_debit - r.earlier_net_credit.clone();
+                    retained_earnings += r.earlier_net_credit;
                 }
                 _ => {}
             }
         }
 
-        let total_equity = equity_accounts_total + current_earnings.clone();
+        let total_equity = equity_accounts_total + retained_earnings.clone() + current_earnings.clone();
         let liabilities_and_equity = total_liabilities.clone() + total_equity.clone();
         let out_of_balance_amount = total_assets.clone() - liabilities_and_equity.clone();
         let is_balanced = out_of_balance_amount == Decimal::from(0);
@@ -903,6 +948,7 @@ impl ReportService {
             assets,
             liabilities,
             equity,
+            retained_earnings,
             current_earnings,
             total_assets,
             total_liabilities,
@@ -1126,6 +1172,25 @@ impl ReportService {
         out
     }
 
+    /// Asset accounts that are linked as a bank, cash or e-wallet account. They hold cash, whatever their subtype is.
+    async fn linked_cash_accounts(workspace_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
+        #[derive(db::FromRow)]
+        struct IdRow {
+            id: Uuid,
+        }
+        let rows: Vec<IdRow> = db::query!(
+            "SELECT a.id
+             FROM accounts a
+             INNER JOIN financial_accounts fa ON fa.account_id = a.id AND fa.workspace_id = {workspace_id}
+             WHERE a.workspace_id = {workspace_id}
+               AND a.account_type = 'asset'
+               AND fa.account_kind IN ('bank', 'cash', 'ewallet')"
+        )
+        .select_as()
+        .await?;
+        Ok(rows.into_iter().map(|r| r.id).collect())
+    }
+
     /// Indirect-method Cash Flow Statement over posted journals in `[from, to]`.
     /// Derives `beginning_cash` from actual posted cash/bank balances prior to `from` (never 0)
     /// and exhaustively classifies every canonical subtype.
@@ -1133,6 +1198,11 @@ impl ReportService {
         if to < from {
             return Err(laravel::Error::msg("Report end date must be on or after start date"));
         }
+
+        let linked_cash = Self::linked_cash_accounts(workspace_id).await?;
+        let is_cash = |r: &AccountAggRow| {
+            linked_cash.contains(&r.account_id) || is_cash_account(&r.account_type, r.subtype.as_deref())
+        };
 
         let prior_rows: Vec<AccountAggRow> = db::query!(
             "SELECT a.id AS account_id,
@@ -1156,7 +1226,7 @@ impl ReportService {
 
         let mut beginning_cash = Decimal::from(0);
         for r in prior_rows {
-            if is_cash_account(&r.account_type, r.subtype.as_deref()) {
+            if is_cash(&r) {
                 beginning_cash += r.total_debit - r.total_credit;
             }
         }
@@ -1202,7 +1272,11 @@ impl ReportService {
                 continue;
             }
 
-            let section = classify_cash_flow_section(&r.account_type, r.subtype.as_deref());
+            let section = if is_cash(&r) {
+                CashFlowSection::Cash
+            } else {
+                classify_cash_flow_section(&r.account_type, r.subtype.as_deref())
+            };
             match section {
                 CashFlowSection::Cash => {
                     period_cash_delta += r.total_debit - r.total_credit;
@@ -1488,6 +1562,41 @@ impl TaxExportService {
             });
         }
 
+        let reversed_entries = Self::reversed_entries(workspace_id, from, to).await?;
+
+        // Tax is a debit on an asset or a credit on a liability. The other side is the payment of the tax, which has no
+        // code. A reversed entry takes back the side of its first entry.
+        let mut uncoded_tax_accounts: Vec<UncodedTaxAccount> = db::query!(
+            "SELECT a.id AS account_id,
+                    a.account_number,
+                    a.name AS account_name,
+                    SUM(CASE WHEN jh.id = ANY(string_to_array({reversed_entries}, ',')::uuid[])
+                             THEN CASE a.account_type WHEN 'asset' THEN -jl.credit ELSE -jl.debit END
+                             ELSE CASE a.account_type WHEN 'asset' THEN jl.debit ELSE jl.credit END
+                        END) AS amount
+             FROM journal_lines jl
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             INNER JOIN accounts a ON a.id = jl.account_id
+             WHERE jl.workspace_id = {workspace_id}
+               AND jl.tax_code_id IS NULL
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND a.account_type IN ('asset', 'liability')
+               AND EXISTS (
+                   SELECT 1 FROM category_mappings cm
+                   WHERE cm.workspace_id = {workspace_id}
+                     AND cm.mapping_type = 'tax'
+                     AND cm.source_key IN ('input_vat', 'output_vat', 'withholding_tax_payable')
+                     AND cm.account_id = a.id
+               )
+             GROUP BY a.id, a.account_number, a.name
+             ORDER BY a.account_number ASC"
+        )
+        .select_as()
+        .await?;
+        uncoded_tax_accounts.retain(|a| a.amount != Decimal::from(0));
+
         #[derive(db::FromRow)]
         struct ControlDeltaRow {
             source_key: String,
@@ -1533,44 +1642,10 @@ impl TaxExportService {
             })
             .collect();
 
-        let creditable_withholdings: Option<Decimal> = db::query!(
-            "SELECT COALESCE(SUM(jl.debit - jl.credit), 0)
-             FROM journal_lines jl
-             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-             INNER JOIN accounts a ON a.id = jl.account_id
-             WHERE jl.workspace_id = {workspace_id}
-               AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
-               AND a.account_type = 'asset'
-               AND (a.subtype = 'cwt_asset'
-                    OR EXISTS (
-                        SELECT 1 FROM category_mappings cm
-                        WHERE cm.workspace_id = {workspace_id}
-                          AND cm.mapping_type = 'tax'
-                          AND cm.source_key IN ('cwt_receivable', 'withholding_tax_receivable')
-                          AND cm.account_id = a.id
-                    ))"
-        )
-        .scalar()
-        .await?;
-        let creditable_withholdings = creditable_withholdings.unwrap_or_else(|| Decimal::from(0));
-
-        let percentage_tax_withheld: Option<Decimal> = db::query!(
-            "SELECT COALESCE(SUM(jl.debit - jl.credit), 0)
-             FROM journal_lines jl
-             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-             INNER JOIN accounts a ON a.id = jl.account_id
-             WHERE jl.workspace_id = {workspace_id}
-               AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
-               AND a.account_type = 'asset'
-               AND a.subtype = 'percentage_tax_withheld'"
-        )
-        .scalar()
-        .await?;
-        let percentage_tax_withheld = percentage_tax_withheld.unwrap_or_else(|| Decimal::from(0));
+        let creditable_withholdings =
+            Self::withheld_by_customers(workspace_id, from, to, "cwt_asset", &reversed_entries).await?;
+        let percentage_tax_withheld =
+            Self::withheld_by_customers(workspace_id, from, to, "percentage_tax_withheld", &reversed_entries).await?;
 
         let net_vat_payable = output_vat_total.clone() - input_vat_total.clone();
         Ok(TaxSummaryReport {
@@ -1585,6 +1660,7 @@ impl TaxExportService {
             unlabelled_income,
             tax_code_aggregates,
             tagged_other_accounts: tagged_other_accounts.into_values().collect(),
+            uncoded_tax_accounts,
             creditable_withholdings,
             percentage_tax_withheld,
             ewt_payable_total,
@@ -1593,6 +1669,107 @@ impl TaxExportService {
             net_vat_payable,
             control_account_deltas,
         })
+    }
+
+    /// The posted entries of the period that book the opposite of their first entry, as ids with commas between them.
+    ///
+    /// Stored books can have a reversal of a reversal, so the side comes from the number of steps back to the first
+    /// entry: odd is reversed, even is the side of the first entry.
+    async fn reversed_entries(workspace_id: Uuid, from: Date, to: Date) -> laravel::Result<String> {
+        let ids: Option<String> = db::query!(
+            "WITH RECURSIVE chain AS (
+                 SELECT id, reverses_journal_id AS earlier_id, 1 AS steps
+                 FROM journal_headers
+                 WHERE workspace_id = {workspace_id}
+                   AND status = 'posted'
+                   AND entry_date >= {from}
+                   AND entry_date <= {to}
+                   AND reverses_journal_id IS NOT NULL
+                 UNION ALL
+                 SELECT chain.id, earlier.reverses_journal_id, chain.steps + 1
+                 FROM chain
+                 INNER JOIN journal_headers earlier ON earlier.id = chain.earlier_id
+                 WHERE earlier.workspace_id = {workspace_id}
+                   AND earlier.reverses_journal_id IS NOT NULL
+             )
+             SELECT COALESCE(string_agg(id::text, ','), '')
+             FROM (SELECT id FROM chain GROUP BY id HAVING MAX(steps) % 2 = 1) reversed"
+        )
+        .scalar()
+        .await?;
+        Ok(ids.unwrap_or_default())
+    }
+
+    /// Tax that customers withheld in the period, on the asset accounts with this subtype.
+    ///
+    /// An entry that takes the credit off a tax to pay uses it, so that entry and its reversal are left out. An entry
+    /// that also takes back income or Output VAT is a returned sale, which lowers the figure.
+    async fn withheld_by_customers(
+        workspace_id: Uuid,
+        from: Date,
+        to: Date,
+        subtype: &str,
+        reversed_entries: &str,
+    ) -> laravel::Result<Decimal> {
+        let withheld: Option<Decimal> = db::query!(
+            "SELECT COALESCE(SUM(jl.debit - jl.credit), 0)
+             FROM journal_lines jl
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             CROSS JOIN LATERAL (
+                 SELECT jh.id = ANY(string_to_array({reversed_entries}, ',')::uuid[]) AS is_reversed
+             ) side
+             INNER JOIN accounts a ON a.id = jl.account_id
+             WHERE jl.workspace_id = {workspace_id}
+               AND jh.status = 'posted'
+               AND jh.entry_date >= {from}
+               AND jh.entry_date <= {to}
+               AND a.account_type = 'asset'
+               AND (a.subtype = {subtype}
+                    OR ({subtype}::text = 'cwt_asset'
+                        AND EXISTS (
+                            SELECT 1 FROM category_mappings cm
+                            WHERE cm.workspace_id = {workspace_id}
+                              AND cm.mapping_type = 'tax'
+                              AND cm.source_key IN ('cwt_receivable', 'withholding_tax_receivable')
+                              AND cm.account_id = a.id
+                        )))
+               AND NOT (
+                   CASE WHEN side.is_reversed THEN jl.debit ELSE jl.credit END > 0
+                   AND EXISTS (
+                       SELECT 1 FROM journal_lines due
+                       INNER JOIN accounts payable ON payable.id = due.account_id
+                       WHERE due.workspace_id = {workspace_id}
+                         AND due.journal_header_id = jh.id
+                         AND CASE WHEN side.is_reversed THEN due.credit ELSE due.debit END > 0
+                         AND payable.account_type = 'liability'
+                         AND (payable.subtype = 'tax_liability'
+                              OR EXISTS (
+                                  SELECT 1 FROM category_mappings cm
+                                  WHERE cm.workspace_id = {workspace_id}
+                                    AND cm.mapping_type = 'tax'
+                                    AND cm.account_id = payable.id
+                              ))
+                         AND NOT EXISTS (
+                             SELECT 1 FROM category_mappings cm
+                             WHERE cm.workspace_id = {workspace_id}
+                               AND cm.mapping_type = 'tax'
+                               AND cm.source_key = 'output_vat'
+                               AND cm.account_id = payable.id
+                         )
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_lines sold
+                       INNER JOIN accounts income ON income.id = sold.account_id
+                       WHERE sold.workspace_id = {workspace_id}
+                         AND sold.journal_header_id = jh.id
+                         AND CASE WHEN side.is_reversed THEN sold.credit ELSE sold.debit END > 0
+                         AND income.account_type IN ('revenue', 'other_income')
+                   )
+               )"
+        )
+        .scalar()
+        .await?;
+        Ok(withheld.unwrap_or_else(|| Decimal::from(0)))
     }
 }
 
@@ -1630,13 +1807,15 @@ impl ReportService {
         // Posted cash balance up to as_of, over the same accounts as the Cash Flow statement
         #[derive(db::FromRow)]
         struct CashRow {
+            account_id: Uuid,
             account_type: String,
             subtype: Option<String>,
             total_debit: Decimal,
             total_credit: Decimal,
         }
         let cash_rows: Vec<CashRow> = db::query!(
-            "SELECT a.account_type,
+            "SELECT a.id AS account_id,
+                    a.account_type,
                     a.subtype,
                     COALESCE(SUM(jl.debit), 0) AS total_debit,
                     COALESCE(SUM(jl.credit), 0) AS total_credit
@@ -1646,13 +1825,14 @@ impl ReportService {
              WHERE a.workspace_id = {workspace_id}
                AND jh.status = 'posted'
                AND jh.entry_date <= {as_of}
-             GROUP BY a.account_type, a.subtype"
+             GROUP BY a.id, a.account_type, a.subtype"
         )
         .select_as()
         .await?;
+        let linked_cash = Self::linked_cash_accounts(workspace_id).await?;
         let cash_on_hand = cash_rows
             .into_iter()
-            .filter(|r| is_cash_account(&r.account_type, r.subtype.as_deref()))
+            .filter(|r| linked_cash.contains(&r.account_id) || is_cash_account(&r.account_type, r.subtype.as_deref()))
             .fold(Decimal::from(0), |acc, r| acc + (r.total_debit - r.total_credit));
 
         // MTD Profit & Loss (posted-only)

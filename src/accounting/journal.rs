@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
-use laravel::time::civil::Date;
+use laravel::time::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -13,6 +13,7 @@ use crate::accounting::exchange_rate::ExchangeRateService;
 use crate::accounting::money::{MONEY_SCALE, normalize_currency};
 use crate::accounting::period_close::PeriodCloseService;
 use crate::accounting::sequences::NumberSequenceService;
+use crate::lock_order;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{JournalHeader, JournalLine};
 
@@ -98,7 +99,7 @@ pub struct UpdateDraftInput {
     pub lines: Vec<JournalLineInput>,
 }
 
-fn deserialize_optional_nullable_uuid<'de, D>(deserializer: D) -> Result<Option<Option<Uuid>>, D::Error>
+pub(crate) fn deserialize_optional_nullable_uuid<'de, D>(deserializer: D) -> Result<Option<Option<Uuid>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -148,14 +149,6 @@ pub struct AmendJournalResult {
     pub original_id: Uuid,
     pub reversal: JournalWithLines,
     pub replacement: Option<JournalWithLines>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct JournalListFilter {
-    pub status: Option<String>,
-    pub transaction_type: Option<String>,
-    pub from_date: Option<Date>,
-    pub to_date: Option<Date>,
 }
 
 #[derive(Debug, Clone)]
@@ -352,6 +345,9 @@ impl JournalService {
         post_immediately: bool,
     ) -> laravel::Result<JournalWithLines> {
         assert_operational_write_allowed(workspace_id).await?;
+        if let Some(key) = &input.idempotency_key {
+            lock_order::lock_action_key(workspace_id, key).await?;
+        }
         Self::create_journal_with_source(
             workspace_id,
             functional_currency,
@@ -361,6 +357,32 @@ impl JournalService {
             "manual",
         )
         .await
+    }
+
+    /// Creates several journals, each with whether it is posted at once, and returns them in the order of `entries`.
+    /// Must be called inside `with_workspace_context`.
+    pub async fn create_journals(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        actor_user_id: i64,
+        entries: Vec<(CreateJournalInput, bool)>,
+    ) -> laravel::Result<Vec<JournalWithLines>> {
+        assert_operational_write_allowed(workspace_id).await?;
+        let keys: Vec<&str> = entries
+            .iter()
+            .filter_map(|(input, _)| input.idempotency_key.as_deref())
+            .collect();
+        lock_order::lock_action_keys(workspace_id, &keys).await?;
+
+        let mut in_number_order: Vec<_> = entries.into_iter().enumerate().collect();
+        in_number_order.sort_by_key(|(_, (input, _))| input.transaction_type.sequence_key_and_prefix().0);
+        let mut created = Vec::with_capacity(in_number_order.len());
+        for (position, (input, post)) in in_number_order {
+            let journal = Self::create_journal(workspace_id, functional_currency, actor_user_id, input, post).await?;
+            created.push((position, journal));
+        }
+        created.sort_by_key(|(position, _)| *position);
+        Ok(created.into_iter().map(|(_, journal)| journal).collect())
     }
 
     /// Creates a migration-import journal through the same validation and posting path while
@@ -514,6 +536,28 @@ impl JournalService {
         journal_id: Uuid,
         input: UpdateDraftInput,
     ) -> laravel::Result<JournalWithLines> {
+        Self::update_draft_with_line_ids(workspace_id, functional_currency, actor_user_id, journal_id, input, &[]).await
+    }
+
+    /// Updates a draft whose caller knows which stored line each line of `input` was. `line_ids` has one item for
+    /// each of them, and `None` for a new line, or is empty. A line keeps the location of the stored line that it
+    /// names. When no line names one, a line keeps the location at its position if its account, side and amount are
+    /// the same. Every line has a new ID afterwards.
+    pub async fn update_draft_with_line_ids(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        actor_user_id: i64,
+        journal_id: Uuid,
+        input: UpdateDraftInput,
+        line_ids: &[Option<Uuid>],
+    ) -> laravel::Result<JournalWithLines> {
+        if !line_ids.is_empty() && line_ids.len() != input.lines.len() {
+            return Err(laravel::Error::msg(format!(
+                "The draft has {} lines, but {} line IDs were given",
+                input.lines.len(),
+                line_ids.len()
+            )));
+        }
         assert_operational_write_allowed(workspace_id).await?;
         let existing = Self::fetch_header_for_update(workspace_id, journal_id).await?;
         if existing.status != "draft" {
@@ -567,14 +611,9 @@ impl JournalService {
         .await?
         .ok_or_else(|| laravel::Error::msg("Draft journal not found"))?;
 
-        let preserved_locs: Vec<LineNumberLocationRow> = db::query!(
-            "SELECT line_number, location_dimension_id
-             FROM journal_lines
-             WHERE journal_header_id = {journal_id} AND workspace_id = {workspace_id}
-               AND location_dimension_id IS NOT NULL"
-        )
-        .select_as()
-        .await?;
+        let stored_lines = Self::fetch_lines(journal_id).await?;
+        let stored_locations = Self::load_line_locations(workspace_id, journal_id).await?;
+        let locations = kept_locations(&resolved_lines, line_ids, &stored_lines, &stored_locations)?;
 
         db::query!("DELETE FROM journal_lines WHERE journal_header_id = {journal_id}")
             .delete()
@@ -582,15 +621,13 @@ impl JournalService {
 
         let lines = Self::insert_lines(workspace_id, journal_id, &resolved_lines).await?;
 
-        for row in preserved_locs {
-            if let Some(loc_id) = row.location_dimension_id {
-                let ln = row.line_number;
+        for (line, location_id) in lines.iter().zip(locations) {
+            if location_id.is_some() {
+                let line_id = line.id;
                 db::query!(
                     "UPDATE journal_lines
-                     SET location_dimension_id = {loc_id}, updated_at = now()
-                     WHERE journal_header_id = {journal_id}
-                       AND workspace_id = {workspace_id}
-                       AND line_number = {ln}"
+                     SET location_dimension_id = {location_id}, updated_at = now()
+                     WHERE id = {line_id} AND workspace_id = {workspace_id}"
                 )
                 .update()
                 .await?;
@@ -602,7 +639,17 @@ impl JournalService {
             actor_user_id,
             "journal.draft_updated",
             journal_id,
-            json!({ "entry_number": updated.entry_number }),
+            json!({
+                "entry_number": updated.entry_number,
+                "changes": changed_values([
+                    ("entry_date", json!(existing.entry_date), json!(updated.entry_date)),
+                    ("description", json!(existing.description), json!(updated.description)),
+                    ("reference", json!(existing.reference), json!(updated.reference)),
+                    ("currency_code", json!(existing.currency_code), json!(updated.currency_code)),
+                    ("party_id", json!(existing.party_id), json!(updated.party_id)),
+                ]),
+                "total": { "old": entry_total(&stored_lines), "new": entry_total(&lines) },
+            }),
         )
         .await?;
 
@@ -617,6 +664,9 @@ impl JournalService {
         }
 
         PeriodCloseService::assert_date_open(workspace_id, existing.entry_date).await?;
+
+        let lines = Self::fetch_lines(journal_id).await?;
+        let locations = Self::load_line_locations(workspace_id, journal_id).await?;
 
         let reset_item_ids = crate::ingestion::IngestionService::reset_deleted_journal_commits(
             workspace_id,
@@ -653,6 +703,23 @@ impl JournalService {
             journal_id,
             json!({
                 "entry_number": existing.entry_number,
+                "entry_date": existing.entry_date,
+                "description": existing.description,
+                "reference": existing.reference,
+                "party_id": existing.party_id,
+                "currency_code": existing.currency_code,
+                "exchange_rate": lines.first().map(|l| l.exchange_rate.normalized()),
+                // The amounts are in the currency of the entry.
+                "lines": lines.iter().map(|l| json!({
+                    "account_id": l.account_id,
+                    "description": l.description,
+                    "debit": l.foreign_debit.normalized(),
+                    "credit": l.foreign_credit.normalized(),
+                    "party_id": l.party_id,
+                    "tax_code_id": l.tax_code_id,
+                    "dimension_id": l.dimension_id,
+                    "location_dimension_id": locations.get(&l.id).copied().flatten(),
+                })).collect::<Vec<_>>(),
                 "reset_ingestion_item_ids": reset_item_ids,
             }),
         )
@@ -884,6 +951,20 @@ impl JournalService {
                 "Metadata inline edit applies only to posted journals",
             ));
         }
+        if existing.reverses_journal_id.is_some() {
+            return Err(laravel::Error::msg(
+                "This entry cancels another one and cannot be edited",
+            ));
+        }
+        let retags_lines = input
+            .line_updates
+            .iter()
+            .any(|u| u.dimension_id.is_some() || u.location_dimension_id.is_some());
+        if existing.reversed_by_journal_id.is_some() && retags_lines {
+            return Err(laravel::Error::msg(
+                "This entry was reversed, so its department and location cannot be changed",
+            ));
+        }
 
         PeriodCloseService::assert_date_open(workspace_id, existing.entry_date).await?;
 
@@ -923,6 +1004,9 @@ impl JournalService {
         }
 
         let kind: TransactionKind = existing.transaction_type.parse().map_err(laravel::Error::msg)?;
+        let old_reference = existing.reference.clone();
+        let old_lines = Self::fetch_lines(journal_id).await?;
+        let old_locations = Self::load_line_locations(workspace_id, journal_id).await?;
 
         let header = if input.reference.is_some() && input.reference != existing.reference {
             let reference = input.reference;
@@ -1026,13 +1110,36 @@ impl JournalService {
         }
 
         let lines = Self::fetch_lines(journal_id).await?;
+        let locations = Self::load_line_locations(workspace_id, journal_id).await?;
+        let mut line_changes = Vec::new();
+        for (old, new) in old_lines.iter().zip(&lines) {
+            for (field, old_value, new_value) in [
+                ("description", json!(old.description), json!(new.description)),
+                ("dimension_id", json!(old.dimension_id), json!(new.dimension_id)),
+                (
+                    "location_dimension_id",
+                    json!(old_locations.get(&old.id)),
+                    json!(locations.get(&new.id)),
+                ),
+            ] {
+                if old_value != new_value {
+                    line_changes.push(json!({
+                        "line_id": new.id, "field": field, "old": old_value, "new": new_value,
+                    }));
+                }
+            }
+        }
 
         Self::log_activity(
             workspace_id,
             actor_user_id,
             "journal.metadata_updated",
             journal_id,
-            json!({ "entry_number": header.entry_number }),
+            json!({
+                "entry_number": header.entry_number,
+                "changes": changed_values([("reference", json!(old_reference), json!(header.reference))]),
+                "line_changes": line_changes,
+            }),
         )
         .await?;
 
@@ -1106,6 +1213,17 @@ impl JournalService {
         }
         if original.reversed_by_journal_id.is_some() {
             return Err(laravel::Error::msg("Journal has already been reversed"));
+        }
+        if original.reverses_journal_id.is_some() {
+            return Err(laravel::Error::msg(
+                "This entry cancels another one and cannot be reversed or amended; enter the transaction again instead",
+            ));
+        }
+        if input.amendment_date < original.entry_date {
+            return Err(laravel::Error::msg(format!(
+                "The entry is dated {}, so it cannot be reversed on {}",
+                original.entry_date, input.amendment_date
+            )));
         }
 
         PeriodCloseService::assert_date_open(workspace_id, input.amendment_date).await?;
@@ -1286,30 +1404,6 @@ impl JournalService {
         let header = Self::fetch_header(workspace_id, journal_id).await?;
         let lines = Self::fetch_lines(journal_id).await?;
         Ok(JournalWithLines { header, lines })
-    }
-
-    pub async fn list_journals(workspace_id: Uuid, filter: JournalListFilter) -> laravel::Result<Vec<JournalHeader>> {
-        let status = filter.status;
-        let tx_type = filter.transaction_type;
-        let from_date = filter.from_date;
-        let to_date = filter.to_date;
-        db::query!(
-            "SELECT id, workspace_id, entry_number, entry_date, transaction_type, status,
-                    description, reference, currency_code, party_id,
-                    reverses_journal_id, reversed_by_journal_id,
-                    replaces_journal_id, amendment_reason,
-                    idempotency_key, posted_at, posted_by, voided_at, voided_by,
-                    created_by, created_at, updated_at
-             FROM journal_headers
-             WHERE workspace_id = {workspace_id}
-               AND ({status}::TEXT IS NULL OR status = {status})
-               AND ({tx_type}::TEXT IS NULL OR transaction_type = {tx_type})
-               AND ({from_date}::DATE IS NULL OR entry_date >= {from_date})
-               AND ({to_date}::DATE IS NULL OR entry_date <= {to_date})
-             ORDER BY entry_date DESC, created_at DESC"
-        )
-        .select_as()
-        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1548,6 +1642,40 @@ impl JournalService {
         Ok(header)
     }
 
+    /// Locks the journals in the order of their IDs, so that writers of the same journals wait for each other. What is
+    /// read of them afterwards stays true until the transaction ends.
+    pub(crate) async fn lock_journals(workspace_id: Uuid, journal_ids: &[Uuid]) -> laravel::Result<()> {
+        PeriodCloseService::lock_workspace_for_share(workspace_id).await?;
+        if journal_ids.is_empty() {
+            return Ok(());
+        }
+        db::query!(
+            "SELECT id
+             FROM journal_headers
+             WHERE workspace_id = {workspace_id} AND id IN ({...journal_ids})
+             ORDER BY id
+             FOR UPDATE"
+        )
+        .statement()
+        .await?;
+        Ok(())
+    }
+
+    /// Locks an entry that is about to change. What is read of it afterwards stays true until the transaction ends.
+    /// It is refused when its `updated_at` is no longer the one that the person who changes it saw.
+    pub(crate) async fn lock_for_change(
+        workspace_id: Uuid,
+        journal_id: Uuid,
+        seen_updated_at: Option<Timestamp>,
+    ) -> laravel::Result<JournalHeader> {
+        assert_operational_write_allowed(workspace_id).await?;
+        let header = Self::fetch_header_for_update(workspace_id, journal_id).await?;
+        if seen_updated_at.is_some_and(|seen| seen != header.updated_at) {
+            return Err(laravel::Error::msg("This entry has changed since it was read."));
+        }
+        Ok(header)
+    }
+
     async fn fetch_header_for_update(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<JournalHeader> {
         PeriodCloseService::lock_workspace_for_share(workspace_id).await?;
         let header: Option<JournalHeader> = db::query!(
@@ -1595,6 +1723,26 @@ impl JournalService {
         )
         .select_as()
         .await
+    }
+
+    /// The location of every line of the entry, by line ID.
+    pub(crate) async fn load_line_locations(
+        workspace_id: Uuid,
+        journal_id: Uuid,
+    ) -> laravel::Result<HashMap<Uuid, Option<Uuid>>> {
+        #[derive(laravel::db::FromRow)]
+        struct LineLocationRow {
+            id: Uuid,
+            location_dimension_id: Option<Uuid>,
+        }
+        let rows: Vec<LineLocationRow> = db::query!(
+            "SELECT id, location_dimension_id
+             FROM journal_lines
+             WHERE workspace_id = {workspace_id} AND journal_header_id = {journal_id}"
+        )
+        .select_as()
+        .await?;
+        Ok(rows.into_iter().map(|r| (r.id, r.location_dimension_id)).collect())
     }
 
     fn assert_lines_balanced(lines: &[JournalLine]) -> laravel::Result<()> {
@@ -1856,6 +2004,60 @@ impl JournalService {
         .await?;
         Ok(())
     }
+}
+
+/// The fields whose value changed, each with its old and new value.
+fn changed_values<const N: usize>(fields: [(&str, Value, Value); N]) -> Value {
+    fields
+        .into_iter()
+        .filter(|(_, old, new)| old != new)
+        .map(|(field, old, new)| (field.to_string(), json!({ "old": old, "new": new })))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The sum of the debits in the currency of the entry.
+fn entry_total(lines: &[JournalLine]) -> Decimal {
+    lines
+        .iter()
+        .fold(Decimal::from(0_i64), |sum, line| sum + &line.foreign_debit)
+        .normalized()
+}
+
+/// The location of each new line of a draft, as [`JournalService::update_draft_with_line_ids`] describes.
+fn kept_locations(
+    lines: &[ResolvedLine],
+    line_ids: &[Option<Uuid>],
+    stored_lines: &[JournalLine],
+    stored_locations: &HashMap<Uuid, Option<Uuid>>,
+) -> laravel::Result<Vec<Option<Uuid>>> {
+    if line_ids.iter().any(Option::is_some) {
+        return line_ids
+            .iter()
+            .map(|line_id| match line_id {
+                Some(id) => stored_locations.get(id).copied().ok_or_else(|| {
+                    laravel::Error::msg(
+                        "The lines of this draft have changed since you opened it; reload it and try again",
+                    )
+                }),
+                None => Ok(None),
+            })
+            .collect();
+    }
+
+    let is_same = |line: &ResolvedLine, stored: &JournalLine| {
+        line.account_id == stored.account_id
+            && line.foreign_debit == stored.foreign_debit
+            && line.foreign_credit == stored.foreign_credit
+    };
+    Ok(lines
+        .iter()
+        .enumerate()
+        .map(|(position, line)| {
+            let stored = stored_lines.get(position).filter(|stored| is_same(line, stored))?;
+            stored_locations.get(&stored.id).copied().flatten()
+        })
+        .collect())
 }
 
 /// Allocates any sub-unit FX rounding residual (`sum_debit - sum_credit`) onto the largest line

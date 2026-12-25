@@ -1,29 +1,21 @@
 import { router } from '@inertiajs/react';
 import React from 'react';
 import { birIncomeCategoryLabel, subtypeLabel, vatClassificationLabel } from '@/lib/coa';
-import { formatMoney, moneyToMinorUnits } from '@/lib/money';
 import type { AccountConnection, AccountType, BirTaxMetadata } from '@/types/books';
 
 interface CategoryDetailProps extends BirTaxMetadata {
-    id: string;
     name: string;
     accountNumber?: string | null;
     description?: string | null;
     accountType: AccountType;
     subtype?: string | null;
     parentName?: string | null;
-    /** Exact decimal string in workspace functional currency. */
-    balance?: string | null;
-    currency?: string;
     connections?: AccountConnection[];
     isSystem?: boolean;
-    isRootCategory?: boolean;
     hasTransactions?: boolean;
-    transactionCount?: number;
     onEdit?: () => void;
     onAddChild?: () => void;
     onDelete?: () => void;
-    onClose?: () => void;
     detailHref?: string;
     showTaxLabels: boolean;
 }
@@ -82,26 +74,6 @@ const typeIcons: Record<AccountType, React.ReactNode> = {
     ),
 };
 
-const SimpleLineChart: React.FC<{ positive?: boolean }> = ({ positive = true }) => {
-    const pathData = positive
-        ? 'M0,80 Q40,75 80,60 T160,40 T240,20 T300,10'
-        : 'M0,20 Q40,30 80,45 T160,60 T240,75 T300,80';
-
-    return (
-        <svg viewBox="0 0 300 100" className="h-20 w-full">
-            <defs>
-                <linearGradient id="coaChartGradient" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stopColor={positive ? '#2a9d8f' : '#ef4444'} stopOpacity="0.3" />
-                    <stop offset="100%" stopColor={positive ? '#2a9d8f' : '#ef4444'} stopOpacity="0" />
-                </linearGradient>
-            </defs>
-            <path d={`${pathData} L300,100 L0,100 Z`} fill="url(#coaChartGradient)" />
-            <path d={pathData} fill="none" stroke={positive ? '#2a9d8f' : '#ef4444'} strokeWidth="2" />
-            <circle cx="300" cy={positive ? 10 : 80} r="4" fill={positive ? '#2a9d8f' : '#ef4444'} />
-        </svg>
-    );
-};
-
 const EMPTY_CONNECTIONS: AccountConnection[] = [];
 
 export const CategoryDetail: React.FC<CategoryDetailProps> = ({
@@ -111,13 +83,9 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
     accountType,
     subtype,
     parentName,
-    balance = '0.00',
-    currency = 'PHP',
     connections = EMPTY_CONNECTIONS,
     isSystem = false,
-    isRootCategory = false,
     hasTransactions = false,
-    transactionCount = 0,
     bir_income_category,
     vat_classification,
     is_vat_exempt,
@@ -128,20 +96,11 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
     onDelete,
     detailHref,
 }) => {
-    const currentMonth = new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' });
-    const safeBalance = balance ?? '0.00';
-    let isNonNegative = true;
-    try {
-        isNonNegative = moneyToMinorUnits(safeBalance) >= 0n;
-    } catch {
-        isNonNegative = true;
-    }
-
     const hasBirMetadata =
         showTaxLabels && Boolean(bir_income_category || vat_classification || is_vat_exempt || default_atc_code);
 
     return (
-        <div className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--color-app-card)] shadow-[0_4px_24px_rgba(0,0,0,0.08)] lg:min-h-[640px] lg:w-[360px]">
+        <div className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl bg-[var(--color-app-card)] shadow-[0_4px_24px_rgba(0,0,0,0.08)] lg:w-[360px]">
             <div className="flex justify-center bg-[var(--color-app-header-teal)] pt-5 pb-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/15 text-white">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -227,7 +186,7 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
                             </svg>
                         </button>
                     )}
-                    {onDelete && !isSystem && !isRootCategory && (
+                    {onDelete && !isSystem && (
                         <button
                             type="button"
                             className={`flex h-7 min-h-11 w-7 min-w-11 items-center justify-center rounded-full border-none bg-transparent transition-all lg:min-h-0 lg:min-w-0 ${
@@ -236,11 +195,7 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
                                     : 'cursor-pointer text-red-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-950/30'
                             }`}
                             onClick={hasTransactions ? undefined : onDelete}
-                            title={
-                                hasTransactions
-                                    ? `Cannot delete — ${transactionCount} transaction${transactionCount !== 1 ? 's' : ''} exist`
-                                    : 'Delete'
-                            }
+                            title={hasTransactions ? 'Deactivate it instead: it has transactions' : 'Delete'}
                             aria-label="Delete category"
                             disabled={hasTransactions}
                         >
@@ -331,31 +286,18 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
                 </div>
             )}
 
-            {/* Activity / Chart Section */}
-            <div className="mx-4 mb-4 flex flex-1 flex-col rounded-xl bg-[#f5f7fb] p-4 dark:bg-slate-800">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-app-text-navy)]">
-                    <div className="origin-left scale-75">{typeIcons[accountType]}</div>
-                    <span>{name}</span>
-                </div>
-                <div className="mt-0.5 text-xs text-[var(--color-app-text-light)]">{currentMonth}</div>
-
-                {hasTransactions ? (
-                    <div className="mt-3 flex-1">
-                        <div className="mb-2 flex items-center justify-end">
-                            <span className="tabular-figures text-xl font-bold text-[var(--color-app-text-navy)]">
-                                {formatMoney(safeBalance, currency)}
-                            </span>
-                        </div>
-                        <SimpleLineChart positive={isNonNegative} />
-                    </div>
-                ) : (
-                    <div className="flex flex-1 items-center justify-center py-8">
-                        <span className="select-none text-lg font-medium text-gray-300 dark:text-slate-600">
-                            No Activity
-                        </span>
-                    </div>
-                )}
-            </div>
+            {detailHref && (
+                <a
+                    href={detailHref}
+                    onClick={(e) => {
+                        e.preventDefault();
+                        router.visit(detailHref);
+                    }}
+                    className="mx-4 mb-4 flex h-11 items-center justify-center rounded-lg border border-gray-200 text-sm font-semibold text-[var(--color-app-text-navy)] no-underline transition-colors hover:bg-[#f5f6f9] dark:border-slate-600 dark:hover:bg-slate-700"
+                >
+                    View activity
+                </a>
+            )}
 
             {connections.length > 0 && (
                 <div className="border-t border-gray-200 px-5 py-4 dark:border-slate-700">

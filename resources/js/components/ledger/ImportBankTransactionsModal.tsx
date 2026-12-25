@@ -17,10 +17,11 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { Combobox } from '@/components/ui/Combobox';
 import { Modal } from '@/components/ui/Modal';
 import { getJsonHeaders } from '@/lib/csrf';
-import { parseCsv, triggerBlobDownload } from '@/lib/csv';
+import { parseCsv, readCsvText, triggerBlobDownload } from '@/lib/csv';
 import type { AccountItem } from '@/types/books';
 import { workspacePath } from '@/types/books';
 import { isPossibleRepeat, selectedAfterValidation } from './bankImportSelection';
+import { type BankColumnMapping, detectBankColumns } from './importColumns';
 
 interface ImportBankTransactionsModalProps {
     open: boolean;
@@ -33,16 +34,6 @@ interface ImportBankTransactionsModalProps {
 
 type WizardStep = 'upload' | 'map' | 'review' | 'complete';
 type ReviewTab = 'all' | 'valid' | 'invalid';
-
-interface ColumnMapping {
-    date: string;
-    amount: string;
-    description: string;
-    party: string;
-    department: string;
-    location: string;
-    reference: string;
-}
 
 type BankImportRowOutcome = 'created' | 'already_imported' | 'duplicate' | 'conflict' | 'failed';
 
@@ -174,35 +165,18 @@ const DATE_FORMATS = [
     { value: 'YYYY/MM/DD', label: 'YYYY/MM/DD (2026/12/01)' },
 ];
 
+/** What to do when the AI cannot suggest a category for any row. */
+const AI_STOPPED: Record<string, string> = {
+    provider_auth:
+        'The AI provider refused the API key. Suggestions come back when an admin saves a working key in the AI settings.',
+    ai_unconfigured: 'No AI model is set up for suggestions. An admin can add one in the AI settings.',
+};
+
 const SAMPLE_BANK_CSV = [
     'Date,Amount,Description,Party,Department,Location,Reference',
     '2026-12-10,25000.00,Client retainer deposit,Ayala Retail Group Inc.,Commercial,Makati HQ,DEP-1001',
     '2026-12-11,-4850.00,Internet & cloud subscription,Meralco & PLDT Enterprise,Operations,Makati HQ,CHK-2041',
 ].join('\n');
-
-function autoDetectMapping(headers: string[]): ColumnMapping {
-    const lower = headers.map((h) => h.toLowerCase().trim());
-    const find = (candidates: string[]): string => {
-        for (const c of candidates) {
-            const exact = lower.findIndex((h) => h === c);
-            if (exact !== -1) return headers[exact];
-        }
-        for (const c of candidates) {
-            const partial = lower.findIndex((h) => h.includes(c));
-            if (partial !== -1) return headers[partial];
-        }
-        return '';
-    };
-    return {
-        date: find(['date', 'posting date', 'trans date', 'transaction date']),
-        amount: find(['amount', 'net amount', 'value', 'total']),
-        description: find(['description', 'memo', 'narrative', 'details', 'particulars']),
-        party: find(['party', 'payee', 'vendor', 'customer', 'counterparty', 'name']),
-        department: find(['department', 'dept']),
-        location: find(['location', 'branch', 'site']),
-        reference: find(['reference', 'ref', 'check', 'ref #', 'reference number']),
-    };
-}
 
 function isBankImportOutcome(value: unknown): value is BankImportRowOutcome {
     return (
@@ -685,7 +659,7 @@ export default function ImportBankTransactionsModal({
     const [fileName, setFileName] = useState('');
     const [headers, setHeaders] = useState<string[]>([]);
     const [rawRows, setRawRows] = useState<Record<string, string>[]>([]);
-    const [mapping, setMapping] = useState<ColumnMapping>({
+    const [mapping, setMapping] = useState<BankColumnMapping>({
         date: '',
         amount: '',
         description: '',
@@ -753,23 +727,25 @@ export default function ImportBankTransactionsModal({
         if (didImport) onImported();
     }, [isValidating, isCommitting, commitResult, resetWizard, onClose, onImported]);
 
-    const handleFileSelected = useCallback((file: File | undefined) => {
+    const handleFileSelected = useCallback(async (file: File | undefined) => {
         if (!file) return;
         setErrorMsg(null);
-        const reader = new FileReader();
-        reader.onload = () => {
-            const text = typeof reader.result === 'string' ? reader.result : '';
-            const parsed = parseCsv(text);
-            if (parsed.headers.length === 0 || parsed.rows.length === 0) {
-                setErrorMsg('The CSV file is empty or has no data rows.');
-                return;
-            }
-            setFileName(file.name);
-            setHeaders(parsed.headers);
-            setRawRows(parsed.rows);
-            setMapping(autoDetectMapping(parsed.headers));
-        };
-        reader.readAsText(file);
+        const text = await readCsvText(file).catch(() => null);
+        if (text === null) {
+            // The browser reports the same file again only after the field is empty.
+            if (fileInputRef.current) fileInputRef.current.value = '';
+            setErrorMsg('The file could not be read. Choose it again.');
+            return;
+        }
+        const parsed = parseCsv(text);
+        if (parsed.headers.length === 0 || parsed.rows.length === 0) {
+            setErrorMsg('The CSV file is empty or has no data rows.');
+            return;
+        }
+        setFileName(file.name);
+        setHeaders(parsed.headers);
+        setRawRows(parsed.rows);
+        setMapping(detectBankColumns(parsed.headers));
     }, []);
 
     const runValidate = useCallback(
@@ -966,6 +942,8 @@ export default function ImportBankTransactionsModal({
         }
         return { pending, applied, explanatory };
     }, [editableRows]);
+
+    const aiStopped = editableRows.map((r) => AI_STOPPED[r.aiSuggestion?.reason ?? '']).find(Boolean);
 
     const visibleReviewRows = useMemo(() => {
         if (reviewTab === 'valid') return editableRows.filter((r) => r.valid);
@@ -1262,7 +1240,7 @@ export default function ImportBankTransactionsModal({
                             onDragOver={(e) => e.preventDefault()}
                             onDrop={(e) => {
                                 e.preventDefault();
-                                handleFileSelected(e.dataTransfer.files?.[0]);
+                                void handleFileSelected(e.dataTransfer.files?.[0]);
                             }}
                             className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-6 py-8 text-center dark:border-slate-700 dark:bg-slate-800/40"
                         >
@@ -1271,7 +1249,7 @@ export default function ImportBankTransactionsModal({
                                 type="file"
                                 accept=".csv,text/csv"
                                 className="hidden"
-                                onChange={(e) => handleFileSelected(e.target.files?.[0])}
+                                onChange={(e) => void handleFileSelected(e.target.files?.[0])}
                             />
                             <Upload className="mb-2 h-7 w-7 text-slate-400" />
                             {fileName ? (
@@ -1279,7 +1257,7 @@ export default function ImportBankTransactionsModal({
                                     <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
                                         {fileName}
                                     </p>
-                                    <p className="text-xs text-slate-500">
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
                                         {rawRows.length} row{rawRows.length !== 1 ? 's' : ''} detected across{' '}
                                         {headers.length} columns
                                     </p>
@@ -1379,7 +1357,7 @@ export default function ImportBankTransactionsModal({
                                     </button>
                                 ))}
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                                 <span>{selectedValidCount} selected to import</span>
                                 {(aiReviewCounts.pending > 0 ||
                                     aiReviewCounts.applied > 0 ||
@@ -1418,6 +1396,7 @@ export default function ImportBankTransactionsModal({
                             <p>
                                 AI category suggestions are advisory only. Apply them row by row; unapplied rows keep
                                 the default offset category.
+                                {aiStopped && <span className="mt-1 block font-medium">{aiStopped}</span>}
                             </p>
                         </div>
 
@@ -1431,7 +1410,7 @@ export default function ImportBankTransactionsModal({
                                         <th className="px-2 py-2">Amount</th>
                                         <th className="px-2 py-2">Description</th>
                                         <th className="px-2 py-2">Category</th>
-                                        <th className="px-2 py-2">Status</th>
+                                        <th className="min-w-60 px-2 py-2">Status</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1551,6 +1530,16 @@ export default function ImportBankTransactionsModal({
                                                 />
                                             </td>
                                             <td className="px-2 py-1.5">
+                                                {!r.dirty &&
+                                                    r.valid &&
+                                                    r.reviewWarnings?.map((warning) => (
+                                                        <p
+                                                            key={warning}
+                                                            className="mb-1 break-words text-[11px] text-amber-800 dark:text-amber-200"
+                                                        >
+                                                            {warning}
+                                                        </p>
+                                                    ))}
                                                 {r.dirty ? (
                                                     <span className="text-amber-600 dark:text-amber-400">
                                                         Modified — click Re-validate
@@ -1711,7 +1700,7 @@ export default function ImportBankTransactionsModal({
                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                     {normalizedCommitRows.map((row) => (
                                         <tr key={row.row} className={outcomeRowClass(row)}>
-                                            <td className="px-3 py-1.5 align-top font-mono text-slate-500">
+                                            <td className="px-3 py-1.5 align-top font-mono text-slate-500 dark:text-slate-400">
                                                 {row.row}
                                             </td>
                                             <td className="px-3 py-1.5 align-top">

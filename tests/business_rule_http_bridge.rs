@@ -159,7 +159,10 @@ async fn rules_index_detail_and_create_enforce_authz_and_workspace_scope(app: Ap
     add_member(ws_id, viewer.id as i64, WorkspaceRole::Viewer).await;
     let account_id = expense_account_id(&app, &owner, "rules-bridge").await;
 
-    app.get("/w/rules-bridge/rules").await.assert_status(401);
+    app.get("/w/rules-bridge/rules")
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401);
     let page = app
         .get("/w/rules-bridge/rules")
         .acting_as(&owner)

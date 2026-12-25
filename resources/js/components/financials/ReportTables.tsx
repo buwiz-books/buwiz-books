@@ -198,6 +198,16 @@ export function ProfitLossView({ report, currency }: { report: ProfitLossReport;
                 currency={currency}
             />
 
+            {(report.other_income_expense ?? []).length > 0 && (
+                <StatementSection
+                    title="Other Income / (Expense)"
+                    rows={report.other_income_expense ?? []}
+                    totalLabel="Total Other Income / (Expense)"
+                    totalAmount={report.total_other ?? '0'}
+                    currency={currency}
+                />
+            )}
+
             <div className="flex items-center justify-between rounded-xl bg-[var(--color-app-header-teal)] px-5 py-4 text-white shadow-sm">
                 <div>
                     <div className="text-xs font-semibold tracking-wider text-white/80 uppercase">Net Income</div>
@@ -226,7 +236,7 @@ export function BalanceSheetView({ report, currency }: { report: BalanceSheetRep
                   {
                       account_id: '__retained_earnings',
                       code: 'RE',
-                      name: 'Retained Earnings',
+                      name: 'Retained earnings, earlier years',
                       account_type: 'equity' as const,
                       amount: report.retained_earnings,
                   },
@@ -237,7 +247,7 @@ export function BalanceSheetView({ report, currency }: { report: BalanceSheetRep
                   {
                       account_id: '__current_net_income',
                       code: 'NI',
-                      name: 'Current Period Net Income',
+                      name: 'Net income, this fiscal year',
                       account_type: 'equity' as const,
                       amount: report.current_period_net_income,
                   },

@@ -7,20 +7,22 @@ use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::{Params, Query};
 use laravel::str::Uuid;
-use laravel::time::civil::Date;
+use laravel::time::{Timestamp, civil::Date};
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounting::{
-    AccountService, AmendJournalInput, CreateJournalInput, DEFAULT_GROUP_LIMIT, JournalLineInput, JournalListFilter,
-    JournalService, JournalWithLines, LedgerQueryFilter, LedgerReadContext, LedgerReadService,
-    PostedLineMetadataUpdate, TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput, parse_csv_strings,
-    parse_csv_uuids, parse_optional_date, parse_optional_decimal as parse_query_decimal, parse_strict_decimal,
+    AccountService, AmendJournalInput, CreateJournalInput, DEFAULT_GROUP_LIMIT, JournalLineInput, JournalService,
+    JournalWithLines, LedgerQueryFilter, LedgerReadContext, LedgerReadService, PostedLineMetadataUpdate,
+    TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput, parse_csv_strings, parse_csv_uuids,
+    parse_optional_date, parse_optional_decimal as parse_query_decimal, parse_strict_decimal,
 };
+use crate::batch_item;
+use crate::http::handlers::ledger_batch::MAX_BATCH_TRANSACTIONS;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
-use crate::models::{Account, Dimension, JournalLine, Party, TaxCode, User, WorkspacePolicy};
+use crate::models::{Account, Dimension, Party, TaxCode, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
 #[laravel::query]
@@ -125,6 +127,9 @@ pub struct WorkspaceTransactionParam {
 
 #[derive(Deserialize, Validate)]
 pub struct TransactionLinePayload {
+    /// The stored line of a draft that this line was, so that it keeps its location. A new line has none.
+    #[serde(default)]
+    pub id: Option<Uuid>,
     pub account_id: Uuid,
     #[serde(default)]
     pub description: Option<String>,
@@ -170,6 +175,9 @@ pub struct CreateTransactionPayload {
 
 #[derive(Deserialize)]
 pub struct UpdateTransactionPayload {
+    /// The `updated_at` of the draft that the sender saw. A draft that changed since then is not saved.
+    #[serde(default)]
+    pub expected_updated_at: Option<Timestamp>,
     #[serde(default)]
     pub entry_date: Option<String>,
     #[serde(default)]
@@ -180,12 +188,24 @@ pub struct UpdateTransactionPayload {
     pub currency_code: Option<String>,
     #[serde(default)]
     pub exchange_rate: Option<String>,
-    #[serde(default)]
-    pub party_id: Option<Uuid>,
+    /// `None` = omitted (a draft keeps its party), `Some(None)` = explicit `null` (clear), `Some(Some(id))` = set.
+    #[serde(
+        default,
+        deserialize_with = "crate::accounting::journal::deserialize_optional_nullable_uuid"
+    )]
+    pub party_id: Option<Option<Uuid>>,
     #[serde(default)]
     pub lines: Option<Vec<TransactionLinePayload>>,
     #[serde(default)]
     pub line_updates: Option<Vec<PostedLineMetadataUpdate>>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(authenticated)]
+pub struct PostTransactionPayload {
+    /// The `updated_at` of the draft that the sender saw. A draft that changed since then is not posted.
+    #[serde(default)]
+    pub expected_updated_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize, Validate)]
@@ -371,20 +391,9 @@ pub async fn index(
             Some("general_ledger") => "general_ledger",
             _ => "ledger",
         };
-        let (journals, all_lines, accounts, parties, tax_codes, dimensions, ledger) =
+        let (accounts, parties, dimensions, ledger) =
             with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-                let journals = JournalService::list_journals(ws_id, JournalListFilter::default()).await?;
-                let all_lines: Vec<JournalLine> = db::query!(
-                    "SELECT id, workspace_id, journal_header_id, line_number, account_id, description,
-                            debit, credit, currency_code, exchange_rate, foreign_debit, foreign_credit,
-                            party_id, tax_code_id, dimension_id, created_at, updated_at
-                     FROM journal_lines
-                     WHERE workspace_id = {ws_id}
-                     ORDER BY line_number ASC"
-                )
-                .select_as()
-                .await?;
-                let (accounts, parties, tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
+                let (accounts, parties, _tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
                 let ledger = LedgerReadService::query(
                     &LedgerReadContext {
                         workspace_id: ws_id,
@@ -397,36 +406,12 @@ pub async fn index(
                     &filter,
                 )
                 .await?;
-                Ok((journals, all_lines, accounts, parties, tax_codes, dimensions, ledger))
+                Ok((accounts, parties, dimensions, ledger))
             })
             .await?;
 
         applied_filter.date_from = ledger.date_range.from.parse().ok();
         applied_filter.date_to = ledger.date_range.to.parse().ok();
-        let mut lines_by_header: HashMap<Uuid, Vec<JournalLine>> = HashMap::new();
-        for line in all_lines {
-            lines_by_header.entry(line.journal_header_id).or_default().push(line);
-        }
-        let accounts_by_id: HashMap<Uuid, &Account> = accounts.iter().map(|a| (a.id, a)).collect();
-        let parties_by_id: HashMap<Uuid, &Party> = parties.iter().map(|p| (p.id, p)).collect();
-        let tax_codes_by_id: HashMap<Uuid, &TaxCode> = tax_codes.iter().map(|t| (t.id, t)).collect();
-        let dimensions_by_id: HashMap<Uuid, &Dimension> = dimensions.iter().map(|d| (d.id, d)).collect();
-        let func_ccy = current.workspace.functional_currency.as_str();
-        let entries: Vec<Value> = journals
-            .into_iter()
-            .map(|header| {
-                let lines = lines_by_header.remove(&header.id).unwrap_or_default();
-                let jwl = JournalWithLines { header, lines };
-                serialize_journal_for_inertia(
-                    &jwl,
-                    func_ccy,
-                    &accounts_by_id,
-                    &parties_by_id,
-                    &tax_codes_by_id,
-                    &dimensions_by_id,
-                )
-            })
-            .collect();
         let party_options: Vec<Value> = parties
             .iter()
             .map(|p| json!({ "id": p.id, "name": p.name, "party_type": p.party_type }))
@@ -462,16 +447,14 @@ pub async fn index(
                     rows => ledger.rows,
                     opening_balance => ledger.opening_balance,
                     groups => ledger.groups,
-                    entries => entries,
                     initialView => initial_view,
                 },
             )
             .into_response());
     }
 
-    let (journals, accounts, parties, dimensions, ledger) =
+    let (accounts, parties, dimensions, ledger) =
         with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
-            let journals = JournalService::list_journals(ws_id, JournalListFilter::default()).await?;
             let (accounts, parties, _tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
             let ledger = LedgerReadService::query(
                 &LedgerReadContext {
@@ -485,7 +468,7 @@ pub async fn index(
                 &filter,
             )
             .await?;
-            Ok((journals, accounts, parties, dimensions, ledger))
+            Ok((accounts, parties, dimensions, ledger))
         })
         .await?;
 
@@ -505,7 +488,6 @@ pub async fn index(
         .collect();
 
     Ok(Json(json!({
-        "transactions": journals,
         "can_draft": can_draft,
         "can_post": can_post,
         "can_void": can_void,
@@ -703,6 +685,13 @@ pub async fn batch(
     if input.entries.is_empty() {
         laravel::abort!(422, "At least one transaction entry is required");
     }
+    if input.entries.len() > MAX_BATCH_TRANSACTIONS {
+        laravel::abort!(
+            422,
+            "One request can create at most {MAX_BATCH_TRANSACTIONS} entries, and this one has {}. Send the rest in another request.",
+            input.entries.len()
+        );
+    }
 
     let any_post = input.entries.iter().any(|e| e.post);
     if any_post {
@@ -749,12 +738,7 @@ pub async fn batch(
     let role = current.role;
 
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
-        let mut created = Vec::with_capacity(parsed.len());
-        for (item, should_post) in parsed {
-            let jwl = JournalService::create_journal(ws_id, &func_ccy, actor_id, item, should_post).await?;
-            created.push(jwl);
-        }
-        Ok(created)
+        JournalService::create_journals(ws_id, &func_ccy, actor_id, parsed).await
     })
     .await;
 
@@ -902,18 +886,22 @@ pub async fn update(
         .clone()
         .unwrap_or_else(|| current.workspace.functional_currency.clone());
     let is_foreign = !draft_currency.eq_ignore_ascii_case(&current.workspace.functional_currency);
-    let draft_input = UpdateDraftInput {
+    let mut draft_input = UpdateDraftInput {
         entry_date: parse_date(raw_date)?,
         description: description.clone(),
         reference: input.reference.clone(),
         currency_code: draft_currency,
         exchange_rate: parse_optional_decimal(input.exchange_rate.as_deref())?,
-        party_id: input.party_id,
+        party_id: None,
         lines: parse_lines(raw_lines, is_foreign)?,
     };
+    let line_ids: Vec<Option<Uuid>> = raw_lines.iter().map(|line| line.id).collect();
+    let (sent_party, seen_updated_at) = (input.party_id, input.expected_updated_at);
 
     let res = with_workspace_context(ws_id, Some(actor_id), current.role, async move |_ctx| {
-        JournalService::update_draft(ws_id, &func_ccy, actor_id, id, draft_input).await
+        let stored = JournalService::lock_for_change(ws_id, id, seen_updated_at).await?;
+        draft_input.party_id = sent_party.unwrap_or(stored.party_id);
+        JournalService::update_draft_with_line_ids(ws_id, &func_ccy, actor_id, id, draft_input, &line_ids).await
     })
     .await;
 
@@ -952,19 +940,21 @@ pub async fn destroy(
 pub async fn post(
     auth: Auth<User>,
     Params(WorkspaceTransactionParam { id, .. }): Params<WorkspaceTransactionParam>,
-    request: Request,
+    input: ValidRequest<PostTransactionPayload>,
 ) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
     };
-    let current = current_workspace(&request)?;
-    let is_inertia = is_inertia(&request);
+    let current = current_workspace(input.request())?;
+    let is_inertia = is_inertia(input.request());
     user.authorize(WorkspacePolicy::post_journals, &current.workspace)
         .await?;
 
     let ws_id = current.workspace.id;
     let actor_id = user.id as i64;
+    let seen_updated_at = input.expected_updated_at;
     let res = with_workspace_context(ws_id, Some(actor_id), current.role, async move |_ctx| {
+        JournalService::lock_for_change(ws_id, id, seen_updated_at).await?;
         JournalService::post_draft(ws_id, actor_id, id).await
     })
     .await;
@@ -1133,11 +1123,14 @@ fn map_domain_err<T>(res: laravel::Result<T>) -> laravel::Result<T> {
     match res {
         Ok(v) => Ok(v),
         Err(err) => {
-            let msg = err.to_string();
+            let msg = batch_item::refusal_message(err)?;
             if msg.contains("not found") {
                 laravel::abort!(404, "{msg}");
             }
-            if msg.contains("Idempotency key conflict") {
+            if msg.contains("Idempotency key conflict")
+                || msg.contains("since it was read")
+                || msg.contains("since you opened it")
+            {
                 laravel::abort!(409, "{msg}");
             }
             laravel::abort!(422, "{msg}");

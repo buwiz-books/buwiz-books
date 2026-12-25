@@ -67,46 +67,36 @@ impl ExchangeRateService {
             return Ok(Decimal::from(1_i64));
         }
 
-        let direct: Option<Decimal> = db::query!(
-            "SELECT rate
+        #[derive(laravel::db::FromRow)]
+        struct NewestRateRow {
+            rate: Decimal,
+            is_direct: bool,
+        }
+        let newest: Option<NewestRateRow> = db::query!(
+            "SELECT rate, from_currency = {from} AS is_direct
              FROM exchange_rates
              WHERE workspace_id = {workspace_id}
-               AND from_currency = {from}
-               AND to_currency = {to}
+               AND ((from_currency = {from} AND to_currency = {to})
+                 OR (from_currency = {to} AND to_currency = {from}))
                AND effective_date <= {as_of}
-             ORDER BY effective_date DESC
+             ORDER BY effective_date DESC, is_direct DESC
              LIMIT 1"
         )
-        .scalar()
+        .select_one_as()
         .await?;
 
-        if let Some(rate) = direct {
+        let Some(NewestRateRow { rate, is_direct }) = newest else {
+            return Err(laravel::Error::msg(format!(
+                "No exchange rate found for {from} -> {to} on or before {as_of}"
+            )));
+        };
+        if is_direct {
             return Ok(rate.round(MONEY_SCALE));
         }
-
-        let inverse: Option<Decimal> = db::query!(
-            "SELECT rate
-             FROM exchange_rates
-             WHERE workspace_id = {workspace_id}
-               AND from_currency = {to}
-               AND to_currency = {from}
-               AND effective_date <= {as_of}
-             ORDER BY effective_date DESC
-             LIMIT 1"
-        )
-        .scalar()
-        .await?;
-
-        if let Some(inv_rate) = inverse {
-            if inv_rate <= Decimal::from(0_i64) {
-                return Err(laravel::Error::msg("Stored inverse rate is non-positive"));
-            }
-            return Ok((Decimal::from(1_i64) / inv_rate).round(MONEY_SCALE));
+        if rate <= Decimal::from(0_i64) {
+            return Err(laravel::Error::msg("Stored inverse rate is non-positive"));
         }
-
-        Err(laravel::Error::msg(format!(
-            "No exchange rate found for {from} -> {to} on or before {as_of}"
-        )))
+        Ok((Decimal::from(1_i64) / rate).round(MONEY_SCALE))
     }
 
     pub async fn convert_to_functional(

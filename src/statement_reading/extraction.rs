@@ -301,14 +301,15 @@ impl StatementExtraction {
 struct Lines {
     lines: Vec<ExtractedLine>,
     unreadable: usize,
+    zero_amounts: usize,
 }
 
-/// Turns per-page readings into a validated extraction. `previous_closing` is
-/// the ending balance of the matched account's last completed reconciliation.
+/// Turns per-page readings into a validated extraction. `previous_closing` is the ending
+/// balance of an account's last completed reconciliation that ends on or before the given day.
 pub fn assemble(
     pages: &[PageInput],
     accounts: &[AccountCandidate],
-    previous_closing: impl Fn(Uuid) -> Option<Decimal>,
+    previous_closing: impl Fn(Uuid, Date) -> Option<Decimal>,
 ) -> StatementExtraction {
     assemble_with_text_lines(pages, accounts, previous_closing, &[])
 }
@@ -318,7 +319,7 @@ pub fn assemble(
 pub fn assemble_with_text_lines(
     pages: &[PageInput],
     accounts: &[AccountCandidate],
-    previous_closing: impl Fn(Uuid) -> Option<Decimal>,
+    previous_closing: impl Fn(Uuid, Date) -> Option<Decimal>,
     text_lines: &[TextLineEvidence],
 ) -> StatementExtraction {
     let mut extraction = StatementExtraction::failed("No page could be read.");
@@ -347,7 +348,11 @@ pub fn assemble_with_text_lines(
     };
 
     let header = merge_header(pages);
-    let Lines { lines, unreadable } = collect_lines(pages);
+    let Lines {
+        lines,
+        unreadable,
+        zero_amounts,
+    } = collect_lines(pages);
     extraction.account = header.0;
     extraction.balances = header.1;
     let header_period = header.2;
@@ -381,7 +386,7 @@ pub fn assemble_with_text_lines(
     let text_evidence = snap_text_layer_boxes(&mut lines, text_lines);
     let has_text_layer = !text_lines.is_empty();
     extraction.lines = lines;
-    run_checks(&mut extraction, pages, unreadable, &previous_closing);
+    run_checks(&mut extraction, pages, unreadable, zero_amounts, &previous_closing);
     if has_text_layer {
         let missing = extraction.lines.len().saturating_sub(text_evidence.lines_with_amount);
         extraction.checks.push(Check {
@@ -440,6 +445,7 @@ fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Da
 fn collect_lines(pages: &[PageInput]) -> Lines {
     let mut lines = Vec::new();
     let mut unreadable = 0;
+    let mut zero_amounts = 0;
     for page in pages {
         let Some(reading) = &page.reading else {
             continue;
@@ -452,6 +458,10 @@ fn collect_lines(pages: &[PageInput]) -> Lines {
                 unreadable += 1;
                 continue;
             };
+            if amount == Decimal::from(0_i64) {
+                zero_amounts += 1;
+                continue;
+            }
             let mut flags = Vec::new();
             let bbox = match line.bbox.as_deref().map(valid_bbox) {
                 Some(Some(bbox)) => Some(bbox),
@@ -477,7 +487,11 @@ fn collect_lines(pages: &[PageInput]) -> Lines {
             });
         }
     }
-    Lines { lines, unreadable }
+    Lines {
+        lines,
+        unreadable,
+        zero_amounts,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -541,7 +555,7 @@ fn amount_is_present(amount: &str, text: &str) -> bool {
         return false;
     };
     text.split_whitespace().any(|token| {
-        parse_money(token)
+        parse_money(token.trim_end_matches(','))
             .map(|actual| actual.abs() == expected)
             .unwrap_or(false)
     })
@@ -693,7 +707,8 @@ fn run_checks(
     extraction: &mut StatementExtraction,
     pages: &[PageInput],
     unreadable: usize,
-    previous_closing: &impl Fn(Uuid) -> Option<Decimal>,
+    zero_amounts: usize,
+    previous_closing: &impl Fn(Uuid, Date) -> Option<Decimal>,
 ) {
     let mut checks = Vec::new();
     let lines = &mut extraction.lines;
@@ -853,9 +868,19 @@ fn run_checks(
             .then(|| format!("{unreadable} line(s) were missing a date, description or amount and were left out.")),
     ));
 
-    let account = &extraction.account;
-    if let Some(id) = account.financial_account_id
-        && let (Some(opening), Some(previous)) = (opening, previous_closing(id))
+    checks.push(check(
+        "zero_amount_lines",
+        zero_amounts == 0,
+        Severity::Warning,
+        (zero_amounts > 0).then(|| format!("{zero_amounts} line(s) have an amount of zero and were left out.")),
+    ));
+
+    let printed_start = extraction
+        .period
+        .start
+        .filter(|_| !extraction.period.derived_from_lines);
+    if let (Some(id), Some(start)) = (extraction.account.financial_account_id, printed_start)
+        && let (Some(opening), Some(previous)) = (opening, previous_closing(id, start))
     {
         checks.push(check(
             "opening_continuity",
@@ -984,11 +1009,18 @@ pub fn valid_bbox(raw: &[i32]) -> Option<[i32; 4]> {
         .then_some([ymin, xmin, ymax, xmax])
 }
 
-/// Accepts the money formats statements print: separators, a leading currency
-/// symbol or code, a minus before or after it, trailing CR/DR and parentheses for
-/// negatives. Anything else (letters among the digits, `1e3`) is rejected rather
-/// than guessed at. Never goes through a float.
+/// Accepts the money formats statements print: commas that group the digits, a leading
+/// currency symbol or code, a minus before or after it, trailing CR/DR and parentheses for
+/// negatives. Anything else (letters among the digits, `1e3`, a decimal comma) is rejected
+/// rather than guessed at. Never goes through a float.
 pub fn parse_money(raw: &str) -> Option<Decimal> {
+    let (digits, negative) = money_digits(raw)?;
+    let value = parse_strict_decimal(&digits).ok()?;
+    Some(if negative { -value } else { value })
+}
+
+/// The digits of a printed amount, with at most one decimal point, and whether it is negative.
+pub(crate) fn money_digits(raw: &str) -> Option<(String, bool)> {
     let upper = raw.trim().to_uppercase();
     let (body, suffix_negative) = match upper.strip_suffix("DR").or_else(|| upper.strip_suffix("CR")) {
         Some(rest) => (rest.trim_end(), upper.ends_with("DR")),
@@ -1003,19 +1035,33 @@ pub fn parse_money(raw: &str) -> Option<Decimal> {
     for c in body.chars() {
         match c {
             '0'..='9' | '.' => core.push(c),
-            ',' | ' ' if !core.is_empty() => {}
+            ',' if !core.is_empty() => core.push(c),
+            ' ' if !core.is_empty() => {}
             '-' | '\u{2212}' | '\u{2013}' if core.is_empty() && !minus => minus = true,
             '+' | ' ' if core.is_empty() => {}
             c if core.is_empty() && (c.is_ascii_alphabetic() || c == '$' || !c.is_ascii()) => {}
             _ => return None,
         }
     }
-    if core.is_empty() || core.matches('.').count() > 1 {
+    if core.is_empty() || core.matches('.').count() > 1 || !commas_group_digits(&core) {
         return None;
     }
-    let value = parse_strict_decimal(&core).ok()?;
-    let negative = minus || parenthesized || suffix_negative;
-    Some(if negative { -value } else { value })
+    core.retain(|c| c != ',');
+    Some((core, minus || parenthesized || suffix_negative))
+}
+
+/// Commas may only group the digits before the decimal point: three after the last comma, and
+/// two or three between earlier ones, as in `1,234,567.89` and `1,23,456.00`.
+fn commas_group_digits(amount: &str) -> bool {
+    let (integer, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    let groups: Vec<usize> = integer.split(',').map(str::len).collect();
+    let grouped = match groups.as_slice() {
+        [first, middle @ .., last] => {
+            (1..=3).contains(first) && middle.iter().all(|digits| (2..=3).contains(digits)) && *last == 3
+        }
+        _ => true,
+    };
+    grouped && !fraction.contains(',')
 }
 
 /// Two decimal places unless the statement printed more.

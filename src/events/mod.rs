@@ -2,13 +2,18 @@ use laravel::event::Event;
 use laravel::str::Uuid;
 use serde::Serialize;
 
+// The channel of a workspace only says what changed, and an open page then loads it. Listeners get every field.
+
 #[derive(Debug, Clone, Serialize, Event)]
 #[event(broadcast(name = "journal.posted", private = "workspaces.{workspace_id}"))]
 pub struct JournalPosted {
     pub workspace_id: Uuid,
     pub journal_id: Uuid,
+    #[event(skip)]
     pub entry_number: String,
+    #[event(skip)]
     pub entry_date: String,
+    #[event(skip)]
     pub transaction_type: String,
     pub occurred_at: String,
 }
@@ -18,6 +23,7 @@ pub struct JournalPosted {
 pub struct JournalVoided {
     pub workspace_id: Uuid,
     pub journal_id: Uuid,
+    #[event(skip)]
     pub entry_number: String,
     pub occurred_at: String,
 }
@@ -48,7 +54,9 @@ pub struct ReconciliationFinalized {
     pub workspace_id: Uuid,
     pub reconciliation_id: Uuid,
     pub financial_account_id: Uuid,
+    #[event(skip)]
     pub statement_end_date: String,
+    #[event(skip)]
     pub cleared_balance: String,
     pub occurred_at: String,
 }
@@ -57,6 +65,7 @@ pub struct ReconciliationFinalized {
 #[event(broadcast(name = "period.closed", private = "workspaces.{workspace_id}"))]
 pub struct PeriodClosed {
     pub workspace_id: Uuid,
+    #[event(skip)]
     pub books_closed_through: String,
     pub occurred_at: String,
 }
@@ -65,6 +74,7 @@ pub struct PeriodClosed {
 #[event(broadcast(name = "period.reopened", private = "workspaces.{workspace_id}"))]
 pub struct PeriodReopened {
     pub workspace_id: Uuid,
+    #[event(skip)]
     pub books_closed_through: Option<String>,
     pub occurred_at: String,
 }
@@ -83,7 +93,9 @@ pub struct AccountUpdated {
 pub struct CategoryMappingUpdated {
     pub workspace_id: Uuid,
     pub mapping_id: Uuid,
+    #[event(skip)]
     pub mapping_type: String,
+    #[event(skip)]
     pub source_key: String,
     pub account_id: Uuid,
     pub occurred_at: String,
@@ -95,6 +107,7 @@ pub struct MemberUpdated {
     pub workspace_id: Uuid,
     pub member_user_id: i64,
     pub action: String,
+    #[event(skip)]
     pub role: Option<String>,
     pub occurred_at: String,
 }

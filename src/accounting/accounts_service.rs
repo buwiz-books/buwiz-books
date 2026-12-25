@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
-use laravel::db;
+use laravel::db::{self, DatabaseError};
 use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 
+use crate::accounting::PeriodCloseService;
 use crate::accounting::money::normalize_currency;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
+use crate::lock_order::lock_workspace_no_key_update;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{Account, CategoryMapping};
 
@@ -28,6 +30,9 @@ pub struct CreateAccountInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, laravel::validation::Validate)]
 pub struct ImportAccountRowInput {
+    /// The number of this row in the user's file, for messages.
+    #[serde(default)]
+    pub row: Option<usize>,
     pub name: String,
     #[serde(default)]
     pub account_number: Option<String>,
@@ -78,6 +83,33 @@ pub fn normal_balance_for_type(account_type: &str) -> laravel::Result<&'static s
     }
 }
 
+/// One spelling for each subtype: " Bank-Accounts " and "bank accounts" are stored as "bank_accounts".
+pub(super) fn normalize_subtype(subtype: Option<&str>) -> Option<String> {
+    let words: Vec<String> = subtype?
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    (!words.is_empty()).then(|| words.join("_"))
+}
+
+fn check_vat_labels(vat_classification: Option<&str>, is_vat_exempt: bool) -> laravel::Result<()> {
+    match vat_classification {
+        Some(vat @ ("vatable" | "zero_rated")) if is_vat_exempt => Err(laravel::Error::msg(format!(
+            "An account with the VAT classification '{vat}' cannot be VAT-exempt"
+        ))),
+        None | Some("vatable" | "vat_exempt" | "zero_rated" | "non_vat") => Ok(()),
+        Some(unknown) => Err(laravel::Error::msg(format!("Invalid VAT classification '{unknown}'"))),
+    }
+}
+
+fn check_atc_code(atc_code: Option<&str>) -> laravel::Result<()> {
+    if atc_code.is_some_and(|code| code.chars().count() > 20) {
+        return Err(laravel::Error::msg("ATC code must be at most 20 characters"));
+    }
+    Ok(())
+}
+
 pub fn expected_account_type_for_mapping(mapping_type: &str, source_key: &str) -> Option<&'static str> {
     match (mapping_type, source_key) {
         ("core", "default_cash" | "default_bank" | "accounts_receivable") => Some("asset"),
@@ -113,35 +145,51 @@ impl AccountService {
         .await
     }
 
-    pub async fn create(
-        workspace_id: Uuid,
-        functional_currency: &str,
-        input: CreateAccountInput,
-    ) -> laravel::Result<Account> {
+    /// The accounts that a journal line uses. The journal can also be a draft or void.
+    pub async fn ids_with_journal_lines(workspace_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
+        let ids: Vec<Uuid> = db::query!(
+            "SELECT id
+             FROM accounts a
+             WHERE a.workspace_id = {workspace_id}
+               AND EXISTS (
+                   SELECT 1 FROM journal_lines l
+                   WHERE l.workspace_id = a.workspace_id AND l.account_id = a.id
+               )"
+        )
+        .select_as()
+        .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    pub async fn create(workspace_id: Uuid, mut input: CreateAccountInput) -> laravel::Result<Account> {
         assert_operational_write_allowed(workspace_id).await?;
-        Self::create_unchecked(workspace_id, functional_currency, input).await
+        input.subtype = normalize_subtype(input.subtype.as_deref());
+        Self::create_unchecked(workspace_id, input).await
     }
 
     pub(crate) async fn create_with_migration_authority(
         workspace_id: Uuid,
-        functional_currency: &str,
         input: CreateAccountInput,
         _authority: &MigrationProductionWriteAuthority,
     ) -> laravel::Result<Account> {
-        Self::create_unchecked(workspace_id, functional_currency, input).await
+        Self::create_unchecked(workspace_id, input).await
     }
 
-    async fn create_unchecked(
-        workspace_id: Uuid,
-        functional_currency: &str,
-        input: CreateAccountInput,
-    ) -> laravel::Result<Account> {
+    async fn create_unchecked(workspace_id: Uuid, input: CreateAccountInput) -> laravel::Result<Account> {
         let normal_balance = normal_balance_for_type(&input.account_type)?;
-        let currency = normalize_currency(input.currency_code.as_deref().unwrap_or(functional_currency))?;
         let name = input.name.trim().to_string();
         if name.is_empty() {
             return Err(laravel::Error::msg("Account name is required"));
         }
+        check_vat_labels(input.vat_classification.as_deref(), input.is_vat_exempt)?;
+        check_atc_code(input.default_atc_code.as_deref())?;
+        // Before the other accounts, because a change of the functional currency locks them in this order too.
+        let functional_currency: String =
+            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR SHARE")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+        let currency = normalize_currency(input.currency_code.as_deref().unwrap_or(&functional_currency))?;
 
         if let Some(parent_id) = input.parent_id {
             Self::validate_parent(workspace_id, None, parent_id, &input.account_type).await?;
@@ -203,20 +251,18 @@ impl AccountService {
         Ok(account)
     }
 
-    pub async fn import_atomic(
-        workspace_id: Uuid,
-        functional_currency: &str,
-        rows: Vec<ImportAccountRowInput>,
-    ) -> laravel::Result<Vec<Account>> {
+    pub async fn import_atomic(workspace_id: Uuid, rows: Vec<ImportAccountRowInput>) -> laravel::Result<Vec<Account>> {
         assert_operational_write_allowed(workspace_id).await?;
         if rows.is_empty() {
             return Err(laravel::Error::msg("At least one account row is required"));
         }
 
         // Serialize concurrent chart-of-accounts mutations for this workspace.
-        let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
-            .scalar()
-            .await?;
+        let functional_currency: String =
+            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
 
         #[derive(laravel::db::FromRow)]
         struct ExistingRow {
@@ -273,7 +319,7 @@ impl AccountService {
         let mut pending: Vec<ValidatedRow> = Vec::with_capacity(rows.len());
 
         for (idx, row) in rows.into_iter().enumerate() {
-            let row_num = idx + 1;
+            let row_num = row.row.unwrap_or(idx + 1);
             let name = row.name.trim().to_string();
             if name.is_empty() || name.chars().count() > 160 {
                 return Err(laravel::Error::msg(format!(
@@ -302,7 +348,7 @@ impl AccountService {
             let normal_balance = normal_balance_for_type(&account_type)
                 .map_err(|e| laravel::Error::msg(format!("Row {row_num}: {e}")))?;
 
-            let currency = normalize_currency(row.currency_code.as_deref().unwrap_or(functional_currency))
+            let currency = normalize_currency(row.currency_code.as_deref().unwrap_or(&functional_currency))
                 .map_err(|e| laravel::Error::msg(format!("Row {row_num}: {e}")))?;
 
             let is_active = match row.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -329,6 +375,8 @@ impl AccountService {
                     "Row {row_num}: invalid vat_classification '{vc}'"
                 )));
             }
+            check_vat_labels(vat_classification.as_deref(), row.is_vat_exempt)
+                .map_err(|e| laravel::Error::msg(format!("Row {row_num}: {e}")))?;
 
             let default_atc_code = row
                 .default_atc_code
@@ -350,12 +398,7 @@ impl AccountService {
                 name,
                 account_type,
                 normal_balance,
-                subtype: row
-                    .subtype
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string),
+                subtype: normalize_subtype(row.subtype.as_deref()),
                 currency,
                 description: row
                     .description
@@ -448,7 +491,14 @@ impl AccountService {
                 if let Some(pid) = resolved_parent {
                     Self::validate_parent(workspace_id, None, pid, &item.account_type)
                         .await
-                        .map_err(|e| laravel::Error::msg(format!("Row {}: {e}", item.row_num)))?;
+                        .map_err(|e| {
+                            // A failure of the database keeps its type, so that it goes to the log.
+                            if e.is::<DatabaseError>() {
+                                e
+                            } else {
+                                laravel::Error::msg(format!("Row {}: {e}", item.row_num))
+                            }
+                        })?;
                 }
 
                 let id = str::uuid();
@@ -519,6 +569,8 @@ impl AccountService {
 
     pub async fn update(workspace_id: Uuid, account_id: Uuid, input: UpdateAccountInput) -> laravel::Result<Account> {
         assert_operational_write_allowed(workspace_id).await?;
+        // The parent check depends on other accounts, so the updates of a workspace run one after another.
+        lock_workspace_no_key_update(workspace_id).await?;
         let existing: Option<Account> = db::query!(
             "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype,
                     normal_balance, currency_code, description, is_system, is_active,
@@ -538,13 +590,17 @@ impl AccountService {
         if name.is_empty() {
             return Err(laravel::Error::msg("Account name cannot be empty"));
         }
+        check_vat_labels(input.vat_classification.as_deref(), input.is_vat_exempt)?;
+        check_atc_code(input.default_atc_code.as_deref())?;
 
-        if let Some(parent_id) = input.parent_id {
+        if let Some(parent_id) = input.parent_id
+            && existing.parent_id != Some(parent_id)
+        {
             Self::validate_parent(workspace_id, Some(account_id), parent_id, &existing.account_type).await?;
         }
 
         let parent_id = input.parent_id;
-        let subtype = input.subtype;
+        let subtype = normalize_subtype(input.subtype.as_deref());
         let description = input.description;
         let bir_income_category = input.bir_income_category;
         let vat_classification = input.vat_classification;
@@ -583,13 +639,25 @@ impl AccountService {
         Ok(account)
     }
 
-    /// Deactivates an account, refusing if it is a system account or if any live `category_mappings` row targets it.
+    pub async fn activate(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::set_active(workspace_id, account_id, true).await
+    }
+
     pub async fn deactivate(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
         assert_operational_write_allowed(workspace_id).await?;
+        Self::check_can_deactivate(workspace_id, account_id).await?;
+        Self::set_active(workspace_id, account_id, false).await
+    }
+
+    /// Refuses a system account, and an account that a `category_mappings` row or an active financial account uses.
+    /// The row lock comes first, so that the check sees a financial account that is activated at the same moment.
+    async fn check_can_deactivate(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<()> {
         let is_system: Option<bool> = db::query!(
             "SELECT is_system
              FROM accounts
-             WHERE id = {account_id} AND workspace_id = {workspace_id}"
+             WHERE id = {account_id} AND workspace_id = {workspace_id}
+             FOR NO KEY UPDATE"
         )
         .scalar()
         .await?;
@@ -628,9 +696,47 @@ impl AccountService {
             return Err(laravel::Error::msg("System accounts cannot be deactivated"));
         }
 
+        let financial_account: Option<String> = db::query!(
+            "SELECT name
+             FROM financial_accounts
+             WHERE workspace_id = {workspace_id} AND account_id = {account_id} AND is_active"
+        )
+        .scalar()
+        .await?;
+        if let Some(name) = financial_account {
+            return Err(laravel::Error::msg(format!(
+                "The financial account '{name}' uses this account, so it stays active"
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Deletes an account by deactivating it. An account with journal lines keeps its place in the books, so it can
+    /// only be deactivated.
+    pub async fn delete(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
+        assert_operational_write_allowed(workspace_id).await?;
+        Self::check_can_deactivate(workspace_id, account_id).await?;
+        let has_lines: Option<bool> = db::query!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM journal_lines
+                 WHERE workspace_id = {workspace_id} AND account_id = {account_id}
+             )"
+        )
+        .scalar()
+        .await?;
+        if has_lines == Some(true) {
+            return Err(laravel::Error::msg(
+                "Cannot delete an account that has transactions; deactivate it instead",
+            ));
+        }
+        Self::set_active(workspace_id, account_id, false).await
+    }
+
+    async fn set_active(workspace_id: Uuid, account_id: Uuid, is_active: bool) -> laravel::Result<Account> {
         let account: Account = db::query!(
             "UPDATE accounts
-             SET is_active = FALSE, updated_at = now()
+             SET is_active = {is_active}, updated_at = now()
              WHERE id = {account_id} AND workspace_id = {workspace_id}
              RETURNING id, workspace_id, parent_id, account_number, name, account_type, subtype,
                        normal_balance, currency_code, description, is_system, is_active,
@@ -644,7 +750,7 @@ impl AccountService {
         AccountUpdated {
             workspace_id,
             account_id: account.id,
-            action: "deactivated".into(),
+            action: if is_active { "activated" } else { "deactivated" }.into(),
             occurred_at: now_iso8601(),
         }
         .dispatch()
@@ -710,7 +816,36 @@ impl AccountService {
             cursor = row.parent_id;
         }
 
+        if let Some(id) = self_id
+            && depth + Self::levels_below(workspace_id, id).await? > MAX_ACCOUNT_HIERARCHY_DEPTH
+        {
+            return Err(laravel::Error::msg(format!(
+                "Account hierarchy depth exceeds maximum of {MAX_ACCOUNT_HIERARCHY_DEPTH} with the accounts below it"
+            )));
+        }
+
         Ok(())
+    }
+
+    /// Counts the levels below an account and stops just past the limit. In a stored loop the count ends at the account.
+    async fn levels_below(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<usize> {
+        let limit = MAX_ACCOUNT_HIERARCHY_DEPTH as i32;
+        let levels: Option<i32> = db::query!(
+            "WITH RECURSIVE below AS (
+                 SELECT id, 1 AS level
+                 FROM accounts
+                 WHERE workspace_id = {workspace_id} AND parent_id = {account_id}
+                 UNION
+                 SELECT a.id, b.level + 1
+                 FROM accounts a
+                 INNER JOIN below b ON a.parent_id = b.id
+                 WHERE a.workspace_id = {workspace_id} AND a.id <> {account_id} AND b.level <= {limit}
+             )
+             SELECT COALESCE(MAX(level), 0) FROM below"
+        )
+        .scalar()
+        .await?;
+        Ok(levels.unwrap_or(0) as usize)
     }
 }
 
@@ -752,6 +887,8 @@ impl CategoryMappingService {
         tax_code_id: Option<Uuid>,
     ) -> laravel::Result<CategoryMapping> {
         assert_operational_write_allowed(workspace_id).await?;
+        // Before the target account, because saving the mapping can queue rows that refer to the workspace.
+        PeriodCloseService::lock_workspace_for_share(workspace_id).await?;
         let existing: Option<CategoryMapping> = db::query!(
             "SELECT id, workspace_id, mapping_type, source_key, account_id, tax_code_id,
                     created_at, updated_at
@@ -771,10 +908,12 @@ impl CategoryMappingService {
             is_active: bool,
         }
 
+        // The row lock holds back a deactivation of the account until the mapping is saved.
         let target: Option<TargetAccountRow> = db::query!(
             "SELECT account_type, is_active
              FROM accounts
-             WHERE id = {account_id} AND workspace_id = {workspace_id}"
+             WHERE id = {account_id} AND workspace_id = {workspace_id}
+             FOR SHARE"
         )
         .select_one_as()
         .await?;

@@ -1,7 +1,7 @@
 use app::models::{User, encrypt_api_key, mask_api_key};
-use app::statement_reading::StatementReading;
 use app::statement_reading::extraction::{ExtractionStatus, valid_bbox};
 use app::statement_reading::pdf::{MAX_PDF_PAGES, prepare_pdf, read_text_layer};
+use app::statement_reading::{StatementReading, normalize_image};
 use app::tenancy::with_admin_context;
 use base64::{Engine as _, engine::general_purpose};
 #[path = "support/pdf_fixtures.rs"]
@@ -24,6 +24,8 @@ static PDF_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 const ENCRYPTED_PDF_BASE64: &str = "JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ3JvcEJveCBbMCAwIDYxMiA3OTJdIC9Sb3RhdGUgMCAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0IDAgUiA+PiA+PiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggMTU5ID4+CnN0cmVhbQpCVCAvRjEgMTIgVGYgNzIgNzIwIFRkIChCUEkgQ29ycG9yYXRlIENoZWNraW5nKSBUaiAwIC0yMCBUZCAoU3RhdGVtZW50IFBlcmlvZCAyMDI2LTExLTAxIHRvIDIwMjYtMTEtMzApIFRqIDAgLTIwIFRkICgyMDI2LTExLTA0IENvZmZlZSBTdXBwbGllciAxLDIzNC4wMCkgVGogRVQKZW5kc3RyZWFtCmVuZG9iago2IDAgb2JqCjw8IC9GaWx0ZXIgL1N0YW5kYXJkIC9WIDEgL1IgMiAvTGVuZ3RoIDQwIC9QIC00IC9PIDw5MmZlMGY0NDU0YWQ0Yzk2NDQ2OTNmMzNjMDdjYjU0ZjU4N2RjZTFlMjY4MmZlOWVjZWE2MTA3YTFlZjYzMGRkPiAvVSA8ZDA2NDNiYjMyYmI5OTJjNjE2MTA2NWM1OTE3NDA2ODE0ZWIyZDdjMWVhNTM3OTBiNGFjYzNmYTgzN2JmZWI5ND4gPj4KZW5kb2JqCnhyZWYKMCA3CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNSAwMDAwMCBuIAowMDAwMDAwMDY0IDAwMDAwIG4gCjAwMDAwMDAxMjEgMDAwMDAgbiAKMDAwMDAwMDI4MCAwMDAwMCBuIAowMDAwMDAwMzUwIDAwMDAwIG4gCjAwMDAwMDA1NjAgMDAwMDAgbiAKdHJhaWxlcgo8PCAvU2l6ZSA3IC9Sb290IDEgMCBSIC9FbmNyeXB0IDYgMCBSIC9JRCBbPGJlZTk1MDM0Mjg2YjkzMGZmNGYzYjBhY2UyMjY3YzliPjxiZWU5NTAzNDI4NmI5MzBmZjRmM2IwYWNlMjI2N2M5Yj5dID4+CnN0YXJ0eHJlZgo3NjYKJSVFT0YK";
+// Opens without a password, but its owner password forbids printing and copying.
+const RESTRICTED_PDF_BASE64: &str = "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA1IDAgUiA+PiA+PiAvQ29udGVudHMgNCAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAzMDUgPj4Kc3RyZWFtCrCWbbPO9ttFCuUq1xXywHnsuVxRJcCCi3f9nB8U1cOXS7kdtpF/9V0NGEy5vIJpXguKPE3ULz1+E5JAtnaUNSjB6orj4w6sv3VA2XdKz1l83Sr90wp854nI3CaVMQ/cBNIwc5LpOJ1rwXuHkMi1AamiY/QLO7U16auNxULmVITTlDvPbz0KuNDg9AL9h4cagDcn2qO47FkEjjFSHAf4c1nAFaYv1gowSTB0UeYXjKFuCknAhgLTyTuVZBdxXDPtw1ekIkfgHZynYIIHjmBm0V5HlAdbzcPnEOVb4VrQcIUUMCyqOSmHxaU598XQRlpIAQEeohOtTUrewWNv+9Il05Mi5Fspt2rLUmd4fmUdTY6NLUb4tU3Sh2KdndfFXgjuGntFdYkqq8dbE+xPMAm9zoVgCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCjYgMCBvYmoKPDwgL0ZpbHRlciAvU3RhbmRhcmQgL1YgMSAvUiAyIC9PIDxjOTI0MjI2ODdmYWNlZTY4NmUzNzNmMTBiNWM3ZDA0NzM4MDUzMTUyZjdlMmVlMzBlMTFjNjllYzQ0MjU3NmFiPiAvVSA8YTY4OTkwZTYxN2ZmNTQ5MmU0NTRiMTUzNGQ4M2UyN2M1NzA2NTcxOTExNzU3OWZhMTgxZjU0NzAzZWMzNDJiNT4gL1AgLTY0ID4+CmVuZG9iagp4cmVmCjAgNwowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDU5NyAwMDAwMCBuIAowMDAwMDAwNjY3IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNyAvUm9vdCAxIDAgUiAvRW5jcnlwdCA2IDAgUiAvSUQgWzw0NzdhOTFlNmM5MDE2ZTg1MDg4ZDI1NDJmOTE2NzRmZj4gPDQ3N2E5MWU2YzkwMTZlODUwODhkMjU0MmY5MTY3NGZmPl0gPj4Kc3RhcnR4cmVmCjg2MwolJUVPRgo=";
 
 fn pdf_reading() -> Value {
     json!({
@@ -155,7 +157,6 @@ async fn create_financial_account(ws_id: Uuid) -> laravel::Result<()> {
                 .expect("10200 bank account");
         FinancialAccountService::create(
             ws_id,
-            "PHP",
             CreateFinancialAccountInput {
                 account_id: bank_acct_id,
                 name: "BPI Corporate Checking".to_string(),
@@ -388,6 +389,47 @@ async fn missing_poppler_fails_vision_pdf_upload_explicitly(app: Application) ->
 }
 
 #[laravel::test]
+async fn a_paid_pdf_read_completes_without_text_evidence_when_poppler_is_missing(
+    app: Application,
+) -> laravel::Result<()> {
+    if rerun_once_without_poppler("a_paid_pdf_read_completes_without_text_evidence_when_poppler_is_missing") {
+        return Ok(());
+    }
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
+    let ws_id = workspace(&app, "pdf-read-no-poppler").await?;
+    configure_vision(ws_id).await?;
+    create_financial_account(ws_id).await?;
+    let owner_id = owner(ws_id).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&pdf_reading().to_string()),
+        )
+        .prevent_stray_requests();
+    let mut page = Vec::new();
+    image::RgbImage::new(612, 792)
+        .write_to(&mut std::io::Cursor::new(&mut page), image::ImageFormat::Png)
+        .unwrap();
+
+    let extraction_id = StatementReading::start_with_file(
+        ws_id,
+        owner_id,
+        "bpi-november.pdf",
+        "application/pdf",
+        vec![normalize_image(&page)?],
+        Some(digital_pdf()),
+    )
+    .await?
+    .expect("vision is configured");
+    let result = StatementReading::run(ws_id, extraction_id).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed);
+    assert_eq!(result.lines.len(), 1);
+    assert!(result.check("text_layer_evidence").is_none());
+    Ok(())
+}
+
+#[laravel::test]
 async fn scanned_pdf_without_text_falls_back_to_vision_boxes(app: Application) -> laravel::Result<()> {
     let _pdf_permit = PDF_TEST_LOCK.lock().await;
     let slug = "pdf-scanned";
@@ -453,6 +495,68 @@ async fn malformed_and_over_limit_pdfs_fail_before_extraction(app: Application) 
 
     let oversized_input = vec![b'x'; 15 * 1024 * 1024 + 1];
     assert!(prepare_pdf(&oversized_input).await.is_err());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_pdf_with_print_and_copy_restrictions_is_prepared_for_reading(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
+    let slug = "pdf-restricted";
+    let ws_id = workspace(&app, slug).await?;
+    configure_vision(ws_id).await?;
+    create_financial_account(ws_id).await?;
+    let owner_id = owner(ws_id).await?;
+    let owner_user = User::find_or_fail(owner_id as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake().prevent_stray_requests();
+    let restricted = general_purpose::STANDARD.decode(RESTRICTED_PDF_BASE64).unwrap();
+
+    let response = probe(&app, slug, &owner_user, "restricted.pdf", &restricted).await;
+    assert_eq!(response.status(), 200, "body: {}", response.text());
+    let body: Value = response.json();
+    assert_eq!(body["extraction"]["status"], "processing");
+    assert_eq!(body["extraction"]["pages"].as_array().map(Vec::len), Some(1));
+
+    let prepared = prepare_pdf(&restricted).await?;
+    assert!(prepared.text.plain_text().contains("Coffee Supplier"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_manual_commit_accepts_a_pdf_whose_text_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
+    let slug = "pdf-manual-unreadable";
+    let ws_id = workspace(&app, slug).await?;
+    create_financial_account(ws_id).await?;
+    let financial_account_id = financial_account_id(ws_id).await?;
+    let owner_id = owner(ws_id).await?;
+    let owner_user = User::find_or_fail(owner_id as u64).await?;
+    let _queue = queue::fake();
+    let eleven_pages = build_pdf(vec![PdfPageSpec::blank(200, 200); MAX_PDF_PAGES + 1]);
+    let password_protected = general_purpose::STANDARD.decode(ENCRYPTED_PDF_BASE64).unwrap();
+
+    for (pdf, start, end) in [
+        (eleven_pages, "2026-10-01", "2026-10-31"),
+        (password_protected, "2026-11-01", "2026-11-30"),
+    ] {
+        let commit = app
+            .post(format!("/w/{slug}/reconciliations/smart-upload"))
+            .acting_as(&owner_user)
+            .json(json!({
+                "filename": "bpi-statement.pdf",
+                "content_type": "application/pdf",
+                "data_base64": general_purpose::STANDARD.encode(&pdf),
+                "commit": true,
+                "auto_match": false,
+                "financial_account_id": financial_account_id,
+                "statement_start_date": start,
+                "statement_end_date": end,
+                "statement_ending_balance": "2234.00",
+            }))
+            .await;
+        assert_eq!(commit.status(), 200, "body: {}", commit.text());
+        assert_eq!(commit.json()["created"], true);
+    }
     Ok(())
 }
 

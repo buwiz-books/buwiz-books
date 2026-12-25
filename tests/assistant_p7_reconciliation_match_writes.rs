@@ -130,7 +130,6 @@ async fn setup_reconciliation_fixture(workspace: &Workspace, actor_id: i64) -> l
 
         let fa = FinancialAccountService::create(
             workspace_id,
-            &currency,
             CreateFinancialAccountInput {
                 account_id: bank_account_id,
                 name: format!("Assistant Recon Bank {}", str::uuid().simple()),
@@ -564,6 +563,7 @@ async fn p7_stale_preview_and_modified_match_rejected() -> laravel::Result<()> {
                 async move |_| {
                     ReconciliationService::set_statement_line_ignored(
                         manila.id,
+                        owner.id as i64,
                         fx.reconciliation_id,
                         fx.statement_line_id,
                         true,

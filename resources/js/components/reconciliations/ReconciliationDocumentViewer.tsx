@@ -45,6 +45,8 @@ interface ReconciliationDocumentViewerProps {
     totalPages: number;
     readOnly: boolean;
     isBusy?: boolean;
+    /** Unmatched lines that stay when a statement is removed without its lines */
+    unmatchedLineCount?: number;
     /** True when user clicked an unmatched Journal Entry and is picking an unmatched bbox to match */
     reconcileMode?: boolean;
     /** Statement line ID that was just matched (plays 1.2s green flash animation) */
@@ -79,6 +81,7 @@ export function ReconciliationDocumentViewer({
     totalPages,
     readOnly,
     isBusy = false,
+    unmatchedLineCount = 0,
     reconcileMode = false,
     matchingLineId = null,
     matchCandidateByLineId,
@@ -452,29 +455,33 @@ export function ReconciliationDocumentViewer({
                     className="space-y-2 border-b border-red-200 bg-red-50/90 px-3 py-2.5 text-xs dark:border-red-900/60 dark:bg-red-950/40"
                 >
                     <p className="font-semibold text-red-800 dark:text-red-200">
-                        Remove attached bank statement document?
+                        {hasDocument
+                            ? 'Remove attached bank statement document?'
+                            : `Delete ${unmatchedLineCount} unmatched statement ${unmatchedLineCount === 1 ? 'line' : 'lines'}? Matched and ignored lines stay.`}
                     </p>
-                    <label className="flex cursor-pointer items-center gap-2 text-[11px] text-red-700 dark:text-red-300">
-                        <input
-                            type="checkbox"
-                            checked={clearLinesOnRemove}
-                            onChange={(e) => setClearLinesOnRemove(e.target.checked)}
-                            className="rounded border-red-300 text-red-600 focus:ring-red-500"
-                        />
-                        Also delete unmatched statement lines
-                    </label>
+                    {hasDocument && (
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-red-700 dark:text-red-300">
+                            <input
+                                type="checkbox"
+                                checked={clearLinesOnRemove}
+                                onChange={(e) => setClearLinesOnRemove(e.target.checked)}
+                                className="rounded border-red-300 text-red-600 focus:ring-red-500"
+                            />
+                            Also delete unmatched statement lines
+                        </label>
+                    )}
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => {
-                                onRemoveStatement(clearLinesOnRemove);
+                                onRemoveStatement(clearLinesOnRemove || !hasDocument);
                                 setRemoveConfirmOpen(false);
                                 setClearLinesOnRemove(false);
                             }}
                             className="cursor-pointer rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
                         >
-                            {isBusy ? 'Removing…' : 'Remove Statement'}
+                            {isBusy ? 'Removing…' : hasDocument ? 'Remove Statement' : 'Delete Lines'}
                         </button>
                         <button
                             type="button"
@@ -623,6 +630,17 @@ export function ReconciliationDocumentViewer({
                                 >
                                     <Upload className="h-3.5 w-3.5 text-[var(--color-app-header-teal)]" />
                                     Import Statement CSV
+                                </button>
+                            )}
+                            {!readOnly && onRemoveStatement && unmatchedLineCount > 0 && (
+                                <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setRemoveConfirmOpen(true)}
+                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                                >
+                                    <Trash2 className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />
+                                    Remove Unmatched Lines
                                 </button>
                             )}
                         </div>

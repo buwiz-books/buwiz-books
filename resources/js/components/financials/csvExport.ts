@@ -71,10 +71,10 @@ export function buildReportCsv(params: {
             ...balanceSheet.equity.map((r) => ['Equity', r.code, r.name, r.amount]),
         ];
         if (balanceSheet.retained_earnings !== undefined) {
-            rows.push(['Equity', '', 'Retained Earnings', balanceSheet.retained_earnings]);
+            rows.push(['Equity', '', 'Retained earnings, earlier years', balanceSheet.retained_earnings]);
         }
         if (balanceSheet.current_period_net_income !== undefined) {
-            rows.push(['Equity', '', 'Current Period Net Income', balanceSheet.current_period_net_income]);
+            rows.push(['Equity', '', 'Net income, this fiscal year', balanceSheet.current_period_net_income]);
         }
         rows.push(['Total Equity', '', '', balanceSheet.total_equity]);
         rows.push(['Total Liabilities & Equity', '', '', balanceSheet.total_liabilities_and_equity]);
@@ -122,9 +122,28 @@ export function buildReportCsv(params: {
     return '';
 }
 
+interface Period {
+    from: string;
+    to: string;
+}
+
+/**
+ * The CSV itself does not say its period, so its name has the period of the loaded report, not the selected one.
+ * There is no file while the selected start date is after the end date.
+ */
+export function reportCsvFilename(
+    slug: string,
+    tab: FinancialReportTab,
+    { loaded, selected }: { loaded: Period; selected: Period },
+): string | null {
+    if (selected.from && selected.to && selected.from > selected.to) return null;
+    return `${slug}-${tab}-${loaded.from}-to-${loaded.to}.csv`;
+}
+
 export function downloadCsv(filename: string, csvContent: string): void {
     if (typeof window === 'undefined' || !csvContent) return;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    // Without this mark, Excel reads the UTF-8 text in the encoding of the computer.
+    const blob = new Blob(['\uFEFF', csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

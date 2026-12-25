@@ -249,7 +249,6 @@ export default function AccountsIndex({
     const { showToast } = useToast();
 
     const slug = workspace?.slug ?? 'default';
-    const currency = workspace?.functional_currency ?? 'PHP';
     const isPhilippine = isPhilippineWorkspace(workspace);
     const canEdit = canManageAccounts(workspace?.role);
 
@@ -424,7 +423,6 @@ export default function AccountsIndex({
                 account_type: data.accountType,
                 subtype: data.subtype ?? null,
                 parent_id: data.parentId ?? null,
-                icon: data.icon ?? null,
                 bir_income_category: data.bir_income_category ?? null,
                 vat_classification: data.vat_classification ?? null,
                 is_vat_exempt: Boolean(data.is_vat_exempt),
@@ -458,12 +456,9 @@ export default function AccountsIndex({
             workspacePath(slug, `/accounts/${selectedAccount.id}`),
             {
                 name: data.name,
-                account_number: data.accountNumber ?? null,
                 description: data.description ?? null,
-                account_type: data.accountType,
                 subtype: data.subtype ?? null,
                 parent_id: data.parentId ?? null,
-                icon: data.icon ?? null,
                 bir_income_category: data.bir_income_category ?? null,
                 vat_classification: data.vat_classification ?? null,
                 is_vat_exempt: Boolean(data.is_vat_exempt),
@@ -489,11 +484,8 @@ export default function AccountsIndex({
         const currentlyActive = !isAccountDeactivated(selectedAccount);
         setIsSubmitting(true);
         router.put(
-            workspacePath(slug, `/accounts/${selectedAccount.id}`),
-            {
-                is_active: !currentlyActive,
-                status: currentlyActive ? 'deactivated' : 'active',
-            },
+            workspacePath(slug, `/accounts/${selectedAccount.id}/active`),
+            { is_active: !currentlyActive },
             {
                 preserveScroll: true,
                 replace: true,
@@ -546,7 +538,6 @@ export default function AccountsIndex({
                               parentId: createParent.id,
                               accountType: createParent.account_type,
                               subtype: createParent.subtype ?? undefined,
-                              icon: createParent.icon ?? undefined,
                           }
                         : undefined
                 }
@@ -574,7 +565,6 @@ export default function AccountsIndex({
                     accountType: selectedAccount.account_type,
                     subtype: selectedAccount.subtype ?? undefined,
                     parentId: selectedAccount.parent_id ?? undefined,
-                    icon: selectedAccount.icon ?? undefined,
                     bir_income_category: selectedAccount.bir_income_category ?? null,
                     vat_classification: selectedAccount.vat_classification ?? null,
                     is_vat_exempt: selectedAccount.is_vat_exempt ?? false,
@@ -584,6 +574,7 @@ export default function AccountsIndex({
                 onCancel={() => updateListState({ panelMode: 'view' })}
                 onDeactivate={handleToggleActive}
                 isActive={!isAccountDeactivated(selectedAccount)}
+                isSystem={selectedAccount.is_system}
                 isLoading={isSubmitting}
                 showTaxLabels={isPhilippine}
             />
@@ -591,20 +582,15 @@ export default function AccountsIndex({
     } else if (panelMode === 'view' && selectedAccount) {
         sidePanel = (
             <CategoryDetail
-                id={selectedAccount.id}
                 name={selectedAccount.name}
                 accountNumber={selectedAccount.account_number}
                 description={selectedAccount.description}
                 accountType={selectedAccount.account_type}
                 subtype={selectedAccount.subtype}
                 parentName={selectedParent?.name ?? null}
-                balance={selectedAccount.balance}
-                currency={currency}
                 connections={selectedAccount.connections}
                 isSystem={selectedAccount.is_system}
-                isRootCategory={!selectedAccount.parent_id}
                 hasTransactions={selectedAccount.has_transactions}
-                transactionCount={selectedAccount.transaction_count}
                 bir_income_category={selectedAccount.bir_income_category}
                 vat_classification={selectedAccount.vat_classification}
                 is_vat_exempt={selectedAccount.is_vat_exempt}
@@ -614,9 +600,6 @@ export default function AccountsIndex({
                 onAddChild={canEdit ? () => handleStartCreate(selectedAccount.id) : undefined}
                 onDelete={canEdit ? () => setDeleteTarget(selectedAccount) : undefined}
                 detailHref={workspacePath(slug, `/accounts/category/${selectedAccount.id}`)}
-                onClose={() => {
-                    updateListState({ selectedId: null, panelMode: 'empty', createParentId: undefined });
-                }}
             />
         );
     } else {
@@ -680,8 +663,6 @@ export default function AccountsIndex({
             {deleteTarget && canEdit && (
                 <DeleteCategoryModal
                     categoryName={deleteTarget.name}
-                    hasTransactions={deleteTarget.has_transactions}
-                    transactionCount={deleteTarget.transaction_count}
                     isSystem={deleteTarget.is_system}
                     onConfirm={handleDeleteConfirm}
                     onCancel={() => setDeleteTarget(null)}

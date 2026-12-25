@@ -174,6 +174,7 @@ Never a signal on the vision path: **the filename**. It can only be shown as a h
 | `opening_continuity` | `opening` == previous completed reconciliation's ending balance for the account | warning |
 | `lines_in_period` | every line date is inside the period; outside lines get the flag `outside_period` | warning |
 | `duplicate_lines` | same (date, amount, description) twice on one page | warning (reuses `possible_duplicate` later) |
+| `zero_amount_lines` | no line has an amount of zero; the lines that do are left out | warning |
 
 ### 4.4 Box checks
 
@@ -201,7 +202,7 @@ Nothing is ever finalized automatically. Model-sourced match suggestions keep to
 
 1. **Upload (sync, < 1 s):** MIME sniff (existing `detect_allowed_statement_mime`), size ≤ 15 MB, SHA-256 hash. If the same workspace already has a completed extraction for this hash within 24 h, reuse it.
 2. **Normalize:**
-   - images: decode with pixel limits (≤ 40 MP, decompression-bomb guard), apply EXIF orientation, strip metadata, re-encode PNG, long edge ≤ 2000 px;
+   - images: decode with pixel limits (≤ 60 MP, decompression-bomb guard), apply EXIF orientation, strip metadata, re-encode PNG, long edge ≤ 2000 px;
    - PDFs: rasterize at 150–200 dpi with `pdftoppm` (poppler) in a subprocess with a timeout and memory limit, ≤ 10 pages (configurable). A text-layer PDF keeps the deterministic path and only runs vision for boxes.
 3. **Queue:** create a `statement_extractions` row with `status: processing` and dispatch `ExtractStatementJob` on the Postgres database queue (v1 runtime). The response returns the `extraction_id`.
 4. **Extract per page:** `StatementExtractor::extract_page(page_png, page_index, context)` → JSON validated by serde against a strict schema. Page 0 also returns classification + header. If page 0 is classified as not a statement, the job stops: we do not pay for the remaining pages.

@@ -56,6 +56,10 @@ pub struct LedgerRowItem {
     pub status: String,
     pub source: String,
     pub is_matched: bool,
+    /// This entry cancels another one.
+    pub is_reversal: bool,
+    /// Another entry cancels this one.
+    pub is_reversed: bool,
     pub line_count: usize,
     pub party_id: Option<Uuid>,
     pub party_name: Option<String>,
@@ -118,6 +122,7 @@ struct LedgerHeaderRow {
     currency_code: String,
     party_id: Option<Uuid>,
     reverses_journal_id: Option<Uuid>,
+    reversed_by_journal_id: Option<Uuid>,
     created_by_name: Option<String>,
     created_at: Timestamp,
 }
@@ -493,7 +498,7 @@ impl LedgerReadService {
         let headers: Vec<LedgerHeaderRow> = db::query!(
             "SELECT jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.status,
                     jh.source, jh.description, jh.reference, jh.currency_code, jh.party_id,
-                    jh.reverses_journal_id, u.name AS created_by_name, jh.created_at
+                    jh.reverses_journal_id, jh.reversed_by_journal_id, u.name AS created_by_name, jh.created_at
              FROM journal_headers jh
              LEFT JOIN users u ON u.id = jh.created_by
              WHERE jh.workspace_id = {ws_id}
@@ -665,6 +670,8 @@ impl LedgerReadService {
                         status: header.status.clone(),
                         source: effective_source.clone(),
                         is_matched: line.is_matched || any_line_matched,
+                        is_reversal: header.reverses_journal_id.is_some(),
+                        is_reversed: header.reversed_by_journal_id.is_some(),
                         line_count: jlines.len(),
                         party_id: eff_party_id,
                         party_name: eff_party_name,
@@ -982,6 +989,15 @@ impl LedgerReadService {
                    AND jh.status = 'posted'
                    AND jh.entry_date >= {from}
                    AND jh.entry_date <= {to}
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM journal_headers other
+                       WHERE other.id IN (jh.reversed_by_journal_id, jh.reverses_journal_id)
+                         AND other.workspace_id = {ws}
+                         AND other.status = 'posted'
+                         AND other.entry_date >= {from}
+                         AND other.entry_date <= {to}
+                   )
                  GROUP BY jh.id, jh.entry_number, jh.entry_date, jh.transaction_type, jh.description
                  HAVING SUM(jl.debit) > 0
              ),
@@ -1149,7 +1165,7 @@ impl LedgerReadService {
                  FROM accounts
                  WHERE workspace_id = {ws}
                    AND id = {category_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN scope s ON a.parent_id = s.id
@@ -1454,7 +1470,7 @@ impl LedgerReadService {
                  SELECT id
                  FROM accounts
                  WHERE workspace_id = {ws} AND id = {category_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN scope s ON a.parent_id = s.id

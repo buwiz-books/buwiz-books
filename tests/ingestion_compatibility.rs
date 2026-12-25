@@ -350,6 +350,42 @@ async fn compatibility_http_endpoints_expose_default_and_validate_mode_transitio
 }
 
 #[laravel::test]
+async fn compatibility_answers_carry_only_what_the_reader_may_use(app: Application) -> laravel::Result<()> {
+    let slug = "compat-viewer";
+    let (ws, owner) = workspace(&app, slug).await;
+    let viewer = create_user("compat-viewer-reader@example.com").await;
+    let member_id = str::uuid();
+    let viewer_id = viewer.id as i64;
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({member_id}, {ws}, {viewer_id}, 'viewer')"
+    )
+    .insert()
+    .await?;
+
+    let show = app
+        .get(format!("/w/{slug}/ingestion/compatibility"))
+        .acting_as(&viewer)
+        .await;
+    show.assert_status(200);
+    let shown = show.json();
+    assert_eq!(shown["mode"], json!("legacy_only"));
+    assert_eq!(shown["capabilities"]["staging_commit_bridge_permitted"], json!(false));
+    assert_eq!(shown.as_object().expect("object").len(), 2, "{shown}");
+
+    let changed = app
+        .post(format!("/w/{slug}/ingestion/compatibility/mode"))
+        .acting_as(&owner)
+        .json(json!({ "mode": "shadow_staging" }))
+        .await;
+    changed.assert_status(200);
+    let preflight = changed.json()["preflight"].clone();
+    assert_eq!(preflight["statement_line_external_id"]["duplicate_groups"], json!(0));
+    assert!(!preflight.to_string().contains("global_"), "{preflight}");
+    Ok(())
+}
+
+#[laravel::test]
 async fn statement_line_external_id_preflight_enforces_clean_index_and_reports_duplicates_without_data_loss(
     app: Application,
 ) -> laravel::Result<()> {

@@ -567,8 +567,12 @@ async fn approval_center_reads_enforce_authz_and_workspace_scope(app: Applicatio
     let (ws_id, submitted, _) = setup_pending_proposal(&app, &owner, "proposal-read", "read").await;
     add_member(ws_id, viewer.id as i64, WorkspaceRole::Viewer).await;
 
-    app.get("/w/proposal-read/proposals").await.assert_status(401);
-    app.get("/w/proposal-read/review").await.assert_status(401);
+    for page in ["proposals", "review"] {
+        app.get(format!("/w/proposal-read/{page}"))
+            .header("Accept", "application/json")
+            .await
+            .assert_status(401);
+    }
 
     let owner_page = app.get("/w/proposal-read/review").acting_as(&owner).await;
     owner_page.assert_status(200);

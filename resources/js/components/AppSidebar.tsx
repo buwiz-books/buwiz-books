@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { OrganizationSwitcher } from '@/components/OrganizationSwitcher';
 import { AssistantNavSlot } from '@/components/assistant/api';
+import { useStagedCommitPermitted } from '@/components/review/stagedCommit';
 import { useSidebar } from '@/components/SidebarContext';
 import { useTheme } from '@/components/ThemeContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
@@ -54,6 +55,7 @@ export function AppSidebar() {
 
     const slug = workspace?.slug ?? '';
     const canCreateEntry = workspace ? canDraftJournals(workspace.role) : false;
+    const stagedCommitPermitted = useStagedCommitPermitted(slug);
 
     const accountingItems: NavItem[] = slug
         ? [
@@ -69,13 +71,17 @@ export function AppSidebar() {
                   href: workspacePath(slug, '/review'),
                   icon: ClipboardCheck,
               },
-              {
-                  key: 'review-transactions',
-                  label: 'Review',
-                  href: workspacePath(slug, '/review/transactions'),
-                  icon: Inbox,
-                  matchPrefix: workspacePath(slug, '/review/transactions'),
-              },
+              ...(stagedCommitPermitted
+                  ? [
+                        {
+                            key: 'review-transactions',
+                            label: 'Review',
+                            href: workspacePath(slug, '/review/transactions'),
+                            icon: Inbox,
+                            matchPrefix: workspacePath(slug, '/review/transactions'),
+                        },
+                    ]
+                  : []),
               {
                   key: 'rules',
                   label: 'Rules',

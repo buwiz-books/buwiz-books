@@ -1,19 +1,18 @@
 import { useEffect, useState } from 'react';
 import { inputClass, labelClass } from '@/components/transactions/constants';
 import { Modal } from '@/components/ui/Modal';
-import { EDITABLE_DECIMAL_RE, formatEditableDecimal } from './helpers';
-
-export interface ReconfigureReconciliationPayload {
-    statement_start_date: string;
-    statement_end_date: string;
-    beginning_balance: string | null;
-    statement_ending_balance: string;
-}
+import {
+    EDITABLE_DECIMAL_RE,
+    changedStatementDetails,
+    formatEditableDecimal,
+    type ReconfigureReconciliationPayload,
+} from './helpers';
 
 interface ReconfigureReconciliationModalProps {
     open: boolean;
     onClose: () => void;
-    onSave: (payload: ReconfigureReconciliationPayload) => Promise<void> | void;
+    /** Rejects with the reason when the change was not saved. */
+    onSave: (payload: ReconfigureReconciliationPayload) => Promise<void>;
     initialStartDate: string;
     initialEndDate: string;
     initialBeginningBalance: string;
@@ -33,13 +32,10 @@ export function ReconfigureReconciliationModal({
     currency,
     isBusy,
 }: ReconfigureReconciliationModalProps) {
-    const formattedInitialBeginning = formatEditableDecimal(initialBeginningBalance);
-    const formattedInitialEnding = formatEditableDecimal(initialEndingBalance);
-
     const [startDate, setStartDate] = useState(initialStartDate);
     const [endDate, setEndDate] = useState(initialEndDate);
-    const [beginningBalance, setBeginningBalance] = useState(formattedInitialBeginning);
-    const [endingBalance, setEndingBalance] = useState(formattedInitialEnding);
+    const [beginningBalance, setBeginningBalance] = useState(formatEditableDecimal(initialBeginningBalance));
+    const [endingBalance, setEndingBalance] = useState(formatEditableDecimal(initialEndingBalance));
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -51,7 +47,7 @@ export function ReconfigureReconciliationModal({
         setError(null);
     }, [open, initialStartDate, initialEndDate, initialBeginningBalance, initialEndingBalance]);
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!startDate || !endDate) {
             setError('Statement start and end dates are required.');
@@ -61,30 +57,39 @@ export function ReconfigureReconciliationModal({
             setError('Statement start date cannot be after end date.');
             return;
         }
-        const trimmedEnding = endingBalance.trim();
-        const endingDirty = trimmedEnding !== formattedInitialEnding;
-        if (endingDirty && (!trimmedEnding || !EDITABLE_DECIMAL_RE.test(trimmedEnding))) {
+        const changes = changedStatementDetails(
+            {
+                statement_start_date: initialStartDate,
+                statement_end_date: initialEndDate,
+                opening_balance: initialBeginningBalance,
+                statement_ending_balance: initialEndingBalance,
+            },
+            { startDate, endDate, openingBalance: beginningBalance, endingBalance },
+        );
+        const { beginning_balance: beginning, statement_ending_balance: ending } = changes;
+        if (ending !== undefined && !EDITABLE_DECIMAL_RE.test(ending)) {
             setError('Enter a valid decimal ending balance (up to 8 decimals).');
             return;
         }
-        const trimmedBeginning = beginningBalance.trim();
-        const beginningDirty = trimmedBeginning !== formattedInitialBeginning;
-        if (beginningDirty && trimmedBeginning && !EDITABLE_DECIMAL_RE.test(trimmedBeginning)) {
+        if (beginning && !EDITABLE_DECIMAL_RE.test(beginning)) {
             setError('Enter a valid decimal beginning balance (up to 8 decimals) or leave blank.');
             return;
         }
         setError(null);
-        void onSave({
-            statement_start_date: startDate,
-            statement_end_date: endDate,
-            beginning_balance: beginningDirty ? trimmedBeginning || null : initialBeginningBalance || null,
-            statement_ending_balance: endingDirty ? trimmedEnding : initialEndingBalance,
-        });
+        if (Object.keys(changes).length === 0) {
+            onClose();
+            return;
+        }
+        try {
+            await onSave(changes);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not update reconciliation configuration');
+        }
     };
 
     return (
         <Modal open={open} onClose={onClose} title="Reconfigure Reconciliation">
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
                 <p className="text-xs text-slate-600 dark:text-slate-400">
                     Update the statement date window or balances for this in-progress reconciliation ({currency}).
                     Changes are rejected if the dates fall within a closed accounting period.

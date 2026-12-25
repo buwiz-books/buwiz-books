@@ -100,11 +100,11 @@ async fn api_entry(app: &Application, books: &Books, post: bool) -> String {
         .to_string()
 }
 
-async fn journal_count(app: &Application, books: &Books) -> usize {
-    app.get(path("/transactions")).acting_as(&books.owner).await.json()["transactions"]
-        .as_array()
-        .expect("transactions")
-        .len()
+async fn journal_count() -> i64 {
+    with_admin_context(async move || db::query!("SELECT COUNT(*) FROM journal_headers").scalar().await)
+        .await
+        .expect("journals")
+        .expect("a count")
 }
 
 #[laravel::test]
@@ -174,6 +174,313 @@ async fn entry_saves_send_the_browser_to_the_next_page(app: Application) {
         .await
         .assert_status(303)
         .assert_redirect_to(&ledger);
+}
+
+/// The entry as its page shows it.
+async fn shown_entry(app: &Application, user: &User, id: &str) -> Value {
+    let page = app
+        .get(path(&format!("/transactions/{id}")))
+        .acting_as(user)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await;
+    page.assert_status(200);
+    page.json()["props"]["entry"].clone()
+}
+
+#[laravel::test]
+async fn a_draft_keeps_its_party_until_a_save_changes_it(app: Application) {
+    let books = books(&app).await;
+    let owner = &books.owner;
+    let created = app
+        .post(path("/parties"))
+        .acting_as(owner)
+        .json(json!({ "name": "Meralco", "party_type": "vendor" }))
+        .await;
+    created.assert_status(201);
+    let meralco = created.json()["party"]["id"].clone();
+
+    let draft = api_entry(&app, &books, false).await;
+    let page = path(&format!("/transactions/{draft}"));
+    let without_party = entry(&books, false, "800.00");
+    let with_party = |party: &Value| {
+        let mut save = without_party.clone();
+        save["party_id"] = party.clone();
+        save
+    };
+    for (save, party) in [
+        (with_party(&meralco), &meralco),
+        (without_party.clone(), &meralco),
+        (with_party(&Value::Null), &Value::Null),
+    ] {
+        browser_save(&app, owner, Method::PUT, &page, &page, save.clone())
+            .await
+            .assert_valid(&["form"]);
+        assert_eq!(&shown_entry(&app, owner, &draft).await["party_id"], party, "{save}");
+    }
+
+    let posted = path(&format!("/transactions/{}", api_entry(&app, &books, true).await));
+    for party in [meralco, Value::Null] {
+        app.put(&posted)
+            .acting_as(owner)
+            .json(json!({ "party_id": party }))
+            .await
+            .assert_status(422);
+    }
+}
+
+async fn locations(journal: &str) -> Vec<Option<Uuid>> {
+    let journal: Uuid = journal.parse().expect("journal id");
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT location_dimension_id FROM journal_lines WHERE journal_header_id = {journal} ORDER BY line_number"
+        )
+        .select_as()
+        .await
+    })
+    .await
+    .expect("locations")
+}
+
+#[laravel::test]
+async fn a_line_that_a_save_names_by_its_id_keeps_its_location(app: Application) {
+    let books = books(&app).await;
+    let owner = &books.owner;
+    let line = |id: &Value, account: &str, debit: &str, credit: &str| json!({ "id": id, "account_id": account, "debit": debit, "credit": credit });
+    let mut save = entry(&books, false, "800.00");
+    save["lines"] = json!([
+        line(&Value::Null, &books.cash, "500.00", "0"),
+        line(&Value::Null, &books.cash, "300.00", "0"),
+        line(&Value::Null, &books.revenue, "0", "800.00"),
+    ]);
+    let created = app
+        .post(path("/transactions"))
+        .acting_as(owner)
+        .json(save.clone())
+        .await;
+    created.assert_status(201);
+    let created = created.json()["transaction"].clone();
+    let draft = created["header"]["id"].as_str().expect("draft");
+
+    let mut branches = Vec::new();
+    for (position, name) in ["Makati", "Cebu"].into_iter().enumerate() {
+        let made = app
+            .post(path("/dimensions"))
+            .acting_as(owner)
+            .json(json!({ "dimension_type": "location", "code": name, "name": name }))
+            .await;
+        made.assert_status(201);
+        let branch: Uuid = made.json()["dimension"]["id"]
+            .as_str()
+            .expect("branch")
+            .parse()
+            .expect("branch id");
+        let line_id: Uuid = created["lines"][position]["id"]
+            .as_str()
+            .expect("line")
+            .parse()
+            .expect("line id");
+        with_admin_context(async move || {
+            db::query!("UPDATE journal_lines SET location_dimension_id = {branch} WHERE id = {line_id}")
+                .update()
+                .await
+        })
+        .await
+        .expect("set location");
+        branches.push(branch);
+    }
+    let cebu = Some(branches[1]);
+
+    // The first line is removed, the second one is copied, and a line is put before the last one.
+    let shown = shown_entry(&app, owner, draft).await;
+    let (second, last) = (&shown["lines"][1]["id"], &shown["lines"][2]["id"]);
+    save["lines"] = json!([
+        line(second, &books.cash, "250.00", "0"),
+        line(second, &books.cash, "250.00", "0"),
+        line(&Value::Null, &books.cash, "300.00", "0"),
+        line(last, &books.revenue, "0", "800.00"),
+    ]);
+    let page = path(&format!("/transactions/{draft}"));
+    browser_save(&app, owner, Method::PUT, &page, &page, save)
+        .await
+        .assert_valid(&["form"]);
+    assert_eq!(locations(draft).await, [cebu, cebu, None, None]);
+}
+
+#[laravel::test]
+async fn a_draft_that_changed_since_it_was_opened_is_not_saved_or_posted(app: Application) {
+    let books = books(&app).await;
+    let owner = &books.owner;
+    let staff = create_user("save-staff@example.com").await;
+    add_member(&staff).await;
+    let draft = api_entry(&app, &books, false).await;
+    // Everything in a test happens at one time of the database, so the draft has to be older.
+    let id: Uuid = draft.parse().expect("draft id");
+    with_admin_context(async move || {
+        db::query!("UPDATE journal_headers SET updated_at = updated_at - interval '1 minute' WHERE id = {id}")
+            .update()
+            .await
+    })
+    .await
+    .expect("an older draft");
+    let opened = shown_entry(&app, owner, &draft).await["updated_at"].clone();
+
+    let page = path(&format!("/transactions/{draft}"));
+    let post = format!("{page}/post");
+    let save = |amount: &str, opened: Option<&Value>| {
+        let mut save = entry(&books, false, amount);
+        save["lines"][0]["debit"] = json!(amount);
+        if let Some(opened) = opened {
+            save["expected_updated_at"] = opened.clone();
+        }
+        save
+    };
+    app.put(&page)
+        .acting_as(&staff)
+        .json(save("900.00", None))
+        .await
+        .assert_status(200);
+
+    let outdated = json!({ "expected_updated_at": opened });
+    app.put(&page)
+        .acting_as(owner)
+        .json(save("850.00", Some(&opened)))
+        .await
+        .assert_status(409);
+    app.post(&post)
+        .acting_as(owner)
+        .json(outdated.clone())
+        .await
+        .assert_status(409);
+    let message = "This entry has changed since it was read.";
+    for (method, to, body) in [
+        (Method::PUT, &page, save("850.00", Some(&opened))),
+        (Method::POST, &post, outdated),
+    ] {
+        let refused = browser_save(&app, owner, method, &page, to, body).await;
+        refused.assert_redirect_to(&page);
+        refused.assert_invalid_messages(&[("form", message)]);
+    }
+
+    let current = shown_entry(&app, owner, &draft).await;
+    assert_eq!(current["status"], "draft");
+    assert_eq!(current["total_debit"], "900.00000000");
+    app.put(&page)
+        .acting_as(owner)
+        .json(save("850.00", Some(&current["updated_at"])))
+        .await
+        .assert_status(200);
+    let current = shown_entry(&app, owner, &draft).await;
+    assert_eq!(current["total_debit"], "850.00000000");
+    app.post(&post)
+        .acting_as(owner)
+        .json(json!({ "expected_updated_at": current["updated_at"] }))
+        .await
+        .assert_status(200);
+    assert_eq!(shown_entry(&app, owner, &draft).await["status"], "posted");
+}
+
+#[laravel::test]
+async fn a_request_can_create_at_most_500_entries(app: Application) {
+    let books = books(&app).await;
+    let too_many = vec![entry(&books, false, "800.00"); 501];
+    let refused = app
+        .post(path("/transactions/batch"))
+        .acting_as(&books.owner)
+        .json(json!({ "entries": too_many }))
+        .await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "One request can create at most 500 entries, and this one has 501. Send the rest in another request."
+    );
+    assert_eq!(journal_count().await, 0);
+}
+
+#[laravel::test]
+async fn entries_created_together_are_returned_as_they_were_sent(app: Application) {
+    let books = books(&app).await;
+    let sent = [("pay_in", "key-2"), ("journal", "key-1"), ("pay_in", "key-0")];
+    let entries: Vec<Value> = sent
+        .iter()
+        .map(|(kind, key)| {
+            let mut entry = entry(&books, true, "800.00");
+            entry["transaction_type"] = json!(kind);
+            entry["idempotency_key"] = json!(key);
+            entry
+        })
+        .collect();
+    let created = app
+        .post(path("/transactions/batch"))
+        .acting_as(&books.owner)
+        .json(json!({ "entries": entries }))
+        .await;
+    created.assert_status(201);
+    let created = created.json();
+    let returned: Vec<_> = created["transactions"]
+        .as_array()
+        .expect("transactions")
+        .iter()
+        .map(|entry| {
+            let field = |name: &str| entry["header"][name].as_str().expect("a text").to_string();
+            (
+                field("transaction_type"),
+                field("idempotency_key"),
+                field("entry_number"),
+            )
+        })
+        .collect();
+    let expected = [
+        ("pay_in", "key-2", "PI-000001"),
+        ("journal", "key-1", "JE-000001"),
+        ("pay_in", "key-0", "PI-000002"),
+    ];
+    assert_eq!(
+        returned,
+        expected.map(|(kind, key, number)| (kind.to_string(), key.to_string(), number.to_string()))
+    );
+    assert_eq!(journal_count().await, 3);
+}
+
+#[laravel::test]
+async fn an_amount_that_the_database_cannot_hold_is_refused_in_plain_words(app: Application) {
+    let books = books(&app).await;
+    let mut save = entry(&books, false, "9999999999999.00");
+    save["lines"][0]["debit"] = json!("9999999999999.00");
+    let refused = app.post(path("/transactions")).acting_as(&books.owner).json(save).await;
+    refused.assert_status(422);
+    assert_eq!(refused.json()["message"], "An amount is too large.");
+}
+
+#[laravel::test]
+async fn the_ledger_sends_only_the_entries_of_the_chosen_dates(app: Application) {
+    let books = books(&app).await;
+    let owner = &books.owner;
+    let mut numbers = Vec::new();
+    for date in ["2026-03-10", "2026-02-10"] {
+        let mut save = entry(&books, true, "800.00");
+        save["entry_date"] = json!(date);
+        let created = app.post(path("/transactions")).acting_as(owner).json(save).await;
+        created.assert_status(201);
+        let number = &created.json()["transaction"]["header"]["entry_number"];
+        numbers.push(number.as_str().expect("entry number").to_string());
+    }
+
+    let march = path("/transactions?date_from=2026-03-01&date_to=2026-03-31");
+    let page = app
+        .get(&march)
+        .acting_as(owner)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await;
+    let api = app.get(&march).acting_as(owner).await;
+    for answer in [&page, &api] {
+        answer.assert_status(200);
+        assert!(answer.text().contains(&numbers[0]));
+        assert!(!answer.text().contains(&numbers[1]));
+    }
+    assert_eq!(page.json()["props"].get("entries"), None);
+    assert_eq!(api.json().get("transactions"), None);
 }
 
 #[laravel::test]
@@ -394,7 +701,7 @@ async fn a_refused_save_returns_to_the_form_with_the_reason(app: Application) {
         .json(entry(&books, true, "700.00"))
         .await
         .assert_status(422);
-    assert_eq!(journal_count(&app, &books).await, 0);
+    assert_eq!(journal_count().await, 0);
 
     // Browsers repeat a PUT after a 302, so a refused edit needs a 303.
     let posted = api_entry(&app, &books, true).await;
@@ -424,7 +731,7 @@ async fn a_corrected_form_saves_after_a_refusal(app: Application) {
             .await
             .assert_redirect_to(next_page);
     }
-    assert_eq!(journal_count(&app, &books).await, 1);
+    assert_eq!(journal_count().await, 1);
 }
 
 #[laravel::test]
@@ -455,13 +762,13 @@ async fn one_form_makes_one_entry(app: Application) {
             .await
             .assert_redirect_to(&ledger);
     }
-    assert_eq!(journal_count(&app, &books).await, 1);
+    assert_eq!(journal_count().await, 1);
 
     body["description"] = json!("Changed after the first save");
     let changed = browser_save(&app, &books.owner, Method::POST, &form, &ledger, body).await;
     changed.assert_redirect_to(&form);
     changed.assert_invalid_messages(&[("form", "This entry is already saved. Open the ledger to see it.")]);
-    assert_eq!(journal_count(&app, &books).await, 1);
+    assert_eq!(journal_count().await, 1);
 }
 
 async fn add_member(user: &User) -> Uuid {

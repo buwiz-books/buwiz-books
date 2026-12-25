@@ -1,4 +1,5 @@
 use laravel::db;
+use laravel::http::StatusCode;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
@@ -13,6 +14,7 @@ pub mod bank_import_commit;
 pub mod compatibility;
 pub mod manual_csv;
 pub mod reconciliation_commit;
+pub mod uploads;
 
 const MAX_BBOX_JSON_BYTES: usize = 16 * 1024;
 const MAX_RAW_PAYLOAD_JSON_BYTES: usize = 64 * 1024;
@@ -1232,6 +1234,40 @@ impl IngestionService {
         Self::transition_review_state_unchecked(workspace_id, item_id, next, actor, reason).await
     }
 
+    /// Sends an open row to review, or adds the reason to a row that is there already. A rejected row stays as it is.
+    pub(crate) async fn require_review(
+        workspace_id: Uuid,
+        item_id: Uuid,
+        actor: IngestionActor,
+        reason: String,
+    ) -> laravel::Result<()> {
+        let (envelope_id, current) = lock_item_state(workspace_id, item_id, "review_state").await?;
+        let needs_review = ReviewState::NeedsReview.as_str();
+        match ReviewState::parse(&current)? {
+            ReviewState::Rejected => Ok(()),
+            ReviewState::NeedsReview => {
+                insert_event(EventInput {
+                    workspace_id,
+                    envelope_id,
+                    item_id: Some(item_id),
+                    artifact_id: None,
+                    actor,
+                    axis: EventAxis::Review,
+                    event_type: "item.review_reason_added",
+                    previous_state: Some(needs_review),
+                    next_state: Some(needs_review),
+                    reason: Some(reason),
+                    metadata: json!({}),
+                })
+                .await
+            }
+            _ => {
+                Self::transition_review_state(workspace_id, item_id, ReviewState::NeedsReview, actor, Some(reason))
+                    .await
+            }
+        }
+    }
+
     pub(crate) async fn transition_review_state_with_migration_authority(
         workspace_id: Uuid,
         item_id: Uuid,
@@ -1724,6 +1760,7 @@ impl IngestionService {
         assert_operational_write_allowed(workspace_id).await?;
         #[derive(db::FromRow, PartialEq, Eq)]
         struct EnvelopeRow {
+            source_channel: String,
             target_kind: String,
             financial_account_id: Option<Uuid>,
             ingestion_state: String,
@@ -1734,13 +1771,13 @@ impl IngestionService {
         // commit bridges' financial-account -> workspace/envelope order. A concurrent scope
         // change during discovery fails closed and can be retried.
         let envelope_shape: Option<EnvelopeRow> = db::query!(
-            "SELECT target_kind, financial_account_id, ingestion_state FROM ingestion_envelopes
+            "SELECT source_channel, target_kind, financial_account_id, ingestion_state FROM ingestion_envelopes
              WHERE workspace_id = {workspace_id} AND id = {envelope_id}"
         )
         .select_one_as()
         .await?;
         let Some(envelope_shape) = envelope_shape else {
-            return Err(laravel::Error::msg("Ingestion envelope not found"));
+            return Err(laravel::abort_with(StatusCode::NOT_FOUND, "This upload was not found."));
         };
         let mut scope_ids = vec![financial_account_id];
         if let Some(current_account_id) = envelope_shape.financial_account_id {
@@ -1754,14 +1791,14 @@ impl IngestionService {
         }
 
         let envelope: Option<EnvelopeRow> = db::query!(
-            "SELECT target_kind, financial_account_id, ingestion_state FROM ingestion_envelopes
+            "SELECT source_channel, target_kind, financial_account_id, ingestion_state FROM ingestion_envelopes
              WHERE workspace_id = {workspace_id} AND id = {envelope_id}
              FOR UPDATE"
         )
         .select_one_as()
         .await?;
         let Some(envelope) = envelope else {
-            return Err(laravel::Error::msg("Ingestion envelope not found"));
+            return Err(laravel::abort_with(StatusCode::NOT_FOUND, "This upload was not found."));
         };
         if envelope != envelope_shape {
             return Err(laravel::Error::msg(
@@ -1770,7 +1807,7 @@ impl IngestionService {
         }
         if matches!(envelope.ingestion_state.as_str(), "superseded" | "removed") {
             return Err(laravel::Error::msg(
-                "financial_account_id cannot change on superseded or removed envelopes",
+                "This upload was replaced or removed, so its account stays.",
             ));
         }
 
@@ -1834,12 +1871,12 @@ impl IngestionService {
                 )
         }) {
             return Err(laravel::Error::msg(
-                "financial_account_id cannot change while proposals are open or rows are committed/in progress",
+                "Rows of this upload are in the books or in an open proposal, so its account stays.",
             ));
         }
         if rows.iter().any(|row| row.currency_code != account_currency) {
             return Err(laravel::Error::msg(
-                "financial account currency differs from staged row currency; implicit FX conversion is not supported",
+                "This account uses another currency than the rows of the upload.",
             ));
         }
 
@@ -1923,6 +1960,10 @@ impl IngestionService {
                     )));
                 }
             }
+        }
+
+        if scope_changed && envelope.source_channel == SourceChannel::ManualCsv.as_str() {
+            manual_csv::compare_staged_rows(workspace_id, envelope_id, financial_account_id, actor).await?;
         }
 
         insert_event(EventInput {

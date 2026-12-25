@@ -49,7 +49,7 @@ v1 focuses strictly on **core day-to-day bookkeeping and accounting correctness*
    - If logged out -> registers or logs in (redirected back with token preserved).
    - If their email isn't confirmed yet -> enters the emailed 6-digit code on `/verify-email` first (redirected back to the invitation).
    - Acceptance (`POST /invitations/{token}/accept`) runs in `with_admin_context`: verifies that the invitation isn't accepted, revoked or expired and that the email matches (case-insensitive), inserts `workspace_members`, and sets `accepted_at`.
-3. Removing a member revokes the open invitations to their address, the ones they sent and the API tokens they made, and pauses the webhooks they made.
+3. Removing a member revokes the open invitations to their address, the ones they sent and the API tokens they made, and pauses the webhooks they made. A new role that cannot manage the workspace ends the same tokens, webhooks and sent invitations. The hourly task deletes the assistant threads, memories and runs of a removed member.
 
 ### 2.3 RBAC Permission Matrix (`laravel::auth::policy`)
 
@@ -180,7 +180,7 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
 4. **Bank Reconciliation & Clearing Exclusivity**:
    - Tables: `financial_accounts`, `reconciliations`, `statement_lines` (1:1 `matched_journal_line_id`), `statement_line_matches` (1:N split clearing with `allocated_amount`).
    - **Commit-state clearing exclusivity triggers** (mirroring `0048` + `0053`): `DEFERRABLE INITIALLY DEFERRED` triggers on `statement_lines` and `statement_line_matches` that **re-read current row state at COMMIT** and reject any `journal_line_id` claimed by both 1:1 and split tables.
-   - Finalization snapshots `cleared_balance` and `uncleared_total`, verifies `cleared_balance == statement_ending_balance`, and blocks amending/voiding any journal cleared by a finalized reconciliation until that reconciliation is reopened.
+   - Finalization snapshots `cleared_balance` and `uncleared_total`, verifies `cleared_balance == statement_ending_balance` and that every statement line is matched or ignored, and blocks amending/voiding any journal cleared by a finalized reconciliation until that reconciliation is reopened.
 
 ---
 
@@ -210,7 +210,7 @@ Enables `buwiz-forms` and future companion services (`bills`, `payments`) to sub
   - `webhook_endpoints`: `id`, `workspace_id`, `url`, `description`, `secret_encrypted` (via `laravel::crypt`), `subscribed_events TEXT[]`, `is_active BOOLEAN`, `created_by`, `timestamps`.
   - `webhook_deliveries`: `id`, `workspace_id`, `webhook_endpoint_id`, `event_id UUID`, `event_type VARCHAR(64)`, `payload JSONB`, `attempt_count INT`, `status` (`pending`, `delivered`, `failed`), `last_http_status INT NULL`, `last_error TEXT NULL`, `delivered_at TIMESTAMPTZ NULL`, `timestamps`.
 - **Delivery Pipeline**:
-  1. A `#[listener]` on core domain events queries active matching `webhook_endpoints` and inserts `webhook_deliveries` rows + dispatches `DeliverWebhookJob` (`#[derive(Queueable)]`, `#[job(queue = "webhooks", tries = 5, backoff = [10.seconds(), 60.seconds(), 300.seconds(), 1800.seconds()], timeout = 30.seconds())]`).
+  1. A `#[listener]` on core domain events queries active matching `webhook_endpoints` and inserts `webhook_deliveries` rows + dispatches `DeliverWebhookJob` (`#[derive(Queueable)]`, `#[job(queue = "webhooks", tries = 5, backoff = [30.seconds(), 2.minutes(), 10.minutes(), 1.hours()])]`; each send has a limit of 10 seconds).
   2. Worker signs payload with **HMAC-SHA256** (`X-Books-Event-Id`, `X-Books-Event`, `X-Books-Timestamp`, `X-Books-Signature: t=<unix>,v1=<hex>`), sends via `laravel::http` client with SSRF guard (blocks private/link-local IPs in production), and records status/response in `webhook_deliveries`.
   3. Non-retryable `4xx` (except `408`/`409`/`429`) fail fast; `5xx`/timeouts retry with backoff; failed deliveries are inspectable and replayable by workspace `owner`/`admin`.
 

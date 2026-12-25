@@ -1,8 +1,12 @@
-import { ArrowRight, Check, ChevronRight, Landmark, MoreHorizontal } from 'lucide-react';
-import { type MutableRefObject, useCallback, useEffect, useState } from 'react';
+import { ArrowRight, Check, ChevronRight, Circle, Landmark, MoreHorizontal } from 'lucide-react';
+import { type MutableRefObject, useEffect, useRef, useState } from 'react';
 import type { ReconciliationCommentItem, ReconciliationDetail } from '@/types/books';
-import { EDITABLE_DECIMAL_RE, formatEditableDecimal } from './helpers';
-import type { ReconfigureReconciliationPayload } from './ReconfigureReconciliationModal';
+import {
+    EDITABLE_DECIMAL_RE,
+    changedStatementDetails,
+    formatEditableDecimal,
+    type ReconfigureReconciliationPayload,
+} from './helpers';
 import { ReconciliationActivityTab, ReconciliationNotesTab } from './ReconciliationNotesActivityTabs';
 
 interface ReconciliationStatementDetailsPanelProps {
@@ -25,6 +29,7 @@ interface ReconciliationStatementDetailsPanelProps {
     onAddComment?: (body: string, statementLineId: string | null) => Promise<boolean>;
     onDeleteComment?: (commentId: string) => Promise<void>;
     saveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
+    onDirtyChange?: (isDirty: boolean) => void;
 }
 
 type StatementTab = 'details' | 'notes' | 'activity';
@@ -49,6 +54,7 @@ export default function ReconciliationStatementDetailsPanel({
     onAddComment,
     onDeleteComment,
     saveRef,
+    onDirtyChange,
 }: ReconciliationStatementDetailsPanelProps) {
     const initialOpening = formatEditableDecimal(reconciliation.opening_balance);
     const initialEnding = formatEditableDecimal(reconciliation.statement_ending_balance);
@@ -60,12 +66,22 @@ export default function ReconciliationStatementDetailsPanel({
     const [endingBalance, setEndingBalance] = useState(initialEnding);
     const [error, setError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
+    const lastSavedRef = useRef({ startDate, endDate, openingBalance, endingBalance });
 
+    // A field with an unsaved edit keeps it when new saved values arrive.
     useEffect(() => {
-        setStartDate(reconciliation.statement_start_date);
-        setEndDate(reconciliation.statement_end_date);
-        setOpeningBalance(formatEditableDecimal(reconciliation.opening_balance));
-        setEndingBalance(formatEditableDecimal(reconciliation.statement_ending_balance));
+        const before = lastSavedRef.current;
+        const saved = {
+            startDate: reconciliation.statement_start_date,
+            endDate: reconciliation.statement_end_date,
+            openingBalance: formatEditableDecimal(reconciliation.opening_balance),
+            endingBalance: formatEditableDecimal(reconciliation.statement_ending_balance),
+        };
+        lastSavedRef.current = saved;
+        setStartDate((shown) => (shown === before.startDate ? saved.startDate : shown));
+        setEndDate((shown) => (shown === before.endDate ? saved.endDate : shown));
+        setOpeningBalance((shown) => (shown === before.openingBalance ? saved.openingBalance : shown));
+        setEndingBalance((shown) => (shown === before.endingBalance ? saved.endingBalance : shown));
         setError(null);
     }, [
         reconciliation.statement_start_date,
@@ -74,16 +90,16 @@ export default function ReconciliationStatementDetailsPanel({
         reconciliation.statement_ending_balance,
     ]);
 
-    const openingDirty = openingBalance.trim() !== initialOpening;
-    const endingDirty = endingBalance.trim() !== initialEnding;
-    const isDirty =
-        startDate !== reconciliation.statement_start_date ||
-        endDate !== reconciliation.statement_end_date ||
-        openingDirty ||
-        endingDirty;
+    const changes = changedStatementDetails(reconciliation, { startDate, endDate, openingBalance, endingBalance });
+    const isDirty = !readOnly && Object.keys(changes).length > 0;
 
-    const saveIfDirty = useCallback(async (): Promise<boolean> => {
-        if (!readOnly && isDirty) {
+    useEffect(() => {
+        onDirtyChange?.(isDirty);
+        return () => onDirtyChange?.(false);
+    }, [isDirty, onDirtyChange]);
+
+    const saveIfDirty = async (): Promise<boolean> => {
+        if (isDirty) {
             if (!startDate || !endDate) {
                 setError('Statement start and end dates are required.');
                 return false;
@@ -92,25 +108,20 @@ export default function ReconciliationStatementDetailsPanel({
                 setError('Statement start date must be on or before end date.');
                 return false;
             }
-            const trimmedOpening = openingBalance.trim();
-            const trimmedEnding = endingBalance.trim();
-            if (openingDirty && trimmedOpening && !EDITABLE_DECIMAL_RE.test(trimmedOpening)) {
+            const { beginning_balance: opening, statement_ending_balance: ending } = changes;
+            if (opening && !EDITABLE_DECIMAL_RE.test(opening)) {
                 setError('Opening balance must be a valid decimal amount (up to 8 decimals).');
                 return false;
             }
-            if (endingDirty && !EDITABLE_DECIMAL_RE.test(trimmedEnding)) {
+            if (ending !== undefined && !EDITABLE_DECIMAL_RE.test(ending)) {
                 setError('Statement ending balance must be a valid decimal amount (up to 8 decimals).');
                 return false;
             }
             setError(null);
             setSaving(true);
             try {
-                await onSaveDetails({
-                    statement_start_date: startDate,
-                    statement_end_date: endDate,
-                    beginning_balance: openingDirty ? trimmedOpening || null : reconciliation.opening_balance || null,
-                    statement_ending_balance: endingDirty ? trimmedEnding : reconciliation.statement_ending_balance,
-                });
+                await onSaveDetails(changes);
+                lastSavedRef.current = { startDate, endDate, openingBalance, endingBalance };
                 return true;
             } catch (err) {
                 setError(err instanceof Error ? err.message : 'Could not update statement details.');
@@ -120,19 +131,7 @@ export default function ReconciliationStatementDetailsPanel({
             }
         }
         return true;
-    }, [
-        readOnly,
-        isDirty,
-        openingDirty,
-        endingDirty,
-        startDate,
-        endDate,
-        openingBalance,
-        endingBalance,
-        reconciliation.opening_balance,
-        reconciliation.statement_ending_balance,
-        onSaveDetails,
-    ]);
+    };
 
     useEffect(() => {
         if (!saveRef) return;
@@ -140,7 +139,7 @@ export default function ReconciliationStatementDetailsPanel({
         return () => {
             saveRef.current = null;
         };
-    }, [saveRef, saveIfDirty]);
+    });
 
     const handleContinue = async () => {
         const ok = await saveIfDirty();
@@ -318,7 +317,11 @@ export default function ReconciliationStatementDetailsPanel({
                             </p>
                             <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                                 <li className="flex items-center gap-2">
-                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                    {pageCount > 0 ? (
+                                        <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                    ) : (
+                                        <Circle className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
+                                    )}
                                     <span>
                                         {pageCount > 0
                                             ? `All ${pageCount} ${pageCount === 1 ? 'page' : 'pages'} available`
@@ -326,12 +329,12 @@ export default function ReconciliationStatementDetailsPanel({
                                     </span>
                                 </li>
                                 <li className="flex items-center gap-2">
-                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                    {reconciliation.statement_lines.length > 0 ? (
+                                        <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                    ) : (
+                                        <Circle className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
+                                    )}
                                     <span>{reconciliation.statement_lines.length} statement lines loaded</span>
-                                </li>
-                                <li className="flex items-center gap-2">
-                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
-                                    <span>Currency agrees with bank account ({currency})</span>
                                 </li>
                             </ul>
                             {!readOnly && (

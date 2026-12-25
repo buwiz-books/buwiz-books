@@ -1,5 +1,6 @@
 use laravel::auth::{Auth, Authenticated};
 use laravel::db;
+use laravel::errors::Errors;
 use laravel::hash::{self, Password};
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{self, Inertia, props};
@@ -115,6 +116,40 @@ pub(crate) fn take_redirect(request: &Request, explicit: Option<&str>) -> Option
     sanitize_redirect(stored.as_deref())
 }
 
+/// Remembers the page behind a guest's refused save, picture or file. Signing in can't return to such a request, only
+/// to its page. The framework remembers the pages that a guest asks for.
+pub(crate) fn remember_pages_of_refused_requests(errors: &mut Errors) {
+    errors.respond(|response, error, request| {
+        let sent_to_sign_in = error.status() == StatusCode::UNAUTHORIZED && response.status().is_redirection();
+        if sent_to_sign_in && let Ok(session) = request.session() {
+            if request.method().is_safe() && workspace_of_file(request.path()).is_none() {
+                session.forget("auth.refused_page");
+            } else if let Some(page) = referring_workspace_page(request) {
+                session.put("auth.refused_page", page);
+            }
+        }
+        response
+    });
+}
+
+fn referring_workspace_page(request: &Request) -> Option<String> {
+    let referer = request.header("referer")?;
+    let page = sanitize_redirect(referer.strip_prefix(&request.origin()))?;
+    page.starts_with("/w/").then_some(page)
+}
+
+/// The start page of the workspace, when the address answers with a file instead of a page.
+fn workspace_of_file(address: &str) -> Option<String> {
+    let path = address.split(['?', '#']).next()?;
+    let (slug, rest) = path.strip_prefix("/w/")?.split_once('/')?;
+    let is_file = rest == "transactions/export.csv"
+        || rest.ends_with("/statement-document")
+        || rest.contains("/statement-pages/")
+        || (rest.starts_with("ingestion/artifacts/") && rest.ends_with("/bytes"));
+    is_file.then(|| format!("/w/{slug}"))
+}
+
+#[laravel::auth::page(login)]
 pub async fn show_login(
     inertia: Inertia,
     Query(q): Query<AuthPageQuery>,
@@ -164,15 +199,22 @@ pub async fn show_register(
 
 #[laravel::auth::page(home)]
 pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
-    Ok(see_other(post_auth_destination(user.id as i64).await?))
+    Ok(see_other(start_page(user.id as i64).await?))
+}
+
+async fn start_page(user_id: i64) -> laravel::Result<String> {
+    Ok(match first_workspace(user_id).await? {
+        Some(slug) => format!("/w/{slug}"),
+        None => "/workspaces/create".to_string(),
+    })
 }
 
 fn see_other(location: impl Into<String>) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location.into())]).into_response()
 }
 
-async fn post_auth_destination(user_id: i64) -> laravel::Result<String> {
-    let first_slug: Option<String> = with_admin_context(async move || {
+async fn first_workspace(user_id: i64) -> laravel::Result<Option<String>> {
+    with_admin_context(async move || {
         db::query!(
             "SELECT w.slug
              FROM workspaces w
@@ -184,12 +226,7 @@ async fn post_auth_destination(user_id: i64) -> laravel::Result<String> {
         .scalar()
         .await
     })
-    .await?;
-
-    Ok(match first_slug {
-        Some(slug) => format!("/w/{slug}"),
-        None => "/workspaces/create".to_string(),
-    })
+    .await
 }
 
 pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> laravel::Result<Response> {
@@ -239,11 +276,26 @@ pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel
 
 pub(crate) async fn signed_in(user: &User, request: &Request, redirect: Option<&str>) -> laravel::Result<Response> {
     if is_inertia(request) {
-        let dest = match take_redirect(request, redirect) {
-            Some(path) => path,
-            None => post_auth_destination(user.id as i64).await?,
+        let refused_page = request.session()?.pull("auth.refused_page");
+        if let Some(path) = take_redirect(request, redirect).or(refused_page) {
+            return Ok(see_other(workspace_of_file(&path).unwrap_or(path)));
+        }
+
+        let intended = Redirect::intended(home, ()).into_response();
+        let intended = intended
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|address| address.to_str().ok())
+            .unwrap_or_default();
+        let path = intended.strip_prefix(&request.origin()).unwrap_or(intended);
+        if let Some(workspace) = workspace_of_file(path) {
+            return Ok(see_other(workspace));
+        }
+        return match sanitize_redirect(Some(path)) {
+            // A guest can ask for any address. A full page load also works for one that is no Inertia page.
+            Some(path) if path != "/home" => Ok(inertia::location(path)?.into_response()),
+            _ => Ok(see_other(start_page(user.id as i64).await?)),
         };
-        return Ok(see_other(dest));
     }
 
     Ok(Json(json!({

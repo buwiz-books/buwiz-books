@@ -141,7 +141,6 @@ async fn reconciliation_clearing_exclusivity_split_sign_guard_ignore_and_finaliz
         // Bank financial account cannot link to a liability account (A5.5)
         let bad_link = FinancialAccountService::create(
             ws_id,
-            "PHP",
             CreateFinancialAccountInput {
                 account_id: ap_id,
                 name: "Invalid Bank".into(),
@@ -156,7 +155,6 @@ async fn reconciliation_clearing_exclusivity_split_sign_guard_ignore_and_finaliz
 
         let fa = FinancialAccountService::create(
             ws_id,
-            "PHP",
             CreateFinancialAccountInput {
                 account_id: bank_id,
                 name: "BDO Checking".into(),
@@ -276,7 +274,7 @@ async fn reconciliation_clearing_exclusivity_split_sign_guard_ignore_and_finaliz
 
         // Match stmt_lines[2] to jl3 (+400), then ignore stmt_lines[2] -> must release jl3 claim (A5.6)
         ReconciliationService::match_statement_line(ws_id, user_id, rec.id, stmt_lines[2].id, vec![jl3]).await?;
-        let ignored = ReconciliationService::set_statement_line_ignored(ws_id, rec.id, stmt_lines[2].id, true).await?;
+        let ignored = ReconciliationService::set_statement_line_ignored(ws_id, user_id, rec.id, stmt_lines[2].id, true).await?;
         assert!(ignored.is_ignored);
 
         // Matching an ignored statement line must be rejected
@@ -335,6 +333,7 @@ async fn reconciliation_clearing_exclusivity_split_sign_guard_ignore_and_finaliz
                 name: "BDO Checking".into(),
                 institution_name: Some("BDO".into()),
                 account_mask: Some("1234".into()),
+                currency_code: None,
                 is_active: Some(true),
             },
         )

@@ -1,17 +1,19 @@
 use laravel::auth::{Auth, Authorizable};
+use laravel::db;
 use laravel::http::{Json, Request, StatusCode};
 use laravel::prelude::Params;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::http::handlers::reconciliations::map_domain_err;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{User, WorkspaceMember, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 use crate::webhooks::{
-    CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookService, WorkspaceApiTokenService,
-    canonicalize_api_token_scopes, verify_signature,
+    CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookEndpointView, WebhookService,
+    WorkspaceApiTokenService, WorkspaceApiTokenView, canonicalize_api_token_scopes, verify_signature,
 };
 
 #[derive(Deserialize)]
@@ -70,17 +72,49 @@ fn parse_json<T: serde::de::DeserializeOwned>(request: &Request) -> laravel::Res
     crate::http::json::parse_json(request)
 }
 
-fn map_domain_err<T>(res: laravel::Result<T>) -> laravel::Result<T> {
-    match res {
-        Ok(v) => Ok(v),
-        Err(err) => {
-            let msg = err.to_string();
-            if msg.contains("not found") || msg.contains("Not found") {
-                laravel::abort!(404, "{msg}");
-            }
-            laravel::abort!(422, "{msg}");
-        }
-    }
+async fn log_webhook(actor_id: i64, action: &str, webhook: &WebhookEndpointView) -> laravel::Result<()> {
+    let metadata = json!({ "url": webhook.url });
+    log_activity(
+        webhook.workspace_id,
+        actor_id,
+        action,
+        "webhook_endpoint",
+        webhook.id,
+        metadata,
+    )
+    .await
+}
+
+async fn log_token(actor_id: i64, action: &str, token: &WorkspaceApiTokenView) -> laravel::Result<()> {
+    let metadata = json!({ "name": token.name });
+    log_activity(
+        token.workspace_id,
+        actor_id,
+        action,
+        "workspace_api_token",
+        token.id,
+        metadata,
+    )
+    .await
+}
+
+/// Adds one entry to the activity log. Call it in the transaction of the change that it records.
+async fn log_activity(
+    workspace_id: Uuid,
+    actor_id: i64,
+    action: &str,
+    entity_type: &str,
+    entity_id: Uuid,
+    metadata: Value,
+) -> laravel::Result<()> {
+    let id = str::uuid();
+    db::query!(
+        "INSERT INTO activity_logs (id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata)
+         VALUES ({id}, {workspace_id}, {actor_id}, {action}, {entity_type}, {entity_id}, {metadata})"
+    )
+    .insert()
+    .await?;
+    Ok(())
 }
 
 pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Json<Value>> {
@@ -123,7 +157,9 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
 
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
         WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
-        WebhookService::create_endpoint(ws_id, actor_id, input).await
+        let created = WebhookService::create_endpoint(ws_id, actor_id, input).await?;
+        log_webhook(actor_id, "webhook_endpoint.created", &created.endpoint).await?;
+        Ok(created)
     })
     .await;
 
@@ -151,7 +187,16 @@ pub async fn update(
 
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
         WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
-        WebhookService::set_endpoint_active(ws_id, id, is_active).await
+        let (webhook, changed) = WebhookService::set_endpoint_active(ws_id, id, is_active).await?;
+        if changed {
+            let action = if is_active {
+                "webhook_endpoint.resumed"
+            } else {
+                "webhook_endpoint.paused"
+            };
+            log_webhook(actor_id, action, &webhook).await?;
+        }
+        Ok(webhook)
     })
     .await;
 
@@ -172,11 +217,13 @@ pub async fn destroy(
         .await?;
 
     let ws_id = current.workspace.id;
-    let actor_id = Some(user.id as i64);
+    let actor_id = user.id as i64;
     let role = current.role;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
-        WebhookService::delete_endpoint(ws_id, id).await
+    let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
+        let webhook = WebhookService::delete_endpoint(ws_id, id).await?;
+        log_webhook(actor_id, "webhook_endpoint.deleted", &webhook).await?;
+        Ok(webhook)
     })
     .await;
 
@@ -281,7 +328,9 @@ pub async fn tokens_store(auth: Auth<User>, request: Request) -> laravel::Result
 
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
         WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
-        WorkspaceApiTokenService::create(ws_id, actor_id, &payload.name, scopes).await
+        let created = WorkspaceApiTokenService::create(ws_id, actor_id, &payload.name, scopes).await?;
+        log_token(actor_id, "api_token.created", &created.token).await?;
+        Ok(created)
     })
     .await;
 
@@ -302,11 +351,13 @@ pub async fn tokens_revoke(
         .await?;
 
     let ws_id = current.workspace.id;
-    let actor_id = Some(user.id as i64);
+    let actor_id = user.id as i64;
     let role = current.role;
 
-    let res = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
-        WorkspaceApiTokenService::revoke(ws_id, id).await
+    let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
+        let token = WorkspaceApiTokenService::revoke(ws_id, id).await?;
+        log_token(actor_id, "api_token.revoked", &token).await?;
+        Ok(token)
     })
     .await;
 

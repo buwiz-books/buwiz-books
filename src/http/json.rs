@@ -1,5 +1,6 @@
 use laravel::errors::Errors;
 use laravel::http::{IntoResponse, Redirect, Request, Response, StatusCode, header};
+use laravel::rate_limit::TooManyAttempts;
 use laravel::validation::InvalidInput;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -87,7 +88,7 @@ pub(crate) fn return_refused_saves_to_form(errors: &mut Errors) {
     errors.respond(|response, error, request| {
         let refused = matches!(
             response.status(),
-            StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY
+            StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY | StatusCode::TOO_MANY_REQUESTS
         );
         let workspace_save =
             is_inertia(request) && !request.method().is_safe() && request.uri().path().starts_with("/w/");
@@ -96,7 +97,21 @@ pub(crate) fn return_refused_saves_to_form(errors: &mut Errors) {
         }
 
         Redirect::back()
-            .with_errors(InvalidInput::new().with("form", error.to_string()))
+            .with_errors(InvalidInput::new().with("form", refusal(error)))
             .into_response()
     });
+}
+
+fn refusal(error: &laravel::Error) -> String {
+    let Some(limit) = error.downcast_ref::<TooManyAttempts>() else {
+        return error.to_string();
+    };
+    format!("Too many requests. {}", try_again_in(limit.retry_after().as_secs()))
+}
+
+pub(crate) fn try_again_in(seconds: u64) -> String {
+    match seconds.div_ceil(60) {
+        ..=1 => "Try again in a minute.".to_string(),
+        minutes => format!("Try again in {minutes} minutes."),
+    }
 }

@@ -402,7 +402,10 @@ async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Appl
 
     let path = "/w/tmp-ops/assistant/operations";
 
-    app.get(path).await.assert_status(401);
+    app.get(path)
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401);
     app.get(path).acting_as(&outsider).await.assert_status(403);
     app.get(path).acting_as(&viewer).await.assert_status(403);
 

@@ -1,4 +1,4 @@
-//! Limits for what people can do with the address of an account before they sign in, whatever network they use.
+//! Limits for what people can do with an email address, whatever network they use.
 
 use laravel::http::Request;
 use laravel::rate_limit::{self, Limit};
@@ -10,6 +10,7 @@ pub enum AccountAction {
     TryPassword,
     SendCode,
     SendPasswordLink,
+    SendInvitation,
 }
 
 /// Browsers that were signed in to the account share a count of their own. Otherwise, a stranger could keep the
@@ -24,7 +25,12 @@ pub struct AccountLimit {
 
 impl AccountLimit {
     pub async fn count(action: AccountAction, email: &str, request: &Request) -> laravel::Result<Self> {
-        let limit = Self::new(action, email, known_mark(request, email).await?.as_deref());
+        let known_mark = match action {
+            // The browser is the sender's here, and the limit is about the address that gets the email.
+            AccountAction::SendInvitation => None,
+            _ => known_mark(request, email).await?,
+        };
+        let limit = Self::new(action, email, known_mark.as_deref());
         // A refused request must not count for the hour, or the hourly limit's shorter wait would hide the real one.
         rate_limit::check(&limit.daily, Limit::per_day(30)).await??;
         rate_limit::attempt(&limit.hourly, Limit::per_hour(10)).await??;
@@ -37,6 +43,7 @@ impl AccountLimit {
             AccountAction::TryPassword => "password-tries",
             AccountAction::SendCode => "email-codes",
             AccountAction::SendPasswordLink => "password-links",
+            AccountAction::SendInvitation => "invitations",
         };
         let browser = known_mark.unwrap_or("other");
         Self {

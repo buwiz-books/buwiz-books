@@ -55,6 +55,36 @@ export function outcomeHasJournalLinkage(outcome: BankImportRowOutcome | undefin
     return outcome === 'created' || outcome === 'already_imported' || outcome === 'duplicate';
 }
 
+/** The server holds back a row with the date and amount of an existing entry until the user confirms it. */
+export function awaitsDifferentPaymentConfirmation(evidence: BankCommitOutcomeEvidence | null): boolean {
+    return evidence?.conflict?.code === 'possible_duplicate';
+}
+
+/** The request that commits one row. The user's confirmation counts only for a row that the server held back. */
+export function bankCommitRequest({
+    envelopeId,
+    itemId,
+    defaultCategoryId,
+    post,
+    evidence,
+    differentPayment,
+}: {
+    envelopeId: string;
+    itemId: string;
+    defaultCategoryId: string;
+    post: boolean;
+    evidence: BankCommitOutcomeEvidence | null;
+    differentPayment: boolean;
+}) {
+    return {
+        envelope_id: envelopeId,
+        item_ids: [itemId],
+        default_category_id: defaultCategoryId,
+        post,
+        different_payment_item_ids: differentPayment && awaitsDifferentPaymentConfirmation(evidence) ? [itemId] : [],
+    };
+}
+
 export type BankCommitAction = 'commit' | 'retry' | null;
 
 export interface BankCommitEligibility {

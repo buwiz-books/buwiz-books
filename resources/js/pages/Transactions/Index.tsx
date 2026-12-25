@@ -10,8 +10,10 @@ import FinancialPackageModal, { type FinancialPackageOptions } from '@/component
 import ImportBankTransactionsModal from '@/components/ledger/ImportBankTransactionsModal';
 import ImportJournalEntriesModal from '@/components/ledger/ImportJournalEntriesModal';
 import InlineEditBar from '@/components/ledger/InlineEditBar';
+import { applyInlineEdits, describeUpdate, nameEntry, type PendingRowEdit } from '@/components/ledger/inlineEdits';
 import LedgerEmptyState from '@/components/ledger/LedgerEmptyState';
 import LedgerFilters, {
+    filterAmount,
     type FilterOption,
     type LedgerMatchedStatus,
     type LedgerSourceType,
@@ -30,6 +32,8 @@ import {
     saveLedgerColumnVisibility,
 } from '@/components/ledger/ledgerColumns';
 import MatchConfirmModal, { type MatchPreviewResult } from '@/components/ledger/MatchConfirmModal';
+import { fetchMoreRows } from '@/components/ledger/moreRows';
+import { reversalLockReason } from '@/components/ledger/reversalLock';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
 import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
@@ -40,61 +44,12 @@ import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
 import { ledgerItem, ledgerTotal } from '@/components/transactions/assistant';
+import { noConnection } from '@/lib/connection';
 import { getJsonHeaders } from '@/lib/csrf';
 import { parseContentDispositionFilename, triggerBlobDownload } from '@/lib/csv';
 import { formatMoney } from '@/lib/money';
-import type {
-    AccountItem,
-    JournalEntrySummary,
-    LedgerAccountBalance,
-    LedgerAccountGroup,
-    LedgerIndexPageProps,
-    LedgerRowData,
-    PartyItem,
-    SharedProps,
-} from '@/types/books';
+import type { LedgerAccountGroup, LedgerIndexPageProps, LedgerRowData, SharedProps } from '@/types/books';
 import { canClosePeriod, canDraftJournals, canPostJournals, workspacePath } from '@/types/books';
-
-type PendingRowEdit = InlineRowEdit & {
-    rowId: string;
-    line_account_id?: string;
-    /** Kept with the edit, because a search can take the row off the page before the edit is applied. */
-    row?: LedgerRowData;
-};
-
-const SCALE_8 = 100_000_000n;
-
-function parseScale8Strict(raw: string | null | undefined): bigint | null {
-    if (!raw) return null;
-    const trimmed = raw
-        .trim()
-        .replace(/^[₱$€£¥\s]+/, '')
-        .replaceAll(',', '');
-    if (!trimmed) return null;
-    const neg = trimmed.startsWith('-');
-    const clean = neg ? trimmed.slice(1) : trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
-    if (!/^(\d+(\.\d*)?|\.\d+)$/.test(clean)) return null;
-    const [intRaw, fracPart = ''] = clean.split('.');
-    const intPart = intRaw || '0';
-    const padded = (fracPart + '00000000').slice(0, 8);
-    const val = BigInt(intPart) * SCALE_8 + BigInt(padded);
-    return neg ? -val : val;
-}
-
-function parseScale8(raw: string | null | undefined): bigint {
-    return parseScale8Strict(raw) ?? 0n;
-}
-
-function formatScale8(value: bigint): string {
-    const neg = value < 0n;
-    const abs = neg ? -value : value;
-    const intPart = abs / SCALE_8;
-    const fracPart = String(abs % SCALE_8)
-        .padStart(8, '0')
-        .replace(/0+$/, '');
-    const frac = fracPart.length >= 2 ? fracPart : fracPart.padEnd(2, '0');
-    return `${neg ? '-' : ''}${intPart.toString()}.${frac}`;
-}
 
 function currentMonthRange(): { from: string; to: string } {
     const now = new Date();
@@ -115,307 +70,6 @@ function readCsvParam(params: URLSearchParams, key: string): string[] {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-}
-
-function isNormalCreditAccount(accountType: string): boolean {
-    return (
-        accountType === 'liability' ||
-        accountType === 'equity' ||
-        accountType === 'revenue' ||
-        accountType === 'other_income'
-    );
-}
-
-/** Says which entry a problem of a batch change is about. */
-function nameEntry(row: LedgerRowData | undefined, message: string): string {
-    const name = [row?.entry_number, row?.description].filter(Boolean).join(' ');
-    return name ? `${name}: ${message}` : message;
-}
-
-function buildParentPath(acc: AccountItem, accountMap: Map<string, AccountItem>): string[] {
-    const path: string[] = [];
-    const seen = new Set<string>([acc.id]);
-    let cur = acc.parent_id ? accountMap.get(acc.parent_id) : undefined;
-    while (cur && !seen.has(cur.id)) {
-        seen.add(cur.id);
-        path.unshift(cur.name);
-        cur = cur.parent_id ? accountMap.get(cur.parent_id) : undefined;
-    }
-    return path;
-}
-
-function fallbackBuildFromEntries(
-    entries: JournalEntrySummary[],
-    accounts: AccountItem[],
-    parties: PartyItem[],
-    selectedAccountId: string | null,
-    currency: string,
-    filters: {
-        dateFrom: string;
-        dateTo: string;
-        q: string;
-        types: string[];
-        statuses: string[];
-        sources: LedgerSourceType[];
-        matched: LedgerMatchedStatus[];
-        amountMin: string;
-        amountMax: string;
-        partyIds: string[];
-        departmentIds: string[];
-        locationIds: string[];
-    },
-): {
-    rows: LedgerRowData[];
-    openingBalance: string | null;
-    groups: LedgerAccountGroup[];
-    accountBalances: Record<string, LedgerAccountBalance>;
-    derivedParties: FilterOption[];
-    derivedDepartments: FilterOption[];
-} {
-    const accountMap = new Map(accounts.map((a) => [a.id, a]));
-    const partyMap = new Map(parties.map((p) => [p.id, p.name]));
-    const derivedPartyMap = new Map<string, string>();
-    const derivedDeptMap = new Map<string, string>();
-
-    const openingMinor = new Map<string, bigint>();
-    const endingMinor = new Map<string, bigint>();
-    const filteredCounts = new Map<string, number>();
-
-    // Sort all entries ASC by entry_date, entry_number for deterministic opening & running balances
-    const sortedEntries = [...entries].sort(
-        (a, b) => a.entry_date.localeCompare(b.entry_date) || a.entry_number.localeCompare(b.entry_number),
-    );
-
-    const resolveParty = (
-        entry: JournalEntrySummary,
-        linePartyId?: string | null,
-        linePartyName?: string | null,
-        counterpartPartyId?: string | null,
-        counterpartPartyName?: string | null,
-    ): { id: string | null; name: string | null } => {
-        const id = linePartyId ?? entry.party_id ?? counterpartPartyId ?? null;
-        const name =
-            linePartyName ?? entry.party_name ?? counterpartPartyName ?? (id ? (partyMap.get(id) ?? null) : null);
-        return { id, name };
-    };
-
-    // Pass 1: compute exact 8-decimal posted opening balances (before dateFrom) and ending balances (<= dateTo)
-    for (const entry of sortedEntries) {
-        const lines = entry.lines ?? [];
-        if (entry.party_id && entry.party_name) derivedPartyMap.set(entry.party_id, entry.party_name);
-        for (const l of lines) {
-            if (l.party_id && l.party_name) derivedPartyMap.set(l.party_id, l.party_name);
-            if (l.dimension_id && l.dimension_name) derivedDeptMap.set(l.dimension_id, l.dimension_name);
-        }
-
-        if (entry.status !== 'posted') continue;
-        const beforeFrom = Boolean(filters.dateFrom && entry.entry_date < filters.dateFrom);
-        const upToEnd = !filters.dateTo || entry.entry_date <= filters.dateTo;
-
-        for (const line of lines) {
-            const acc = accountMap.get(line.account_id);
-            if (!acc) continue;
-            const d8 = parseScale8(line.debit);
-            const c8 = parseScale8(line.credit);
-            const delta = isNormalCreditAccount(acc.account_type) ? c8 - d8 : d8 - c8;
-            if (beforeFrom) {
-                openingMinor.set(acc.id, (openingMinor.get(acc.id) ?? 0n) + delta);
-            }
-            if (upToEnd) {
-                endingMinor.set(acc.id, (endingMinor.get(acc.id) ?? 0n) + delta);
-            }
-        }
-    }
-
-    const q = filters.q.trim().toLowerCase();
-    const minAmt8 = parseScale8Strict(filters.amountMin);
-    const maxAmt8 = parseScale8Strict(filters.amountMax);
-
-    // Pass 2: build per-(entry_id, account_id) aggregated rows in ASC order, accumulating running balance on posted rows
-    const runningByAccount = new Map<string, bigint>(openingMinor);
-    const groupRowsAsc = new Map<string, LedgerRowData[]>();
-
-    for (const entry of sortedEntries) {
-        if (filters.dateFrom && entry.entry_date < filters.dateFrom) continue;
-        if (filters.dateTo && entry.entry_date > filters.dateTo) continue;
-
-        const lines = entry.lines ?? [];
-
-        // Aggregate split lines on the same account within one journal so each (entry_id, account_id) has 1 unique row
-        const byAccount = new Map<
-            string,
-            {
-                debit8: bigint;
-                credit8: bigint;
-                accLines: (typeof lines)[number][];
-            }
-        >();
-        for (const line of lines) {
-            const acc = accountMap.get(line.account_id);
-            if (!acc) continue;
-            const cur = byAccount.get(acc.id);
-            const d8 = parseScale8(line.debit);
-            const c8 = parseScale8(line.credit);
-            if (cur) {
-                cur.debit8 += d8;
-                cur.credit8 += c8;
-                cur.accLines.push(line);
-            } else {
-                byAccount.set(acc.id, { debit8: d8, credit8: c8, accLines: [line] });
-            }
-        }
-
-        // Advance running balance for posted entries before applying non-date filters
-        const postRunningSnapshot = new Map<string, bigint>();
-        if (entry.status === 'posted') {
-            for (const [accId, agg] of byAccount.entries()) {
-                const acc = accountMap.get(accId)!;
-                const delta = isNormalCreditAccount(acc.account_type)
-                    ? agg.credit8 - agg.debit8
-                    : agg.debit8 - agg.credit8;
-                const nextBal = (runningByAccount.get(accId) ?? 0n) + delta;
-                runningByAccount.set(accId, nextBal);
-                postRunningSnapshot.set(accId, nextBal);
-            }
-        }
-
-        // Apply entry-level filters
-        if (filters.types.length > 0 && !filters.types.includes(entry.transaction_type)) continue;
-        if (filters.statuses.length > 0 && !filters.statuses.includes(entry.status)) continue;
-        if (filters.sources.length > 0 && !filters.sources.includes('manual')) continue;
-        if (filters.matched.length > 0 && !filters.matched.includes('unmatched')) continue;
-
-        const entryTotal8 = parseScale8(entry.total_debit);
-        if (minAmt8 !== null && entryTotal8 < minAmt8) continue;
-        if (maxAmt8 !== null && entryTotal8 > maxAmt8) continue;
-
-        for (const [accId, agg] of byAccount.entries()) {
-            const acc = accountMap.get(accId)!;
-            const firstLine = agg.accLines[0]!;
-            const counterpart = lines.find((l) => l.account_id !== accId);
-            const catAcc = counterpart ? accountMap.get(counterpart.account_id) : acc;
-            const resolvedParty = resolveParty(
-                entry,
-                agg.accLines.find((l) => l.party_id || l.party_name)?.party_id ?? firstLine.party_id,
-                agg.accLines.find((l) => l.party_name)?.party_name ?? firstLine.party_name,
-                counterpart?.party_id,
-                counterpart?.party_name,
-            );
-            const deptLine = agg.accLines.find((l) => l.dimension_id || l.dimension_name);
-            const deptId = deptLine?.dimension_id ?? counterpart?.dimension_id ?? null;
-            const deptName = deptLine?.dimension_name ?? counterpart?.dimension_name ?? null;
-
-            const allSplitPartyIds = new Set<string>();
-            if (resolvedParty.id) allSplitPartyIds.add(resolvedParty.id);
-            if (entry.party_id) allSplitPartyIds.add(entry.party_id);
-            for (const l of agg.accLines) {
-                if (l.party_id) allSplitPartyIds.add(l.party_id);
-            }
-
-            const allSplitDeptIds = new Set<string>();
-            if (deptId) allSplitDeptIds.add(deptId);
-            for (const l of agg.accLines) {
-                if (l.dimension_id) allSplitDeptIds.add(l.dimension_id);
-            }
-
-            if (filters.partyIds.length > 0 && !filters.partyIds.some((pid) => allSplitPartyIds.has(pid))) {
-                continue;
-            }
-            if (filters.departmentIds.length > 0 && !filters.departmentIds.some((did) => allSplitDeptIds.has(did))) {
-                continue;
-            }
-            if (filters.locationIds.length > 0) {
-                continue;
-            }
-            if (q) {
-                const lineText = lines
-                    .map((l) => {
-                        const la = accountMap.get(l.account_id);
-                        return `${l.description ?? ''} ${la?.name ?? ''} ${la?.account_number ?? ''} ${l.party_name ?? ''}`;
-                    })
-                    .join(' ');
-                const hay =
-                    `${entry.entry_number} ${entry.description} ${resolvedParty.name ?? ''} ${entry.reference ?? ''} ${lineText}`.toLowerCase();
-                if (!hay.includes(q)) continue;
-            }
-
-            const runBal = postRunningSnapshot.has(accId) ? formatScale8(postRunningSnapshot.get(accId)!) : null;
-            const row: LedgerRowData = {
-                id: entry.id,
-                line_id: firstLine.id ?? `${entry.id}:${accId}`,
-                entry_number: entry.entry_number,
-                reference: entry.reference ?? null,
-                entry_date: entry.entry_date,
-                transaction_type: entry.transaction_type,
-                description: entry.description,
-                status: entry.status,
-                source: 'manual',
-                is_matched: false,
-                party_id: resolvedParty.id,
-                party_name: resolvedParty.name,
-                category_account_id: catAcc?.id ?? null,
-                category_name: catAcc?.name ?? null,
-                department_id: deptId,
-                department_name: deptName,
-                location_id: null,
-                location_name: null,
-                created_by_name: null,
-                created_by_initials: null,
-                line_count: lines.length,
-                debit: formatScale8(agg.debit8),
-                credit: formatScale8(agg.credit8),
-                running_balance: runBal,
-                currency_code: entry.currency_code || currency,
-                functional_total_debit: entry.total_debit,
-            };
-
-            const list = groupRowsAsc.get(accId) ?? [];
-            list.push(row);
-            groupRowsAsc.set(accId, list);
-            filteredCounts.set(accId, (filteredCounts.get(accId) ?? 0) + 1);
-        }
-    }
-
-    const accountBalances: Record<string, LedgerAccountBalance> = {};
-    for (const acc of accounts) {
-        accountBalances[acc.id] = {
-            balance: formatScale8(endingMinor.get(acc.id) ?? 0n),
-            count: filteredCounts.get(acc.id) ?? 0,
-        };
-    }
-
-    const groups: LedgerAccountGroup[] = [];
-    for (const [accId, ascList] of groupRowsAsc.entries()) {
-        const acc = accountMap.get(accId);
-        if (!acc) continue;
-        const descList = [...ascList].reverse();
-        groups.push({
-            account_id: acc.id,
-            account_number: acc.account_number ?? null,
-            account_name: acc.name,
-            account_type: acc.account_type,
-            account_subtype: acc.subtype ?? null,
-            parent_path: buildParentPath(acc, accountMap),
-            balance: accountBalances[acc.id]?.balance ?? '0.00',
-            transaction_count: descList.length,
-            transactions: descList,
-            has_more: false,
-        });
-    }
-    groups.sort((a, b) => (a.account_number ?? a.account_name).localeCompare(b.account_number ?? b.account_name));
-
-    const selectedAsc = selectedAccountId ? (groupRowsAsc.get(selectedAccountId) ?? []) : [];
-    const rows = [...selectedAsc].reverse();
-    const openingBalance = selectedAccountId ? formatScale8(openingMinor.get(selectedAccountId) ?? 0n) : null;
-
-    const derivedParties: FilterOption[] = Array.from(derivedPartyMap.entries())
-        .map(([id, label]) => ({ id, label }))
-        .sort((a, b) => a.label.localeCompare(b.label));
-    const derivedDepartments: FilterOption[] = Array.from(derivedDeptMap.entries())
-        .map(([id, label]) => ({ id, label }))
-        .sort((a, b) => a.label.localeCompare(b.label));
-
-    return { rows, openingBalance, groups, accountBalances, derivedParties, derivedDepartments };
 }
 
 function LedgerWorkspace(props: LedgerIndexPageProps) {
@@ -570,8 +224,9 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         if (statusFilter.length > 0) q.statuses = statusFilter.join(',');
         if (sourceFilter.length > 0) q.sources = sourceFilter.join(',');
         if (matchedFilter.length > 0) q.matched = matchedFilter.join(',');
-        if (amountMin.trim()) q.amount_min = amountMin.trim();
-        if (amountMax.trim()) q.amount_max = amountMax.trim();
+        const [min, max] = [filterAmount(amountMin), filterAmount(amountMax)];
+        if (min) q.amount_min = min;
+        if (max) q.amount_max = max;
         if (partyFilter.length > 0) q.party_ids = partyFilter.join(',');
         if (departmentFilter.length > 0) q.department_ids = departmentFilter.join(',');
         if (locationFilter.length > 0) q.location_ids = locationFilter.join(',');
@@ -618,50 +273,10 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         events: ['journal.posted', 'journal.voided', 'journal.amended', 'period.closed', 'period.reopened'],
     });
 
-    const hasServerLedgerProps =
-        props.groups !== undefined || props.rows !== undefined || props.account_balances !== undefined;
-
-    const fallbackData = useMemo(() => {
-        if (hasServerLedgerProps) return null;
-        return fallbackBuildFromEntries(props.entries ?? [], accounts, parties, selectedAccountId, currency, {
-            dateFrom,
-            dateTo,
-            q: searchQuery,
-            types: typeFilter,
-            statuses: statusFilter,
-            sources: sourceFilter,
-            matched: matchedFilter,
-            amountMin,
-            amountMax,
-            partyIds: partyFilter,
-            departmentIds: departmentFilter,
-            locationIds: locationFilter,
-        });
-    }, [
-        hasServerLedgerProps,
-        props.entries,
-        accounts,
-        parties,
-        selectedAccountId,
-        currency,
-        dateFrom,
-        dateTo,
-        searchQuery,
-        typeFilter,
-        statusFilter,
-        sourceFilter,
-        matchedFilter,
-        amountMin,
-        amountMax,
-        partyFilter,
-        departmentFilter,
-        locationFilter,
-    ]);
-
-    const accountBalances = props.account_balances ?? fallbackData?.accountBalances ?? {};
-    const serverRows = props.rows ?? fallbackData?.rows ?? [];
-    const openingBalance = props.opening_balance ?? fallbackData?.openingBalance ?? null;
-    const serverGroups = props.groups ?? fallbackData?.groups ?? [];
+    const accountBalances = props.account_balances ?? {};
+    const serverRows = props.rows ?? [];
+    const openingBalance = props.opening_balance ?? null;
+    const serverGroups = props.groups ?? [];
 
     const mergedGroups = useMemo<LedgerAccountGroup[]>(() => {
         const base = serverGroups.map((g) => {
@@ -704,19 +319,10 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         [accounts, selectedAccountId],
     );
 
-    const partyOptions: FilterOption[] = useMemo(
-        () =>
-            parties.length > 0
-                ? parties.map((p) => ({ id: p.id, label: p.name }))
-                : (fallbackData?.derivedParties ?? []),
-        [parties, fallbackData?.derivedParties],
-    );
+    const partyOptions: FilterOption[] = useMemo(() => parties.map((p) => ({ id: p.id, label: p.name })), [parties]);
     const departmentOptions: FilterOption[] = useMemo(
-        () =>
-            departments.length > 0
-                ? departments.map((d) => ({ id: d.id, label: d.name }))
-                : (fallbackData?.derivedDepartments ?? []),
-        [departments, fallbackData?.derivedDepartments],
+        () => departments.map((d) => ({ id: d.id, label: d.name })),
+        [departments],
     );
     const locationOptions: FilterOption[] = useMemo(
         () => locations.map((l) => ({ id: l.id, label: l.name })),
@@ -822,6 +428,8 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
             if (closedThroughDate && row.entry_date <= closedThroughDate) {
                 return { locked: true, reason: `Period closed through ${closedThroughDate}` };
             }
+            const reversalReason = reversalLockReason(row);
+            if (reversalReason) return { locked: true, reason: reversalReason };
             return { locked: false };
         },
         [closedThroughDate, canPost],
@@ -913,92 +521,35 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         if (!slug || pendingEditCount === 0 || isApplyingBatch) return;
         setIsApplyingBatch(true);
         setActionBanner(null);
-        let totalUpdated = 0;
-        const errors: string[] = [];
-        const remaining: Record<string, PendingRowEdit> = {};
+        const { updated, unchanged, errors, remaining } = await applyInlineEdits(
+            workspacePath(slug, '/transactions/batch'),
+            pendingEdits,
+        );
+        setPendingEdits(remaining);
+        setIsApplyingBatch(false);
 
-        try {
-            // Apply dimension-only line edits before party/category reclassifications or amendments on the same journal
-            const orderedEntries = Object.entries(pendingEdits).sort(([, a], [, b]) => {
-                const aAmends = a.party_id !== undefined || a.account_id !== undefined ? 1 : 0;
-                const bAmends = b.party_id !== undefined || b.account_id !== undefined ? 1 : 0;
-                return aAmends - bAmends;
+        if (errors.length > 0 && updated > 0) {
+            setActionBanner({
+                tone: 'warning',
+                message: `Updated ${updated} transaction${updated !== 1 ? 's' : ''}; ${Object.keys(remaining).length} could not be updated.`,
+                details: errors,
             });
-            for (const [editKey, edit] of orderedEntries) {
-                const updates: BatchUpdatePayload = {};
-                if (edit.party_id !== undefined) updates.party_id = edit.party_id;
-                if (edit.account_id !== undefined) updates.account_id = edit.account_id;
-                if (edit.department_id !== undefined) updates.department_id = edit.department_id;
-                if (edit.location_id !== undefined) updates.location_id = edit.location_id;
-
-                if (Object.keys(updates).length === 0) continue;
-
-                const body: Record<string, unknown> = {
-                    ids: [edit.rowId],
-                    updates,
-                };
-                if (edit.line_account_id) {
-                    body.line_account_id = edit.line_account_id;
-                }
-
-                const res = await fetch(workspacePath(slug, '/transactions/batch'), {
-                    method: 'PATCH',
-                    headers: getJsonHeaders(),
-                    body: JSON.stringify(body),
-                });
-                if (!res.ok) {
-                    const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
-                    const message =
-                        errBody?.message || errBody?.error || `Failed to update transaction (${res.status})`;
-                    errors.push(nameEntry(edit.row, message));
-                    remaining[editKey] = edit;
-                    continue;
-                }
-                const data = (await res.json()) as {
-                    updated_count: number;
-                    skipped_ids?: string[];
-                    errors?: Array<{ id: string; message: string }>;
-                };
-                if (typeof data.updated_count !== 'number') {
-                    throw new Error('Unexpected batch update response from the server.');
-                }
-                totalUpdated += data.updated_count ?? 0;
-                if (data.errors && data.errors.length > 0) {
-                    for (const e of data.errors) errors.push(nameEntry(edit.row, e.message));
-                    remaining[editKey] = edit;
-                }
-            }
-
-            setPendingEdits(remaining);
-            if (errors.length > 0 && totalUpdated > 0) {
-                setActionBanner({
-                    tone: 'warning',
-                    message: `Updated ${totalUpdated} transaction${totalUpdated !== 1 ? 's' : ''}; ${errors.length} could not be updated.`,
-                    details: errors,
-                });
-            } else if (errors.length > 0) {
-                setActionBanner({
-                    tone: 'error',
-                    message: errors[0],
-                    details: errors.slice(1),
-                });
-            } else if (totalUpdated > 0) {
-                setActionBanner({
-                    tone: 'success',
-                    message: `Updated ${totalUpdated} transaction${totalUpdated !== 1 ? 's' : ''}.`,
-                });
-            }
-
-            if (totalUpdated > 0) {
-                router.reload();
-            }
-        } catch (err) {
+        } else if (errors.length > 0) {
             setActionBanner({
                 tone: 'error',
-                message: err instanceof Error ? err.message : 'Failed to apply inline edits.',
+                message: errors[0],
+                details: errors.slice(1),
             });
-        } finally {
-            setIsApplyingBatch(false);
+        } else if (updated + unchanged > 0) {
+            setActionBanner({
+                tone: 'success',
+                message: describeUpdate({ updated_count: updated, unchanged_count: unchanged }),
+            });
+        }
+
+        // The page can show older values than an entry that did not have to change.
+        if (updated + unchanged > 0) {
+            router.reload();
         }
     }, [slug, pendingEditCount, pendingEdits, isApplyingBatch]);
 
@@ -1020,7 +571,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                     method: 'PATCH',
                     headers: getJsonHeaders(),
                     body: JSON.stringify(body),
-                });
+                }).catch(noConnection);
                 if (!res.ok) {
                     const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                     setActionBanner({
@@ -1031,6 +582,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 }
                 const data = (await res.json()) as {
                     updated_count: number;
+                    unchanged_count?: number;
                     skipped_ids?: string[];
                     errors?: Array<{ id: string; message: string }>;
                 };
@@ -1051,13 +603,10 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         details: errMsgs.slice(1),
                     });
                 } else {
-                    setActionBanner({
-                        tone: 'success',
-                        message: `Updated ${data.updated_count} transaction${data.updated_count !== 1 ? 's' : ''}.`,
-                    });
+                    setActionBanner({ tone: 'success', message: describeUpdate(data) });
                 }
                 setCheckedRowIds(new Set());
-                if (data.updated_count > 0) {
+                if (data.updated_count + (data.unchanged_count ?? 0) > 0) {
                     router.reload();
                 }
             } catch (err) {
@@ -1082,7 +631,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                 method: 'DELETE',
                 headers: getJsonHeaders(),
                 body: JSON.stringify({ ids: visibleIds }),
-            });
+            }).catch(noConnection);
             if (!res.ok) {
                 const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                 setActionBanner({
@@ -1147,7 +696,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         canonical_transaction_id: canonicalId,
                         duplicate_transaction_id: duplicateId,
                     }),
-                });
+                }).catch(noConnection);
                 if (!res.ok) {
                     const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                     throw new Error(errBody?.message || errBody?.error || `Preview failed (${res.status})`);
@@ -1183,7 +732,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         reason,
                         idempotency_key: idempotencyKey,
                     }),
-                });
+                }).catch(noConnection);
                 if (!res.ok) {
                     const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                     setActionBanner({
@@ -1228,10 +777,10 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         }
         for (const src of sourceFilter) chips.push({ id: `source:${src}`, label: `Source: ${src}`, group: 'source' });
         for (const m of matchedFilter) chips.push({ id: `matched:${m}`, label: `Match: ${m}`, group: 'matched' });
-        if (parseScale8Strict(amountMin) !== null) {
+        if (filterAmount(amountMin)) {
             chips.push({ id: 'amount_min', label: `Min: ${amountMin.trim()}`, group: 'amount' });
         }
-        if (parseScale8Strict(amountMax) !== null) {
+        if (filterAmount(amountMax)) {
             chips.push({ id: 'amount_max', label: `Max: ${amountMax.trim()}`, group: 'amount' });
         }
         for (const pid of partyFilter) {
@@ -1319,29 +868,39 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         setCheckedAccountIds((prev) => toggleCheckedAccountIds(prev, accountIds));
     }, []);
 
+    const listVersion = useRef(0);
+    useEffect(() => {
+        listVersion.current += 1;
+    }, [buildQueryParams, props.groups]);
+
     const handleLoadMoreGroup = useCallback(
         async (accountId: string, currentOffset: number) => {
             if (!slug || loadingMoreAccountId) return;
             setLoadingMoreAccountId(accountId);
+            setActionBanner(null);
+            const version = listVersion.current;
+            const isCurrent = () => listVersion.current === version;
             try {
                 const params = new URLSearchParams(buildQueryParams());
                 params.set('offset', String(currentOffset));
                 params.set('limit', '50');
-                const res = await fetch(
+                const more = await fetchMoreRows(
                     `${workspacePath(slug, `/transactions/grouped/${accountId}`)}?${params.toString()}`,
-                    { headers: { Accept: 'application/json' } },
+                    isCurrent,
                 );
-                if (!res.ok) return;
-                const data = (await res.json()) as { transactions: LedgerRowData[]; has_more: boolean };
+                if (!more) return;
                 setExtraGroupRows((prev) => {
                     const existing = prev[accountId]?.transactions ?? [];
                     return {
                         ...prev,
-                        [accountId]: {
-                            transactions: [...existing, ...(data.transactions ?? [])],
-                            has_more: Boolean(data.has_more),
-                        },
+                        [accountId]: { ...more, transactions: [...existing, ...more.transactions] },
                     };
+                });
+            } catch (err) {
+                if (!isCurrent()) return;
+                setActionBanner({
+                    tone: 'error',
+                    message: err instanceof Error ? err.message : 'Could not load more transactions.',
                 });
             } finally {
                 setLoadingMoreAccountId(null);
@@ -1352,7 +911,6 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
 
     const handleOpenRow = useCallback(
         (id: string) => {
-            setSelectedRowId(id);
             if (slug) {
                 router.visit(workspacePath(slug, `/transactions/${id}`));
             }
@@ -1370,16 +928,23 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
             params.delete('selected');
             const qs = params.toString();
             const url = `${workspacePath(slug, '/transactions/export.csv')}${qs ? `?${qs}` : ''}`;
-            const res = await fetch(url, { credentials: 'same-origin' });
+            // JSON comes first, so that a person who is signed out gets an error instead of the sign-in page as a file.
+            const res = await fetch(url, {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json, text/csv' },
+            }).catch(noConnection);
             if (!res.ok) {
                 const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                 setActionBanner({
                     tone: 'error',
-                    message: errBody?.message || errBody?.error || `CSV export failed (${res.status}).`,
+                    message:
+                        res.status === 401
+                            ? 'You are signed out. Sign in again and repeat the export.'
+                            : errBody?.message || errBody?.error || `CSV export failed (${res.status}).`,
                 });
                 return;
             }
-            const blob = await res.blob();
+            const blob = await res.blob().catch(noConnection);
             const filename = parseContentDispositionFilename(
                 res.headers.get('Content-Disposition'),
                 `transactions-${dateFrom}-to-${dateTo}.csv`,
@@ -1409,7 +974,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         date_to: dateTo,
                         ...options,
                     }),
-                });
+                }).catch(noConnection);
                 if (!res.ok) {
                     const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
                     setActionBanner({
@@ -1420,7 +985,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                     return;
                 }
                 const contentType = res.headers.get('Content-Type') ?? '';
-                const blob = await res.blob();
+                const blob = await res.blob().catch(noConnection);
                 const magic = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
                 if (!contentType.includes('application/zip') || magic[0] !== 0x50 || magic[1] !== 0x4b) {
                     throw new Error('Unexpected financial package response from the server.');

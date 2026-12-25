@@ -1,0 +1,149 @@
+import type { ReactElement, ReactNode } from 'react';
+
+type Element = ReactElement<Record<string, unknown>>;
+type Component = (props: Record<string, unknown>) => ReactNode;
+type Deps = readonly unknown[];
+
+interface Slot {
+    value?: unknown;
+    set?: (update: unknown) => void;
+    deps?: Deps;
+    ran?: boolean;
+    cleanup?: (() => void) | void;
+}
+
+let slots: Slot[] = [];
+let nextSlot = 0;
+let effects: Array<() => void> = [];
+let isStale = false;
+let lastId = 0;
+
+const slot = () => (slots[nextSlot++] ??= {});
+
+function depsChanged(own: Slot, deps?: Deps) {
+    const changed = !own.ran || !deps || deps.some((dep, i) => !Object.is(dep, own.deps?.[i]));
+    own.ran = true;
+    own.deps = deps;
+    return changed;
+}
+
+function useMemo(compute: () => unknown, deps?: Deps) {
+    const own = slot();
+    if (depsChanged(own, deps)) own.value = compute();
+    return own.value;
+}
+
+/**
+ * Stand-ins for the hooks of React, for `mount`. This test setup has no DOM, and the server renderer runs no effects.
+ *
+ *     vi.mock('react', async (original) => ({
+ *         ...(await original<object>()),
+ *         ...(await import('./testMount')).testHooks,
+ *     }));
+ */
+export const testHooks = {
+    useState(initial: unknown) {
+        const own = slot();
+        if (!own.set) {
+            own.value = typeof initial === 'function' ? initial() : initial;
+            own.set = (update) => {
+                const value = typeof update === 'function' ? update(own.value) : update;
+                isStale ||= !Object.is(value, own.value);
+                own.value = value;
+            };
+        }
+        return [own.value, own.set];
+    },
+    useRef: (initial: unknown) => useMemo(() => ({ current: initial }), []),
+    useMemo,
+    useId: () => useMemo(() => `id-${++lastId}`, []),
+    useCallback: (callback: unknown, deps?: Deps) => useMemo(() => callback, deps),
+    useEffect(effect: () => (() => void) | void, deps?: Deps) {
+        const own = slot();
+        if (!depsChanged(own, deps)) return;
+        effects.push(() => {
+            own.cleanup?.();
+            own.cleanup = effect();
+        });
+    },
+};
+
+/** Runs `root` and the function components in it. Elements of other kinds count as plain tags. */
+export function mount(root: Element) {
+    let instances = new Map<string, Slot[]>();
+    let tags: Element[] = [];
+    let text = '';
+
+    const visit = (node: ReactNode, path: string, live: Map<string, Slot[]>) => {
+        if (Array.isArray(node)) {
+            node.forEach((child: ReactNode, i) => visit(child, `${path}.${(child as Element | null)?.key ?? i}`, live));
+        } else if (typeof node === 'string' || typeof node === 'number') {
+            text += node;
+        } else if (node && typeof node === 'object' && 'props' in node) {
+            const { type, props } = node as Element;
+            if (typeof type === 'function') {
+                const id = `${path}/${type.name}`;
+                slots = instances.get(id) ?? [];
+                nextSlot = 0;
+                live.set(id, slots);
+                visit((type as Component)(props), id, live);
+            } else {
+                tags.push(node as Element);
+                visit(props.children as ReactNode, path, live);
+            }
+        }
+    };
+
+    const update = () => {
+        for (let round = 0; isStale; round++) {
+            if (round === 50) throw new Error('The component does not settle');
+            isStale = false;
+            tags = [];
+            text = '';
+            effects = [];
+            const live = new Map<string, Slot[]>();
+            visit(root, '', live);
+            for (const [id, gone] of instances) if (!live.has(id)) gone.forEach((own) => own.cleanup?.());
+            instances = live;
+            effects.forEach((run) => run());
+        }
+    };
+
+    const rerender = (next: Element) => {
+        root = next;
+        isStale = true;
+        update();
+    };
+    rerender(root);
+
+    const find = (matches: (props: Record<string, unknown>) => boolean) => {
+        update();
+        const found = tags.find(({ props }) => matches(props));
+        if (!found) throw new Error(`Not on the page: ${matches.toString()}`);
+        return found.props;
+    };
+    const labelOf = (node: ReactNode): string => {
+        if (Array.isArray(node)) return node.map(labelOf).join('');
+        if (node && typeof node === 'object' && 'props' in node)
+            return labelOf((node as Element).props.children as ReactNode);
+        return typeof node === 'string' ? node : '';
+    };
+    const act = (handler: unknown, event?: unknown) => {
+        (handler as (event: unknown) => void)(event);
+        update();
+    };
+
+    return {
+        rerender,
+        find,
+        text: () => {
+            update();
+            return text;
+        },
+        change: (id: string, value: string) => act(find((props) => props.id === id).onChange, { target: { value } }),
+        click: (label: string) =>
+            act(find((props) => 'onClick' in props && labelOf(props.children as ReactNode).trim() === label).onClick, {
+                preventDefault: () => {},
+            }),
+    };
+}

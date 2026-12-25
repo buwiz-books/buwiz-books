@@ -76,6 +76,17 @@ fn production_keeps_slow_ai_jobs_away_from_leased_proposals() {
 }
 
 #[test]
+fn production_gives_webhooks_a_worker_of_their_own() {
+    let workers = workers("README.md");
+    let webhooks: Vec<_> = workers.iter().filter(|queues| queues.contains("webhooks")).collect();
+    assert_eq!(
+        webhooks,
+        [&BTreeSet::from(["webhooks".to_string()])],
+        "a slow receiver may hold up nothing but other webhooks: {workers:?}"
+    );
+}
+
+#[test]
 fn the_scheduler_is_part_of_every_documented_start() {
     assert!(read("README.md").contains("* * * * * cd /path/to/books && ./target/release/books schedule:run"));
 

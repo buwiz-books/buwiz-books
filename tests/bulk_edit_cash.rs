@@ -97,6 +97,55 @@ impl Books {
         response.json()
     }
 
+    async fn change(&self, app: &Application, entries: &[Uuid], updates: Value) -> Value {
+        let response = app
+            .patch(format!("/w/{SLUG}/transactions/batch"))
+            .acting_as(&self.owner)
+            .json(json!({ "ids": entries, "updates": updates }))
+            .await;
+        response.assert_status(200);
+        response.json()
+    }
+
+    /// The entry that cancels `entry`, and the one that replaces it.
+    async fn cancelling_and_replacing(&self, entry: Uuid) -> (Uuid, Uuid) {
+        self.within(move || async move {
+            let cancelling = db::query!("SELECT id FROM journal_headers WHERE reverses_journal_id = {entry}")
+                .scalar()
+                .await?;
+            let replacing = db::query!("SELECT id FROM journal_headers WHERE replaces_journal_id = {entry}")
+                .scalar()
+                .await?;
+            Ok((cancelling.expect("a reversal"), replacing.expect("a replacement")))
+        })
+        .await
+    }
+
+    async fn dimension(&self, kind: &'static str, code: &'static str) -> Uuid {
+        let (ws_id, id) = (self.ws_id, str::uuid());
+        self.within(move || async move {
+            db::query!(
+                "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name, is_active)
+                 VALUES ({id}, {ws_id}, {kind}, {code}, {code}, TRUE)"
+            )
+            .insert()
+            .await
+        })
+        .await;
+        id
+    }
+
+    async fn entry_count(&self) -> i64 {
+        let ws_id = self.ws_id;
+        self.within(move || async move {
+            let count = db::query!("SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {ws_id}")
+                .scalar()
+                .await?;
+            Ok(count.unwrap_or(0))
+        })
+        .await
+    }
+
     async fn balance(&self, account: Uuid) -> Decimal {
         let ws_id = self.ws_id;
         self.within(move || async move {
@@ -156,7 +205,7 @@ async fn books(app: &Application) -> Books {
                 is_vat_exempt: Default::default(),
                 default_atc_code: None,
             };
-            ids.push(AccountService::create(ws_id, "PHP", input).await?.id);
+            ids.push(AccountService::create(ws_id, input).await?.id);
         }
         let accounts = AccountService::list(ws_id).await?;
         for number in ["60400", "60200"] {
@@ -314,6 +363,210 @@ async fn a_department_change_applies_when_viewing_a_parent_account(app: Applicat
         .within(move || async move { JournalService::get_journal(ws_id, entry).await })
         .await;
     assert!(saved.lines.iter().all(|line| line.dimension_id == Some(department)));
+}
+
+#[laravel::test]
+async fn a_category_change_leaves_an_entry_and_its_reversal_as_they_are(app: Application) {
+    let books = books(&app).await;
+    let original = books.entry(books.utilities, books.bank, true).await;
+    books.change_account(&app, original, books.rent, None).await;
+    let (cancelling, replacing) = books.cancelling_and_replacing(original).await;
+
+    for category in [books.rent, books.bank_fees] {
+        let result = books
+            .change(
+                &app,
+                &[original, cancelling, replacing],
+                json!({ "account_id": category }),
+            )
+            .await;
+        assert_eq!(result["skipped_ids"], json!([original, cancelling]), "{result}");
+        assert_eq!(
+            result["errors"][1]["message"],
+            "This entry cancels another one and cannot be edited"
+        );
+        assert_eq!(books.balance(books.utilities).await, d("0"));
+        assert_eq!(books.balance(category).await, d("2500.00"));
+    }
+    assert_eq!(books.balance(books.rent).await, d("0"));
+}
+
+#[laravel::test]
+async fn a_category_change_after_a_party_change_moves_the_live_entry_only(app: Application) {
+    let books = books(&app).await;
+    let original = books.entry(books.utilities, books.bank, true).await;
+    let (ws_id, party) = (books.ws_id, str::uuid());
+    books
+        .within(move || async move {
+            db::query!(
+                "INSERT INTO parties (id, workspace_id, name, party_type, is_active)
+                 VALUES ({party}, {ws_id}, 'Meralco', 'vendor', TRUE)"
+            )
+            .insert()
+            .await
+        })
+        .await;
+    books.change(&app, &[original], json!({ "party_id": party })).await;
+    let (cancelling, replacing) = books.cancelling_and_replacing(original).await;
+
+    let result = books
+        .change(
+            &app,
+            &[original, cancelling, replacing],
+            json!({ "account_id": books.rent }),
+        )
+        .await;
+    assert_eq!(result["updated_count"], 1, "{result}");
+    assert_eq!(books.balance(books.utilities).await, d("0"));
+    assert_eq!(books.balance(books.rent).await, d("2500.00"));
+}
+
+#[laravel::test]
+async fn a_department_change_leaves_an_entry_and_its_reversal_as_they_are(app: Application) {
+    let books = books(&app).await;
+    let department = books.dimension("department", "OPS").await;
+    let original = books.entry(books.utilities, books.bank, true).await;
+    books.change_account(&app, original, books.rent, None).await;
+    let (cancelling, _) = books.cancelling_and_replacing(original).await;
+
+    let result = books
+        .change(&app, &[original, cancelling], json!({ "department_id": department }))
+        .await;
+    assert_eq!(result["skipped_ids"], json!([original, cancelling]), "{result}");
+}
+
+#[laravel::test]
+async fn ledger_rows_tell_which_entries_are_reversed_and_which_reverse(app: Application) {
+    let books = books(&app).await;
+    let original = books.entry(books.utilities, books.bank, true).await;
+    books.change_account(&app, original, books.rent, None).await;
+    let (cancelling, replacing) = books.cancelling_and_replacing(original).await;
+
+    let ledger = app
+        .get(format!(
+            "/w/{SLUG}/transactions?account_id={}&date_from=2026-11-01&date_to=2026-11-30",
+            books.bank
+        ))
+        .acting_as(&books.owner)
+        .await;
+    ledger.assert_status(200);
+    let ledger: Value = ledger.json();
+    for (entry, is_reversed, is_reversal) in [
+        (original, true, false),
+        (cancelling, false, true),
+        (replacing, false, false),
+    ] {
+        let row = ledger["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == json!(entry))
+            .expect("a row of the entry");
+        assert_eq!(row["is_reversed"], is_reversed, "{row}");
+        assert_eq!(row["is_reversal"], is_reversal, "{row}");
+    }
+}
+
+#[laravel::test]
+async fn a_change_to_what_an_entry_already_has_leaves_it_alone(app: Application) {
+    let books = books(&app).await;
+    let (ws_id, party) = (books.ws_id, str::uuid());
+    books
+        .within(move || async move {
+            db::query!(
+                "INSERT INTO parties (id, workspace_id, name, party_type, is_active)
+                 VALUES ({party}, {ws_id}, 'Meralco', 'vendor', TRUE)"
+            )
+            .insert()
+            .await
+        })
+        .await;
+    let department = books.dimension("department", "OPS").await;
+    let location = books.dimension("location", "MKT").await;
+    let bill = books.entry(books.rent, books.bank, true).await;
+    let all = json!({
+        "account_id": books.rent, "party_id": party, "department_id": department, "location_id": location,
+    });
+    books.change(&app, &[bill], all.clone()).await;
+    let (_, posted) = books.cancelling_and_replacing(bill).await;
+    let draft = books.entry(books.rent, books.bank, false).await;
+    books.change(&app, &[draft], all.clone()).await;
+    let count = books.entry_count().await;
+
+    for updates in [
+        json!({ "account_id": books.rent }),
+        json!({ "party_id": party }),
+        json!({ "department_id": department, "location_id": location }),
+        all,
+    ] {
+        let result = books.change(&app, &[posted, draft], updates).await;
+        assert_eq!(
+            result,
+            json!({ "updated_count": 0, "unchanged_count": 2, "skipped_ids": [], "errors": [] })
+        );
+    }
+    assert_eq!(books.entry_count().await, count);
+
+    // An entry can have its party without one on its lines.
+    let of_the_entry = books.entry(books.rent, books.bank, false).await;
+    let owner_id = books.owner.id as i64;
+    books
+        .within(move || async move {
+            db::query!("UPDATE journal_headers SET party_id = {party} WHERE id = {of_the_entry}")
+                .update()
+                .await?;
+            JournalService::post_draft(ws_id, owner_id, of_the_entry).await
+        })
+        .await;
+    let result = books.change(&app, &[of_the_entry], json!({ "party_id": party })).await;
+    assert_eq!(result["unchanged_count"], 1, "{result}");
+    let count = count + 1;
+    assert_eq!(books.entry_count().await, count);
+
+    // Next to a party that is already set, a new department is an edit in place.
+    let other_department = books.dimension("department", "SALES").await;
+    let result = books
+        .change(
+            &app,
+            &[posted],
+            json!({ "party_id": party, "department_id": other_department }),
+        )
+        .await;
+    assert_eq!(result["updated_count"], 1, "{result}");
+    assert_eq!(books.entry_count().await, count);
+    let saved = books
+        .within(move || async move { JournalService::get_journal(ws_id, posted).await })
+        .await;
+    assert!(
+        saved
+            .lines
+            .iter()
+            .all(|line| line.dimension_id == Some(other_department))
+    );
+}
+
+#[laravel::test]
+async fn a_bulk_request_over_the_limit_is_refused_with_the_limit(app: Application) {
+    let books = books(&app).await;
+    let mut entries = vec![books.entry(books.utilities, books.bank, true).await];
+    entries.push(books.entry(books.utilities, books.bank, false).await);
+    entries.resize_with(501, str::uuid);
+
+    let path = format!("/w/{SLUG}/transactions/batch");
+    let change = json!({ "ids": entries, "updates": { "account_id": books.rent } });
+    for request in [
+        app.patch(&path).json(change),
+        app.delete(&path).json(json!({ "ids": entries })),
+    ] {
+        let refused = request.acting_as(&books.owner).await;
+        refused.assert_status(422);
+        assert_eq!(
+            refused.json()["message"],
+            "You selected 501 transactions. The limit is 500. Select fewer and repeat this for the rest."
+        );
+    }
+    assert_eq!(books.entry_count().await, 2);
+    assert_eq!(books.balance(books.utilities).await, d("2500.00"));
 }
 
 #[laravel::test]

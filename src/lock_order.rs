@@ -5,16 +5,20 @@
 //!
 //! 0. the workspace migration authority state row when an operational journal-writing writer
 //!    serializes with migration authority transitions,
-//! 1. the statement-extraction row for extraction-scoped commit writers,
+//! 1. the statement-extraction row for extraction-scoped commit writers, then the `statement-bridge` token of its file,
 //! 2. financial-account scope advisory token (multiple tokens are acquired in key order),
 //! 3. the financial-account row when the account itself is mutated,
 //! 4. an existing reconciliation row,
-//! 5. the workspace row used by period/currency guards or the rule-domain `FOR NO KEY UPDATE` mutex,
+//! 5. the workspace row used by period/currency guards, or as the `FOR NO KEY UPDATE` mutex of the rule domain and of
+//!    chart-of-accounts updates and bank imports,
 //! 6. business-rule rows, then proposal rows/control-plane payload rows,
 //! 7. ingestion compatibility and envelope rows,
 //! 8. staging-assignment advisory tokens for proposal application/feedback writers,
 //! 9. the workspace-keyed party-reference creation advisory token (transaction-scoped),
-//! 10. ingestion item, journal, statement-line, target account, or target party rows.
+//! 10. ingestion item, journal, statement-line, target account, or target party rows,
+//! 11. number-sequence rows. A number that is taken keeps its row locked until the transaction ends, so a
+//!     writer that changes several existing journals locks all of them first, in the order of their IDs. It takes
+//!     the reversal sequence before the sequences of the new entries, and those in the order of their keys.
 //!
 //! Writers may skip levels they do not use, but must not acquire a higher-numbered row before
 //! a lower-numbered one. Party creation has no database uniqueness invariant, so cooperative
@@ -52,6 +56,19 @@
 //! which is also the token acquired by writers that later lock an existing reconciliation for the
 //! same account.
 //!
+//! Journal creation with an idempotency key takes the action-key advisory token right after the level-0
+//! guard and before it looks the key up, so that a repeated request waits and then finds the saved entry.
+//! A request that creates several journals takes the tokens of all its keys there, in the order of the tokens,
+//! and then creates the journals in the order of their number-sequence keys. It is limited to 500 journals,
+//! because each token has a place in the lock table until the transaction ends.
+//! Import and migration commits do not take it: they create thousands of keyed journals in one
+//! transaction, and the lock table has no room for a token for each.
+//!
+//! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
+//! first in its transaction, before it looks for a read to reuse and inserts a new one. Three
+//! writers take `statement-bridge:{workspace}:{file hash}` right after the level-1 extraction row and before the level-2
+//! financial-account token: the staging of a read, its import from the upload card, and the staged reconciliation commit.
+//! So each of them sees what the others did with another read of the file. No transaction takes both tokens.
 //!
 //! Migration onboarding transitions the workspace authority state while holding that level-0 row
 //! lock and revalidates the empty-ledger precondition inside the serialization point. Later
@@ -69,9 +86,9 @@
 //! chain is reentrant because an outer public operational entry point already holds it.
 //!
 //! These tokens are advisory so validation paths do not take row locks on `financial_accounts`
-//! in an order inverse to another bridge. Cooperative financial-account updates, reconciliation
-//! creation, envelope scope correction, legacy extraction commit, bank-import commit, and staged
-//! reconciliation commit all acquire it before touching dependent rows. Proposal application and
+//! in an order inverse to another bridge. Cooperative financial-account updates, changes of the
+//! functional currency, reconciliation creation, envelope scope correction, legacy extraction commit,
+//! bank-import commit, and staged reconciliation commit all acquire it before touching dependent rows. Proposal application and
 //! feedback writers that interpret or mutate staging assignments acquire item-scoped assignment
 //! advisory tokens before ingestion item rows, so negative feedback cannot invert application
 //! ordering. Proposal close/recompute paths use the same tokens before any review-state item
@@ -91,8 +108,8 @@ use laravel::db;
 use laravel::str::Uuid;
 use sha2::{Digest, Sha256};
 
-/// Serializes cooperative rule/proposal/feedback workspace writers without blocking the
-/// foreign-key `FOR KEY SHARE` references emitted by child-row writes.
+/// Serializes cooperative rule/proposal/feedback workspace writers, chart-of-accounts updates and bank imports without
+/// blocking the foreign-key `FOR KEY SHARE` references emitted by child-row writes.
 pub(crate) async fn lock_workspace_no_key_update(workspace_id: Uuid) -> laravel::Result<()> {
     db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
         .statement()
@@ -131,6 +148,30 @@ pub(crate) async fn lock_financial_account_scopes(
     keyed.sort();
     for (_, id) in keyed {
         lock_financial_account_scope(workspace_id, id).await?;
+    }
+    Ok(())
+}
+
+fn action_lock_key(workspace_id: Uuid, key: &str) -> i64 {
+    let mut bytes = b"books.action-key.v1\0".to_vec();
+    bytes.extend_from_slice(workspace_id.as_bytes());
+    bytes.extend_from_slice(key.as_bytes());
+    let digest = Sha256::digest(bytes);
+    i64::from_be_bytes(digest[..8].try_into().expect("sha256 digest has eight bytes"))
+}
+
+/// Makes a request wait for another one of the workspace with the same idempotency key.
+pub(crate) async fn lock_action_key(workspace_id: Uuid, key: &str) -> laravel::Result<()> {
+    let key = action_lock_key(workspace_id, key);
+    db::query!("SELECT pg_advisory_xact_lock({key})").statement().await?;
+    Ok(())
+}
+
+/// Takes the tokens of several idempotency keys in one order, so that requests with the same keys wait for each other.
+pub(crate) async fn lock_action_keys(workspace_id: Uuid, keys: &[&str]) -> laravel::Result<()> {
+    let tokens: std::collections::BTreeSet<i64> = keys.iter().map(|key| action_lock_key(workspace_id, key)).collect();
+    for token in tokens {
+        db::query!("SELECT pg_advisory_xact_lock({token})").statement().await?;
     }
     Ok(())
 }

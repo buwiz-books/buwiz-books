@@ -47,6 +47,11 @@ Books keeps the two kinds of withheld tax in two accounts:
 - **Creditable Withholding Tax** (subtype `cwt_asset`): income tax, with WI and WC codes. Only an income tax return can use
   it, so it is in `metadata` as `creditable_income_tax_withheld`.
 
+Both figures are what customers withheld in the period. An entry that uses the credit does not change them: it credits one
+of these accounts, debits a tax payable account other than Output VAT, and has no debit on an income account. Any other
+credit lowers them. A refund of a sale debits the income account, so it lowers them, also when it takes back the 3% tax.
+A tax payable account is a liability account with the subtype `tax_liability` ("Taxes Payable") or with a tax mapping.
+
 The VAT totals and the withheld tax to pay have no field in the format. They are text values in `metadata`.
 
 ## When there is no export

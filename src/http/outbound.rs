@@ -1,6 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use laravel::http::client::{PendingRequest, reqwest};
+use laravel::http::StatusCode;
+use laravel::http::client::{self, PendingRequest, reqwest};
+use laravel::time::ToSpan;
 
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
@@ -170,4 +172,14 @@ pub fn pin_to_checked_addrs(request: PendingRequest, target: &ParsedOutboundUrl)
             transport.resolve_to_addrs(&host, &addrs)
         }
     })
+}
+
+/// Sends a request to the checked addresses and closes the connection once the status is there. The body has no size
+/// limit, so it is not read.
+pub async fn send_for_status(request: PendingRequest, target: &ParsedOutboundUrl) -> Result<StatusCode, client::Error> {
+    let response = pin_to_checked_addrs(request, target)
+        .timeout(10.seconds())
+        .stream()
+        .await?;
+    Ok(response.status())
 }

@@ -393,7 +393,6 @@ async fn seed_manila_trading(ws_id: Uuid, owner_id: i64) -> laravel::Result<()> 
     let cash_acct_id = ctx.acct("10100")?;
     let bpi_fa_id = ensure_financial_account(
         ws_id,
-        "PHP",
         CreateFinancialAccountInput {
             account_id: bank_acct_id,
             name: "BPI Corporate Checking".to_string(),
@@ -406,7 +405,6 @@ async fn seed_manila_trading(ws_id: Uuid, owner_id: i64) -> laravel::Result<()> 
     .await?;
     let _petty_fa_id = ensure_financial_account(
         ws_id,
-        "PHP",
         CreateFinancialAccountInput {
             account_id: cash_acct_id,
             name: "Petty Cash Fund".to_string(),
@@ -1778,7 +1776,6 @@ async fn seed_pacific_digital(ws_id: Uuid, owner_id: i64) -> laravel::Result<()>
     let cash_acct_id = ctx.acct("10100")?;
     let mercury_fa_id = ensure_financial_account(
         ws_id,
-        "USD",
         CreateFinancialAccountInput {
             account_id: bank_acct_id,
             name: "Mercury Operating Checking".to_string(),
@@ -1791,7 +1788,6 @@ async fn seed_pacific_digital(ws_id: Uuid, owner_id: i64) -> laravel::Result<()>
     .await?;
     let _cash_fa_id = ensure_financial_account(
         ws_id,
-        "USD",
         CreateFinancialAccountInput {
             account_id: cash_acct_id,
             name: "SF Office Petty Cash".to_string(),
@@ -2137,7 +2133,6 @@ async fn ensure_child_account(
 
     let created = AccountService::create(
         workspace_id,
-        functional_currency,
         CreateAccountInput {
             parent_id: Some(parent_id),
             account_number: account_number.to_string(),
@@ -2179,11 +2174,7 @@ async fn ensure_dimension(workspace_id: Uuid, dimension_type: &str, code: &str, 
     Ok(id)
 }
 
-async fn ensure_financial_account(
-    workspace_id: Uuid,
-    functional_currency: &str,
-    input: CreateFinancialAccountInput,
-) -> laravel::Result<Uuid> {
+async fn ensure_financial_account(workspace_id: Uuid, input: CreateFinancialAccountInput) -> laravel::Result<Uuid> {
     let name = input.name.clone();
     if let Some(id) =
         db::query!("SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id} AND name = {name} LIMIT 1")
@@ -2193,7 +2184,7 @@ async fn ensure_financial_account(
         return Ok(id);
     }
 
-    let created = FinancialAccountService::create(workspace_id, functional_currency, input).await?;
+    let created = FinancialAccountService::create(workspace_id, input).await?;
     Ok(created.id)
 }
 

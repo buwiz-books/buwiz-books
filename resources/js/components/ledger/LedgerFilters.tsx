@@ -1,6 +1,7 @@
 import { ChevronDown, Search, X } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavior';
+import { parseDecimalInput } from '@/lib/money';
 
 export type LedgerSourceType = 'manual' | 'import' | 'invoice' | 'bill' | 'reconciliation' | 'system';
 export type LedgerMatchedStatus = 'matched' | 'unmatched';
@@ -64,6 +65,11 @@ const MATCHED_OPTIONS: Array<{ id: LedgerMatchedStatus; label: string }> = [
     { id: 'unmatched', label: 'Unmatched' },
 ];
 
+/** The number of an amount filter, or nothing while the text in it is not a number. */
+export function filterAmount(typed: string): string | null {
+    return parseDecimalInput(typed, { allowNegative: true });
+}
+
 function toggleValue<T extends string>(list: T[], value: T): T[] {
     return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 }
@@ -109,13 +115,13 @@ export default function LedgerFilters({
 
     if (!isOpen) return null;
 
+    const activeAmounts = [amountMin, amountMax].filter(filterAmount).length;
     const totalActive =
         typeFilter.length +
         statusFilter.length +
         sourceFilter.length +
         matchedFilter.length +
-        (amountMin ? 1 : 0) +
-        (amountMax ? 1 : 0) +
+        activeAmounts +
         partyFilter.length +
         departmentFilter.length +
         locationFilter.length;
@@ -198,32 +204,26 @@ export default function LedgerFilters({
                         />
                     </FilterSection>
 
-                    <FilterSection title="Amount Range" count={(amountMin ? 1 : 0) + (amountMax ? 1 : 0)}>
+                    <FilterSection
+                        title="Amount Range"
+                        count={activeAmounts}
+                        defaultOpen={Boolean(amountMin || amountMax)}
+                    >
                         <div className="grid grid-cols-2 gap-2">
-                            <div>
-                                <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Min</label>
-                                <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={amountMin}
-                                    onChange={(e) => onAmountMinChange(e.target.value)}
-                                    placeholder="0.00"
-                                    data-testid="filter-amount-min"
-                                    className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                                />
-                            </div>
-                            <div>
-                                <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Max</label>
-                                <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={amountMax}
-                                    onChange={(e) => onAmountMaxChange(e.target.value)}
-                                    placeholder="Any"
-                                    data-testid="filter-amount-max"
-                                    className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                                />
-                            </div>
+                            <AmountFilter
+                                label="Min"
+                                value={amountMin}
+                                onChange={onAmountMinChange}
+                                placeholder="0.00"
+                                testId="filter-amount-min"
+                            />
+                            <AmountFilter
+                                label="Max"
+                                value={amountMax}
+                                onChange={onAmountMaxChange}
+                                placeholder="Any"
+                                testId="filter-amount-max"
+                            />
                         </div>
                     </FilterSection>
 
@@ -256,6 +256,44 @@ export default function LedgerFilters({
                 </div>
             </div>
         </>
+    );
+}
+
+function AmountFilter({
+    label,
+    value,
+    onChange,
+    placeholder,
+    testId,
+}: {
+    label: string;
+    value: string;
+    onChange: (value: string) => void;
+    placeholder: string;
+    testId: string;
+}) {
+    const hintId = useId();
+    const isInvalid = filterAmount(value) === null;
+    return (
+        <div>
+            <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">{label}</label>
+            <input
+                type="text"
+                inputMode="decimal"
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder={placeholder}
+                data-testid={testId}
+                aria-invalid={isInvalid}
+                aria-describedby={isInvalid ? hintId : undefined}
+                className="tabular-figures w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+            {isInvalid && (
+                <p id={hintId} className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                    Enter a number, such as 1,000.50.
+                </p>
+            )}
+        </div>
     );
 }
 

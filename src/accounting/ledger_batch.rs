@@ -44,10 +44,6 @@ impl BatchJournalUpdates {
             && self.department_id.is_none()
             && self.location_id.is_none()
     }
-
-    pub fn has_financial_or_party_change(&self) -> bool {
-        self.party_id.is_some() || self.account_id.is_some()
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +55,8 @@ pub struct BatchItemError {
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchUpdateResult {
     pub updated_count: usize,
+    /// Journals that had all requested values already.
+    pub unchanged_count: usize,
     pub skipped_ids: Vec<Uuid>,
     pub errors: Vec<BatchItemError>,
 }
@@ -85,12 +83,6 @@ pub struct DuplicateMatchResult {
     pub duplicate_id: Uuid,
 }
 
-#[derive(Debug, Clone, FromRow)]
-struct LineLocationRow {
-    id: Uuid,
-    location_dimension_id: Option<Uuid>,
-}
-
 pub struct BatchUpdateRequest {
     pub workspace_id: Uuid,
     pub functional_currency: String,
@@ -112,6 +104,7 @@ impl LedgerBatchService {
         if req.ids.is_empty() {
             return Ok(BatchUpdateResult {
                 updated_count: 0,
+                unchanged_count: 0,
                 skipped_ids: Vec::new(),
                 errors: Vec::new(),
             });
@@ -124,36 +117,71 @@ impl LedgerBatchService {
 
         let ws_id = req.workspace_id;
         assert_operational_write_allowed(ws_id).await?;
+        JournalService::lock_journals(ws_id, &req.ids).await?;
         Self::validate_update_references(ws_id, &req.updates).await?;
 
         let money_account_ids = Self::load_money_account_ids(ws_id).await?;
 
+        let sequence_keys = Self::load_sequence_keys(ws_id, &req.ids).await?;
         let mut seen = HashSet::new();
-        let mut updated_count = 0usize;
-        let mut skipped_ids = Vec::new();
-        let mut errors = Vec::new();
+        let mut in_number_order: Vec<(usize, Uuid)> = req
+            .ids
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, id)| seen.insert(*id))
+            .collect();
+        in_number_order.sort_by_key(|(_, id)| sequence_keys.get(id));
 
-        for &journal_id in &req.ids {
-            if !seen.insert(journal_id) {
-                continue;
-            }
+        let mut updated_count = 0usize;
+        let mut unchanged_count = 0usize;
+        let mut refused = Vec::new();
+
+        for (position, journal_id) in in_number_order {
             match batch_item::run(Self::apply_single_update(&req, journal_id, &money_account_ids)).await? {
-                Ok(()) => updated_count += 1,
+                Ok(true) => updated_count += 1,
+                Ok(false) => unchanged_count += 1,
                 Err(err) => {
-                    skipped_ids.push(journal_id);
-                    errors.push(BatchItemError {
-                        id: journal_id,
-                        message: batch_item::failure_message(err),
-                    });
+                    let message = batch_item::failure_message(err);
+                    refused.push((
+                        position,
+                        BatchItemError {
+                            id: journal_id,
+                            message,
+                        },
+                    ));
                 }
             }
         }
 
+        refused.sort_by_key(|(position, _)| *position);
+        let errors: Vec<BatchItemError> = refused.into_iter().map(|(_, error)| error).collect();
         Ok(BatchUpdateResult {
             updated_count,
-            skipped_ids,
+            unchanged_count,
+            skipped_ids: errors.iter().map(|error| error.id).collect(),
             errors,
         })
+    }
+
+    /// The number sequence of each journal. An amendment takes the next number of it for the new entry.
+    async fn load_sequence_keys(ws_id: Uuid, ids: &[Uuid]) -> laravel::Result<HashMap<Uuid, &'static str>> {
+        #[derive(FromRow)]
+        struct KindRow {
+            id: Uuid,
+            transaction_type: String,
+        }
+        let rows: Vec<KindRow> = db::query!(
+            "SELECT id, transaction_type FROM journal_headers WHERE workspace_id = {ws_id} AND id IN ({...ids})"
+        )
+        .select_as()
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let kind: TransactionKind = row.transaction_type.parse().map_err(laravel::Error::msg)?;
+                Ok((row.id, kind.sequence_key_and_prefix().0))
+            })
+            .collect()
     }
 
     async fn validate_update_references(ws_id: Uuid, updates: &BatchJournalUpdates) -> laravel::Result<()> {
@@ -218,17 +246,6 @@ impl LedgerBatchService {
                 .select_as()
                 .await?;
         Ok(rows.into_iter().map(|r| r.id).collect())
-    }
-
-    async fn load_line_locations(ws_id: Uuid, journal_id: Uuid) -> laravel::Result<HashMap<Uuid, Option<Uuid>>> {
-        let rows: Vec<LineLocationRow> = db::query!(
-            "SELECT id, location_dimension_id
-             FROM journal_lines
-             WHERE workspace_id = {ws_id} AND journal_header_id = {journal_id}"
-        )
-        .select_as()
-        .await?;
-        Ok(rows.into_iter().map(|r| (r.id, r.location_dimension_id)).collect())
     }
 
     /// Accounts whose lines record money in a bank, cash or card account, so they are never a category.
@@ -317,11 +334,12 @@ impl LedgerBatchService {
         Ok(category_ids)
     }
 
+    /// Whether the journal was updated. It is left alone when it has all requested values already.
     async fn apply_single_update(
         req: &BatchUpdateRequest,
         journal_id: Uuid,
         money_account_ids: &HashSet<Uuid>,
-    ) -> laravel::Result<()> {
+    ) -> laravel::Result<bool> {
         let ws_id = req.workspace_id;
         assert_operational_write_allowed(ws_id).await?;
         let jwl = JournalService::get_journal(ws_id, journal_id).await?;
@@ -333,6 +351,11 @@ impl LedgerBatchService {
         if header.reversed_by_journal_id.is_some() {
             return Err(laravel::Error::msg(
                 "Already reversed/amended journals cannot be edited",
+            ));
+        }
+        if header.reverses_journal_id.is_some() {
+            return Err(laravel::Error::msg(
+                "This entry cancels another one and cannot be edited",
             ));
         }
 
@@ -362,7 +385,7 @@ impl LedgerBatchService {
             HashSet::new()
         };
 
-        let existing_locs = Self::load_line_locations(ws_id, journal_id).await?;
+        let existing_locs = JournalService::load_line_locations(ws_id, journal_id).await?;
         let location_dim_ids = Self::load_location_dimension_ids(ws_id).await?;
         let kind: TransactionKind = header.transaction_type.parse().map_err(laravel::Error::msg)?;
         let line_matches_dim_scope = |line: &crate::models::JournalLine| -> bool {
@@ -375,166 +398,13 @@ impl LedgerBatchService {
             }
         };
 
-        if header.status == "draft" {
-            let new_party = match req.updates.party_id {
-                Some(p) => p,
-                None => header.party_id,
-            };
-            let is_foreign = !header.currency_code.eq_ignore_ascii_case(&req.functional_currency);
-            let exchange_rate = jwl.lines.first().map(|l| l.exchange_rate.clone());
-            let mut new_lines = Vec::with_capacity(jwl.lines.len());
-            let mut desired_locs = Vec::with_capacity(jwl.lines.len());
-
-            for line in &jwl.lines {
-                let acct_id = if target_line_ids.contains(&line.id) {
-                    req.updates.account_id.unwrap_or(line.account_id)
-                } else {
-                    line.account_id
-                };
-                let in_dim_scope = line_matches_dim_scope(line);
-                let legacy_loc_in_dim = line.dimension_id.filter(|d| location_dim_ids.contains(d));
-                let cur_loc = existing_locs.get(&line.id).copied().flatten();
-                let (dim_id, loc_id) = if in_dim_scope {
-                    let next_dim = match req.updates.department_id {
-                        Some(d) => d,
-                        None => {
-                            if req.updates.location_id == Some(None) && legacy_loc_in_dim.is_some() {
-                                None
-                            } else {
-                                line.dimension_id
-                            }
-                        }
-                    };
-                    let next_loc = match req.updates.location_id {
-                        Some(l) => l,
-                        None => {
-                            if req.updates.department_id.is_some() && cur_loc.is_none() && legacy_loc_in_dim.is_some() {
-                                legacy_loc_in_dim
-                            } else {
-                                cur_loc
-                            }
-                        }
-                    };
-                    (next_dim, next_loc)
-                } else {
-                    (line.dimension_id, cur_loc)
-                };
-                let line_party = match req.updates.party_id {
-                    Some(p) => p,
-                    None => line.party_id,
-                };
-                let (debit, credit) = if is_foreign {
-                    (line.foreign_debit.clone(), line.foreign_credit.clone())
-                } else {
-                    (line.debit.clone(), line.credit.clone())
-                };
-                new_lines.push(JournalLineInput {
-                    account_id: acct_id,
-                    description: line.description.clone(),
-                    debit,
-                    credit,
-                    party_id: line_party,
-                    tax_code_id: line.tax_code_id,
-                    dimension_id: dim_id,
-                });
-                desired_locs.push(loc_id);
-            }
-
-            let updated = JournalService::update_draft(
-                ws_id,
-                &req.functional_currency,
-                req.actor_user_id,
-                journal_id,
-                UpdateDraftInput {
-                    entry_date: header.entry_date,
-                    description: header.description.clone(),
-                    reference: header.reference.clone(),
-                    currency_code: header.currency_code.clone(),
-                    exchange_rate: if is_foreign { exchange_rate } else { None },
-                    party_id: new_party,
-                    lines: new_lines,
-                },
-            )
-            .await?;
-
-            for (line, loc_id) in updated.lines.iter().zip(desired_locs) {
-                let lid = line.id;
-                db::query!(
-                    "UPDATE journal_lines SET location_dimension_id = {loc_id}, updated_at = now()
-                     WHERE id = {lid} AND workspace_id = {ws_id}"
-                )
-                .update()
-                .await?;
-            }
-            return Ok(());
-        }
-
-        // Posted journal path:
-        // Requires posting permission (matching single-journal PUT /transactions/{id}).
-        // - Dimension-only edits use existing `JournalService::update_posted_metadata` (which enforces
-        //   `PeriodCloseService::assert_date_open`, workspace dimension ownership, and writes an audit log).
-        // - `party_id` or `account_id` edits MUST go through `JournalService::amend_journal` (reversal + replacement).
-        if !req.role.can_post_journals() {
-            return Err(laravel::Error::msg(
-                "Posting permission is required to edit or amend posted journals",
-            ));
-        }
-
-        if !req.updates.has_financial_or_party_change() {
-            let line_updates: Vec<PostedLineMetadataUpdate> = jwl
-                .lines
-                .iter()
-                .filter(|line| line_matches_dim_scope(line))
-                .map(|line| {
-                    let legacy_loc_in_dim = line.dimension_id.filter(|d| location_dim_ids.contains(d));
-                    let cur_loc = existing_locs.get(&line.id).copied().flatten();
-                    let next_dim = match req.updates.department_id {
-                        Some(d) => Some(d),
-                        None if req.updates.location_id == Some(None) && legacy_loc_in_dim.is_some() => Some(None),
-                        None => None,
-                    };
-                    let next_loc = match req.updates.location_id {
-                        Some(l) => Some(l),
-                        None if req.updates.department_id.is_some()
-                            && cur_loc.is_none()
-                            && legacy_loc_in_dim.is_some() =>
-                        {
-                            Some(legacy_loc_in_dim)
-                        }
-                        None => None,
-                    };
-                    PostedLineMetadataUpdate {
-                        line_id: line.id,
-                        description: None,
-                        dimension_id: next_dim,
-                        location_dimension_id: next_loc,
-                    }
-                })
-                .collect();
-
-            if !line_updates.is_empty() {
-                JournalService::update_posted_metadata(
-                    ws_id,
-                    req.actor_user_id,
-                    journal_id,
-                    UpdatePostedMetadataInput {
-                        reference: None,
-                        line_updates,
-                    },
-                )
-                .await?;
-            }
-            return Ok(());
-        }
-
-        let new_party = match req.updates.party_id {
-            Some(p) => p,
-            None => header.party_id,
-        };
+        let new_party = req.updates.party_id.unwrap_or(header.party_id);
         let is_foreign = !header.currency_code.eq_ignore_ascii_case(&req.functional_currency);
         let exchange_rate = jwl.lines.first().map(|l| l.exchange_rate.clone());
-        let mut replacement_lines = Vec::with_capacity(jwl.lines.len());
+        let mut new_lines = Vec::with_capacity(jwl.lines.len());
         let mut desired_locs = Vec::with_capacity(jwl.lines.len());
+        let mut account_or_party_changes = new_party != header.party_id;
+        let mut retagged_lines = Vec::new();
 
         for line in &jwl.lines {
             let acct_id = if target_line_ids.contains(&line.id) {
@@ -566,12 +436,23 @@ impl LedgerBatchService {
                 Some(p) => p,
                 None => line.party_id,
             };
+            // A line without a party has the party of its entry.
+            account_or_party_changes |=
+                acct_id != line.account_id || line_party.or(new_party) != line.party_id.or(header.party_id);
+            if dim_id != line.dimension_id || loc_id != cur_loc {
+                retagged_lines.push(PostedLineMetadataUpdate {
+                    line_id: line.id,
+                    description: None,
+                    dimension_id: (dim_id != line.dimension_id).then_some(dim_id),
+                    location_dimension_id: (loc_id != cur_loc).then_some(loc_id),
+                });
+            }
             let (debit, credit) = if is_foreign {
                 (line.foreign_debit.clone(), line.foreign_credit.clone())
             } else {
                 (line.debit.clone(), line.credit.clone())
             };
-            replacement_lines.push(JournalLineInput {
+            new_lines.push(JournalLineInput {
                 account_id: acct_id,
                 description: line.description.clone(),
                 debit,
@@ -581,6 +462,64 @@ impl LedgerBatchService {
                 dimension_id: dim_id,
             });
             desired_locs.push(loc_id);
+        }
+
+        // Editing a posted journal requires posting permission (matching single-journal PUT /transactions/{id}).
+        if header.status != "draft" && !req.role.can_post_journals() {
+            return Err(laravel::Error::msg(
+                "Posting permission is required to edit or amend posted journals",
+            ));
+        }
+        if !account_or_party_changes && retagged_lines.is_empty() {
+            return Ok(false);
+        }
+
+        if header.status == "draft" {
+            let updated = JournalService::update_draft(
+                ws_id,
+                &req.functional_currency,
+                req.actor_user_id,
+                journal_id,
+                UpdateDraftInput {
+                    entry_date: header.entry_date,
+                    description: header.description.clone(),
+                    reference: header.reference.clone(),
+                    currency_code: header.currency_code.clone(),
+                    exchange_rate: if is_foreign { exchange_rate } else { None },
+                    party_id: new_party,
+                    lines: new_lines,
+                },
+            )
+            .await?;
+
+            for (line, loc_id) in updated.lines.iter().zip(desired_locs) {
+                let lid = line.id;
+                db::query!(
+                    "UPDATE journal_lines SET location_dimension_id = {loc_id}, updated_at = now()
+                     WHERE id = {lid} AND workspace_id = {ws_id}"
+                )
+                .update()
+                .await?;
+            }
+            return Ok(true);
+        }
+
+        // Posted journal path:
+        // - Dimension-only edits use existing `JournalService::update_posted_metadata` (which enforces
+        //   `PeriodCloseService::assert_date_open`, workspace dimension ownership, and writes an audit log).
+        // - Party or account edits MUST go through `JournalService::amend_journal` (reversal + replacement).
+        if !account_or_party_changes {
+            JournalService::update_posted_metadata(
+                ws_id,
+                req.actor_user_id,
+                journal_id,
+                UpdatePostedMetadataInput {
+                    reference: None,
+                    line_updates: retagged_lines,
+                },
+            )
+            .await?;
+            return Ok(true);
         }
 
         let reason = req
@@ -608,7 +547,7 @@ impl LedgerBatchService {
                     exchange_rate: if is_foreign { exchange_rate } else { None },
                     party_id: new_party,
                     idempotency_key: None,
-                    lines: replacement_lines,
+                    lines: new_lines,
                 }),
             },
         )
@@ -628,7 +567,7 @@ impl LedgerBatchService {
             }
         }
 
-        Ok(())
+        Ok(true)
     }
 
     pub async fn batch_delete(
@@ -641,6 +580,7 @@ impl LedgerBatchService {
             return Err(laravel::Error::msg("You do not have permission to delete transactions"));
         }
         assert_operational_write_allowed(workspace_id).await?;
+        JournalService::lock_journals(workspace_id, &ids).await?;
         let mut seen = HashSet::new();
         let mut deleted_count = 0usize;
         let mut skipped_ids = Vec::new();
@@ -712,6 +652,8 @@ impl LedgerBatchService {
             status: jwl.header.status.clone(),
             source: "manual".to_string(),
             is_matched: false,
+            is_reversal: jwl.header.reverses_journal_id.is_some(),
+            is_reversed: jwl.header.reversed_by_journal_id.is_some(),
             line_count: jwl.lines.len(),
             party_id: jwl.header.party_id,
             party_name: None,
@@ -838,6 +780,9 @@ impl LedgerBatchService {
         if trimmed_key.is_empty() {
             return Err(laravel::Error::msg("idempotency_key is required"));
         }
+
+        // Neither entry may change between the checks below and the void.
+        JournalService::lock_journals(workspace_id, &[canonical_id, duplicate_id]).await?;
 
         // Idempotency check in activity_logs (must match the original canonical/duplicate pair)
         let existing_meta: Option<serde_json::Value> = db::query!(

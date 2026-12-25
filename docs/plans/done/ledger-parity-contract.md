@@ -156,7 +156,7 @@ Request: `{ "ids": ["uuid-1", "uuid-2"] }`
 ### 3.1 `GET /w/{slug}/transactions/export.csv` (RBAC: `view`)
 - Accepts the same filter query params as `GET /w/{slug}/transactions`.
 - Streams `Content-Type: text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="ledger-YYYY-MM-DD-to-YYYY-MM-DD.csv"`.
-- Columns: `Date, Entry #, Type, Status, Source, Party, Description, Reference, Category, Department, Location, Debit, Credit, Currency`.
+- Columns: `Date, Entry #, Type, Status, Source, Party, Description, Reference, Account Number, Account Name, Counter Account, Department, Location, Debit, Credit, Currency`. The account columns name the account that the debit or credit is on. `Counter Account` names the other side of the entry.
 
 ### 3.2 `POST /w/{slug}/transactions/financial-package` (RBAC: `view`)
 Request:
@@ -171,13 +171,14 @@ Request:
   "include_cash_flow": true
 }
 ```
-- Streams `application/zip` (`Content-Disposition: attachment; filename="financial-package-YYYY-MM-DD-to-YYYY-MM-DD.zip"`) containing **CSV** files (exact decimal strings) for each selected report generated from the existing report services: `transaction-list.csv`, `trial-balance.csv`, `profit-loss.csv`, `balance-sheet.csv`, `cash-flow.csv`. All boolean flags default to `true` when omitted; at least one must be `true` (else `422`).
+- Streams `application/zip` (`Content-Disposition: attachment; filename="financial-package-YYYY-MM-DD-to-YYYY-MM-DD.zip"`) containing **CSV** files (exact decimal strings) for each selected report generated from the existing report services: `transaction-list.csv`, `trial-balance.csv`, `profit-loss.csv`, `balance-sheet.csv`, `cash-flow.csv`. All boolean flags default to `true` when omitted; at least one must be `true` (else `422`). `transaction-list.csv` lists posted entries only, like the reports.
 
 ### 3.3 Bank Transactions CSV Import (RBAC: `draft_journals` / `post_journals`)
 - `POST /w/{slug}/transactions/import/bank/validate`:
   - Request: `{ bank_account_id: UUID, default_category_id: UUID, date_format: string, positive_is_inflow: boolean, rows: Array<{ row: number, date: string, amount: string, description: string, party?: string, category_id?: UUID, department?: string, location?: string, reference?: string }> }`
   - Validates dates (including period lock), decimal amounts, accounts, and dimensions without writing.
-  - Returns `{ rows: Array<{ row: number, valid: boolean, normalized_date: string | null, normalized_amount: string | null, errors: string[] }>, valid_count: number, invalid_count: number }`.
+  - Returns `{ rows: Array<{ row: number, valid: boolean, normalized_date: string | null, normalized_amount: string | null, errors: string[], warnings: string[] }>, valid_count: number, invalid_count: number }`.
+  - The rows carry no exchange rate. When the bank account is kept in another currency than the books, every row is invalid with that reason, and the commit answers 422.
 - `POST /w/{slug}/transactions/import/bank/commit`:
   - Same payload + `post?: boolean` (default `false`, creates drafts unless `post: true` & user has `post_journals`).
   - Creates balanced `pay_in`/`pay_out` journals (`source: "import"`), returns `{ imported: number, failed: number, total: number, results: Array<{ row: number, success: boolean, entry_number?: string, error?: string }> }`.
@@ -185,8 +186,9 @@ Request:
 ### 3.4 Journal Entries CSV Import (RBAC: `draft_journals` / `post_journals`)
 - `POST /w/{slug}/transactions/import/journals/validate`:
   - Request: `{ date_format: string, rows: Array<{ row: number, reference_number: string, date: string, category_name?: string, category_number?: string, party?: string, department?: string, location?: string, debit?: string, credit?: string, memo?: string, description?: string }> }`
+  - At most 5,000 rows for validate and for commit; more answer 422 with the limit.
   - Groups rows by `reference_number`, resolves accounts by number/name, checks exact `sum(debit) == sum(credit)` and open period.
-  - Returns `{ groups: Array<{ reference_number: string, entry_date: string | null, valid: boolean, total_debit: string, total_credit: string, errors: string[], lines: Array<{ row: number, account_id: string | null, account_name: string | null, debit: string, credit: string, description: string | null }> }>, valid_count: number, invalid_count: number }`.
+  - Returns `{ groups: Array<{ reference_number: string, entry_date: string | null, valid: boolean, total_debit: string, total_credit: string, errors: string[], warnings: string[], possible_duplicate?: { journal_id: string, entry_number: string, status: string, description: string }, lines: Array<{ row: number, account_id: string | null, account_number: string | null, account_name: string | null, debit: string, credit: string, description: string | null }> }>, valid_count: number, invalid_count: number }`. `possible_duplicate` is an active entry with the same reference, date and total.
 - `POST /w/{slug}/transactions/import/journals/commit`:
   - Same payload + `post?: boolean` (default `false`, creates drafts unless `post: true` & user has `post_journals`).
-  - Commits valid balanced journal groups (`source: "import"`), returns `{ imported: number, failed: number, total: number, results: Array<{ reference_number: string, success: boolean, entry_number?: string, error?: string }> }`.
+  - Commits valid balanced journal groups (`source: "import"`), returns `{ imported: number, already_imported: number, failed: number, total: number, results: Array<{ reference_number: string, success: boolean, outcome: "created" | "already_imported" | "failed", entry_number?: string, journal_id?: string, journal_status?: string, journal_reversed: boolean, warnings: string[], error?: string }> }`. `imported` counts new entries only.

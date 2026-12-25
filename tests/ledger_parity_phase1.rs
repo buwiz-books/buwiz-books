@@ -1,4 +1,6 @@
-use app::accounting::{CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+use app::accounting::{
+    AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, LedgerReadService, TransactionKind,
+};
 use app::models::{User, WorkspaceRole};
 use app::seeders::seed_demo_workspaces;
 use app::tenancy::{with_admin_context, with_workspace_context};
@@ -441,4 +443,113 @@ async fn test_ledger_phase1_manila_trading_canonical_seed_and_matched_filter(app
     assert_eq!(usd_row["debit"].as_str(), Some("58500.00"));
     assert_eq!(usd_row["foreign_debit"].as_str(), Some("1000.00"));
     assert_eq!(usd_row["running_balance"].as_str(), Some("1013020.00"));
+}
+
+async fn post_bill(ws_id: Uuid, owner_id: i64, date: &str, amount: &str) -> Uuid {
+    let input = bill(ws_id, owner_id, date, amount).await;
+    with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
+        Ok(JournalService::create_journal(ws_id, "PHP", owner_id, input, true)
+            .await?
+            .header
+            .id)
+    })
+    .await
+    .expect("post bill")
+}
+
+async fn bill(ws_id: Uuid, owner_id: i64, date: &str, amount: &str) -> CreateJournalInput {
+    let line = |account_id, debit, credit| JournalLineInput {
+        account_id,
+        description: None,
+        debit,
+        credit,
+        party_id: None,
+        tax_code_id: None,
+        dimension_id: None,
+    };
+    CreateJournalInput {
+        entry_date: dt(date),
+        transaction_type: TransactionKind::PayOut,
+        description: "Equipment".to_string(),
+        reference: None,
+        currency_code: "PHP".to_string(),
+        exchange_rate: None,
+        party_id: None,
+        idempotency_key: None,
+        lines: vec![
+            line(find_account_id(ws_id, owner_id, "60400").await, d(amount), d("0")),
+            line(find_account_id(ws_id, owner_id, "10100").await, d("0"), d(amount)),
+        ],
+    }
+}
+
+#[laravel::test]
+async fn the_largest_entry_leaves_out_a_correction_within_the_period(app: Application) {
+    let owner = create_user("largest-entry@example.com", "Largest Entry").await;
+    let ws_id = create_workspace(&app, &owner, "Largest Entry Co", "largest-entry-co").await;
+    let owner_id = owner.id as i64;
+
+    // Each mistake is corrected to 50,000: one in the same month, the other at the start of the next.
+    let mut mistakes = Vec::new();
+    for (entered, corrected) in [("2026-10-05", "2026-10-20"), ("2026-11-05", "2026-12-01")] {
+        let mistake = post_bill(ws_id, owner_id, entered, "500000").await;
+        let replacement = bill(ws_id, owner_id, corrected, "50000").await;
+        with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
+            let correction = AmendJournalInput {
+                amendment_date: dt(corrected),
+                reason: "One zero too many".to_string(),
+                replacement: Some(replacement),
+            };
+            JournalService::amend_journal(ws_id, "PHP", owner_id, mistake, correction).await
+        })
+        .await
+        .expect("correct the amount");
+        mistakes.push(mistake);
+    }
+    let october_bill = post_bill(ws_id, owner_id, "2026-10-25", "60000").await;
+
+    for (from, to, largest, amount) in [
+        ("2026-10-01", "2026-10-31", october_bill, "60000"),
+        ("2026-11-01", "2026-11-30", mistakes[1], "500000"),
+    ] {
+        let found = with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
+            LedgerReadService::largest_journal(ws_id, dt(from), dt(to), 5).await
+        })
+        .await
+        .expect("largest journal");
+        let ids: Vec<Uuid> = found.entries.iter().map(|entry| entry.id).collect();
+        assert_eq!(
+            (ids, found.count, found.amount),
+            (vec![largest], 1, d(amount)),
+            "{from}"
+        );
+    }
+}
+
+#[laravel::test]
+async fn category_figures_end_when_two_accounts_are_each_others_parent(app: Application) {
+    let owner = create_user("parent-loop@example.com", "Parent Loop").await;
+    let ws_id = create_workspace(&app, &owner, "Parent Loop Co", "parent-loop-co").await;
+    let owner_id = owner.id as i64;
+    let utilities = find_account_id(ws_id, owner_id, "60400").await;
+    let rent = find_account_id(ws_id, owner_id, "60300").await;
+    post_bill(ws_id, owner_id, "2026-11-10", "750").await;
+
+    let (total, current) = with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
+        db::query!("SET LOCAL statement_timeout = '10s'").statement().await?;
+        for (child, parent) in [(utilities, rent), (rent, utilities)] {
+            db::query!("UPDATE accounts SET parent_id = {parent} WHERE id = {child}")
+                .update()
+                .await?;
+        }
+        let (from, to) = (dt("2026-11-01"), dt("2026-11-30"));
+        let (before, until) = (dt("2026-10-01"), dt("2026-10-31"));
+        let breakdown = LedgerReadService::breakdown_category(ws_id, rent, from, to, true, 5, 5).await?;
+        let (current, _) =
+            LedgerReadService::compare_category(ws_id, rent, from, to, before, until, true, 5, 5).await?;
+        Ok((breakdown.total, current.0))
+    })
+    .await
+    .expect("category figures");
+    assert_eq!((total, current), (d("750"), d("750")));
 }

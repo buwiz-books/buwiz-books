@@ -1,6 +1,7 @@
 use app::accounting::{
     CreateFinancialAccountInput, CreateJournalInput, CreateReconciliationInput, FinancialAccountService,
     JournalLineInput, JournalService, PeriodCloseService, ReconciliationService, StatementLineInput, TransactionKind,
+    detect_statement_metadata,
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
@@ -135,7 +136,6 @@ async fn match_suggestions_exceptions_and_auto_match_work_end_to_end(app: Applic
 
             let fa = FinancialAccountService::create(
                 ws_id,
-                "PHP",
                 CreateFinancialAccountInput {
                     account_id: bank_acct_id,
                     name: "BPI Corporate Checking".to_string(),
@@ -523,6 +523,81 @@ async fn match_suggestions_exceptions_and_auto_match_work_end_to_end(app: Applic
 }
 
 #[laravel::test]
+async fn a_reconciliation_cannot_start_in_a_closed_period(app: Application) {
+    let owner = create_user("closed-period-owner@example.com", "Closed Period Owner").await;
+    let owner_id = owner.id as i64;
+    let slug = "closed-period-co";
+    let ws_id = create_workspace(&app, &owner, "Closed Period Co", slug).await;
+    let fa_id = with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
+        let account_id: Uuid =
+            db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = '10200' LIMIT 1")
+                .scalar()
+                .await?
+                .expect("10200 bank account");
+        let fa = FinancialAccountService::create(
+            ws_id,
+            CreateFinancialAccountInput {
+                account_id,
+                name: "Operating account".to_string(),
+                institution_name: None,
+                account_mask: None,
+                account_kind: "bank".to_string(),
+                currency_code: None,
+            },
+        )
+        .await?;
+        PeriodCloseService::close_period(ws_id, dt("2026-09-30"), owner_id).await?;
+        Ok(fa.id)
+    })
+    .await
+    .expect("closed period fixture");
+
+    let refused = app
+        .post(format!("/w/{slug}/reconciliations"))
+        .acting_as(&owner)
+        .json(json!({
+            "financial_account_id": fa_id,
+            "statement_start_date": "2026-09-01",
+            "statement_end_date": "2026-09-30",
+            "statement_ending_balance": "1000.00",
+        }))
+        .await;
+    refused.assert_status(422);
+    assert!(
+        refused.json()["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Period locked"))
+    );
+
+    let index: Value = app
+        .get(format!("/w/{slug}/reconciliations"))
+        .acting_as(&owner)
+        .await
+        .json();
+    assert_eq!(index["reconciliations"], json!([]));
+}
+
+#[test]
+fn an_ending_balance_is_read_only_when_its_commas_group_the_digits() {
+    let ending_balance = |printed: &str| {
+        let text = format!("Sample Bank statement of account\nEnding balance {printed}\nThank you for banking with us");
+        detect_statement_metadata("statement.pdf", "application/pdf", &[], Some(&text), &[]).statement_ending_balance
+    };
+    for (printed, expected) in [
+        ("PHP 954,520.00", Some("954520.00")),
+        ("-1,234.56", Some("-1234.56")),
+        ("12,34,567.89", Some("1234567.89")),
+        (",954520.00,", Some("954520.00")),
+        ("954,520.00, in pesos", Some("954520.00")),
+        ("1.234,56", None),
+        ("954.520,00", None),
+        ("1,23.45", None),
+    ] {
+        assert_eq!(ending_balance(printed).as_deref(), expected, "{printed}");
+    }
+}
+
+#[laravel::test]
 async fn smart_upload_detects_account_month_balance_and_commits_safely(app: Application) {
     let owner = create_user("upload-smart-owner@example.com", "Upload Owner").await;
     let viewer = create_user("upload-smart-viewer@example.com", "Upload Viewer").await;
@@ -542,7 +617,6 @@ async fn smart_upload_detects_account_month_balance_and_commits_safely(app: Appl
 
             let fa = FinancialAccountService::create(
                 ws_id,
-                "PHP",
                 CreateFinancialAccountInput {
                     account_id: bank_acct_id,
                     name: "BPI Corporate Checking".to_string(),
@@ -686,37 +760,66 @@ async fn smart_upload_detects_account_month_balance_and_commits_safely(app: Appl
     );
 
     // 5. Commit against finalized October reconciliation is refused (422)
-    let oct_svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><text>BPI 8821 2026-10-01</text></svg>"#;
+    let oct_svg = br#"<svg xmlns="http://www.w3.org/2000/svg">
+        <text>BPI Corporate Checking Account ****8821</text>
+        <text>Statement for October 2026</text>
+    </svg>"#;
     let (ct_o, body_o) =
         build_multipart_smart_upload("bpi_2026-10.svg", "image/svg+xml", oct_svg, &[("commit", "true")]);
-    app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+    let refused = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
         .acting_as(&owner)
         .header("content-type", &ct_o)
+        .header("accept", "application/json")
         .body(body_o)
-        .await
-        .assert_status(422);
+        .await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "A finalized reconciliation already exists for this account and statement period"
+    );
 
     // 6. Commit into a closed period (September 2026) is refused (422)
-    let sep_svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><text>BPI 8821 2026-09-15</text></svg>"#;
+    let sep_svg = br#"<svg xmlns="http://www.w3.org/2000/svg">
+        <text>BPI Corporate Checking Account ****8821</text>
+        <text>Statement for September 2026</text>
+        <text>CLOSING BALANCE 1,000.00</text>
+    </svg>"#;
     let (ct_s, body_s) =
         build_multipart_smart_upload("bpi_2026-09.svg", "image/svg+xml", sep_svg, &[("commit", "true")]);
-    app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+    let refused = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
         .acting_as(&owner)
         .header("content-type", &ct_s)
+        .header("accept", "application/json")
         .body(body_s)
-        .await
-        .assert_status(422);
+        .await;
+    refused.assert_status(422);
+    assert!(
+        refused.json()["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Period locked"))
+    );
 
     // 7. Commit for a brand-new month WITHOUT readable ending balance or override is refused (422, never invents 0)
-    let jan_svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><text>BPI 8821 Statement for January 2027</text></svg>"#;
+    let jan_svg = br#"<svg xmlns="http://www.w3.org/2000/svg">
+        <text>BPI Corporate Checking Account ****8821</text>
+        <text>Statement for January 2027</text>
+    </svg>"#;
     let (ct_j, body_j) =
         build_multipart_smart_upload("bpi_2027-01.svg", "image/svg+xml", jan_svg, &[("commit", "true")]);
-    app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+    let refused = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
         .acting_as(&owner)
         .header("content-type", &ct_j)
+        .header("accept", "application/json")
         .body(body_j)
-        .await
-        .assert_status(422);
+        .await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "Could not detect statement ending balance; provide statement_ending_balance to create a new reconciliation"
+    );
 
     // 8. Named statement month ("Statement for November 2026") wins over numeric issue date ("Issue Date: 2026-12-03")
     let issue_svg = br#"<svg xmlns="http://www.w3.org/2000/svg">

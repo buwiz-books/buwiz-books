@@ -10,15 +10,16 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::accounting::bank_reference::{
-    BankReferenceMatch, PossibleDuplicate, RepeatCandidate, find_bank_reference_match, find_possible_duplicates,
-    strong_bank_reference,
+    BankReferenceMatch, JournalRepeatCandidate, PossibleDuplicate, RepeatCandidate, find_bank_reference_match,
+    find_possible_duplicates, find_possible_journal_duplicates, strong_bank_reference,
 };
 use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
 use crate::accounting::{
-    CreateJournalInput, JournalLineInput, JournalService, LedgerQueryFilter, LedgerReadContext, LedgerReadService,
-    LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
+    CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter, LedgerReadContext,
+    LedgerReadService, LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
 };
 use crate::batch_item;
+use crate::lock_order::lock_workspace_no_key_update;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Dimension, Party, WorkspaceRole};
 
@@ -95,6 +96,8 @@ pub struct BankImportRowValidation {
     /// An entry already in the bank account with the same date and amount. Advisory: the row can still be imported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub possible_duplicate: Option<PossibleDuplicate>,
+    /// What the import leaves out of the row. The row can still be imported.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -181,6 +184,7 @@ struct BankImportRowSuccess {
     status: String,
     journal_reversed: bool,
     outcome: BankImportRowOutcome,
+    warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -273,6 +277,7 @@ pub struct JournalImportRequest {
 pub struct JournalImportLineValidation {
     pub row: usize,
     pub account_id: Option<Uuid>,
+    pub account_number: Option<String>,
     pub account_name: Option<String>,
     pub debit: String,
     pub credit: String,
@@ -287,6 +292,11 @@ pub struct JournalImportGroupValidation {
     pub total_debit: String,
     pub total_credit: String,
     pub errors: Vec<String>,
+    /// What the import leaves out of the entry. The entry can still be imported.
+    pub warnings: Vec<String>,
+    /// An active entry with the same reference, date and total. Advisory: the entry can still be imported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub possible_duplicate: Option<PossibleDuplicate>,
     pub lines: Vec<JournalImportLineValidation>,
 }
 
@@ -297,22 +307,47 @@ pub struct JournalImportValidationResult {
     pub invalid_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalImportOutcome {
+    Created,
+    AlreadyImported,
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct JournalImportCommitGroupResult {
     pub reference_number: String,
     pub success: bool,
+    pub outcome: JournalImportOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal_status: Option<String>,
+    /// Whether a later amendment has reversed the entry.
+    pub journal_reversed: bool,
+    pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JournalImportCommitResult {
+    /// New entries only.
     pub imported: usize,
+    pub already_imported: usize,
     pub failed: usize,
     pub total: usize,
     pub results: Vec<JournalImportCommitGroupResult>,
+}
+
+struct JournalImportSuccess {
+    journal: JournalWithLines,
+    status: String,
+    outcome: JournalImportOutcome,
+    warnings: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +369,11 @@ fn csv_text(raw: &str) -> String {
     } else {
         safe
     }
+}
+
+/// The content of a CSV file. Excel needs the byte order mark at the start to read the text as UTF-8.
+pub(crate) fn csv_file(csv: &str) -> Vec<u8> {
+    format!("\u{FEFF}{csv}").into_bytes()
 }
 
 fn import_idempotency_key<T: Serialize>(prefix: &str, payload: &T) -> String {
@@ -459,6 +499,25 @@ pub fn build_zip_archive(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
 // Date & exact Decimal parsing for CSV imports
 // ---------------------------------------------------------------------------
 
+/// Decides `AUTO` once for a whole file: month/day or day/month when only one of them reads every date. In any other
+/// file each date is read on its own, and a date that can be both is refused.
+pub fn resolve_import_date_format<'a>(format: &'a str, dates: impl Iterator<Item = &'a str> + Clone) -> &'a str {
+    if !format.trim().eq_ignore_ascii_case("AUTO") {
+        return format;
+    }
+    let reads_all = |candidate: &str| {
+        dates
+            .clone()
+            .filter(|date| !date.trim().is_empty())
+            .all(|date| parse_import_date(date, candidate).is_ok())
+    };
+    match (reads_all("MM/DD/YYYY"), reads_all("DD/MM/YYYY")) {
+        (true, false) => "MM/DD/YYYY",
+        (false, true) => "DD/MM/YYYY",
+        _ => format,
+    }
+}
+
 pub fn parse_import_date(raw: &str, format: &str) -> Result<Date, String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -501,11 +560,21 @@ pub fn parse_import_date(raw: &str, format: &str) -> Result<Date, String> {
             }
             Err(format!("Date '{s}' does not match YYYY/MM/DD"))
         }
-        "MM/DD/YYYY" => {
+        "MM/DD/YYYY" | "M/D/YYYY" => {
             if let Some((m, d, y)) = split_numeric(s, '/') {
                 return parse_ymd(y, m, d);
             }
             Err(format!("Date '{s}' does not match MM/DD/YYYY"))
+        }
+        "MM/DD/YY" | "M/D/YY" => {
+            let year = s.rsplit('/').next().unwrap_or_default().trim();
+            if let Some((m, d, y)) = split_numeric(s, '/')
+                && year.len() == 2
+                && year.bytes().all(|b| b.is_ascii_digit())
+            {
+                return parse_ymd(2000 + y, m, d);
+            }
+            Err(format!("Date '{s}' does not match MM/DD/YY"))
         }
         "DD/MM/YYYY" => {
             if let Some((d, m, y)) = split_numeric(s, '/') {
@@ -537,8 +606,14 @@ pub fn parse_import_date(raw: &str, format: &str) -> Result<Date, String> {
             {
                 return parse_ymd(y, m, d);
             }
-            if let Some((m, d, y)) = split_numeric(s, '/') {
-                return parse_ymd(y, m, d);
+            if let Some((first, second, y)) = split_numeric(s, '/') {
+                return match (parse_ymd(y, first, second), parse_ymd(y, second, first)) {
+                    (Ok(month_first), Ok(day_first)) if month_first != day_first => Err(format!(
+                        "Date '{s}' can be month/day or day/month; choose the date format of the file"
+                    )),
+                    (Err(_), Ok(day_first)) => Ok(day_first),
+                    (month_first, _) => month_first,
+                };
             }
             parse_month_name_date(s).map_err(|_| format!("Unable to parse date '{s}'"))
         }
@@ -701,14 +776,56 @@ fn assert_fits_ledger(amount: &Decimal, label: &str) -> Result<(), String> {
 // Lookup caches for import validation / commit
 // ---------------------------------------------------------------------------
 
+/// Names match in any letter case, accented letters included.
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Finds a record by the name or the id that a CSV row gives.
+#[derive(Default)]
+struct NameIndex {
+    ids: HashSet<Uuid>,
+    by_name: HashMap<String, Option<Uuid>>,
+}
+
+impl NameIndex {
+    fn insert(&mut self, name: &str, id: Uuid) {
+        self.ids.insert(id);
+        self.by_name
+            .entry(name_key(name))
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(id));
+    }
+
+    /// `Some(None)` is a name that more than one record has.
+    fn find(&self, name: &str) -> Option<Option<Uuid>> {
+        if let Ok(id) = Uuid::parse_str(name)
+            && self.ids.contains(&id)
+        {
+            return Some(Some(id));
+        }
+        self.by_name.get(&name_key(name)).copied()
+    }
+
+    fn resolve(&self, kind: &str, raw: Option<&str>) -> Result<Option<Uuid>, String> {
+        let Some(name) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        match self.find(name) {
+            Some(Some(id)) => Ok(Some(id)),
+            Some(None) => Err(format!("Ambiguous {kind} '{name}': more than one has this name")),
+            None => Err(format!("Unknown {kind} '{name}'")),
+        }
+    }
+}
+
 struct WorkspaceLookups {
     accounts_by_id: HashMap<Uuid, Account>,
     accounts_by_number: HashMap<String, Uuid>,
     accounts_by_name: HashMap<String, Option<Uuid>>,
-    departments_by_name: HashMap<String, Uuid>,
-    locations_by_name: HashMap<String, Uuid>,
-    parties_by_name: HashMap<String, Uuid>,
-    party_ids: HashSet<Uuid>,
+    departments: NameIndex,
+    locations: NameIndex,
+    parties: NameIndex,
 }
 
 impl WorkspaceLookups {
@@ -723,7 +840,7 @@ impl WorkspaceLookups {
                 .select_as()
                 .await?;
 
-        let parties: Vec<Party> = db::query!("SELECT * FROM parties WHERE workspace_id = {ws_id}")
+        let party_records: Vec<Party> = db::query!("SELECT * FROM parties WHERE workspace_id = {ws_id}")
             .select_as()
             .await?;
 
@@ -733,84 +850,83 @@ impl WorkspaceLookups {
         for a in accounts {
             if a.is_active {
                 accounts_by_number.insert(a.account_number.trim().to_ascii_lowercase(), a.id);
-                let name_key = a.name.trim().to_ascii_lowercase();
                 accounts_by_name
-                    .entry(name_key)
+                    .entry(name_key(&a.name))
                     .and_modify(|slot| *slot = None)
                     .or_insert(Some(a.id));
             }
             accounts_by_id.insert(a.id, a);
         }
 
-        let mut departments_by_name = HashMap::new();
-        let mut locations_by_name = HashMap::new();
+        let mut departments = NameIndex::default();
+        let mut locations = NameIndex::default();
         for d in dimensions {
-            let key = d.name.trim().to_ascii_lowercase();
             if d.dimension_type.eq_ignore_ascii_case("location") {
-                locations_by_name.insert(key, d.id);
+                locations.insert(&d.name, d.id);
             } else if d.dimension_type.eq_ignore_ascii_case("department") {
-                departments_by_name.insert(key, d.id);
+                departments.insert(&d.name, d.id);
             }
         }
 
-        let mut parties_by_name = HashMap::new();
-        let mut party_ids = HashSet::new();
-        for p in parties {
-            party_ids.insert(p.id);
-            parties_by_name.insert(p.name.trim().to_ascii_lowercase(), p.id);
+        let mut parties = NameIndex::default();
+        for p in party_records {
+            parties.insert(&p.name, p.id);
         }
 
         Ok(Self {
             accounts_by_id,
             accounts_by_number,
             accounts_by_name,
-            departments_by_name,
-            locations_by_name,
-            parties_by_name,
-            party_ids,
+            departments,
+            locations,
+            parties,
         })
     }
 
     fn resolve_department(&self, raw: Option<&str>) -> Result<Option<Uuid>, String> {
-        let Some(name) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(None);
-        };
-        if let Ok(id) = Uuid::parse_str(name)
-            && self.departments_by_name.values().any(|&v| v == id)
-        {
-            return Ok(Some(id));
-        }
-        self.departments_by_name
-            .get(&name.to_ascii_lowercase())
-            .copied()
-            .map(Some)
-            .ok_or_else(|| format!("Unknown department '{name}'"))
+        self.departments.resolve("department", raw)
     }
 
     fn resolve_location(&self, raw: Option<&str>) -> Result<Option<Uuid>, String> {
-        let Some(name) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(None);
-        };
-        if let Ok(id) = Uuid::parse_str(name)
-            && self.locations_by_name.values().any(|&v| v == id)
-        {
-            return Ok(Some(id));
-        }
-        self.locations_by_name
-            .get(&name.to_ascii_lowercase())
-            .copied()
-            .map(Some)
-            .ok_or_else(|| format!("Unknown location '{name}'"))
+        self.locations.resolve("location", raw)
     }
 
-    fn resolve_party_optional(&self, raw: Option<&str>) -> Option<Uuid> {
-        let name = raw.map(str::trim).filter(|s| !s.is_empty())?;
-        if let Ok(id) = Uuid::parse_str(name)
-            && self.party_ids.contains(&id)
-        {
-            return Some(id);
+    /// The party of a row, or a warning when the row is saved without the party that it names.
+    fn resolve_party_optional(&self, raw: Option<&str>) -> (Option<Uuid>, Option<String>) {
+        let Some(name) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return (None, None);
+        };
+        match self.parties.find(name) {
+            Some(Some(id)) => (Some(id), None),
+            Some(None) => (
+                None,
+                Some(format!(
+                    "More than one party is named '{name}'; the row is saved without a party."
+                )),
+            ),
+            None => (
+                None,
+                Some(format!(
+                    "Party '{name}' is not in this business; the row is saved without a party."
+                )),
+            ),
         }
-        self.parties_by_name.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// The party warning of a preview. For an unknown party it also says how to keep it, which only helps before the
+    /// import.
+    fn party_warning_in_preview(&self, raw: Option<&str>) -> Option<String> {
+        let (_, warning) = self.resolve_party_optional(raw);
+        let unknown = raw.is_some_and(|name| self.parties.find(name.trim()).is_none());
+        warning.map(|warning| {
+            if unknown {
+                format!(
+                    "{warning} To keep the party, add it before you import: the same file imported again after that can make a second entry."
+                )
+            } else {
+                warning
+            }
+        })
     }
 
     fn validate_postable_account(&self, id: Uuid, label: &str) -> Result<&Account, String> {
@@ -828,14 +944,15 @@ impl WorkspaceLookups {
         category_number: Option<&str>,
         category_name: Option<&str>,
     ) -> Result<&Account, String> {
-        if let Some(num) = category_number.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(&id) = self.accounts_by_number.get(&num.to_ascii_lowercase())
-            && let Some(acct) = self.accounts_by_id.get(&id)
-        {
-            return Ok(acct);
+        if let Some(num) = category_number.map(str::trim).filter(|s| !s.is_empty()) {
+            return self
+                .accounts_by_number
+                .get(&num.to_ascii_lowercase())
+                .and_then(|id| self.accounts_by_id.get(id))
+                .ok_or_else(|| format!("No active account has number {num}"));
         }
         if let Some(name) = category_name.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(slot) = self.accounts_by_name.get(&name.to_ascii_lowercase())
+            && let Some(slot) = self.accounts_by_name.get(&name_key(name))
         {
             return match slot {
                 Some(id) => self
@@ -847,10 +964,7 @@ impl WorkspaceLookups {
                 )),
             };
         }
-        let label = category_number
-            .filter(|s| !s.trim().is_empty())
-            .or(category_name.filter(|s| !s.trim().is_empty()))
-            .unwrap_or("(empty)");
+        let label = category_name.filter(|s| !s.trim().is_empty()).unwrap_or("(empty)");
         Err(format!("Unknown or non-postable account '{label}'"))
     }
 }
@@ -859,6 +973,33 @@ impl WorkspaceLookups {
 struct LineIdNumberRow {
     id: Uuid,
     line_number: i32,
+}
+
+/// Says when a CSV import cannot book into this bank account: the file carries no exchange rate. The linked bank account
+/// names the currency in which the bank keeps the money. Without a link, the ledger account does. An edit of the account
+/// does not change its currency, so the message names the link as the way to correct it.
+async fn bank_currency_error(account: &Account, functional_currency: &str) -> laravel::Result<Option<String>> {
+    let (workspace_id, account_id) = (account.workspace_id, account.id);
+    let linked: Option<String> = db::query!(
+        "SELECT currency_code FROM financial_accounts
+         WHERE workspace_id = {workspace_id} AND account_id = {account_id}"
+    )
+    .scalar()
+    .await?;
+    let currency = linked.as_deref().unwrap_or(&account.currency_code);
+    if currency == functional_currency {
+        return Ok(None);
+    }
+    let mut message = format!(
+        "Bank account '{}' is in {currency}. A CSV import books in {functional_currency} only, because the file carries no exchange rate.",
+        account.name
+    );
+    if linked.is_none() {
+        message.push_str(&format!(
+            " If the bank keeps this account in {functional_currency}, first link it under Reconciliations with the currency {functional_currency}."
+        ));
+    }
+    Ok(Some(message))
 }
 
 // ---------------------------------------------------------------------------
@@ -875,13 +1016,12 @@ impl LedgerTransferService {
     ) -> laravel::Result<(String, String, Vec<u8>)> {
         let result = LedgerReadService::query_with_limit(ctx, filter, None).await?;
         let mut out = String::from(
-            "Date,Entry #,Type,Status,Source,Party,Description,Reference,Category,Department,Location,Debit,Credit,Currency\r\n",
+            "Date,Entry #,Type,Status,Source,Party,Description,Reference,Account Number,Account Name,Counter Account,Department,Location,Debit,Credit,Currency\r\n",
         );
 
-        let write_row = |buf: &mut String, row: &LedgerRowItem, fallback_category: Option<&str>| {
-            let category = row.category_name.as_deref().or(fallback_category).unwrap_or("");
+        let write_row = |buf: &mut String, row: &LedgerRowItem, account_number: &str, account_name: &str| {
             buf.push_str(&format!(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
                 csv_text(&row.entry_date),
                 csv_text(&row.entry_number),
                 csv_text(&row.transaction_type),
@@ -890,7 +1030,9 @@ impl LedgerTransferService {
                 csv_text(row.party_name.as_deref().unwrap_or("")),
                 csv_text(&row.description),
                 csv_text(row.reference.as_deref().unwrap_or("")),
-                csv_text(category),
+                csv_text(account_number),
+                csv_text(account_name),
+                csv_text(row.category_name.as_deref().unwrap_or("")),
                 csv_text(row.department_name.as_deref().unwrap_or("")),
                 csv_text(row.location_name.as_deref().unwrap_or("")),
                 csv_num(&row.debit),
@@ -899,19 +1041,27 @@ impl LedgerTransferService {
             ));
         };
 
-        if filter.account_id.is_some() {
+        if let Some(account_id) = filter.account_id {
+            let (number, name) = ctx
+                .accounts
+                .iter()
+                .find(|account| account.id == account_id)
+                .map_or(("", ""), |account| {
+                    (account.account_number.as_str(), account.name.as_str())
+                });
             for row in &result.rows {
-                write_row(&mut out, row, None);
+                write_row(&mut out, row, number, name);
             }
         } else {
             for group in &result.groups {
+                let number = group.account_number.as_deref().unwrap_or("");
                 for row in &group.transactions {
-                    write_row(&mut out, row, Some(&group.account_name));
+                    write_row(&mut out, row, number, &group.account_name);
                 }
             }
         }
 
-        Ok((result.date_range.from, result.date_range.to, out.into_bytes()))
+        Ok((result.date_range.from, result.date_range.to, csv_file(&out)))
     }
 
     /// Build a ZIP archive containing exact-decimal CSVs for the requested financial reports.
@@ -944,6 +1094,7 @@ impl LedgerTransferService {
             let filter = LedgerQueryFilter {
                 date_from: Some(from_date),
                 date_to: Some(to_date),
+                statuses: vec!["posted".to_string()],
                 ..Default::default()
             };
             let (_, _, csv_bytes) = Self::export_transactions_csv(ctx, &filter).await?;
@@ -973,7 +1124,7 @@ impl LedgerTransferService {
                 csv_num(&fmt_dec2(&tb.total_debits)),
                 csv_num(&fmt_dec2(&tb.total_credits)),
             ));
-            files.push(("trial-balance.csv", csv.into_bytes()));
+            files.push(("trial-balance.csv", csv_file(&csv)));
         }
 
         if req.include_profit_loss {
@@ -1024,7 +1175,7 @@ impl LedgerTransferService {
                 "Summary,,Net Income,{}\r\n",
                 csv_num(&fmt_dec2(&pnl.net_income))
             ));
-            files.push(("profit-loss.csv", csv.into_bytes()));
+            files.push(("profit-loss.csv", csv_file(&csv)));
         }
 
         if req.include_balance_sheet {
@@ -1045,10 +1196,16 @@ impl LedgerTransferService {
                     ));
                 }
             }
-            csv.push_str(&format!(
-                "Equity,,Current Period Earnings,{}\r\n",
-                csv_num(&fmt_dec2(&bs.current_earnings))
-            ));
+            for (label, amount) in [
+                ("Retained earnings, earlier years", &bs.retained_earnings),
+                ("Net income, this fiscal year", &bs.current_earnings),
+            ] {
+                csv.push_str(&format!(
+                    "Equity,,{},{}\r\n",
+                    csv_text(label),
+                    csv_num(&fmt_dec2(amount))
+                ));
+            }
             csv.push_str(&format!(
                 "Summary,,Total Assets,{}\r\n",
                 csv_num(&fmt_dec2(&bs.total_assets))
@@ -1065,7 +1222,7 @@ impl LedgerTransferService {
                 "Summary,,Total Liabilities & Equity,{}\r\n",
                 csv_num(&fmt_dec2(&bs.liabilities_and_equity))
             ));
-            files.push(("balance-sheet.csv", csv.into_bytes()));
+            files.push(("balance-sheet.csv", csv_file(&csv)));
         }
 
         if req.include_cash_flow {
@@ -1113,7 +1270,7 @@ impl LedgerTransferService {
                 "Summary,Ending Cash,{}\r\n",
                 csv_num(&fmt_dec2(&cf.ending_cash))
             ));
-            files.push(("cash-flow.csv", csv.into_bytes()));
+            files.push(("cash-flow.csv", csv_file(&csv)));
         }
 
         Ok(build_zip_archive(&files))
@@ -1125,13 +1282,16 @@ impl LedgerTransferService {
 
     pub async fn validate_bank_import_deterministic(
         ws_id: Uuid,
+        functional_currency: &str,
         req: &BankImportRequest,
     ) -> laravel::Result<BankImportValidationPlan> {
         let lookups = WorkspaceLookups::load(ws_id).await?;
+        let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let mut header_errors = Vec::new();
 
-        if let Err(e) = lookups.validate_postable_account(req.bank_account_id, "Bank account") {
-            header_errors.push(e);
+        match lookups.validate_postable_account(req.bank_account_id, "Bank account") {
+            Ok(account) => header_errors.extend(bank_currency_error(account, functional_currency).await?),
+            Err(e) => header_errors.push(e),
         }
         if let Err(e) = lookups.validate_postable_account(req.default_category_id, "Default category account") {
             header_errors.push(e);
@@ -1149,7 +1309,7 @@ impl LedgerTransferService {
         for row in &req.rows {
             let mut errors = header_errors.clone();
 
-            let parsed_date = match parse_import_date(&row.date, &req.date_format) {
+            let parsed_date = match parse_import_date(&row.date, date_format) {
                 Ok(d) => {
                     if let Err(err) = PeriodCloseService::assert_date_open(ws_id, d).await {
                         errors.push(err.to_string());
@@ -1197,6 +1357,7 @@ impl LedgerTransferService {
             if let Err(e) = lookups.resolve_location(row.location.as_deref()) {
                 errors.push(e);
             }
+            let party_warning = lookups.party_warning_in_preview(row.party.as_deref());
 
             let valid = errors.is_empty();
             if valid {
@@ -1250,6 +1411,7 @@ impl LedgerTransferService {
                 errors,
                 category_suggestion: None,
                 possible_duplicate: None,
+                warnings: party_warning.into_iter().collect(),
             });
         }
 
@@ -1286,9 +1448,12 @@ impl LedgerTransferService {
         }
 
         let lookups = WorkspaceLookups::load(ws_id).await?;
-        lookups
+        let bank_account = lookups
             .validate_postable_account(req.bank_account_id, "Bank account")
             .map_err(laravel::Error::msg)?;
+        if let Some(message) = bank_currency_error(bank_account, functional_currency).await? {
+            return Err(laravel::Error::msg(message));
+        }
         lookups
             .validate_postable_account(req.default_category_id, "Default category account")
             .map_err(laravel::Error::msg)?;
@@ -1299,11 +1464,11 @@ impl LedgerTransferService {
         }
 
         // Serialize bank-import commits in a workspace so concurrent strong-reference
-        // checks cannot both pass before either journal insert becomes visible.
-        let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
-            .scalar()
-            .await?;
+        // checks cannot both pass before either journal insert becomes visible. The staged commit
+        // already has the envelope here, and a review of another row can refer to the workspace.
+        lock_workspace_no_key_update(ws_id).await?;
 
+        let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let mut results = Vec::with_capacity(req.rows.len());
         let mut imported = 0usize;
         let mut failed = 0usize;
@@ -1314,7 +1479,7 @@ impl LedgerTransferService {
 
         for row in &req.rows {
             let outcome: Result<BankImportRowSuccess, BankImportRowFailure> = batch_item::run(async {
-                let entry_date = parse_import_date(&row.date, &req.date_format)?;
+                let entry_date = parse_import_date(&row.date, date_format)?;
                 PeriodCloseService::assert_date_open(ws_id, entry_date)
                     .await
                     .map_err(batch_item::failure_message)?;
@@ -1347,7 +1512,7 @@ impl LedgerTransferService {
 
                 let dept_id = lookups.resolve_department(row.department.as_deref())?;
                 let loc_id = lookups.resolve_location(row.location.as_deref())?;
-                let party_id = lookups.resolve_party_optional(row.party.as_deref());
+                let (party_id, party_warning) = lookups.resolve_party_optional(row.party.as_deref());
 
                 let (tx_type, lines) = if is_inflow {
                     (
@@ -1461,6 +1626,7 @@ impl LedgerTransferService {
                                     status: existing.status,
                                     journal_reversed: false,
                                     outcome: BankImportRowOutcome::Duplicate,
+                                    warnings: Vec::new(),
                                 });
                             }
                             BankReferenceMatch::Conflict {
@@ -1511,6 +1677,10 @@ impl LedgerTransferService {
                     entry_number: journal.header.entry_number,
                     status: final_status,
                     journal_reversed: journal.header.reversed_by_journal_id.is_some(),
+                    warnings: party_warning
+                        .filter(|_| row_outcome == BankImportRowOutcome::Created)
+                        .into_iter()
+                        .collect(),
                     outcome: row_outcome,
                 })
             })
@@ -1545,7 +1715,7 @@ impl LedgerTransferService {
                         journal_status: Some(success.status),
                         journal_reversed: success.journal_reversed,
                         mutated: matches!(success.outcome, BankImportRowOutcome::Created),
-                        warnings: Vec::new(),
+                        warnings: success.warnings,
                         duplicate,
                         conflict: None,
                         error: None,
@@ -1653,14 +1823,17 @@ impl LedgerTransferService {
         req: &JournalImportRequest,
     ) -> laravel::Result<JournalImportValidationResult> {
         let lookups = WorkspaceLookups::load(ws_id).await?;
+        let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let grouped = Self::group_journal_rows(&req.rows);
 
         let mut groups = Vec::with_capacity(grouped.len());
+        let mut repeat_candidates = Vec::with_capacity(grouped.len());
         let mut valid_count = 0usize;
         let mut invalid_count = 0usize;
 
         for (ref_num, group_rows) in grouped {
             let mut errors = Vec::new();
+            let mut warnings = Vec::new();
             let mut lines = Vec::with_capacity(group_rows.len());
             let mut group_date: Option<Date> = None;
             let mut total_debit = Decimal::from(0);
@@ -1674,7 +1847,7 @@ impl LedgerTransferService {
             }
 
             for r in &group_rows {
-                match parse_import_date(&r.date, &req.date_format) {
+                match parse_import_date(&r.date, date_format) {
                     Ok(d) => {
                         if let Some(prev) = group_date {
                             if prev != d {
@@ -1747,6 +1920,9 @@ impl LedgerTransferService {
                 if let Err(e) = lookups.resolve_location(r.location.as_deref()) {
                     errors.push(format!("Row {}: {e}", r.row));
                 }
+                if let Some(warning) = lookups.party_warning_in_preview(r.party.as_deref()) {
+                    warnings.push(format!("Row {}: {warning}", r.row));
+                }
 
                 total_debit += debit.clone();
                 total_credit += credit.clone();
@@ -1762,6 +1938,7 @@ impl LedgerTransferService {
                 lines.push(JournalImportLineValidation {
                     row: r.row,
                     account_id: acct_opt.map(|a| a.id),
+                    account_number: acct_opt.map(|a| a.account_number.clone()),
                     account_name: acct_opt.map(|a| a.name.clone()),
                     debit: fmt_dec2(&debit),
                     credit: fmt_dec2(&credit),
@@ -1794,6 +1971,12 @@ impl LedgerTransferService {
                 invalid_count += 1;
             }
 
+            repeat_candidates.push(group_date.filter(|_| valid).map(|entry_date| JournalRepeatCandidate {
+                reference: ref_num.clone(),
+                entry_date,
+                total: total_debit.clone(),
+            }));
+
             groups.push(JournalImportGroupValidation {
                 reference_number: ref_num,
                 entry_date: group_date.map(|d| d.to_string()),
@@ -1801,8 +1984,15 @@ impl LedgerTransferService {
                 total_debit: fmt_dec2(&total_debit),
                 total_credit: fmt_dec2(&total_credit),
                 errors,
+                warnings,
+                possible_duplicate: None,
                 lines,
             });
+        }
+
+        let repeats = find_possible_journal_duplicates(ws_id, &repeat_candidates).await?;
+        for (group, repeat) in groups.iter_mut().zip(repeats) {
+            group.possible_duplicate = repeat;
         }
 
         Ok(JournalImportValidationResult {
@@ -1827,16 +2017,23 @@ impl LedgerTransferService {
             return Err(laravel::Error::msg("Forbidden: role cannot post imported journals"));
         }
 
+        // Two imports of one file run one after the other, so the second one finds the entries of the first.
+        let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
+            .scalar()
+            .await?;
+
         let lookups = WorkspaceLookups::load(ws_id).await?;
+        let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let grouped = Self::group_journal_rows(&req.rows);
         let total = grouped.len();
 
         let mut results = Vec::with_capacity(total);
         let mut imported = 0usize;
+        let mut already_imported = 0usize;
         let mut failed = 0usize;
 
         for (ref_num, group_rows) in grouped {
-            let outcome: Result<String, String> = batch_item::run(async {
+            let outcome: Result<JournalImportSuccess, String> = batch_item::run(async {
                 if ref_num.is_empty() {
                     return Err("reference_number is required".to_string());
                 }
@@ -1849,11 +2046,12 @@ impl LedgerTransferService {
                 let mut total_credit = Decimal::from(0);
                 let mut line_inputs = Vec::with_capacity(group_rows.len());
                 let mut line_locations: Vec<Option<Uuid>> = Vec::with_capacity(group_rows.len());
+                let mut warnings = Vec::new();
                 let mut header_party: Option<Uuid> = None;
                 let mut header_desc: Option<String> = None;
 
                 for r in &group_rows {
-                    let d = parse_import_date(&r.date, &req.date_format)?;
+                    let d = parse_import_date(&r.date, date_format)?;
                     if let Some(prev) = entry_date {
                         if prev != d {
                             return Err(format!("Row {}: date '{d}' does not match group date '{prev}'", r.row));
@@ -1895,7 +2093,8 @@ impl LedgerTransferService {
 
                     let dept_id = lookups.resolve_department(r.department.as_deref())?;
                     let loc_id = lookups.resolve_location(r.location.as_deref())?;
-                    let line_party = lookups.resolve_party_optional(r.party.as_deref());
+                    let (line_party, party_warning) = lookups.resolve_party_optional(r.party.as_deref());
+                    warnings.extend(party_warning.map(|warning| format!("Row {}: {warning}", r.row)));
                     if header_party.is_none() {
                         header_party = line_party;
                     }
@@ -1950,26 +2149,35 @@ impl LedgerTransferService {
                     &(ws_id, &ref_num, entry_date.to_string(), &line_inputs, &line_locations),
                 );
 
-                let created = JournalService::create_import_journal(
-                    ws_id,
-                    functional_currency,
-                    actor_user_id,
-                    CreateJournalInput {
-                        entry_date,
-                        transaction_type: TransactionKind::Journal,
-                        description: header_desc.unwrap_or_else(|| format!("Imported journal {ref_num}")),
-                        reference: Some(ref_num.clone()),
-                        party_id: header_party,
-                        currency_code: functional_currency.to_string(),
-                        exchange_rate: None,
-                        idempotency_key: Some(idem_key),
-                        lines: line_inputs,
-                    },
-                    false,
-                )
-                .await
-                .map_err(batch_item::failure_message)?;
+                let input = CreateJournalInput {
+                    entry_date,
+                    transaction_type: TransactionKind::Journal,
+                    description: header_desc.unwrap_or_else(|| format!("Imported journal {ref_num}")),
+                    reference: Some(ref_num.clone()),
+                    party_id: header_party,
+                    currency_code: functional_currency.to_string(),
+                    exchange_rate: None,
+                    idempotency_key: Some(idem_key),
+                    lines: line_inputs,
+                };
+                if let Some(existing) = JournalService::lookup_exact_journal_replay(ws_id, &input, false)
+                    .await
+                    .map_err(batch_item::failure_message)?
+                {
+                    return Ok(JournalImportSuccess {
+                        status: existing.header.status.clone(),
+                        journal: existing,
+                        outcome: JournalImportOutcome::AlreadyImported,
+                        warnings: Vec::new(),
+                    });
+                }
 
+                let created =
+                    JournalService::create_import_journal(ws_id, functional_currency, actor_user_id, input, false)
+                        .await
+                        .map_err(batch_item::failure_message)?;
+
+                let mut status = created.header.status.clone();
                 if created.header.status == "draft" {
                     let jid = created.header.id;
                     if line_locations.iter().any(Option::is_some) {
@@ -2001,20 +2209,36 @@ impl LedgerTransferService {
                         JournalService::post_draft(ws_id, actor_user_id, jid)
                             .await
                             .map_err(batch_item::failure_message)?;
+                        status = "posted".to_string();
                     }
                 }
 
-                Ok(created.header.entry_number)
+                Ok(JournalImportSuccess {
+                    journal: created,
+                    status,
+                    outcome: JournalImportOutcome::Created,
+                    warnings,
+                })
             })
             .await?;
 
             match outcome {
-                Ok(entry_number) => {
-                    imported += 1;
+                Ok(success) => {
+                    if success.outcome == JournalImportOutcome::Created {
+                        imported += 1;
+                    } else {
+                        already_imported += 1;
+                    }
+                    let header = success.journal.header;
                     results.push(JournalImportCommitGroupResult {
                         reference_number: ref_num,
                         success: true,
-                        entry_number: Some(entry_number),
+                        outcome: success.outcome,
+                        entry_number: Some(header.entry_number),
+                        journal_id: Some(header.id),
+                        journal_status: Some(success.status),
+                        journal_reversed: header.reversed_by_journal_id.is_some(),
+                        warnings: success.warnings,
                         error: None,
                     });
                 }
@@ -2023,7 +2247,12 @@ impl LedgerTransferService {
                     results.push(JournalImportCommitGroupResult {
                         reference_number: ref_num,
                         success: false,
+                        outcome: JournalImportOutcome::Failed,
                         entry_number: None,
+                        journal_id: None,
+                        journal_status: None,
+                        journal_reversed: false,
+                        warnings: Vec::new(),
                         error: Some(msg),
                     });
                 }
@@ -2034,6 +2263,7 @@ impl LedgerTransferService {
             let meta = json!({
                 "kind": "journal_csv",
                 "imported": imported,
+                "already_imported": already_imported,
                 "failed": failed,
                 "posted": req.post,
             });
@@ -2048,6 +2278,7 @@ impl LedgerTransferService {
 
         Ok(JournalImportCommitResult {
             imported,
+            already_imported,
             failed,
             total,
             results,
