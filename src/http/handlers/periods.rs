@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::accounting::PeriodCloseService;
 use crate::http::handlers::workspaces::current_workspace;
-use crate::http::json::{is_inertia, saved};
+use crate::http::json::{is_inertia, refused, saved};
 use crate::models::{User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -50,7 +50,7 @@ pub async fn close(auth: Auth<User>, input: ValidRequest<ClosePeriodPayload>) ->
 
     let date = match res {
         Ok(d) => d,
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(saved(
@@ -88,7 +88,7 @@ pub async fn reopen(auth: Auth<User>, input: ValidRequest<ReopenPeriodPayload>) 
 
     let updated = match res {
         Ok(d) => d,
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(saved(

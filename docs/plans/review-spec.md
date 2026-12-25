@@ -55,7 +55,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
     - `BEFORE UPDATE` trigger on `journal_headers` and `BEFORE UPDATE OR DELETE` trigger on `journal_lines` rejecting mutations to frozen fields when `OLD.status = 'posted'`.
     - `CHECK (reverses_header_id IS DISTINCT FROM id AND replaces_header_id IS DISTINCT FROM id)`.
     - Partial unique index on `(reverses_header_id) WHERE reverses_header_id IS NOT NULL AND status <> 'voided'` (at most one active reversal per original; a voided reversal does not permanently lock the original).
-    - Refuse amending a journal cleared in a **finalized** reconciliation (must reopen reconciliation first).
+    - Refuse amending a journal cleared in a **finalized** reconciliation (must reopen reconciliation first). In an open one, the match moves to the replacement (A5).
 
 ### A4. Centralized Period-Lock Enforcement
 - **Rule:** Each workspace has a `closed_through: Option<NaiveDate>` (and/or `accounting_periods` table with `status = 'closed'`).
@@ -72,6 +72,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
   4. **Sign integrity in splits:** Mixed-sign split allocations (e.g., `+500` and `-200` "summing" to `+300`) are rejected — offsetting entries are not a split of one statement line.
   5. **Bank link immutability while finalized:** A financial account's linked ledger account must be an active, workspace-owned `asset` (`bank_accounts`) or `liability` (`credit_cards`) account, and cannot be repointed/cleared while finalized reconciliations reference it.
   6. **Ignoring a statement line** must release any existing clearing claim in the same transaction.
+  7. **A match follows the corrected entry:** When an entry that is matched in an open reconciliation gets a replacement, the match moves in the same transaction to the replacement line with the same account, stored amount and sign (the amount in the account's currency), dated within the statement period or before it; the reconciliation's activity log says so. Without such a line the amendment is refused until the entry is unmatched. An entry that has a replacement, and the reversal of such an entry, are never offered or accepted for a match and do not count as uncleared. A reversal without a replacement stays a candidate.
 
 ### A6. Strict COA, Category & Mapping System (Zero Silent Fallbacks)
 - **Rule:** The Chart of Accounts, Categories, and Category Mappings are **one coherent system**:

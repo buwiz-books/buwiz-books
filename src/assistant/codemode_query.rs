@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::periods::Range;
+use crate::accounting::normal_balance_for_type;
 use crate::models::WorkspaceRole;
 use crate::tenancy::with_assistant_readonly_context;
 
@@ -42,6 +43,8 @@ pub enum Dataset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Measure {
+    NetIncome,
+    BalanceChange,
     NetActivity,
     TotalDebit,
     TotalCredit,
@@ -52,6 +55,8 @@ pub enum Measure {
 impl Measure {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::NetIncome => "net_income",
+            Self::BalanceChange => "balance_change",
             Self::NetActivity => "net_activity",
             Self::TotalDebit => "total_debit",
             Self::TotalCredit => "total_credit",
@@ -62,6 +67,8 @@ impl Measure {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::NetIncome => "Net income (income − expenses)",
+            Self::BalanceChange => "Change in balance",
             Self::NetActivity => "Net activity (debit − credit)",
             Self::TotalDebit => "Total debits",
             Self::TotalCredit => "Total credits",
@@ -71,7 +78,7 @@ impl Measure {
     }
 
     pub fn is_monetary(self) -> bool {
-        matches!(self, Self::NetActivity | Self::TotalDebit | Self::TotalCredit)
+        !matches!(self, Self::LineCount | Self::JournalCount)
     }
 }
 
@@ -246,6 +253,22 @@ impl QueryPlan {
                 "Original-currency queries must group by currency to avoid mixing unlike currencies in row totals"
             );
         }
+        let one_balance_per_row =
+            self.group_by.contains(&GroupDimension::Account) || self.group_by.contains(&GroupDimension::AccountType);
+        if self.measure == Measure::BalanceChange && !one_balance_per_row {
+            let sides = self
+                .filters
+                .account_types
+                .iter()
+                .map(|account_type| normal_balance_for_type(account_type.as_str()))
+                .collect::<laravel::Result<BTreeSet<_>>>()?;
+            if sides.len() != 1 {
+                laravel::abort!(
+                    422,
+                    "A change in balance must be grouped by account or account type, or limited to account types that increase on the same side"
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -313,6 +336,7 @@ struct RawGroupedRow {
     total_debit: Decimal,
     total_credit: Decimal,
     net_activity: Decimal,
+    balance_change: Decimal,
     line_count: i64,
     journal_count: i64,
 }
@@ -487,12 +511,14 @@ pub async fn execute_query_plan(
                              ELSE NULL
                          END AS g2_label,
                          CASE WHEN {original_currency} THEN foreign_debit ELSE debit END AS amt_debit,
-                         CASE WHEN {original_currency} THEN foreign_credit ELSE credit END AS amt_credit
+                         CASE WHEN {original_currency} THEN foreign_credit ELSE credit END AS amt_credit,
+                         normal_balance
                      FROM posted_ledger_lines
                      WHERE entry_date >= {from}
                        AND entry_date <= {to}
                        AND (NOT {exclude_reversals} OR (reverses_journal_id IS NULL AND reversed_by_journal_id IS NULL))
                        AND ({account_types_csv}::text IS NULL OR account_type = ANY(string_to_array({account_types_csv}, ',')))
+                       AND ({measure_mode} <> 'net_income' OR account_type IN ('revenue', 'cost_of_revenue', 'expense', 'other_income', 'other_expense'))
                        AND ({account_ids_csv}::text IS NULL OR account_id = ANY(string_to_array({account_ids_csv}, ',')::uuid[]))
                        AND ({dimension_ids_csv}::text IS NULL OR dimension_id = ANY(string_to_array({dimension_ids_csv}, ',')::uuid[]) OR location_dimension_id = ANY(string_to_array({dimension_ids_csv}, ',')::uuid[]))
                        AND ({tx_types_csv}::text IS NULL OR transaction_type = ANY(string_to_array({tx_types_csv}, ',')))
@@ -506,6 +532,7 @@ pub async fn execute_query_plan(
                          COALESCE(SUM(amt_debit), 0::numeric(20,8)) AS total_debit,
                          COALESCE(SUM(amt_credit), 0::numeric(20,8)) AS total_credit,
                          COALESCE(SUM(amt_debit - amt_credit), 0::numeric(20,8)) AS net_activity,
+                         COALESCE(SUM(CASE WHEN normal_balance = 'credit' THEN amt_credit - amt_debit ELSE amt_debit - amt_credit END), 0::numeric(20,8)) AS balance_change,
                          COUNT(*)::bigint AS line_count,
                          COUNT(DISTINCT journal_header_id)::bigint AS journal_count
                      FROM filtered
@@ -520,12 +547,15 @@ pub async fn execute_query_plan(
                          total_debit,
                          total_credit,
                          net_activity,
+                         balance_change,
                          line_count,
                          journal_count
                      FROM grouped
                      ORDER BY
                          CASE WHEN {order_mode} = 'measure_desc' THEN
                              CASE {measure_mode}
+                                 WHEN 'net_income' THEN -net_activity
+                                 WHEN 'balance_change' THEN balance_change
                                  WHEN 'net_activity' THEN net_activity
                                  WHEN 'total_debit' THEN total_debit
                                  WHEN 'total_credit' THEN total_credit
@@ -535,6 +565,8 @@ pub async fn execute_query_plan(
                          END DESC NULLS LAST,
                          CASE WHEN {order_mode} = 'measure_asc' THEN
                              CASE {measure_mode}
+                                 WHEN 'net_income' THEN -net_activity
+                                 WHEN 'balance_change' THEN balance_change
                                  WHEN 'net_activity' THEN net_activity
                                  WHEN 'total_debit' THEN total_debit
                                  WHEN 'total_credit' THEN total_credit
@@ -576,6 +608,7 @@ pub async fn execute_query_plan(
                          'total_debit', total_debit::text,
                          'total_credit', total_credit::text,
                          'net_activity', net_activity::text,
+                         'balance_change', balance_change::text,
                          'line_count', line_count,
                          'journal_count', journal_count
                      )) FROM ordered_rows), '[]'::jsonb),
@@ -611,6 +644,8 @@ pub async fn execute_query_plan(
                 group_labels.push(r.g2_label.unwrap_or_else(|| "Unassigned".to_string()));
             }
             let measure_value = match plan.measure {
+                Measure::NetIncome => decimal_string(&(&r.total_credit - &r.total_debit)),
+                Measure::BalanceChange => decimal_string(&r.balance_change),
                 Measure::NetActivity => decimal_string(&r.net_activity),
                 Measure::TotalDebit => decimal_string(&r.total_debit),
                 Measure::TotalCredit => decimal_string(&r.total_credit),
@@ -728,6 +763,54 @@ mod tests {
 
         plan.group_by = vec![GroupDimension::Currency, GroupDimension::Account];
         assert!(plan.validate().is_ok());
+    }
+
+    #[test]
+    fn a_change_in_balance_adds_only_accounts_that_increase_on_the_same_side() {
+        use AccountTypeFilter::*;
+        let accepted = |group_by: &[GroupDimension], account_types: &[AccountTypeFilter]| {
+            QueryPlan {
+                dataset: Dataset::PostedLedgerLines,
+                measure: Measure::BalanceChange,
+                group_by: group_by.to_vec(),
+                filters: QueryFilters {
+                    account_types: account_types.to_vec(),
+                    ..QueryFilters::default()
+                },
+                currency_mode: CurrencyMode::Functional,
+                order_by: OrderBy::MeasureDesc,
+                limit: 50,
+            }
+            .validate()
+            .is_ok()
+        };
+
+        for group_by in [
+            &[][..],
+            &[GroupDimension::Month],
+            &[GroupDimension::Dimension],
+            &[GroupDimension::Location],
+            &[GroupDimension::TransactionType],
+            &[GroupDimension::Currency],
+        ] {
+            assert!(!accepted(group_by, &[]), "{group_by:?} of every type");
+            assert!(!accepted(group_by, &[Asset, Revenue]), "{group_by:?} of both sides");
+            assert!(
+                accepted(group_by, &[Asset, Expense, CostOfRevenue, OtherExpense]),
+                "{group_by:?} of debit types"
+            );
+            assert!(
+                accepted(group_by, &[Liability, Equity, Revenue, OtherIncome]),
+                "{group_by:?} of credit types"
+            );
+        }
+        for group in [GroupDimension::Account, GroupDimension::AccountType] {
+            assert!(accepted(&[group], &[]), "{group:?}");
+            assert!(
+                accepted(&[GroupDimension::Month, group], &[Asset, Revenue]),
+                "{group:?}"
+            );
+        }
     }
 
     #[test]

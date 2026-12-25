@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use laravel::auth::{Auth, Authorizable};
-use laravel::db::{self, DatabaseError};
+use laravel::db;
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{Inertia, props};
 use laravel::prelude::Params;
@@ -14,9 +14,8 @@ use crate::accounting::{
     AccountService, CategoryMappingService, CoaPreset, CreateAccountInput, ImportAccountRowInput, UpdateAccountInput,
     apply_coa_preset_with_options, preset_catalog, preview_coa_preset,
 };
-use crate::batch_item::refusal_message;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
-use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
+use crate::http::json::{is_inertia, refused, saved, wants_inertia_or_html};
 use crate::models::{Account, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -139,17 +138,6 @@ struct AccountListItem {
     #[serde(flatten)]
     account: Account,
     has_transactions: bool,
-}
-
-/// The answer to a refused change. An error that already has a status keeps it, such as the freeze of a migration.
-fn refused(err: laravel::Error) -> laravel::Error {
-    if err.status() != StatusCode::INTERNAL_SERVER_ERROR && !err.is::<DatabaseError>() {
-        return err;
-    }
-    match refusal_message(err) {
-        Ok(message) => laravel::abort_with(StatusCode::UNPROCESSABLE_ENTITY, message),
-        Err(failure) => failure,
-    }
 }
 
 pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> laravel::Result<Response> {

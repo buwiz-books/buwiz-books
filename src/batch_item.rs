@@ -1,6 +1,6 @@
 //! Batches in one transaction, where a refused item must not undo the others.
 
-use laravel::db::{self, DatabaseError, ErrorKind};
+use laravel::db::{self, AfterCommitError, DatabaseError, ErrorKind};
 
 /// Run one item of a batch in a savepoint. When the item fails, only its own writes are undone.
 /// An outer error means that the whole batch has to stop.
@@ -26,9 +26,12 @@ pub fn failure_message(error: laravel::Error) -> String {
     })
 }
 
-/// Say why a request was refused. A failure of the database comes back as the error that it is: returned from a
-/// handler, it goes to the log and its text stays out of the response.
+/// Say why a request was refused. A failure of the database, or of the work after a commit, comes back as the error
+/// that it is: returned from a handler, it goes to the log and its text stays out of the response.
 pub fn refusal_message(error: laravel::Error) -> laravel::Result<String> {
+    if error.is::<AfterCommitError>() {
+        return Err(error);
+    }
     let Some(database_error) = error.downcast_ref::<DatabaseError>() else {
         return Ok(error.to_string());
     };
@@ -42,5 +45,19 @@ pub fn refusal_message(error: laravel::Error) -> laravel::Result<String> {
         }
         Some(refusal) if refusal.code.as_deref() == Some("22003") => Ok("An amount is too large.".to_string()),
         _ => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn a_failure_after_the_commit_is_not_a_refusal() {
+        let error = db::transaction(async |_| db::after_commit(async || Err(laravel::Error::msg("no listener"))).await)
+            .await
+            .expect_err("the listener failed");
+        let failure = refusal_message(error).expect_err("the change is saved");
+        assert!(failure.is::<AfterCommitError>());
     }
 }

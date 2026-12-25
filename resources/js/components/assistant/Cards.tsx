@@ -943,8 +943,7 @@ function appliedFilters(result: QueryResult) {
 function QueryResultCard({ result }: { result: QueryResult }) {
     const navigate = useContext(InteractionContext)?.source?.navigate;
     const filters = appliedFilters(result);
-    const isMonetary =
-        result.measure === 'net_activity' || result.measure === 'total_debit' || result.measure === 'total_credit';
+    const isMonetary = result.measure !== 'line_count' && result.measure !== 'journal_count';
     const formatValue = (value: string) =>
         isMonetary && result.currency_mode === 'functional' ? formatMoney(value, result.functional_currency) : value;
     return (

@@ -1,5 +1,5 @@
 use laravel::auth::{Auth, Authorizable};
-use laravel::db;
+use laravel::db::{self, DatabaseError};
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
@@ -420,6 +420,10 @@ pub async fn reject_proposal(
 }
 
 fn feedback_error_response(err: laravel::Error) -> laravel::Result<Response> {
+    // A database error quotes the SQL. As a 500, it goes to the log and its text stays out of the response.
+    if err.is::<DatabaseError>() {
+        return Err(err);
+    }
     let message = err.to_string();
     let mapped = if message.contains("rule_feedback_forbidden") {
         Some((StatusCode::FORBIDDEN, "rule_feedback_forbidden"))

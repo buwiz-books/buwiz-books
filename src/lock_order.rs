@@ -10,7 +10,7 @@
 //! 3. the financial-account row when the account itself is mutated,
 //! 4. an existing reconciliation row,
 //! 5. the workspace row used by period/currency guards, or as the `FOR NO KEY UPDATE` mutex of the rule domain and of
-//!    chart-of-accounts updates and bank imports,
+//!    chart-of-accounts updates, and of bank and journal imports,
 //! 6. business-rule rows, then proposal rows/control-plane payload rows,
 //! 7. ingestion compatibility and envelope rows,
 //! 8. staging-assignment advisory tokens for proposal application/feedback writers,
@@ -19,6 +19,15 @@
 //! 11. number-sequence rows. A number that is taken keeps its row locked until the transaction ends, so a
 //!     writer that changes several existing journals locks all of them first, in the order of their IDs. It takes
 //!     the reversal sequence before the sequences of the new entries, and those in the order of their keys.
+//!
+//! Rows of `reconciliation_matches` come after the entries they refer to: every writer that adds, moves or deletes them
+//! locks those entries first, in the order of their IDs. A match, its release and the ignoring of a statement line do so
+//! `FOR SHARE`, after the reconciliation (a match also after its statement line). So do the finalization of a
+//! reconciliation and a change of its period, which only read the matches. An amendment locks the entry it replaces and
+//! then moves the matches of that entry without the lock of their reconciliation: while the entry is locked, a match
+//! cannot be added or released, and a reconciliation cannot be finalized. Who waited for an entry reads the matches again,
+//! because the amendment may have moved one. In that case the locks are given back and taken again for the entries of
+//! now, so that they are always taken in the order of the IDs. After three times the request is refused.
 //!
 //! Writers may skip levels they do not use, but must not acquire a higher-numbered row before
 //! a lower-numbered one. Party creation has no database uniqueness invariant, so cooperative
@@ -108,8 +117,8 @@ use laravel::db;
 use laravel::str::Uuid;
 use sha2::{Digest, Sha256};
 
-/// Serializes cooperative rule/proposal/feedback workspace writers, chart-of-accounts updates and bank imports without
-/// blocking the foreign-key `FOR KEY SHARE` references emitted by child-row writes.
+/// Serializes cooperative rule/proposal/feedback workspace writers, chart-of-accounts updates, and bank and journal
+/// imports without blocking the foreign-key `FOR KEY SHARE` references emitted by child-row writes.
 pub(crate) async fn lock_workspace_no_key_update(workspace_id: Uuid) -> laravel::Result<()> {
     db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
         .statement()

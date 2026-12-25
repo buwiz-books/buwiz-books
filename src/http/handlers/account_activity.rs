@@ -16,7 +16,7 @@ use crate::accounting::{
     default_category_date_range,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
-use crate::http::json::wants_inertia_or_html;
+use crate::http::json::{refused, wants_inertia_or_html};
 use crate::models::{Account, User, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 
@@ -264,7 +264,7 @@ pub async fn comments_index(
     let comments = match res {
         Ok(list) => list,
         Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     Ok(Json(json!({ "comments": comments })))
@@ -294,7 +294,7 @@ pub async fn comments_store(
     let comment = match res {
         Ok(c) => c,
         Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     };
 
     if is_inertia {
@@ -330,7 +330,7 @@ pub async fn comments_destroy(
         Ok(()) => {}
         Err(err) if err.to_string().contains("not found") => laravel::abort!(404, "{err}"),
         Err(err) if err.to_string().contains("Forbidden") => laravel::abort!(403, "{err}"),
-        Err(err) => laravel::abort!(422, "{err}"),
+        Err(err) => return Err(refused(err)),
     }
 
     if is_inertia {

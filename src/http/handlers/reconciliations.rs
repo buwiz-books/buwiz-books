@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::auth::{Auth, Authorizable};
-use laravel::db::{self, DatabaseError};
+use laravel::db::{self, AfterCommitError, DatabaseError};
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode, UploadedFile, header};
 use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
@@ -201,8 +201,12 @@ pub(crate) fn map_domain_err<T>(res: laravel::Result<T>) -> laravel::Result<T> {
     match res {
         Ok(v) => Ok(v),
         Err(err) => {
-            // A database error quotes the SQL. As a 500, it goes to the log and its text stays out of the response.
-            if err.status() != StatusCode::INTERNAL_SERVER_ERROR || err.downcast_ref::<DatabaseError>().is_some() {
+            // A database error quotes the SQL, and work that fails after the commit is no refusal: the change is saved.
+            // As a 500, both go to the log and their text stays out of the response.
+            if err.status() != StatusCode::INTERNAL_SERVER_ERROR
+                || err.is::<DatabaseError>()
+                || err.is::<AfterCommitError>()
+            {
                 return Err(err);
             }
             let msg = err.to_string();
@@ -492,6 +496,14 @@ pub async fn show(
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {end_date}
                    AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
+                   )
                  ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
             )
             .select_as()
@@ -518,6 +530,14 @@ pub async fn show(
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {end_date}
                    AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
+                   )
                  ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
             )
             .select_as()
@@ -1623,6 +1643,14 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jh.status = 'posted'
                AND jh.entry_date <= {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
+               )
              ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
         )
         .select_as()
@@ -1648,6 +1676,14 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jh.status = 'posted'
                AND jh.entry_date <= {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
+               )
              ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
         )
         .select_as()

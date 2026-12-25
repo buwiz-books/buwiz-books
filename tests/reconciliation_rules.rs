@@ -241,6 +241,97 @@ impl<'a> Books<'a> {
             .await
     }
 
+    /// Moves the entries to another category (or to another bank, when `viewing` is their category).
+    async fn change_account(&self, entries: &[&Entry], to: &str, viewing: Option<Uuid>) -> laravel::Result<Value> {
+        let to = to.to_string();
+        let account = self.run(async move |ws_id, _| account_id(ws_id, &to).await).await?;
+        let ids: Vec<Uuid> = entries.iter().map(|entry| entry.id).collect();
+        let changed = self
+            .app
+            .patch(self.url("transactions/batch"))
+            .acting_as(&self.owner)
+            .json(json!({ "ids": ids, "updates": { "account_id": account }, "line_account_id": viewing }))
+            .await;
+        assert_eq!(changed.status(), 200, "body: {}", changed.text());
+        Ok(changed.json())
+    }
+
+    /// Amends a deposit into the bank account through the page of the entry.
+    async fn amend(&self, entry: &Entry, date: &str, replacement: Option<Value>) -> TestResponse {
+        self.post(
+            &format!("transactions/{}/amend", entry.id),
+            json!({ "amendment_date": date, "reason": "Corrected", "replacement": replacement }),
+        )
+        .await
+    }
+
+    fn deposit(&self, date: &str, currency: &str, rate: Option<&str>, amount: &str) -> Value {
+        json!({
+            "entry_date": date,
+            "transaction_type": "journal",
+            "description": "Corrected deposit",
+            "currency_code": currency,
+            "exchange_rate": rate,
+            "lines": [
+                { "account_id": self.bank_account_id, "debit": amount, "credit": "0" },
+                { "account_id": self.offset_account_id, "debit": "0", "credit": amount },
+            ],
+        })
+    }
+
+    async fn reversal_and_replacement(&self, original: &Entry) -> laravel::Result<(Entry, Entry)> {
+        let (original, bank) = (original.id, self.bank_account_id);
+        self.run(async move |_, _| {
+            #[derive(db::FromRow)]
+            struct Row {
+                id: Uuid,
+                bank_line_id: Uuid,
+            }
+            let rows: Vec<Row> = db::query!(
+                "SELECT h.id, l.id AS bank_line_id
+                 FROM journal_headers h
+                 JOIN journal_lines l ON l.journal_header_id = h.id AND l.account_id = {bank}
+                 WHERE h.reverses_journal_id = {original} OR h.replaces_journal_id = {original}
+                 ORDER BY h.reverses_journal_id NULLS LAST"
+            )
+            .select_as()
+            .await?;
+            let entries: Vec<Entry> = rows
+                .into_iter()
+                .map(|row| Entry {
+                    id: row.id,
+                    bank_line_id: row.bank_line_id,
+                })
+                .collect();
+            let [reversal, replacement] = <[Entry; 2]>::try_from(entries)
+                .ok()
+                .expect("a reversal and a replacement");
+            Ok((reversal, replacement))
+        })
+        .await
+    }
+
+    /// Amends the entry so that it has these debits and credits, and gives the lines of the new entry.
+    async fn amend_to(&self, entry_id: Uuid, date: &str, lines: &[(Uuid, &str, &str)]) -> (Uuid, Vec<Uuid>) {
+        let mut replacement = self.deposit(date, "PHP", None, "0");
+        replacement["lines"] = lines
+            .iter()
+            .map(|(account_id, debit, credit)| json!({ "account_id": account_id, "debit": debit, "credit": credit }))
+            .collect();
+        let entry = Entry {
+            id: entry_id,
+            bank_line_id: entry_id,
+        };
+        let amended = self.amend(&entry, date, Some(replacement)).await;
+        assert_eq!(amended.status(), 200, "body: {}", amended.text());
+        let new_entry = &amended.json()["amendment"]["replacement"];
+        let new_lines = new_entry["lines"].as_array().expect("lines");
+        (
+            id_of(&new_entry["header"]["id"]),
+            new_lines.iter().map(|line| id_of(&line["id"])).collect(),
+        )
+    }
+
     async fn finalize(&self, reconciliation_id: Uuid) -> TestResponse {
         self.post(&format!("reconciliations/{reconciliation_id}/finalize"), json!({}))
             .await
@@ -418,6 +509,16 @@ struct Entry {
     bank_line_id: Uuid,
 }
 
+const MATCHED_ENTRY: &str = "This entry is matched in an open reconciliation. Unmatch it first.";
+
+fn offered_lines(page: &Value) -> Vec<String> {
+    let lines = page["ledger_lines"].as_array().expect("ledger lines");
+    lines
+        .iter()
+        .map(|line| line["journal_line_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
 fn id_of(value: &Value) -> Uuid {
     value.as_str().expect("an ID").parse().expect("a UUID")
 }
@@ -564,6 +665,236 @@ async fn a_match_with_a_voided_entry_is_shown_and_can_be_replaced(app: Applicati
     books.unmatch_line(rec, lines[0]).await.assert_status(200);
     let right = books.post_entry("2026-11-05", "300").await?;
     books.match_line(rec, lines[0], &right).await.assert_status(200);
+    books.finalize(rec).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_match_moves_to_the_entry_that_replaces_its_entry(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "moved-match").await?;
+    let payment = books.post_entry("2026-11-05", "-500").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "1000", "500").await?;
+    let line = books.add_lines(rec, &[("2026-11-05", "-500")]).await?[0];
+    books.match_line(rec, line, &payment).await.assert_status(200);
+
+    let changed = books.change_account(&[&payment], "60100", None).await?;
+    assert_eq!(changed["updated_count"], 1, "body: {changed}");
+    let (_, replacement) = books.reversal_and_replacement(&payment).await?;
+
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    assert_eq!(page["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(page["matches"][0]["statement_line_id"], line.to_string());
+    assert_eq!(
+        page["matches"][0]["journal_line_id"],
+        replacement.bank_line_id.to_string()
+    );
+    assert_eq!(offered_lines(&page), [replacement.bank_line_id.to_string()]);
+    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
+    let (actor, moved) = &books.logged_actions(rec).await?["reconciliation.match_moved"];
+    assert_eq!(*actor, books.owner.id as i64);
+    assert_eq!(
+        *moved,
+        json!({
+            "statement_line_id": line,
+            "from_journal_line_id": payment.bank_line_id,
+            "to_journal_line_id": replacement.bank_line_id,
+        })
+    );
+
+    books.finalize(rec).await.assert_status(200);
+    let void = books
+        .post(&format!("transactions/{}/void", replacement.id), json!({}))
+        .await;
+    for refused in [void, books.amend(&replacement, "2026-11-05", None).await] {
+        assert_eq!(refused.status(), 422, "body: {}", refused.text());
+        assert!(refused.text().contains("reopen the reconciliation first"));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_match_stays_on_its_own_line_among_equal_ones(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "equal-lines").await?;
+    let (day, bank, offset) = ("2026-11-05", books.bank_account_id, books.offset_account_id);
+    let draft = books.post_entry(day, "200").await?;
+    let equal_lines = [(bank, "100", "0"), (bank, "100", "0"), (offset, "0", "200")];
+    let (entry, bank_lines) = books.amend_to(draft.id, day, &equal_lines).await;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "200").await?;
+    let cheques = books.add_lines(rec, &[(day, "100"), (day, "100")]).await?;
+    let match_cheque = async |cheque: usize, bank_line_id: Uuid| {
+        let entry = Entry {
+            id: entry,
+            bank_line_id,
+        };
+        books.match_line(rec, cheques[cheque], &entry).await.assert_status(200);
+    };
+    let matched_lines = async || -> BTreeMap<Uuid, Uuid> {
+        let page = books.get(&format!("reconciliations/{rec}")).await.json();
+        let matches = page["matches"].as_array().unwrap().iter();
+        matches
+            .map(|m| (id_of(&m["statement_line_id"]), id_of(&m["journal_line_id"])))
+            .collect()
+    };
+
+    match_cheque(1, bank_lines[1]).await;
+    let (entry, bank_lines) = books.amend_to(entry, day, &equal_lines).await;
+    assert_eq!(matched_lines().await, BTreeMap::from([(cheques[1], bank_lines[1])]));
+
+    match_cheque(0, bank_lines[0]).await;
+    let shifted = [equal_lines[2], equal_lines[0], equal_lines[1]];
+    let (_, new_lines) = books.amend_to(entry, day, &shifted).await;
+    assert_eq!(
+        matched_lines().await,
+        BTreeMap::from([(cheques[0], new_lines[1]), (cheques[1], new_lines[2])])
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_matched_entry_is_not_replaced_by_one_that_does_not_fit_its_match(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "unfit-replacement").await?;
+    let day = "2026-11-05";
+    let matched = books.post_entry(day, "500").await?;
+    let free = books.post_entry(day, "70").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+    let line = books.add_lines(rec, &[(day, "500")]).await?[0];
+    books.match_line(rec, line, &matched).await.assert_status(200);
+
+    for (date, amount) in [(day, "400"), (day, "500.001"), ("2026-12-01", "500")] {
+        let replacement = books.deposit(date, "PHP", None, amount);
+        let refused = books.amend(&matched, day, Some(replacement)).await;
+        assert_eq!(refused.status(), 422, "body: {}", refused.text());
+        assert_eq!(refused.json()["message"], MATCHED_ENTRY);
+    }
+
+    let changed = books
+        .change_account(&[&matched, &free], "10100", Some(books.offset_account_id))
+        .await?;
+    assert_eq!(changed["updated_count"], 1, "body: {changed}");
+    assert_eq!(changed["skipped_ids"], json!([matched.id]));
+    assert_eq!(changed["errors"][0]["message"], MATCHED_ENTRY);
+
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    assert_eq!(page["matches"][0]["journal_line_id"], matched.bank_line_id.to_string());
+    books.unmatch_line(rec, line).await.assert_status(200);
+    let replacement = books.deposit(day, "PHP", None, "400");
+    books.amend(&matched, day, Some(replacement)).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_match_in_another_currency_moves_when_only_the_rate_changes(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "moved-rate").await?;
+    app.put(books.url(&format!("financial-accounts/{}", books.fa_id)))
+        .acting_as(&books.owner)
+        .json(json!({ "name": "Dollar account", "currency_code": "USD" }))
+        .await
+        .assert_status(200);
+    let day = "2026-11-05";
+    let deposit = books.post_entry_in("PHP", "USD", Some("56"), day, "100").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "100").await?;
+    let line = books.add_lines(rec, &[(day, "100")]).await?[0];
+    books.match_line(rec, line, &deposit).await.assert_status(200);
+
+    let refused = books
+        .amend(&deposit, day, Some(books.deposit(day, "PHP", None, "5600")))
+        .await;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    assert_eq!(refused.json()["message"], MATCHED_ENTRY);
+
+    let amended = books
+        .amend(&deposit, day, Some(books.deposit(day, "USD", Some("57"), "100")))
+        .await;
+    assert_eq!(amended.status(), 200, "body: {}", amended.text());
+    let (_, replacement) = books.reversal_and_replacement(&deposit).await?;
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    assert_eq!(
+        page["matches"][0]["journal_line_id"],
+        replacement.bank_line_id.to_string()
+    );
+    assert_eq!(offered_lines(&page), [replacement.bank_line_id.to_string()]);
+    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
+    books.finalize(rec).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test(app = app_with_assistant_writes)]
+async fn only_the_live_entry_of_a_corrected_payment_can_be_matched(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "live-entry").await?;
+    let day = "2026-11-05";
+    let mut originals = Vec::new();
+    let mut live = Vec::new();
+    for _ in 0..4 {
+        let payment = books.post_entry(day, "-500").await?;
+        let changed = books.change_account(&[&payment], "60100", None).await?;
+        assert_eq!(changed["updated_count"], 1, "body: {changed}");
+        let (reversal, replacement) = books.reversal_and_replacement(&payment).await?;
+        live.push(replacement.bank_line_id.to_string());
+        originals.extend([("-500", payment), ("500", reversal)]);
+    }
+    live.sort();
+    let rec = books.start("2026-11-01", "2026-11-30", "2000", "0").await?;
+    let show = format!("reconciliations/{rec}");
+    let page = books.get(&show).await.json();
+    let mut offered = offered_lines(&page);
+    offered.sort();
+    assert_eq!(offered, live);
+    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("-2000"));
+
+    for (amount, entry) in &originals[..2] {
+        let line = books.add_lines(rec, &[(day, amount)]).await?[0];
+        let preview = json!({
+            "reconciliation_id": rec,
+            "statement_line_id": line,
+            "journal_line_ids": [entry.bank_line_id],
+        });
+        for refused in [
+            books.match_line(rec, line, entry).await,
+            books.post("assistant/reconciliation-match-preview", preview).await,
+        ] {
+            assert_eq!(refused.status(), 422, "body: {}", refused.text());
+            assert_eq!(
+                refused.json()["message"],
+                "This entry was corrected. Match the entry that replaced it."
+            );
+        }
+        let ignored = json!({ "ignored": true });
+        books
+            .post(&format!("reconciliations/{rec}/statement-lines/{line}/ignore"), ignored)
+            .await
+            .assert_status(200);
+    }
+
+    books.add_lines(rec, &[(day, "-500"); 4]).await?;
+    let matched = books
+        .post(&format!("reconciliations/{rec}/auto-match"), json!({}))
+        .await;
+    assert_eq!(matched.status(), 200, "body: {}", matched.text());
+    let page = books.get(&show).await.json();
+    let matches = page["matches"].as_array().unwrap();
+    let mut taken: Vec<_> = matches.iter().map(|m| m["journal_line_id"].as_str().unwrap()).collect();
+    taken.sort();
+    assert_eq!(taken, live);
+    books.finalize(rec).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reversal_without_a_replacement_can_be_matched(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "returned-cheque").await?;
+    let cheque = books.post_entry("2026-11-05", "500").await?;
+    let reversed = books.amend(&cheque, "2026-11-07", None).await;
+    assert_eq!(reversed.status(), 200, "body: {}", reversed.text());
+    let rec = books.start("2026-11-01", "2026-11-30", "1000", "1000").await?;
+    books
+        .add_lines(rec, &[("2026-11-05", "500"), ("2026-11-07", "-500")])
+        .await?;
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    assert_eq!(offered_lines(&page).len(), 2);
+    let matched = books
+        .post(&format!("reconciliations/{rec}/auto-match"), json!({}))
+        .await;
+    assert_eq!(matched.json()["matched_count"], 2, "body: {}", matched.text());
     books.finalize(rec).await.assert_status(200);
     Ok(())
 }
@@ -1874,6 +2205,326 @@ async fn a_bank_account_opened_during_a_change_of_the_functional_currency_follow
         changed?;
         assert_eq!(opened.status(), 201, "body: {}", opened.text());
         assert_eq!(opened.json()["financial_account"]["currency_code"], "USD");
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_match_waits_for_a_colleague_who_is_voiding_its_entry(_app: Application) -> laravel::Result<()> {
+    in_own_database("void-first", async |books, mut colleague| {
+        let entry = books.post_entry("2026-11-05", "500").await?;
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+        let line = books.add_lines(rec, &[("2026-11-05", "500")]).await?[0];
+        let void = format!(
+            "BEGIN; UPDATE journal_headers SET status = 'void', voided_at = now(), voided_by = {} WHERE id = '{}'",
+            books.owner.id, entry.id
+        );
+        colleague.batch(&void).await?;
+
+        let (matched, committed) = tokio::join!(
+            books.match_line(rec, line, &entry),
+            finish_once_waited_for(&mut colleague, 1, "SELECT 1")
+        );
+        committed?;
+        assert_eq!(matched.status(), 422, "body: {}", matched.text());
+        assert_eq!(matched.json()["message"], "Only posted journal lines can be reconciled");
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_entry_is_voided_after_the_match_that_a_colleague_is_saving(_app: Application) -> laravel::Result<()> {
+    in_own_database("match-first", async |books, mut colleague| {
+        let entry = books.post_entry("2026-11-05", "500").await?;
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+        let line = books.add_lines(rec, &[("2026-11-05", "500")]).await?[0];
+        // The new match refers to this line, so it is held back just before it is saved.
+        let hold_line = format!(
+            "BEGIN; SELECT id FROM journal_lines WHERE id = '{}' FOR UPDATE",
+            entry.bank_line_id
+        );
+        colleague.batch(&hold_line).await?;
+
+        let (matched, voided) = tokio::join!(books.match_line(rec, line, &entry), async {
+            wait_for_a_lock_waiter(&mut colleague).await?;
+            let void = format!("transactions/{}/void", entry.id);
+            let (voided, committed) = tokio::join!(
+                books.post(&void, json!({})),
+                finish_once_waited_for(&mut colleague, 2, "SELECT 1")
+            );
+            committed?;
+            Ok::<_, laravel::Error>(voided)
+        });
+        assert_eq!(matched.status(), 200, "body: {}", matched.text());
+        let voided = voided?;
+        assert_eq!(voided.status(), 200, "body: {}", voided.text());
+        let page = books.get(&format!("reconciliations/{rec}")).await;
+        assert_eq!(page.status(), 200, "body: {}", page.text());
+        assert_eq!(page.json()["matches"][0]["entry_status"], "void");
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn matching_locks_the_entries_in_the_order_of_their_ids(_app: Application) -> laravel::Result<()> {
+    in_own_database("match-order", async |books, mut colleague| {
+        let day = "2026-11-05";
+        let mut entries = [books.post_entry(day, "100").await?, books.post_entry(day, "100").await?];
+        entries.sort_by_key(|entry| entry.id);
+        let [first, last] = &entries;
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "200").await?;
+        let lines = books
+            .add_lines(rec, &[(day, "200"), (day, "100"), (day, "100")])
+            .await?;
+        let split = (
+            format!("reconciliations/{rec}/statement-lines/{}/match", lines[0]),
+            json!({ "journal_line_ids": [last.bank_line_id, first.bank_line_id] }),
+        );
+        let pair =
+            |line: Uuid, entry: &Entry| json!({ "statement_line_id": line, "journal_line_id": entry.bank_line_id });
+        let pairs = (
+            format!("reconciliations/{rec}/auto-match"),
+            json!({ "pairs": [pair(lines[1], last), pair(lines[2], first)] }),
+        );
+        for (path, body) in [split, pairs] {
+            let hold_first = format!(
+                "BEGIN; SELECT id FROM journal_headers WHERE id = '{}' FOR UPDATE",
+                first.id
+            );
+            colleague.batch(&hold_first).await?;
+            let last_is_free = format!(
+                "SELECT id FROM journal_headers WHERE id = '{}' FOR UPDATE NOWAIT",
+                last.id
+            );
+            let (matched, committed) = tokio::join!(
+                books.post(&path, body),
+                finish_once_waited_for(&mut colleague, 1, &last_is_free)
+            );
+            committed?;
+            assert_eq!(matched.status(), 200, "body: {}", matched.text());
+            books.unmatch_line(rec, lines[0]).await.assert_status(200);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Locks an entry, as someone does who corrects it.
+fn hold_entry(entry: &Entry) -> String {
+    format!(
+        "BEGIN; SELECT id FROM journal_headers WHERE id = '{}' FOR UPDATE",
+        entry.id
+    )
+}
+
+/// Moves the match of an entry to the one that replaces it.
+fn move_match(from: &Entry, to: &Entry) -> String {
+    format!(
+        "UPDATE reconciliation_matches SET journal_line_id = '{}' WHERE journal_line_id = '{}'",
+        to.bank_line_id, from.bank_line_id
+    )
+}
+
+/// Runs `last_words` in the open transaction of this colleague and commits it, once a request waits for that colleague.
+async fn finish_once_in_the_way(colleague: &mut PgConnection, last_words: &str) -> laravel::Result<()> {
+    for _ in 0..500 {
+        colleague.batch("SELECT pg_stat_clear_snapshot()").await?;
+        let waiting: i64 = query_scalar(
+            "SELECT COUNT(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+        )
+        .fetch_one(colleague)
+        .await?;
+        if waiting > 0 {
+            colleague.batch(last_words).await?;
+            return Ok(colleague.batch("COMMIT").await?);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    colleague.batch("ROLLBACK").await?;
+    Err(laravel::Error::msg("no request waited for this colleague"))
+}
+
+async fn another_colleague(colleague: &mut PgConnection) -> laravel::Result<PgConnection> {
+    let database: String = query_scalar("SELECT current_database()::text")
+        .fetch_one(colleague)
+        .await?;
+    Ok(PgConnection::connect(&external_database::database_url(&database)?).await?)
+}
+
+#[laravel::test]
+async fn finalizing_waits_for_the_entry_that_a_match_moves_to(_app: Application) -> laravel::Result<()> {
+    in_own_database("finalize-moved", async |books, mut correcting| {
+        let mut voiding = another_colleague(&mut correcting).await?;
+        let day = "2026-11-05";
+        let (original, corrected) = (books.post_entry(day, "500").await?, books.post_entry(day, "500").await?);
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+        let line = books.add_lines(rec, &[(day, "500")]).await?[0];
+        books.match_line(rec, line, &original).await.assert_status(200);
+        correcting.batch(&hold_entry(&original)).await?;
+        voiding.batch(&hold_entry(&corrected)).await?;
+        let void = format!(
+            "UPDATE journal_headers SET status = 'void', voided_at = now(), voided_by = {} WHERE id = '{}'",
+            books.owner.id, corrected.id
+        );
+
+        let (finalized, voided) = tokio::join!(books.finalize(rec), async {
+            finish_once_in_the_way(&mut correcting, &move_match(&original, &corrected)).await?;
+            finish_once_in_the_way(&mut voiding, &void).await
+        });
+        assert_eq!(finalized.status(), 422, "body: {}", finalized.text());
+        assert!(finalized.text().contains("non-posted journal line"));
+        voided?;
+        let page = books.get(&format!("reconciliations/{rec}")).await.json();
+        assert_eq!(page["reconciliation"]["status"], "in_progress");
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn finalizing_is_refused_while_a_match_keeps_moving(_app: Application) -> laravel::Result<()> {
+    in_own_database("finalize-moving", async |books, mut first| {
+        let mut colleagues = [
+            another_colleague(&mut first).await?,
+            another_colleague(&mut first).await?,
+        ];
+        let day = "2026-11-05";
+        let mut entries = Vec::new();
+        for _ in 0..4 {
+            entries.push(books.post_entry(day, "500").await?);
+        }
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+        let line = books.add_lines(rec, &[(day, "500")]).await?[0];
+        books.match_line(rec, line, &entries[0]).await.assert_status(200);
+        first.batch(&hold_entry(&entries[0])).await?;
+        for (colleague, entry) in colleagues.iter_mut().zip(&entries[1..]) {
+            colleague.batch(&hold_entry(entry)).await?;
+        }
+
+        let (finalized, moved) = tokio::join!(books.finalize(rec), async {
+            finish_once_in_the_way(&mut first, &move_match(&entries[0], &entries[1])).await?;
+            for (colleague, pair) in colleagues.iter_mut().zip(entries[1..].windows(2)) {
+                finish_once_in_the_way(colleague, &move_match(&pair[0], &pair[1])).await?;
+            }
+            Ok::<_, laravel::Error>(())
+        });
+        assert_eq!(finalized.status(), 409, "body: {}", finalized.text());
+        assert_eq!(
+            finalized.json()["message"],
+            "Someone else is correcting a matched entry at the same moment. Try again."
+        );
+        moved?;
+        books.finalize(rec).await.assert_status(200);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_entry_after_the_end_of_the_statement_keeps_the_reconciliation_open(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "late-entry").await?;
+    let day = "2026-11-28";
+    let late = books.post_entry(day, "500").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+    let line = books.add_lines(rec, &[(day, "500")]).await?[0];
+    books.match_line(rec, line, &late).await.assert_status(200);
+    let late_id = late.id;
+    let number: String = with_admin_context(async move || {
+        db::query!("UPDATE reconciliations SET statement_end_date = '2026-11-20' WHERE id = {rec}")
+            .update()
+            .await?;
+        db::query!("SELECT entry_number FROM journal_headers WHERE id = {late_id}")
+            .scalar()
+            .await
+    })
+    .await?
+    .expect("entry number");
+
+    let refused = books.finalize(rec).await;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    assert_eq!(
+        refused.json()["message"],
+        format!("Entry {number} is dated 2026-11-28, after the end of the statement (2026-11-20). Unmatch it first.")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_end_date_waits_for_the_correction_of_a_matched_entry(_app: Application) -> laravel::Result<()> {
+    in_own_database("earlier-end", async |books, mut colleague| {
+        let day = "2026-11-05";
+        let original = books.post_entry(day, "500").await?;
+        let corrected = books.post_entry("2026-11-28", "500").await?;
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+        let line = books.add_lines(rec, &[(day, "500")]).await?[0];
+        books.match_line(rec, line, &original).await.assert_status(200);
+        colleague.batch(&hold_entry(&original)).await?;
+
+        let path = books.url(&format!("reconciliations/{rec}"));
+        let reconfigure = async || {
+            let body = json!({ "statement_end_date": "2026-11-20" });
+            books.app.patch(&path).acting_as(&books.owner).json(body).await
+        };
+        let move_match = move_match(&original, &corrected);
+        let (reconfigured, moved) = tokio::join!(reconfigure(), finish_once_in_the_way(&mut colleague, &move_match),);
+        assert_eq!(reconfigured.status(), 422, "body: {}", reconfigured.text());
+        assert!(reconfigured.text().contains("unmatch later entries first"));
+        moved?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn releasing_a_match_locks_its_entries_in_the_order_of_their_ids(_app: Application) -> laravel::Result<()> {
+    in_own_database("release-order", async |books, mut colleague| {
+        let day = "2026-11-05";
+        let mut entries = [books.post_entry(day, "100").await?, books.post_entry(day, "100").await?];
+        entries.sort_by_key(|entry| entry.id);
+        let [first, last] = &entries;
+        let other = books.post_entry(day, "200").await?;
+        let rec = books.start("2026-11-01", "2026-11-30", "0", "200").await?;
+        let line = books.add_lines(rec, &[(day, "200")]).await?[0];
+        let line_path = format!("reconciliations/{rec}/statement-lines/{line}");
+        let split = json!({ "journal_line_ids": [last.bank_line_id, first.bank_line_id] });
+        let nothing_else_is_locked = format!(
+            "SELECT id FROM journal_headers WHERE id = '{}' FOR UPDATE NOWAIT;
+             SELECT id FROM reconciliation_matches WHERE statement_line_id = '{line}' FOR UPDATE NOWAIT",
+            last.id
+        );
+        for release in ["unmatch", "ignore", "match another entry"] {
+            books
+                .post(&format!("{line_path}/match"), split.clone())
+                .await
+                .assert_status(200);
+            colleague.batch(&hold_entry(first)).await?;
+            let (released, committed) = tokio::join!(
+                async {
+                    match release {
+                        "unmatch" => books.unmatch_line(rec, line).await,
+                        "ignore" => {
+                            books
+                                .post(&format!("{line_path}/ignore"), json!({ "ignored": true }))
+                                .await
+                        }
+                        _ => books.match_line(rec, line, &other).await,
+                    }
+                },
+                finish_once_in_the_way(&mut colleague, &nothing_else_is_locked)
+            );
+            assert_eq!(released.status(), 200, "{release}: {}", released.text());
+            committed.map_err(|error| laravel::Error::msg(format!("{release}: {error}")))?;
+            books
+                .post(&format!("{line_path}/ignore"), json!({ "ignored": false }))
+                .await
+                .assert_status(200);
+        }
         Ok(())
     })
     .await

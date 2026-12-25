@@ -181,6 +181,7 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
    - Tables: `financial_accounts`, `reconciliations`, `statement_lines` (1:1 `matched_journal_line_id`), `statement_line_matches` (1:N split clearing with `allocated_amount`).
    - **Commit-state clearing exclusivity triggers** (mirroring `0048` + `0053`): `DEFERRABLE INITIALLY DEFERRED` triggers on `statement_lines` and `statement_line_matches` that **re-read current row state at COMMIT** and reject any `journal_line_id` claimed by both 1:1 and split tables.
    - Finalization snapshots `cleared_balance` and `uncleared_total`, verifies `cleared_balance == statement_ending_balance` and that every statement line is matched or ignored, and blocks amending/voiding any journal cleared by a finalized reconciliation until that reconciliation is reopened.
+   - Amending an entry that is matched in an open reconciliation moves the match to the replacement line with the same account, amount and sign, or is refused when there is none. Replaced entries and their reversals are not candidates for a match and do not count as uncleared.
 
 ---
 

@@ -160,6 +160,18 @@ type Panel =
     | null;
 type Update = (id: number, change: (thread: Thread) => Thread) => void;
 
+const queryGroups: [QueryPlanDimension, string][] = [
+    ['account_type', 'Account type'],
+    ['account', 'Account'],
+    ['dimension', 'Dimension'],
+    ['location', 'Location'],
+    ['month', 'Month'],
+    ['transaction_type', 'Transaction type'],
+    ['currency', 'Currency'],
+];
+/** Any other group adds accounts that increase on opposite sides, which is the change of no balance. */
+const balanceChangeGroups: QueryPlanDimension[] = ['account_type', 'account'];
+
 function waitingForApproval(thread: Thread) {
     const turn = thread.queue[0];
     return !!turn?.review && !turn.response;
@@ -1943,6 +1955,13 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             value={queryMeasure}
                                             onChange={(e) => setQueryMeasure(e.target.value as QueryPlanMeasure)}
                                         >
+                                            <option value="net_income">Net income</option>
+                                            <option
+                                                value="balance_change"
+                                                disabled={!balanceChangeGroups.includes(queryGroupBy)}
+                                            >
+                                                Change in balance
+                                            </option>
                                             <option value="total_debit">Total debits</option>
                                             <option value="total_credit">Total credits</option>
                                             <option value="net_activity">Net activity</option>
@@ -1958,13 +1977,18 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             value={queryGroupBy}
                                             onChange={(e) => setQueryGroupBy(e.target.value as QueryPlanDimension)}
                                         >
-                                            <option value="account_type">Account type</option>
-                                            <option value="account">Account</option>
-                                            <option value="dimension">Dimension</option>
-                                            <option value="location">Location</option>
-                                            <option value="month">Month</option>
-                                            <option value="transaction_type">Transaction type</option>
-                                            <option value="currency">Currency</option>
+                                            {queryGroups.map(([value, label]) => (
+                                                <option
+                                                    key={value}
+                                                    value={value}
+                                                    disabled={
+                                                        queryMeasure === 'balance_change' &&
+                                                        !balanceChangeGroups.includes(value)
+                                                    }
+                                                >
+                                                    {label}
+                                                </option>
+                                            ))}
                                         </select>
                                     </label>
                                 </div>

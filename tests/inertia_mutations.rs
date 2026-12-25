@@ -9,6 +9,10 @@ use laravel::str::{self, Uuid};
 use laravel::testing::{MakesHttpRequests, TestResponse};
 use serde_json::{Value, json};
 
+#[path = "support/migration_state.rs"]
+mod migration_state;
+use migration_state::set_migration_state;
+
 const SLUG: &str = "save-co";
 
 async fn create_user(email: &str) -> User {
@@ -718,6 +722,54 @@ async fn a_refused_save_returns_to_the_form_with_the_reason(app: Application) {
     .assert_status(303)
     .assert_redirect_to(&posted_page)
     .assert_invalid(&["form"]);
+}
+
+#[laravel::test]
+async fn entries_periods_and_comments_do_not_change_while_a_migration_freezes_the_business(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = books(&app).await;
+    let draft = path(&format!("/transactions/{}", api_entry(&app, &books, false).await));
+    let posted = path(&format!("/transactions/{}", api_entry(&app, &books, true).await));
+    let ws_id: Uuid = with_admin_context(async move || {
+        db::query!("SELECT id FROM workspaces WHERE slug = {SLUG}")
+            .scalar()
+            .await
+    })
+    .await?
+    .expect("a workspace");
+    set_migration_state(ws_id, "migration_trial", None).await?;
+
+    let amendment = json!({ "amendment_date": "2026-03-11", "reason": "Wrong day" });
+    for (method, url, body) in [
+        (Method::POST, path("/transactions"), entry(&books, true, "800.00")),
+        (Method::PUT, draft.clone(), entry(&books, false, "800.00")),
+        (Method::POST, format!("{draft}/post"), json!({})),
+        (Method::DELETE, draft, json!({})),
+        (Method::POST, format!("{posted}/void"), json!({})),
+        (Method::POST, format!("{posted}/amend"), amendment),
+        (
+            Method::POST,
+            path("/periods/close"),
+            json!({ "closed_through": "2026-01-31" }),
+        ),
+        (Method::POST, path("/periods/reopen"), json!({ "reason": "Late bill" })),
+        (
+            Method::POST,
+            path(&format!("/accounts/{}/comments", books.cash)),
+            json!({ "body": "Counted" }),
+        ),
+    ] {
+        let refused = app
+            .request(method.clone(), &url)
+            .acting_as(&books.owner)
+            .json(body)
+            .await;
+        assert_eq!(refused.status(), 409, "{method} {url}: {}", refused.text());
+        let message = refused.json()["message"].to_string();
+        assert!(message.contains("hard-blocked"), "{method} {url}: {message}");
+    }
+    Ok(())
 }
 
 #[laravel::test]

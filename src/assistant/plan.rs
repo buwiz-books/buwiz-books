@@ -479,8 +479,10 @@ fn build_plan_request_for_mode(
             "date range or period in hints with field \"period\" and never mark query_plan unsupported for a ",
             "date or period; default currency_mode to \"functional\" unless the question asks for original ",
             "transaction currencies, and when currency_mode is \"original\", group_by MUST include \"currency\"; ",
-            "use measure \"net_activity\" for totals of what was earned, spent or moved; net_activity is debit minus credit, ",
-            "so income is negative and order_by \"measure_asc\" puts the largest income first; ",
+            "use measure \"net_income\" for profit: income minus expenses, so a loss is negative; ",
+            "use measure \"balance_change\" for totals of what was earned, spent, owned or owed: an increase is positive, ",
+            "so account_types MUST hold only types of one kind (such as revenue and other_income, or the expense types) or group_by MUST include account or account_type; ",
+            "use measure \"net_activity\" (debit minus credit), \"total_debit\" or \"total_credit\" only when the question asks for debits and credits; ",
             "set exclude_reversals to true only when the question asks to leave out reversed entries, and to false otherwise; ",
             "otherwise default order_by to \"measure_desc\", limit to 50, account_types to [], transaction_types to []). ",
             "For all other operations, clarify, or unsupported, set query_plan to null. ",
@@ -1541,7 +1543,15 @@ fn model_query_plan_schema() -> Value {
             },
             "measure": {
                 "type": "string",
-                "enum": ["net_activity", "total_debit", "total_credit", "line_count", "journal_count"]
+                "enum": [
+                    "net_income",
+                    "balance_change",
+                    "net_activity",
+                    "total_debit",
+                    "total_credit",
+                    "line_count",
+                    "journal_count"
+                ]
             },
             "group_by": {
                 "type": "array",
@@ -1614,8 +1624,10 @@ pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
         "and account_types when restricting by account type. ",
         "Use currency_mode \"functional\" unless the question asks for original transaction currencies; ",
         "when currency_mode is \"original\", group_by MUST include \"currency\". ",
-        "Use measure \"net_activity\" for totals of what was earned, spent or moved. net_activity is debit minus credit, ",
-        "so income is negative and order_by \"measure_asc\" puts the largest income first. ",
+        "Use measure \"net_income\" for profit: income minus expenses, so a loss is negative. ",
+        "Use measure \"balance_change\" for totals of what was earned, spent, owned or owed: an increase is positive, ",
+        "so account_types MUST hold only types of one kind (such as revenue and other_income, or the expense types) or group_by MUST include account or account_type. ",
+        "Use measure \"net_activity\" (debit minus credit), \"total_debit\" or \"total_credit\" only when the question asks for debits and credits. ",
         "Set exclude_reversals to true only when the question asks to leave out reversed entries, and to false otherwise. ",
         "Otherwise default order_by to \"measure_desc\", limit to 50, account_types to [], and transaction_types to []. ",
         "Reply with a single JSON object matching the schema and nothing else."

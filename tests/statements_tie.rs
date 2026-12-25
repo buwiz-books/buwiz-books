@@ -417,43 +417,87 @@ async fn every_report_agrees_after_voids_and_reversals_across_months(app: Applic
     })
     .await?;
 
-    let answer: Value = app
-        .post(format!("/w/{SLUG}/assistant/messages"))
-        .acting_as(&user)
-        .json(json!({
-            "version": 2,
-            "thread": str::uuid(),
-            "turn": str::uuid(),
-            "message": {
-                "kind": "operation",
-                "operation": "codemode.query",
-                "metric_version": 1,
-                "fields": {
-                    "period": {"mode": "ranges", "ranges": [{"from": "2026-01-01", "to": "2026-02-28"}]},
-                    "plan": {
-                        "dataset": "posted_ledger_lines",
-                        "measure": "net_activity",
-                        "group_by": ["month"],
-                        "filters": {"account_types": ["expense"]},
-                        "order_by": "group_asc",
-                        "limit": 10
+    // The rows of a query over both months, with what each is called and its amount.
+    let query = async |measure: &str, group: &str, account_types: &[&str], order: &str| -> Vec<(String, Decimal)> {
+        let answer: Value = app
+            .post(format!("/w/{SLUG}/assistant/messages"))
+            .acting_as(&user)
+            .json(json!({
+                "version": 2,
+                "thread": str::uuid(),
+                "turn": str::uuid(),
+                "message": {
+                    "kind": "operation",
+                    "operation": "codemode.query",
+                    "metric_version": 1,
+                    "fields": {
+                        "period": {"mode": "ranges", "ranges": [{"from": "2026-01-01", "to": "2026-02-28"}]},
+                        "plan": {
+                            "dataset": "posted_ledger_lines",
+                            "measure": measure,
+                            "group_by": [group],
+                            "filters": {"account_types": account_types},
+                            "order_by": order,
+                            "limit": 10
+                        }
                     }
                 }
-            }
-        }))
-        .await
-        .json();
-    let monthly: Vec<(&str, Decimal)> = answer["result"]["rows"]
-        .as_array()
-        .unwrap_or_else(|| panic!("query rows: {answer}"))
-        .iter()
-        .map(|row| {
-            (
-                row["group_keys"][0].as_str().expect("month"),
-                d(row["measure_value"].as_str().expect("measure")),
-            )
-        })
-        .collect();
-    assert_eq!(monthly, [("2026-01", d("1300")), ("2026-02", d("-950"))]);
+            }))
+            .await
+            .json();
+        answer["result"]["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("query rows: {answer}"))
+            .iter()
+            .map(|row| {
+                (
+                    row["group_labels"][0].as_str().expect("label").to_string(),
+                    d(row["measure_value"].as_str().expect("measure")),
+                )
+            })
+            .collect()
+    };
+    let rows = |rows: &[(&str, &str)]| -> Vec<(String, Decimal)> {
+        rows.iter()
+            .map(|(label, amount)| (label.to_string(), d(amount)))
+            .collect()
+    };
+    let months = rows(&[("2026-01", "1300"), ("2026-02", "-950")]);
+    for measure in ["net_activity", "balance_change"] {
+        assert_eq!(
+            query(measure, "month", &["expense"], "group_asc").await,
+            months,
+            "{measure}"
+        );
+    }
+    // The net income of the Profit & Loss for each month, with its sign.
+    assert_eq!(
+        query("net_income", "month", &[], "group_asc").await,
+        rows(&[("2026-01", "8700"), ("2026-02", "1020")])
+    );
+    assert_eq!(
+        query("net_income", "account_type", &[], "measure_desc").await,
+        rows(&[("revenue", "10000"), ("other_income", "70"), ("expense", "-350")])
+    );
+    // The largest income comes first, and money in the bank is an increase too.
+    assert_eq!(
+        query("balance_change", "account_type", &[], "measure_desc").await,
+        rows(&[
+            ("revenue", "10000"),
+            ("asset", "9720"),
+            ("expense", "350"),
+            ("other_income", "70"),
+        ])
+    );
+    assert_eq!(
+        query(
+            "balance_change",
+            "account_type",
+            &["revenue", "other_income"],
+            "measure_asc"
+        )
+        .await,
+        rows(&[("other_income", "70"), ("revenue", "10000")])
+    );
     Ok(())
 }

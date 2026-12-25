@@ -194,6 +194,7 @@ struct CandidateJournalLineDetail {
     foreign_credit: Decimal,
     entry_date: Date,
     status: String,
+    is_replaced: bool,
 }
 
 struct ResolvedMatchCandidate {
@@ -526,7 +527,12 @@ async fn resolve_match_candidate(
                     jl.foreign_debit,
                     jl.foreign_credit,
                     jh.entry_date,
-                    jh.status
+                    jh.status,
+                    EXISTS (
+                        SELECT 1 FROM journal_headers successor
+                        WHERE successor.workspace_id = jh.workspace_id
+                          AND successor.replaces_journal_id IN (jh.id, jh.reverses_journal_id)
+                    ) AS is_replaced
              FROM journal_lines jl
              INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
              WHERE jl.id = {jl_id} AND jl.workspace_id = {workspace_id}"
@@ -539,6 +545,12 @@ async fn resolve_match_candidate(
         };
         if jl.status != "posted" {
             return Ok(Err((422, "Only posted journal lines can be reconciled".into())));
+        }
+        if jl.is_replaced {
+            return Ok(Err((
+                422,
+                "This entry was corrected. Match the entry that replaced it.".into(),
+            )));
         }
         if jl.entry_date > rec.statement_end_date {
             return Ok(Err((
