@@ -207,7 +207,7 @@ async fn only_lines_on_tax_accounts_count_as_tax(_app: Application) -> laravel::
 
         // Tax kept on an account with an ordinary subtype is pointed out, and counts once the subtype says so.
         let handmade = account_input("21900", "VAT owed", "liability", Some("other_current_liabilities"));
-        let handmade = AccountService::create(ws_id, "PHP", handmade).await?;
+        let handmade = AccountService::create(ws_id, handmade).await?;
         post(
             ws_id,
             user_id,
@@ -354,7 +354,7 @@ async fn income_tax_withheld_is_the_same_after_it_is_used(_app: Application) -> 
     let (_, user_id, ws_id) = owner_and_workspace().await?;
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         let income_tax = account_input("21400", "Income Tax Payable", "liability", Some("tax_liability"));
-        let income_tax_id = AccountService::create(ws_id, "PHP", income_tax).await?.id;
+        let income_tax_id = AccountService::create(ws_id, income_tax).await?.id;
         let withheld = async || -> laravel::Result<Decimal> {
             let june = TaxExportService::tax_summary(ws_id, dt("2026-06-01"), dt("2026-06-30")).await?;
             Ok(june.creditable_withholdings)
@@ -405,7 +405,7 @@ async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> lara
     let (_, user_id, ws_id) = blank_workspace().await?;
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         let prepaid = account_input("12100", "Prepaid rent", "asset", subtype);
-        AccountService::create(ws_id, "PHP", prepaid).await?;
+        AccountService::create(ws_id, prepaid).await?;
         let preview = preview_coa_preset(ws_id, CoaPreset::PhilippinesSmb, "renumber").await?;
         assert!(
             preview
@@ -414,7 +414,7 @@ async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> lara
                 .any(|w| w.contains("tax:cwt_receivable") && w.contains("Prepaid rent"))
         );
 
-        apply_coa_preset_with_options(ws_id, "PHP", CoaPreset::PhilippinesSmb, None, "renumber").await?;
+        apply_coa_preset_with_options(ws_id, CoaPreset::PhilippinesSmb, None, "renumber").await?;
         post(
             ws_id,
             user_id,

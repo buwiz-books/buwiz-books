@@ -2416,6 +2416,59 @@ async fn uploads_of_two_bank_accounts_are_booked_at_the_same_moment(_app: Applic
 }
 
 #[laravel::test]
+async fn a_row_is_booked_while_another_row_of_its_upload_is_reviewed(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("book_while_reviewed").await?;
+    let url = external_database::database_url(&database)?;
+    let mut reviewer = PgConnection::connect(&url).await?;
+    let mut pause = PgConnection::connect(&url).await?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            let slug = "bridge-while-reviewed";
+            let (ws, user) = workspace(&app, slug).await;
+            let user_id = user.id as i64;
+            enable_staging(ws, user_id).await?;
+            let category_id = account_number(ws, "40100").await?;
+            let (account, _) = financial_account(ws).await?;
+            let csv = "date,description,amount\n2026-11-03,Client deposit,10.00\n2026-11-04,Client deposit,20.00\n";
+            let (envelope_id, item_ids) = stage_ready_rows(ws, user_id, account, csv).await?;
+            let (booked, reviewed) = (item_ids[0], item_ids[1]);
+
+            // Holds up the booking after it has the workspace and the envelope.
+            pause
+                .batch(&format!(
+                    "BEGIN; SELECT id FROM ingestion_items WHERE id = '{booked}' FOR UPDATE"
+                ))
+                .await?;
+            // As when a review state changes: the event of the other row refers to the workspace, then to the envelope.
+            reviewer
+                .batch(&format!(
+                    "BEGIN;
+                     SELECT id FROM ingestion_items WHERE id = '{reviewed}' FOR UPDATE;
+                     SELECT id FROM workspaces WHERE id = '{ws}' FOR KEY SHARE"
+                ))
+                .await?;
+            let refer_to_the_envelope =
+                format!("SELECT id FROM ingestion_envelopes WHERE id = '{envelope_id}' FOR KEY SHARE");
+            let (response, review, released) = tokio::join!(
+                app.post(format!("/w/{slug}/ingestion/bank-import-commits"))
+                    .acting_as(&user)
+                    .json(bank_payload(envelope_id, &[booked], category_id)),
+                finish_once_waited_for(&mut reviewer, 1, &refer_to_the_envelope),
+                finish_once_waited_for(&mut pause, 2, ""),
+            );
+            released?;
+            review?;
+            assert_eq!(response.status(), 200, "{}", response.text());
+            assert_eq!(response.json()["commit"]["created"], 1);
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
+}
+
+#[laravel::test]
 async fn direct_sql_committed_envelope_relink_fails_closed_and_precommit_scope_recomputes(
     app: Application,
 ) -> laravel::Result<()> {

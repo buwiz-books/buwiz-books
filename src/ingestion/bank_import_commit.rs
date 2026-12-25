@@ -177,8 +177,8 @@ impl StagedBankImportCommitService {
         };
 
         lock_financial_account_scope(workspace_id, financial_account_id).await?;
-        // The bank import below takes the full lock of this row. Two commits with a shared lock would wait for each other
-        // there, and the full lock here would hold up a person who has the envelope and logs a change of it.
+        // The bank import below takes the same lock of this row. Two commits with a shared lock would wait for each other
+        // there, and the full lock would hold up a person who has the envelope and logs a change of it.
         let workspace_row: Option<WorkspaceLockRow> =
             db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
                 .select_one_as()

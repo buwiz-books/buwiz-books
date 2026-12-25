@@ -44,6 +44,22 @@ it('says why a picture cannot be read', async () => {
     expect(card.text()).toContain(reason);
 });
 
+it('says where another read of the file is imported and links to it', async () => {
+    const sentence = 'This statement was already imported into Operating account from another read of the same file.';
+    const card = await upload(Response.json({ message: 'No Vision model is set up.' }, { status: 503 }));
+    card.click('Enter manually without extraction');
+    card.change('smart-upload-account', 'fa-1');
+    card.change('smart-upload-start-date', '2026-12-01');
+    card.change('smart-upload-end-date', '2026-12-31');
+    card.change('smart-upload-ending-balance', '100');
+    const redirect_url = '/w/acme/reconciliations/rec-1';
+    const refused = Response.json({ message: sentence, redirect_url }, { status: 409 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(refused));
+    card.click('Upload & auto-match');
+    await vi.waitFor(() => expect(card.text()).toContain(sentence));
+    expect(card.find((props) => props.href === redirect_url)).toBeTruthy();
+});
+
 it('says to wait when there were too many uploads', async () => {
     const limited = () => Response.json({ message: 'Too Many Attempts.' }, { status: 429 });
     const wait = 'Too many requests. Try again in a minute.';

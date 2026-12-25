@@ -21,6 +21,7 @@ use crate::ingestion::{
 };
 use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::assert_operational_write_allowed;
+use crate::statement_reading::bridge::{lock_reads_of_file, other_imported_read};
 use crate::statement_reading::extraction::valid_bbox;
 
 #[derive(Debug, Clone)]
@@ -73,6 +74,12 @@ struct EnvelopeRow {
     ingestion_state: String,
     financial_account_id: Option<Uuid>,
     source_extraction_id: Option<Uuid>,
+}
+
+#[derive(db::FromRow)]
+struct StatementReadRow {
+    file_sha256: String,
+    reconciliation_id: Option<Uuid>,
 }
 
 #[derive(db::FromRow)]
@@ -185,7 +192,7 @@ impl StagedReconciliationCommitService {
         let envelope_id = input.envelope_id;
 
         // Discover the account scope without taking row locks, then enter the canonical order:
-        // extraction -> financial-account scope token -> reconciliation -> workspace ->
+        // extraction -> token of the statement file -> financial-account scope token -> reconciliation -> workspace ->
         // compatibility/envelope -> items/statement lines. The envelope is locked and compared after serialization;
         // a concurrent repoint during discovery fails closed rather than locking a stale scope.
         let workspace_exists_unlocked: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id}")
@@ -218,20 +225,27 @@ impl StagedReconciliationCommitService {
         // Legacy extraction commit locks its extraction row before the account-scope token.
         // Take the lock in that same position; otherwise the late foreign-key check on
         // statement_lines.extraction_id would invert token/extraction order.
-        let statement_reconciliation_id = db::query!(
-            "SELECT reconciliation_id FROM statement_extractions
+        let read: Option<StatementReadRow> = db::query!(
+            "SELECT file_sha256, reconciliation_id FROM statement_extractions
              WHERE workspace_id = {workspace_id} AND id = {extraction_id}
              FOR NO KEY UPDATE"
         )
-        .scalar::<Option<Uuid>>()
-        .await?
-        .flatten();
+        .select_one_as()
+        .await?;
+        let Some(StatementReadRow {
+            file_sha256,
+            reconciliation_id: statement_reconciliation_id,
+        }) = read
+        else {
+            return Err(laravel::Error::msg("Statement extraction not found"));
+        };
         if statement_reconciliation_id.is_some_and(|taken_by| taken_by != reconciliation_id) {
             return Err(laravel::abort_with(
                 laravel::http::StatusCode::CONFLICT,
                 "This statement already belongs to another reconciliation of this account.",
             ));
         }
+        lock_reads_of_file(workspace_id, &file_sha256).await?;
         lock_financial_account_scope(workspace_id, financial_account_id).await?;
         let reconciliation: Option<ReconciliationRow> = db::query!(
             "SELECT financial_account_id, status, statement_start_date, statement_end_date
@@ -443,6 +457,17 @@ impl StagedReconciliationCommitService {
             }
 
             retry_rows.push((row, bbox, commit_key));
+        }
+
+        if !retry_rows.is_empty()
+            && other_imported_read(workspace_id, extraction_id, &file_sha256)
+                .await?
+                .is_some()
+        {
+            return Err(laravel::Error::msg(
+                "Another read of this statement file is already imported into a reconciliation, \
+                 so these lines were not added a second time. Reject them.",
+            ));
         }
 
         retry_rows.sort_by_key(|(row, _, _)| row.row_index);

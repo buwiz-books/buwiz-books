@@ -20,6 +20,7 @@ import {
     outcomeHasStatementLinkage,
     reconciliationCommitEligibility,
     reconciliationFailureKind,
+    reconciliationFailureText,
     type StagedReconciliationCommitResponse,
     type StagedReconciliationCommitRowResult,
 } from '@/components/review/reconciliationCommit';
@@ -339,7 +340,7 @@ export function ReconciliationCommitPanel({
                     className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:border-rose-900/70 dark:bg-rose-950/35 dark:text-rose-100"
                 >
                     <p className="font-semibold">Stable failure reason</p>
-                    <p className="mt-1 wrap-anywhere">{failureReason}</p>
+                    <p className="mt-1 wrap-anywhere">{reconciliationFailureText(failureReason)}</p>
                 </div>
             )}
 
@@ -370,7 +371,7 @@ export function ReconciliationCommitPanel({
                     )}
                     {(lastResult?.error || evidence?.error) && (
                         <p className="mt-2 text-sm wrap-anywhere text-slate-700 dark:text-slate-300">
-                            {lastResult?.error ?? evidence?.error}
+                            {reconciliationFailureText(lastResult?.error ?? evidence?.error)}
                         </p>
                     )}
                     <dl className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -536,7 +537,7 @@ export function ReconciliationCommitPanel({
                 <Field label="Commit source">{item.commit_source ?? <EmptyValue />}</Field>
                 <Field label="Commit failure">
                     {item.commit_failure_reason ? (
-                        <span className="wrap-anywhere">{item.commit_failure_reason}</span>
+                        <span className="wrap-anywhere">{reconciliationFailureText(item.commit_failure_reason)}</span>
                     ) : (
                         'No failure recorded'
                     )}

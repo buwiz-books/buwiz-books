@@ -476,3 +476,78 @@ async fn a_category_is_mapped_while_a_colleague_changes_the_accounts_of_the_busi
     })
     .await
 }
+
+#[laravel::test]
+async fn accounts_added_during_a_change_of_the_functional_currency_follow_it(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |mut books| {
+        let ws_id = books.ws_id;
+        let soap = json!({ "account_number": "60950", "name": "Soap", "account_type": "expense" });
+        let wax = json!({ "rows": [{ "account_number": "60951", "name": "Wax", "account_type": "expense" }] });
+        for (path, body, number, currency) in [
+            ("accounts", soap, "60950", "USD"),
+            ("accounts/import", wax, "60951", "SGD"),
+        ] {
+            // As when the functional currency changes: the business is locked, and then its accounts.
+            let lock_business = format!("BEGIN; SELECT id FROM workspaces WHERE id = '{ws_id}' FOR UPDATE");
+            books.colleague.batch(&lock_business).await?;
+            let change_currency = format!(
+                "UPDATE accounts SET currency_code = '{currency}' WHERE workspace_id = '{ws_id}';
+                 UPDATE workspaces SET functional_currency = '{currency}' WHERE id = '{ws_id}'"
+            );
+            let (added, changed) = tokio::join!(
+                books
+                    .app
+                    .post(format!("/w/two-people-co/{path}"))
+                    .acting_as(&books.owner)
+                    .json(body),
+                finish_once_waited_for(&mut books.colleague, 1, &change_currency),
+            );
+            changed?;
+            assert_eq!(added.status(), 201, "{path}: {}", added.text());
+            let stored: Option<String> = db::query!(
+                "SELECT currency_code FROM accounts WHERE workspace_id = {ws_id} AND account_number = {number}"
+            )
+            .scalar()
+            .await?;
+            assert_eq!(stored.as_deref(), Some(currency), "{path}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_chart_added_during_a_change_of_the_functional_currency_follows_it(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |mut books| {
+        let ws_id = books.ws_id;
+        // The chart brings this account back.
+        db::query!("DELETE FROM accounts WHERE workspace_id = {ws_id} AND account_number = '60200'")
+            .delete()
+            .await?;
+        // As when the functional currency changes: the business is locked, and then its accounts.
+        let lock_business = format!("BEGIN; SELECT id FROM workspaces WHERE id = '{ws_id}' FOR UPDATE");
+        books.colleague.batch(&lock_business).await?;
+        let change_currency = format!(
+            "UPDATE accounts SET currency_code = 'USD' WHERE workspace_id = '{ws_id}';
+             UPDATE workspaces SET functional_currency = 'USD' WHERE id = '{ws_id}'"
+        );
+        let (applied, changed) = tokio::join!(
+            books
+                .app
+                .post("/w/two-people-co/accounts/presets/apply")
+                .acting_as(&books.owner)
+                .json(json!({ "preset_id": "philippines_smb" })),
+            finish_once_waited_for(&mut books.colleague, 1, &change_currency),
+        );
+        changed?;
+        assert_eq!(applied.status(), 200, "{}", applied.text());
+        assert!(applied.json()["created"].as_u64() > Some(0), "{}", applied.json());
+        let currencies: Vec<String> =
+            db::query!("SELECT DISTINCT currency_code FROM accounts WHERE workspace_id = {ws_id}")
+                .select_as()
+                .await?;
+        assert_eq!(currencies, ["USD"]);
+        Ok(())
+    })
+    .await
+}

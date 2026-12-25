@@ -122,7 +122,6 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
 
         let child_power = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(parent_exp),
                 account_number: "60410".to_string(),
@@ -141,7 +140,6 @@ async fn test_category_activity_rollup_amended_draft_zero_net_and_cross_year(app
 
         let child_fiber = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(parent_exp),
                 account_number: "60420".to_string(),

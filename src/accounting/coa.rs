@@ -1154,18 +1154,19 @@ pub async fn preview_coa_preset(
 
 pub async fn apply_coa_preset_with_options(
     workspace_id: Uuid,
-    currency_code: &str,
     preset: CoaPreset,
     expected_plan_hash: Option<&str>,
     on_conflict: &str,
 ) -> laravel::Result<CoaPresetApplyResult> {
     assert_operational_write_allowed(workspace_id).await?;
-    let currency = normalize_currency(currency_code)?;
 
-    // Lock the workspace row so concurrent preset applications serialize.
-    let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
-        .scalar()
-        .await?;
+    // Lock the workspace row so concurrent preset applications and changes of the functional currency serialize.
+    let functional_currency: String =
+        db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
+            .scalar()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+    let currency = normalize_currency(&functional_currency)?;
 
     let plan = build_preset_plan(workspace_id, preset, on_conflict).await?;
     if let Some(expected) = expected_plan_hash

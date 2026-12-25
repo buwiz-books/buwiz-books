@@ -68,6 +68,10 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
         let period = json!({ "date_from": "2026-12-01", "date_to": "2026-12-31" });
         let webhook = |url: &str| json!({ "url": url, "events": ["journal.posted"] });
 
+        let staged_bank_import = json!({ "envelope_id": id, "item_ids": [id], "default_category_id": id });
+        let staged_reconciliation = json!({ "envelope_id": id, "reconciliation_id": id, "item_ids": [id] });
+        let upload_account = format!("ingestion/envelopes/{id}/financial-account");
+
         let mut one_sided = entry.clone();
         one_sided["lines"][1]["credit"] = json!("9.00");
         for (path, body) in [
@@ -77,12 +81,20 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
                 json!({ "date_from": "2026-12-31", "date_to": "2026-12-01" }),
             ),
             ("webhooks", webhook("https://127.0.0.1/hook")),
+            ("ingestion/bank-import-commits", staged_bank_import.clone()),
+            ("ingestion/reconciliation-commits", staged_reconciliation.clone()),
+            ("ingestion/compatibility/mode", json!({ "mode": "staging_default" })),
         ] {
             let refused = send(path, body).await;
             assert_eq!(refused.status(), 422, "{path}: {}", refused.text());
             assert_ne!(refused.json()["message"], "Server Error", "{path}");
             refused.assert_nothing_reported();
         }
+
+        let missing = send(&upload_account, json!({ "financial_account_id": id })).await;
+        missing.assert_status(404);
+        assert_eq!(missing.json()["message"], "This upload was not found.");
+        missing.assert_nothing_reported();
 
         let account = json!({ "name": "Soap", "account_type": "expense" });
         let saved = send("accounts", account.clone()).await;
@@ -114,11 +126,25 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
             }
         }
 
+        let mut answers = Vec::new();
+        // The import looks at the parent after it has read the other accounts, so only this column goes away.
+        let under_a_parent = json!({ "rows": [{ "account_number": "60960", "name": "Brush", "account_type": "expense",
+                                               "parent_id": saved }] });
+        database
+            .batch("ALTER TABLE accounts RENAME COLUMN parent_id TO parent_away")
+            .await?;
+        answers.push(("accounts/import", send("accounts/import", under_a_parent).await));
+        database
+            .batch("ALTER TABLE accounts RENAME COLUMN parent_away TO parent_id")
+            .await?;
+
         for table in [
             "journal_headers",
             "webhook_endpoints",
             "workspace_api_tokens",
             "category_mappings",
+            "ingestion_envelopes",
+            "ingestion_compatibility_modes",
         ] {
             database
                 .batch(&format!("ALTER TABLE {table} RENAME TO {table}_away"))
@@ -131,7 +157,6 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
                  ALTER TABLE accounts RENAME COLUMN is_system TO system_away",
             )
             .await?;
-        let mut answers = Vec::new();
         for (path, body) in [
             ("transactions", entry),
             ("transactions/financial-package", period),
@@ -158,6 +183,10 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
                 "accounts/presets/apply",
                 json!({ "preset_id": "general_small_business" }),
             ),
+            ("ingestion/bank-import-commits", staged_bank_import),
+            ("ingestion/reconciliation-commits", staged_reconciliation),
+            (&upload_account, json!({ "financial_account_id": id })),
+            ("ingestion/compatibility/mode", json!({ "mode": "shadow_staging" })),
         ] {
             answers.push((path, send(path, body).await));
         }

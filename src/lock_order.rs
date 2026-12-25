@@ -5,12 +5,12 @@
 //!
 //! 0. the workspace migration authority state row when an operational journal-writing writer
 //!    serializes with migration authority transitions,
-//! 1. the statement-extraction row for extraction-scoped commit writers,
+//! 1. the statement-extraction row for extraction-scoped commit writers, then the `statement-bridge` token of its file,
 //! 2. financial-account scope advisory token (multiple tokens are acquired in key order),
 //! 3. the financial-account row when the account itself is mutated,
 //! 4. an existing reconciliation row,
 //! 5. the workspace row used by period/currency guards, or as the `FOR NO KEY UPDATE` mutex of the rule domain and of
-//!    chart-of-accounts updates,
+//!    chart-of-accounts updates and bank imports,
 //! 6. business-rule rows, then proposal rows/control-plane payload rows,
 //! 7. ingestion compatibility and envelope rows,
 //! 8. staging-assignment advisory tokens for proposal application/feedback writers,
@@ -65,9 +65,10 @@
 //! transaction, and the lock table has no room for a token for each.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
-//! first in its transaction, before it looks for a read to reuse and inserts a new one. Staging takes
-//! `statement-bridge:{workspace}:{file hash}` after the level-1 extraction row and before the level-7 envelope rows, so
-//! that each read of a file sees the envelopes of the others. No transaction takes both tokens.
+//! first in its transaction, before it looks for a read to reuse and inserts a new one. Three
+//! writers take `statement-bridge:{workspace}:{file hash}` right after the level-1 extraction row and before the level-2
+//! financial-account token: the staging of a read, its import from the upload card, and the staged reconciliation commit.
+//! So each of them sees what the others did with another read of the file. No transaction takes both tokens.
 //!
 //! Migration onboarding transitions the workspace authority state while holding that level-0 row
 //! lock and revalidates the empty-ledger precondition inside the serialization point. Later
@@ -107,8 +108,8 @@ use laravel::db;
 use laravel::str::Uuid;
 use sha2::{Digest, Sha256};
 
-/// Serializes cooperative rule/proposal/feedback workspace writers and chart-of-accounts updates without blocking the
-/// foreign-key `FOR KEY SHARE` references emitted by child-row writes.
+/// Serializes cooperative rule/proposal/feedback workspace writers, chart-of-accounts updates and bank imports without
+/// blocking the foreign-key `FOR KEY SHARE` references emitted by child-row writes.
 pub(crate) async fn lock_workspace_no_key_update(workspace_id: Uuid) -> laravel::Result<()> {
     db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
         .statement()

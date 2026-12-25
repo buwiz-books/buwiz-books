@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::batch_item::failure_message;
+use crate::batch_item::refusal_message;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::parse_json;
 use crate::ingestion::bank_import_commit::{StagedBankImportCommitInput, StagedBankImportCommitService};
@@ -375,7 +375,7 @@ pub async fn store_bank_import_commit(auth: Auth<User>, request: Request) -> lar
             .into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -417,7 +417,7 @@ pub async fn store_reconciliation_commit(auth: Auth<User>, request: Request) -> 
             .into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -570,7 +570,7 @@ pub async fn envelopes_update_financial_account(
                 status @ (StatusCode::CONFLICT | StatusCode::NOT_FOUND) => status,
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             };
-            Ok((status, Json(json!({ "message": failure_message(err) }))).into_response())
+            Ok((status, Json(json!({ "message": refusal_message(err)? }))).into_response())
         }
     }
 }
@@ -881,7 +881,7 @@ pub async fn compatibility_update_mode(auth: Auth<User>, request: Request) -> la
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
                 "code": "ingestion_compatibility_mode_rejected",
-                "message": err.to_string(),
+                "message": refusal_message(err)?,
             })),
         )
             .into_response());

@@ -167,7 +167,7 @@ async fn a_linked_money_account_is_cash_without_a_subtype(_app: Application) -> 
                 is_vat_exempt: false,
                 default_atc_code: None,
             };
-            let account_id = AccountService::create(ws_id, "PHP", account).await?.id;
+            let account_id = AccountService::create(ws_id, account).await?.id;
             let link = CreateFinancialAccountInput {
                 account_id,
                 name: format!("My {kind}"),
@@ -300,7 +300,6 @@ async fn every_report_agrees_after_voids_and_reversals_across_months(app: Applic
             .id;
         let repairs = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(expenses),
                 account_number: "60110".into(),

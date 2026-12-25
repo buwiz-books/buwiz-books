@@ -19,6 +19,7 @@ use crate::accounting::{
     LedgerReadService, LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
 };
 use crate::batch_item;
+use crate::lock_order::lock_workspace_no_key_update;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Dimension, Party, WorkspaceRole};
 
@@ -1463,10 +1464,9 @@ impl LedgerTransferService {
         }
 
         // Serialize bank-import commits in a workspace so concurrent strong-reference
-        // checks cannot both pass before either journal insert becomes visible.
-        let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
-            .scalar()
-            .await?;
+        // checks cannot both pass before either journal insert becomes visible. The staged commit
+        // already has the envelope here, and a review of another row can refer to the workspace.
+        lock_workspace_no_key_update(ws_id).await?;
 
         let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let mut results = Vec::with_capacity(req.rows.len());

@@ -1,6 +1,8 @@
 use app::business_rules::scans::{ScanNote, explanation_request};
-use app::models::{User, encrypt_api_key, mask_api_key};
-use app::tenancy::with_admin_context;
+use app::ingestion::IngestionActor;
+use app::ingestion::manual_csv::{ManualCsvStagingService, ManualCsvUploadInput};
+use app::models::{User, WorkspaceRole, encrypt_api_key, mask_api_key};
+use app::tenancy::{with_admin_context, with_workspace_context};
 use laravel::db::{self, DatabaseError};
 use laravel::foundation::Application;
 use laravel::hash::Password;
@@ -81,25 +83,29 @@ async fn open_workspace(app: &Application, slug: &str) -> laravel::Result<(User,
 }
 
 /// Stages one bank line and returns the ID of its item.
-async fn stage_line(app: &Application, owner: &User, slug: &str) -> Value {
-    let upload = app
-        .post(format!("/w/{slug}/ingestion/uploads"))
-        .acting_as(owner)
-        .json(json!({
-            "ingestion_idempotency_key": slug,
-            "filename": "rules.csv",
-            "csv_content": "date,description,amount,reference,payee,currency,external_line_id\n\
-                            2026-12-01,HILLTOP FUEL,-54.20,REF-1,Hilltop,PHP,line-1\n",
-            "date_format": "YYYY-MM-DD",
-        }))
-        .await;
-    upload.assert_status(201);
-    let envelope_id = upload.json()["upload"]["envelope_id"].as_str().unwrap().to_string();
+async fn stage_line(app: &Application, owner: &User, ws_id: Uuid, slug: &str) -> laravel::Result<Value> {
+    let actor_id = owner.id as i64;
+    let input = ManualCsvUploadInput {
+        workspace_id: ws_id,
+        filename: Some("rules.csv".into()),
+        csv_bytes: b"date,description,amount,reference,payee,currency,external_line_id\n\
+                     2026-12-01,HILLTOP FUEL,-54.20,REF-1,Hilltop,PHP,line-1\n"
+            .to_vec(),
+        ingestion_idempotency_key: slug.into(),
+        financial_account_id: None,
+        date_format: "YYYY-MM-DD".into(),
+        positive_is_inflow: true,
+    };
+    let upload = with_workspace_context(ws_id, Some(actor_id), WorkspaceRole::Owner, async move |_ctx| {
+        ManualCsvStagingService::stage_upload(input, IngestionActor::user(actor_id, str::uuid())).await
+    })
+    .await?;
+    let envelope_id = upload.envelope_id;
     let items = app
         .get(format!("/w/{slug}/ingestion/items?envelope_id={envelope_id}"))
         .acting_as(owner)
         .await;
-    items.json()["items"][0]["id"].clone()
+    Ok(items.json()["items"][0]["id"].clone())
 }
 
 #[laravel::test]
@@ -134,7 +140,7 @@ async fn a_scan_over_the_ai_request_limit_keeps_its_result_without_a_call(app: A
     })
     .await?;
 
-    let item_id = stage_line(&app, &owner, "scan-limit").await;
+    let item_id = stage_line(&app, &owner, ws_id, "scan-limit").await?;
 
     let note = json!({ "outcome": "no_match", "evidence": "hilltop", "highlight": "no_match" }).to_string();
     let http = client::fake()
@@ -206,8 +212,8 @@ fn app_without_a_cache_table() -> Application {
 
 #[laravel::test(app = app_without_a_cache_table)]
 async fn a_scan_keeps_its_result_when_the_ai_requests_cannot_be_counted(app: Application) -> laravel::Result<()> {
-    let (owner, _) = open_workspace(&app, "scan-uncounted").await?;
-    let item_id = stage_line(&app, &owner, "scan-uncounted").await;
+    let (owner, ws_id) = open_workspace(&app, "scan-uncounted").await?;
+    let item_id = stage_line(&app, &owner, ws_id, "scan-uncounted").await?;
     let http = client::fake().prevent_stray_requests();
     let scan = async |explain: bool| {
         app.post("/w/scan-uncounted/rules/scans")

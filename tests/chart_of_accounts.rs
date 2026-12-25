@@ -11,6 +11,9 @@ use tokio::sync::oneshot;
 
 #[path = "support/external_database.rs"]
 mod external_database;
+#[path = "support/migration_state.rs"]
+mod migration_state;
+use migration_state::set_migration_state;
 
 async fn workspace(app: &Application, slug: &str) -> laravel::Result<(User, Uuid)> {
     let password = Password::from("ChartOfAccounts!2026");
@@ -505,5 +508,50 @@ async fn subtypes_are_stored_in_one_spelling(app: Application) -> laravel::Resul
         .await;
     imported.assert_status(201);
     assert_eq!(imported.json()["accounts"][0]["subtype"], "money_market");
+    Ok(())
+}
+
+#[laravel::test]
+async fn accounts_do_not_change_while_a_migration_freezes_the_business(app: Application) -> laravel::Result<()> {
+    let slug = "frozen-accounts";
+    let (owner, ws_id) = workspace(&app, slug).await?;
+    let soap = json!({ "name": "Soap", "account_type": "expense", "account_number": "60950" });
+    let soap_id = id_of(&add_account(&app, &owner, slug, soap.clone()).await);
+    let mapping: Option<Uuid> = db::query!("SELECT id FROM category_mappings WHERE workspace_id = {ws_id} LIMIT 1")
+        .scalar()
+        .await?;
+    let mapping = mapping.expect("a mapping of the preset");
+    set_migration_state(ws_id, "migration_trial", None).await?;
+
+    let target = json!({ "account_id": soap_id });
+    let targets = json!({ "mappings": [{ "id": mapping, "account_id": soap_id }] });
+    let account = format!("accounts/{soap_id}");
+    let active = format!("{account}/active");
+    for (method, path, body) in [
+        ("POST", "accounts", soap.clone()),
+        ("POST", "accounts/import", json!({ "rows": [soap.clone()] })),
+        (
+            "POST",
+            "accounts/presets/apply",
+            json!({ "preset_id": "philippines_smb" }),
+        ),
+        ("PUT", &account, soap),
+        ("PUT", &active, json!({ "is_active": false })),
+        ("PUT", &active, json!({ "is_active": true })),
+        ("DELETE", &account, json!({})),
+        ("PUT", &format!("category-mappings/{mapping}"), target),
+        ("PUT", "category-mappings", targets),
+    ] {
+        let url = format!("/w/{slug}/{path}");
+        let request = match method {
+            "POST" => app.post(url),
+            "PUT" => app.put(url),
+            _ => app.delete(url),
+        };
+        let refused = request.acting_as(&owner).json(body).await;
+        assert_eq!(refused.status(), 409, "{method} {path}: {}", refused.text());
+        let message = refused.json()["message"].to_string();
+        assert!(message.contains("hard-blocked"), "{method} {path}: {message}");
+    }
     Ok(())
 }

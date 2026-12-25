@@ -248,6 +248,11 @@ impl<'a> Books<'a> {
 
     /// Stores a statement that was already read, ready to be committed.
     async fn store_reading(&self, reading: Value) -> laravel::Result<Uuid> {
+        self.store_reading_of_file(reading, &str::uuid().to_string()).await
+    }
+
+    async fn store_reading_of_file(&self, reading: Value, file_sha256: &str) -> laravel::Result<Uuid> {
+        let file_sha256 = file_sha256.to_string();
         let page = PageInput {
             index: 0,
             width: 100,
@@ -263,7 +268,7 @@ impl<'a> Books<'a> {
             db::query!(
                 "INSERT INTO statement_extractions
                      (id, workspace_id, uploaded_by, file_sha256, filename, content_type, file_data, page_count)
-                 VALUES ({id}, {ws_id}, {owner_id}, {id}::text, 'statement.png', 'image/png', {file}, 1)"
+                 VALUES ({id}, {ws_id}, {owner_id}, {file_sha256}, 'statement.png', 'image/png', {file}, 1)"
             )
             .insert()
             .await?;
@@ -676,6 +681,68 @@ async fn a_committed_statement_stays_with_its_account_and_period(app: Applicatio
         assert_eq!(repeated["created"], false);
     }
     Ok(())
+}
+
+#[laravel::test]
+async fn another_read_of_a_file_is_not_imported_into_a_second_reconciliation(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "another-read").await?;
+    let savings = books.add_bank_account("10100", "Savings", "bank").await?;
+    let november = ["2026-11-01", "2026-11-30"];
+    let december = ["2026-12-01", "2026-12-31"];
+    let first = books.store_reading_of_file(november_reading(), "one-file").await?;
+    let second = books.store_reading_of_file(november_reading(), "one-file").await?;
+    let imported = books.commit_reading(first, books.fa_id, november).await;
+    assert_eq!(imported.status(), 200, "body: {}", imported.text());
+    let rec = id_of(&imported.json()["reconciliation_id"]);
+
+    let into = "This statement was already imported into Operating account, 2026-11-01 to 2026-11-30, \
+                from another read of the same file. Open that reconciliation, ";
+    let remove = "unmatch its lines, remove the statement with its lines, then import this one again.";
+    let assert_refused = |refused: TestResponse, next_step: String| {
+        assert_eq!(refused.status(), 409, "body: {}", refused.text());
+        let refused = refused.json();
+        assert_eq!(refused["message"], format!("{into}{next_step}"));
+        assert_eq!(refused["reconciliation_id"], rec.to_string());
+        assert_eq!(refused["redirect_url"], books.url(&format!("reconciliations/{rec}")));
+    };
+    assert_refused(books.commit_reading(second, savings, november).await, remove.into());
+    assert_refused(books.commit_reading(second, books.fa_id, december).await, remove.into());
+    let all = books.reconciliations().await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0]["statement_line_count"], 2);
+
+    let same = books.commit_reading(second, books.fa_id, november).await;
+    assert_eq!(same.status(), 422, "body: {}", same.text());
+    assert!(
+        same.text()
+            .contains("This reconciliation already has statement lines; remove them")
+    );
+    let repeated = books.commit_reading(first, books.fa_id, november).await;
+    assert_eq!(repeated.status(), 200, "body: {}", repeated.text());
+
+    set_reconciliation_status(rec, "completed").await?;
+    assert_refused(
+        books.commit_reading(second, savings, november).await,
+        format!("reopen it, {remove}"),
+    );
+    set_reconciliation_status(rec, "in_progress").await?;
+
+    books.remove_document(rec, true).await.assert_status(200);
+    let moved = books.commit_reading(second, savings, november).await;
+    assert_eq!(moved.status(), 200, "body: {}", moved.text());
+    assert_eq!(moved.json()["created"], true);
+    assert_eq!(moved.json()["lines_added"], 2);
+    Ok(())
+}
+
+async fn set_reconciliation_status(rec: Uuid, status: &'static str) -> laravel::Result<()> {
+    with_admin_context(async move || {
+        db::query!("UPDATE reconciliations SET status = {status} WHERE id = {rec}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await
 }
 
 #[laravel::test]

@@ -1,6 +1,7 @@
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -425,19 +426,7 @@ impl StatementExtractionBridge {
         }
 
         // The upload card imports a read without its staged lines, so another read of the file repeats them.
-        let imported_read: Option<Uuid> = db::query!(
-            "SELECT read.id FROM statement_extractions read
-             WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {payload_sha256}
-               AND read.id <> {extraction_id}
-               AND (read.reconciliation_id IS NOT NULL OR EXISTS (
-                   SELECT 1 FROM ingestion_items line
-                   WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
-                     AND line.commit_state = 'statement_line_committed'
-               ))
-             ORDER BY read.created_at DESC, read.id DESC LIMIT 1"
-        )
-        .scalar()
-        .await?;
+        let imported_read = other_imported_read(workspace_id, extraction_id, &payload_sha256).await?;
 
         let mut line_plans = Vec::new();
         if hard_errors.is_empty()
@@ -662,14 +651,106 @@ impl StatementExtractionBridge {
     }
 }
 
-/// Staging and importing the reads of one file run one after another, so each one sees the others. The caller holds the
-/// row of its own read.
+/// Staging, importing and committing the reads of one file run one after another, so each one sees the others. The caller
+/// holds the row of its own read.
 pub(crate) async fn lock_reads_of_file(workspace_id: Uuid, file_sha256: &str) -> laravel::Result<()> {
     let lock_key = format!("statement-bridge:{workspace_id}:{file_sha256}");
     db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
         .statement()
         .await?;
     Ok(())
+}
+
+/// The newest other read of a file that has lines in a reconciliation. The caller holds `lock_reads_of_file`.
+pub(crate) async fn other_imported_read(
+    workspace_id: Uuid,
+    extraction_id: Uuid,
+    file_sha256: &str,
+) -> laravel::Result<Option<Uuid>> {
+    db::query!(
+        "SELECT read.id FROM statement_extractions read
+         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
+           AND read.id <> {extraction_id}
+           AND (read.reconciliation_id IS NOT NULL OR EXISTS (
+               SELECT 1 FROM ingestion_items line
+               WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
+                 AND line.commit_state = 'statement_line_committed'
+           ))
+         ORDER BY read.created_at DESC, read.id DESC LIMIT 1"
+    )
+    .scalar()
+    .await
+}
+
+/// A reconciliation that has another read of a file.
+#[derive(db::FromRow)]
+pub(crate) struct OtherImport {
+    pub(crate) reconciliation_id: Uuid,
+    account_name: String,
+    status: String,
+    statement_start_date: Date,
+    statement_end_date: Date,
+    has_committed_lines: bool,
+}
+
+impl OtherImport {
+    pub(crate) fn message(&self) -> String {
+        let imported = format!(
+            "This statement was already imported into {}, {} to {}, from another read of the same file.",
+            self.account_name, self.statement_start_date, self.statement_end_date
+        );
+        // Lines that were committed from staging cannot be removed with the statement.
+        if self.has_committed_lines {
+            return format!(
+                "{imported} Its lines were committed from the review list and stay there, \
+                 so continue in that reconciliation."
+            );
+        }
+        let reopen = if self.status == "in_progress" {
+            ""
+        } else {
+            "reopen it, "
+        };
+        format!(
+            "{imported} Open that reconciliation, {reopen}unmatch its lines, remove the statement with its lines, \
+             then import this one again."
+        )
+    }
+}
+
+/// The reconciliation other than `target` that has another read of a file. All the other reads count, not only the newest
+/// one, which can be in `target` itself. The caller holds `lock_reads_of_file`.
+pub(crate) async fn other_import_elsewhere(
+    workspace_id: Uuid,
+    extraction_id: Uuid,
+    file_sha256: &str,
+    target: Option<Uuid>,
+) -> laravel::Result<Option<OtherImport>> {
+    db::query!(
+        "SELECT rec.id AS reconciliation_id, account.name AS account_name, rec.status,
+                rec.statement_start_date, rec.statement_end_date,
+                EXISTS (
+                    SELECT 1 FROM ingestion_items item
+                    JOIN statement_lines line
+                      ON line.workspace_id = item.workspace_id AND line.id = item.committed_statement_line_id
+                    WHERE item.workspace_id = read.workspace_id AND item.extraction_id = read.id
+                      AND item.commit_state = 'statement_line_committed' AND line.reconciliation_id = rec.id
+                ) AS has_committed_lines
+         FROM statement_extractions read
+         JOIN reconciliations rec
+           ON rec.workspace_id = read.workspace_id
+          AND (rec.id = read.reconciliation_id OR EXISTS (
+              SELECT 1 FROM statement_lines line
+              WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
+                AND line.reconciliation_id = rec.id
+          ))
+         JOIN financial_accounts account ON account.workspace_id = rec.workspace_id AND account.id = rec.financial_account_id
+         WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
+           AND read.id <> {extraction_id} AND rec.id IS DISTINCT FROM {target}
+         ORDER BY read.created_at DESC, read.id DESC, rec.id LIMIT 1"
+    )
+    .select_one_as()
+    .await
 }
 
 /// Sends the open staged lines of the other reads of a file to review, after one read was imported without its staged

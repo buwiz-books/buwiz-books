@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use laravel::db;
+use laravel::db::{self, DatabaseError};
 use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 
@@ -161,38 +161,35 @@ impl AccountService {
         Ok(ids.into_iter().collect())
     }
 
-    pub async fn create(
-        workspace_id: Uuid,
-        functional_currency: &str,
-        mut input: CreateAccountInput,
-    ) -> laravel::Result<Account> {
+    pub async fn create(workspace_id: Uuid, mut input: CreateAccountInput) -> laravel::Result<Account> {
         assert_operational_write_allowed(workspace_id).await?;
         input.subtype = normalize_subtype(input.subtype.as_deref());
-        Self::create_unchecked(workspace_id, functional_currency, input).await
+        Self::create_unchecked(workspace_id, input).await
     }
 
     pub(crate) async fn create_with_migration_authority(
         workspace_id: Uuid,
-        functional_currency: &str,
         input: CreateAccountInput,
         _authority: &MigrationProductionWriteAuthority,
     ) -> laravel::Result<Account> {
-        Self::create_unchecked(workspace_id, functional_currency, input).await
+        Self::create_unchecked(workspace_id, input).await
     }
 
-    async fn create_unchecked(
-        workspace_id: Uuid,
-        functional_currency: &str,
-        input: CreateAccountInput,
-    ) -> laravel::Result<Account> {
+    async fn create_unchecked(workspace_id: Uuid, input: CreateAccountInput) -> laravel::Result<Account> {
         let normal_balance = normal_balance_for_type(&input.account_type)?;
-        let currency = normalize_currency(input.currency_code.as_deref().unwrap_or(functional_currency))?;
         let name = input.name.trim().to_string();
         if name.is_empty() {
             return Err(laravel::Error::msg("Account name is required"));
         }
         check_vat_labels(input.vat_classification.as_deref(), input.is_vat_exempt)?;
         check_atc_code(input.default_atc_code.as_deref())?;
+        // Before the other accounts, because a change of the functional currency locks them in this order too.
+        let functional_currency: String =
+            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR SHARE")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+        let currency = normalize_currency(input.currency_code.as_deref().unwrap_or(&functional_currency))?;
 
         if let Some(parent_id) = input.parent_id {
             Self::validate_parent(workspace_id, None, parent_id, &input.account_type).await?;
@@ -254,20 +251,18 @@ impl AccountService {
         Ok(account)
     }
 
-    pub async fn import_atomic(
-        workspace_id: Uuid,
-        functional_currency: &str,
-        rows: Vec<ImportAccountRowInput>,
-    ) -> laravel::Result<Vec<Account>> {
+    pub async fn import_atomic(workspace_id: Uuid, rows: Vec<ImportAccountRowInput>) -> laravel::Result<Vec<Account>> {
         assert_operational_write_allowed(workspace_id).await?;
         if rows.is_empty() {
             return Err(laravel::Error::msg("At least one account row is required"));
         }
 
         // Serialize concurrent chart-of-accounts mutations for this workspace.
-        let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
-            .scalar()
-            .await?;
+        let functional_currency: String =
+            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
 
         #[derive(laravel::db::FromRow)]
         struct ExistingRow {
@@ -353,7 +348,7 @@ impl AccountService {
             let normal_balance = normal_balance_for_type(&account_type)
                 .map_err(|e| laravel::Error::msg(format!("Row {row_num}: {e}")))?;
 
-            let currency = normalize_currency(row.currency_code.as_deref().unwrap_or(functional_currency))
+            let currency = normalize_currency(row.currency_code.as_deref().unwrap_or(&functional_currency))
                 .map_err(|e| laravel::Error::msg(format!("Row {row_num}: {e}")))?;
 
             let is_active = match row.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -496,7 +491,14 @@ impl AccountService {
                 if let Some(pid) = resolved_parent {
                     Self::validate_parent(workspace_id, None, pid, &item.account_type)
                         .await
-                        .map_err(|e| laravel::Error::msg(format!("Row {}: {e}", item.row_num)))?;
+                        .map_err(|e| {
+                            // A failure of the database keeps its type, so that it goes to the log.
+                            if e.is::<DatabaseError>() {
+                                e
+                            } else {
+                                laravel::Error::msg(format!("Row {}: {e}", item.row_num))
+                            }
+                        })?;
                 }
 
                 let id = str::uuid();

@@ -26,7 +26,7 @@ use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
 use crate::statement_reading::StatementReading;
-use crate::statement_reading::bridge::{lock_reads_of_file, mark_lines_of_other_reads};
+use crate::statement_reading::bridge::{lock_reads_of_file, mark_lines_of_other_reads, other_import_elsewhere};
 use crate::statement_reading::extraction::StatementExtraction;
 use crate::statement_reading::pdf::{prepare_pdf, read_text_layer_for_manual_metadata};
 use crate::tenancy::with_workspace_context;
@@ -1892,6 +1892,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         let mut fa_choice = override_fa_id;
         let mut start_choice = override_start;
         let mut end_choice = override_end;
+        let mut adds_lines = true;
         if let Some(rec_id) = committed_reconciliation_id {
             let linked: LinkedReconciliationRow = db::query!(
                 "SELECT r.financial_account_id, fa.name AS account_name, r.status,
@@ -1952,6 +1953,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
                     message: format!("{already_imported}, which is finalized{next_step}"),
                 }));
             }
+            adds_lines = missing_lines > 0;
             fa_choice = Some(linked.financial_account_id);
             start_choice = Some(linked.statement_start_date);
             end_choice = Some(linked.statement_end_date);
@@ -2017,17 +2019,29 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
             return Err(laravel::Error::msg("Financial account not found"));
         };
 
-        let (rec_id, created) = if let Some(rec_id) = committed_reconciliation_id {
-            (rec_id, false)
-        } else if let Some(rec) =
-            ReconciliationService::find_reconciliation_for_period(ws_id, fa_id, start_date, end_date).await?
-        {
-            if rec.status != "in_progress" {
+        let existing_rec_id = if committed_reconciliation_id.is_some() {
+            committed_reconciliation_id
+        } else {
+            let existing =
+                ReconciliationService::find_reconciliation_for_period(ws_id, fa_id, start_date, end_date).await?;
+            if existing.as_ref().is_some_and(|rec| rec.status != "in_progress") {
                 return Err(laravel::Error::msg(
                     "A finalized reconciliation already exists for this account and statement period",
                 ));
             }
-            (rec.id, false)
+            existing.map(|rec| rec.id)
+        };
+        if adds_lines
+            && let Some(other) = other_import_elsewhere(ws_id, extraction_id, &file_sha256, existing_rec_id).await?
+        {
+            return Ok(Err(ExtractionCommitRejection::AlreadyImported {
+                reconciliation_id: other.reconciliation_id,
+                message: other.message(),
+            }));
+        }
+
+        let (rec_id, created) = if let Some(rec_id) = existing_rec_id {
+            (rec_id, false)
         } else {
             let extracted_opening = extraction
                 .balances

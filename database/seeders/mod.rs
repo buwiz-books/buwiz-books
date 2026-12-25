@@ -2133,7 +2133,6 @@ async fn ensure_child_account(
 
     let created = AccountService::create(
         workspace_id,
-        functional_currency,
         CreateAccountInput {
             parent_id: Some(parent_id),
             account_number: account_number.to_string(),

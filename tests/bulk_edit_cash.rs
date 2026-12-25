@@ -205,7 +205,7 @@ async fn books(app: &Application) -> Books {
                 is_vat_exempt: Default::default(),
                 default_atc_code: None,
             };
-            ids.push(AccountService::create(ws_id, "PHP", input).await?.id);
+            ids.push(AccountService::create(ws_id, input).await?.id);
         }
         let accounts = AccountService::list(ws_id).await?;
         for number in ["60400", "60200"] {

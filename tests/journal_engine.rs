@@ -1731,7 +1731,6 @@ async fn coa_hierarchy_category_mapping_guards_and_http_rbac(app: Application) -
         // Mismatched parent account_type rejected
         let bad_child = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(bank_id),
                 account_number: "49999".into(),
@@ -1755,7 +1754,6 @@ async fn coa_hierarchy_category_mapping_guards_and_http_rbac(app: Application) -
         // Valid child + cycle detection
         let child = AccountService::create(
             ws_id,
-            "PHP",
             CreateAccountInput {
                 parent_id: Some(bank_id),
                 account_number: "10210".into(),

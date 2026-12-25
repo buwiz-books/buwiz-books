@@ -28,7 +28,8 @@ use std::collections::HashMap;
 
 #[path = "support/external_database.rs"]
 mod external_database;
-use external_database::raw_postgres::{PgConnection, query_scalar};
+use external_database::finish_once_waited_for;
+use external_database::raw_postgres::PgConnection;
 
 #[path = "support/migration_state.rs"]
 mod migration_state;
@@ -2323,27 +2324,6 @@ async fn in_own_database(
     outcome
 }
 
-/// Runs `last_words` in the colleague's open transaction and commits it, once `count` others wait for a lock.
-async fn finish_once_waited_for(colleague: &mut PgConnection, count: i64, last_words: &str) -> laravel::Result<()> {
-    for _ in 0..500 {
-        // A transaction keeps seeing the connections of its first look, unless it clears them.
-        colleague.batch("SELECT pg_stat_clear_snapshot()").await?;
-        let waiting: i64 = query_scalar(
-            "SELECT COUNT(*) FROM pg_stat_activity
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(colleague)
-        .await?;
-        if waiting == count {
-            colleague.batch(last_words).await?;
-            return Ok(colleague.batch("COMMIT").await?);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    colleague.batch("ROLLBACK").await?;
-    Err(laravel::Error::msg("nobody waited for the open transaction"))
-}
-
 /// The SQL that opens a transaction and takes the lock that `key` names.
 fn hold_key(key: &str) -> String {
     format!("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('{key}', 0))")
@@ -2766,6 +2746,255 @@ async fn an_import_and_the_staging_of_another_read_at_the_same_moment_leave_a_ma
         staged?;
         assert_eq!(imported.status(), 200, "body: {}", imported.text());
         assert_eq!(lines_waiting_after_an_import(ws_id, second).await?, 2);
+        Ok(())
+    })
+    .await
+}
+
+/// Sets the staged lines of a read ready to commit. Returns their envelope and their IDs.
+async fn ready_to_commit(ws_id: Uuid, owner: i64, extraction_id: Uuid) -> laravel::Result<(Uuid, Vec<Uuid>)> {
+    let item_ids = staged_line_ids(ws_id, extraction_id).await?;
+    let ids = item_ids.clone();
+    let envelope_id = with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+        let actor = IngestionActor::user(owner, str::uuid());
+        for item_id in ids {
+            IngestionService::transition_review_state(ws_id, item_id, ReviewState::Ready, actor, None).await?;
+            IngestionService::transition_commit_state(ws_id, item_id, CommitState::ReadyToCommit, actor, None).await?;
+        }
+        db::query!(
+            "SELECT id FROM ingestion_envelopes
+             WHERE workspace_id = {ws_id} AND source_extraction_id = {extraction_id}"
+        )
+        .scalar()
+        .await
+    })
+    .await?
+    .expect("envelope");
+    Ok((envelope_id, item_ids))
+}
+
+async fn permit_staged_commits(ws_id: Uuid, owner: i64) -> laravel::Result<()> {
+    with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+        let actor = IngestionActor::user(owner, str::uuid());
+        for mode in [CompatibilityMode::ShadowStaging, CompatibilityMode::StagingOptional] {
+            CompatibilityService::set_mode(ws_id, WorkspaceRole::Owner, mode, actor, None).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn november_reconciliation(ws_id: Uuid, account_id: Uuid) -> laravel::Result<Uuid> {
+    let id = str::uuid();
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO reconciliations
+             (id, workspace_id, financial_account_id, statement_start_date, statement_end_date, statement_ending_balance)
+             VALUES ({id}, {ws_id}, {account_id}, '2026-11-01', '2026-11-30', 0)"
+        )
+        .insert()
+        .await
+    })
+    .await?;
+    Ok(id)
+}
+
+async fn statement_line_count(ws_id: Uuid) -> laravel::Result<i64> {
+    with_admin_context(async move || {
+        Ok(
+            db::query!("SELECT COUNT(*) FROM statement_lines WHERE workspace_id = {ws_id}")
+                .scalar()
+                .await?
+                .unwrap_or(0),
+        )
+    })
+    .await
+}
+
+const ANOTHER_READ_IMPORTED: &str = "Another read of this statement file is already imported into a reconciliation, \
+                                     so these lines were not added a second time. Reject them.";
+
+#[laravel::test]
+async fn staged_lines_are_refused_after_another_read_of_the_file_is_imported(app: Application) -> laravel::Result<()> {
+    let slug = "statement-staged-after-import";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    permit_staged_commits(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+    let other_file = upload(ws_id, owner, &png(400, 501), false).await?;
+    StatementReading::run(ws_id, other_file).await?;
+    stage(ws_id, other_file).await?;
+
+    let import = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": first, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(import.status(), 200, "body: {}", import.text());
+    let reconciliation_id = import.json()["reconciliation_id"].clone();
+    let commit = async |read: Uuid| {
+        let (envelope_id, item_ids) = ready_to_commit(ws_id, owner, read).await?;
+        Ok::<_, laravel::Error>(
+            app.post(format!("/w/{slug}/ingestion/reconciliation-commits"))
+                .acting_as(&owner_user)
+                .json(json!({
+                    "envelope_id": envelope_id,
+                    "reconciliation_id": reconciliation_id,
+                    "item_ids": item_ids,
+                }))
+                .await,
+        )
+    };
+
+    let refused = commit(second).await?;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    assert_eq!(refused.json()["message"], json!(ANOTHER_READ_IMPORTED));
+    assert_eq!(statement_line_count(ws_id).await?, 2);
+
+    let equal_rows = commit(other_file).await?;
+    assert_eq!(equal_rows.status(), 200, "body: {}", equal_rows.text());
+    assert_eq!(equal_rows.json()["commit"]["inserted"], json!(2));
+    assert_eq!(statement_line_count(ws_id).await?, 4);
+
+    stage(ws_id, first).await?;
+    let own_lines = commit(first).await?;
+    assert_eq!(own_lines.status(), 200, "body: {}", own_lines.text());
+    assert_eq!(own_lines.json()["commit"]["existing"], json!(2));
+    assert_eq!(statement_line_count(ws_id).await?, 4);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_read_is_not_imported_elsewhere_after_staged_lines_of_the_file_are_committed(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "statement-import-after-staged";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    let account_id = create_financial_account(ws_id, owner).await?;
+    permit_staged_commits(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+    let first = upload(ws_id, owner, &original, false).await?;
+    StatementReading::run(ws_id, first).await?;
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+    let (envelope_id, item_ids) = ready_to_commit(ws_id, owner, second).await?;
+    let reconciliation_id = november_reconciliation(ws_id, account_id).await?;
+    let committed = app
+        .post(format!("/w/{slug}/ingestion/reconciliation-commits"))
+        .acting_as(&owner_user)
+        .json(json!({
+            "envelope_id": envelope_id,
+            "reconciliation_id": reconciliation_id,
+            "item_ids": item_ids,
+        }))
+        .await;
+    assert_eq!(committed.status(), 200, "body: {}", committed.text());
+
+    let refused = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({
+            "extraction_id": first,
+            "commit": true,
+            "auto_match": false,
+            "statement_start_date": "2026-12-01",
+            "statement_end_date": "2026-12-31",
+        }))
+        .await;
+    assert_eq!(refused.status(), 409, "body: {}", refused.text());
+    let refused = refused.json();
+    assert_eq!(refused["reconciliation_id"], reconciliation_id.to_string());
+    let message = refused["message"].as_str().expect("message");
+    assert!(
+        message.ends_with(
+            "Its lines were committed from the review list and stay there, so continue in that reconciliation."
+        ),
+        "{message}"
+    );
+    assert_eq!(statement_line_count(ws_id).await?, 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_import_and_a_staged_commit_of_two_reads_at_the_same_moment_store_the_lines_once(
+    _app: Application,
+) -> laravel::Result<()> {
+    let slug = "statement-import-while-committed";
+    in_own_database(slug, async |app, ws_id, owner, mut colleague| {
+        let account_id = create_financial_account(ws_id, owner).await?;
+        permit_staged_commits(ws_id, owner).await?;
+        let reconciliation_id = november_reconciliation(ws_id, account_id).await?;
+        let owner_user = User::find_or_fail(owner as u64).await?;
+        let _queue = queue::fake();
+        let _http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                openai_reply(&november_page().to_string()),
+            )
+            .prevent_stray_requests();
+        let original = png(400, 500);
+        let first = upload(ws_id, owner, &original, false).await?;
+        StatementReading::run(ws_id, first).await?;
+        let second = upload(ws_id, owner, &original, true).await?;
+        StatementReading::run(ws_id, second).await?;
+        stage(ws_id, second).await?;
+        let (envelope_id, item_ids) = ready_to_commit(ws_id, owner, second).await?;
+
+        let file_sha256 = hex::encode(Sha256::digest(&original));
+        colleague
+            .batch(&hold_key(&format!("statement-bridge:{ws_id}:{file_sha256}")))
+            .await?;
+        let import = async {
+            app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+                .acting_as(&owner_user)
+                .json(json!({ "extraction_id": first, "commit": true, "auto_match": false }))
+                .await
+        };
+        let commit = async {
+            app.post(format!("/w/{slug}/ingestion/reconciliation-commits"))
+                .acting_as(&owner_user)
+                .json(json!({
+                    "envelope_id": envelope_id,
+                    "reconciliation_id": reconciliation_id,
+                    "item_ids": item_ids,
+                }))
+                .await
+        };
+        let (imported, committed, released) =
+            tokio::join!(import, commit, finish_once_waited_for(&mut colleague, 2, ""));
+        released?;
+        let statuses = [imported.status().as_u16(), committed.status().as_u16()];
+        assert!(
+            matches!(statuses, [200, 422] | [422, 200]),
+            "{} {}",
+            imported.text(),
+            committed.text()
+        );
+        assert_eq!(statement_line_count(ws_id).await?, 2);
         Ok(())
     })
     .await
