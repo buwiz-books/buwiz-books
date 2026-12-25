@@ -687,10 +687,18 @@ pub(crate) struct PrintedLine {
     pub(crate) amount: Decimal,
 }
 
-/// The lines of a read that another read of its file already added to the account, each with the reconciliation that has
-/// it. `printed` holds all the lines of the read. Those that are not stored yet are paired in their order with the stored
-/// lines, one to one, so of two equal lines the second one is new when the books have one. The lines in `target` do not
-/// count. The caller holds `lock_reads_of_file`.
+/// A stored line of another read that is the partner of a line.
+pub(crate) struct AddedLine {
+    pub(crate) reconciliation_id: Uuid,
+    /// The description of the stored line, when it is not the one of its partner.
+    pub(crate) other_text: Option<String>,
+}
+
+/// The lines of a read that another read of its file already added to the account, by their index. `printed` holds all
+/// the lines of the read. Those that are not stored yet are paired one to one with the stored lines of the same date and
+/// amount: first those with the same text, `target` before other reconciliations, then the others in print order,
+/// because two reads can spell one printed line differently. A line without a partner is new. The caller holds
+/// `lock_reads_of_file`.
 pub(crate) async fn lines_added_by_other_reads(
     workspace_id: Uuid,
     financial_account_id: Uuid,
@@ -698,7 +706,7 @@ pub(crate) async fn lines_added_by_other_reads(
     file_sha256: &str,
     mut printed: Vec<PrintedLine>,
     target: Option<Uuid>,
-) -> laravel::Result<BTreeMap<i32, Uuid>> {
+) -> laravel::Result<BTreeMap<i32, AddedLine>> {
     #[derive(db::FromRow)]
     struct StoredLineRow {
         extraction_id: Uuid,
@@ -709,41 +717,57 @@ pub(crate) async fn lines_added_by_other_reads(
         amount: Decimal,
     }
 
+    // A stored line loses its page when the document is removed, so the place comes from the read.
     let stored: Vec<StoredLineRow> = db::query!(
         "SELECT line.extraction_id, line.external_id, line.reconciliation_id, line.transaction_date, line.description,
                 line.amount
          FROM statement_extractions read
          JOIN statement_lines line ON line.workspace_id = read.workspace_id AND line.extraction_id = read.id
          JOIN reconciliations rec ON rec.workspace_id = line.workspace_id AND rec.id = line.reconciliation_id
+         CROSS JOIN LATERAL (SELECT substring(line.external_id FROM ':line:([0-9]+)$') AS position) place
          WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
            AND rec.financial_account_id = {financial_account_id}
-         ORDER BY read.created_at, read.id, line.id"
+         ORDER BY (read.result #>> ARRAY['lines', place.position, 'page'])::int, place.position::int,
+                  read.created_at, read.id, line.id"
     )
     .select_as()
     .await?;
     let (own, others): (Vec<_>, Vec<_>) = stored.into_iter().partition(|line| line.extraction_id == extraction_id);
     let own: HashSet<String> = own.into_iter().filter_map(|line| line.external_id).collect();
-    let mut open: HashMap<(Date, String), Vec<(Decimal, Uuid)>> = HashMap::new();
+    let mut open: HashMap<Date, Vec<(String, StoredLineRow)>> = HashMap::new();
     for line in others {
-        if Some(line.reconciliation_id) != target {
-            open.entry((line.transaction_date, line.description))
-                .or_default()
-                .push((line.amount, line.reconciliation_id));
-        }
+        let text = normalize_extraction_text(&line.description);
+        open.entry(line.transaction_date).or_default().push((text, line));
     }
 
+    printed.retain(|line| !own.contains(&format!("extraction:{extraction_id}:line:{}", line.index)));
     printed.sort_by_key(|line| line.index);
+    let mut unpaired: Vec<(String, PrintedLine)> = printed
+        .into_iter()
+        .map(|line| (normalize_extraction_text(&line.description), line))
+        .collect();
     let mut added = BTreeMap::new();
-    for line in printed {
-        if own.contains(&format!("extraction:{extraction_id}:line:{}", line.index)) {
-            continue;
-        }
-        let key = (line.transaction_date, line.description.trim().to_string());
-        if let Some(equal) = open.get_mut(&key)
-            && let Some(position) = equal.iter().position(|(amount, _)| *amount == line.amount)
-        {
-            added.insert(line.index, equal.remove(position).1);
-        }
+    for (same_text, in_target) in [(true, true), (true, false), (false, false)] {
+        unpaired.retain(|(text, line)| {
+            let Some(candidates) = open.get_mut(&line.transaction_date) else {
+                return true;
+            };
+            let partner = candidates.iter().position(|(stored_text, stored)| {
+                stored.amount == line.amount
+                    && (!same_text || stored_text == text)
+                    && (!in_target || Some(stored.reconciliation_id) == target)
+            });
+            let Some(partner) = partner else {
+                return true;
+            };
+            let (_, stored) = candidates.remove(partner);
+            let partner = AddedLine {
+                reconciliation_id: stored.reconciliation_id,
+                other_text: (!same_text).then_some(stored.description),
+            };
+            added.insert(line.index, partner);
+            false
+        });
     }
     Ok(added)
 }
@@ -755,7 +779,7 @@ pub(crate) struct OtherImport {
     status: String,
     statement_start_date: Date,
     statement_end_date: Date,
-    has_committed_lines: bool,
+    pub(crate) has_committed_lines: bool,
     has_ignored_lines: bool,
     has_document: bool,
 }
@@ -804,11 +828,18 @@ impl OtherImport {
     }
 
     /// Why a line is not added a second time.
-    pub(crate) fn line_message(&self) -> String {
-        format!(
-            "Another read of this file already added this line to {}, so it was not added again.",
-            self.place()
-        )
+    pub(crate) fn line_message(&self, other_text: Option<&str>) -> String {
+        let place = self.place();
+        match other_text {
+            None => {
+                format!("Another read of this file already added this line to {place}, so it was not added again.")
+            }
+            Some(text) => format!(
+                "Another read of this file already added a line with this date and amount to {place}: \"{text}\". \
+                 It was not added again. If this is a different line, add it with Import Statement CSV on the page of \
+                 the reconciliation."
+            ),
+        }
     }
 
     /// Why a read is not imported next to this one, and what to do. Each step is one that the reconciliation page has.

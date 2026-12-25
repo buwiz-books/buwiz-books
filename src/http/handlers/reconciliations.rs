@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::auth::{Auth, Authorizable};
 use laravel::db::{self, DatabaseError};
@@ -27,7 +27,7 @@ use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
 use crate::statement_reading::StatementReading;
 use crate::statement_reading::bridge::{
-    OtherImport, PrintedLine, lines_added_by_other_reads, lock_reads_of_file, mark_lines_of_other_reads,
+    AddedLine, OtherImport, PrintedLine, lines_added_by_other_reads, lock_reads_of_file, mark_lines_of_other_reads,
 };
 use crate::statement_reading::extraction::StatementExtraction;
 use crate::statement_reading::pdf::{prepare_pdf, read_text_layer_for_manual_metadata};
@@ -1766,6 +1766,7 @@ struct StoredExtractionPageRow {
 struct LinkedReconciliationRow {
     financial_account_id: Uuid,
     account_name: String,
+    account_kind: String,
     status: String,
     statement_start_date: Date,
     statement_end_date: Date,
@@ -1811,12 +1812,28 @@ enum ExtractionCommitRejection {
     AlreadyImported { reconciliation_id: Uuid, message: String },
 }
 
-/// How many of the first `read_lines` lines of a statement are not in the reconciliation, by their external id.
+/// The lines of a read as they are stored in an account of this kind.
+fn printed_lines(extraction: &StatementExtraction, account_kind: &str) -> laravel::Result<Vec<PrintedLine>> {
+    (0..)
+        .zip(&extraction.lines)
+        .map(|(index, line)| {
+            Ok(PrintedLine {
+                index,
+                transaction_date: line.transaction_date,
+                description: line.description.clone(),
+                amount: statement_line_amount(account_kind, parse_strict_decimal(&line.amount)?),
+            })
+        })
+        .collect()
+}
+
+/// How many of the first `read_lines` lines of a read a reconciliation has neither from this read nor from another read of the file.
 async fn missing_statement_lines(
     ws_id: Uuid,
     rec_id: Uuid,
     extraction_id: Uuid,
     read_lines: usize,
+    added: &BTreeMap<i32, AddedLine>,
 ) -> laravel::Result<usize> {
     let present: Vec<String> = db::query!(
         "SELECT external_id FROM statement_lines
@@ -1825,8 +1842,12 @@ async fn missing_statement_lines(
     .select_as()
     .await?;
     let present: HashSet<String> = present.into_iter().collect();
-    Ok((0..read_lines)
-        .filter(|index| !present.contains(&format!("extraction:{extraction_id}:line:{index}")))
+    Ok((0..)
+        .take(read_lines)
+        .filter(|index| {
+            !present.contains(&format!("extraction:{extraction_id}:line:{index}"))
+                && added.get(index).is_none_or(|line| line.reconciliation_id != rec_id)
+        })
         .count())
 }
 
@@ -1896,7 +1917,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         let mut end_choice = override_end;
         if let Some(rec_id) = committed_reconciliation_id {
             let linked: LinkedReconciliationRow = db::query!(
-                "SELECT r.financial_account_id, fa.name AS account_name, r.status,
+                "SELECT r.financial_account_id, fa.name AS account_name, fa.account_kind, r.status,
                         r.statement_start_date, r.statement_end_date
                  FROM reconciliations r
                  JOIN financial_accounts fa ON fa.id = r.financial_account_id
@@ -1921,8 +1942,16 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
                 }));
             }
             let has_document = ReconciliationService::has_statement_document(ws_id, rec_id).await?;
-            let read_lines = stored_extraction.as_ref().map_or(0, |extraction| extraction.lines.len());
-            let missing_lines = missing_statement_lines(ws_id, rec_id, extraction_id, read_lines).await?;
+            let printed = match &stored_extraction {
+                Some(extraction) => printed_lines(extraction, &linked.account_kind)?,
+                None => Vec::new(),
+            };
+            let read_lines = printed.len();
+            let account_id = linked.financial_account_id;
+            let added =
+                lines_added_by_other_reads(ws_id, account_id, extraction_id, &file_sha256, printed, Some(rec_id))
+                    .await?;
+            let missing_lines = missing_statement_lines(ws_id, rec_id, extraction_id, read_lines, &added).await?;
             if has_document && missing_lines == 0 {
                 let matched_count: i64 = db::query!(
                     "SELECT COUNT(*)::bigint FROM reconciliation_matches
@@ -2031,18 +2060,14 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
             }
             existing.map(|rec| rec.id)
         };
-        let mut printed = Vec::with_capacity(extraction.lines.len());
-        for (index, line) in (0..).zip(&extraction.lines) {
-            printed.push(PrintedLine {
-                index,
-                transaction_date: line.transaction_date,
-                description: line.description.clone(),
-                amount: statement_line_amount(&account_kind, parse_strict_decimal(&line.amount)?),
-            });
-        }
+        let printed = printed_lines(&extraction, &account_kind)?;
         let added =
             lines_added_by_other_reads(ws_id, fa_id, extraction_id, &file_sha256, printed, existing_rec_id).await?;
-        if let Some(&reconciliation_id) = added.values().next() {
+        let elsewhere = added
+            .values()
+            .map(|line| line.reconciliation_id)
+            .find(|id| Some(*id) != existing_rec_id);
+        if let Some(reconciliation_id) = elsewhere {
             let other = OtherImport::find(ws_id, reconciliation_id, &file_sha256).await?;
             return Ok(Err(ExtractionCommitRejection::AlreadyImported {
                 reconciliation_id,
@@ -2123,11 +2148,24 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         } else {
             HashSet::new()
         };
-        let is_complete = committed_reconciliation_id.is_some() && expected_external_ids.is_subset(&kept_external_ids);
+        let missing_lines =
+            missing_statement_lines(ws_id, rec_id, extraction_id, extraction.lines.len(), &added).await?;
+        let is_complete = committed_reconciliation_id.is_some() && missing_lines == 0;
         if has_unrelated_lines && !is_complete {
-            return Ok(Err(ExtractionCommitRejection::Invalid(
-                "This reconciliation already has statement lines; remove them before committing an extraction".to_string(),
-            )));
+            // Lines that were committed from staging cannot be removed.
+            let has_committed_lines = OtherImport::find(ws_id, rec_id, &file_sha256).await?.has_committed_lines;
+            let reason = match (has_committed_lines, missing_lines) {
+                (false, _) => {
+                    "This reconciliation already has statement lines; remove them before committing an extraction"
+                }
+                (true, 0) => "No line of this statement is missing in this reconciliation, so nothing was added.",
+                (true, _) => {
+                    "This reconciliation has lines that were committed from the review list and stay there, so this \
+                     statement was not added to it. Add the lines that are missing with Import Statement CSV on the \
+                     page of the reconciliation."
+                }
+            };
+            return Ok(Err(ExtractionCommitRejection::Invalid(reason.to_string())));
         }
 
         let page_rows: Vec<StoredExtractionPageRow> = db::query!(
@@ -2156,9 +2194,9 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         .await?;
 
         let mut line_inputs = Vec::with_capacity(extraction.lines.len());
-        for (index, line) in extraction.lines.iter().enumerate() {
+        for (index, line) in (0..).zip(&extraction.lines) {
             let external_id = format!("extraction:{extraction_id}:line:{index}");
-            if kept_external_ids.contains(&external_id) {
+            if kept_external_ids.contains(&external_id) || added.contains_key(&index) {
                 continue;
             }
             let amount = statement_line_amount(&account_kind, parse_strict_decimal(&line.amount)?);

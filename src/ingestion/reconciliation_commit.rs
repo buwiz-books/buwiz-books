@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::db;
@@ -474,7 +475,7 @@ impl StagedReconciliationCommitService {
             extraction_id,
             &file_sha256,
             printed,
-            None,
+            Some(reconciliation_id),
         )
         .await?;
 
@@ -484,19 +485,17 @@ impl StagedReconciliationCommitService {
             .into_iter()
             .partition(|(row, _, _)| added.contains_key(&row.row_index));
         let mut results = replay_results;
-        let mut reasons = BTreeMap::new();
+        let mut holders = BTreeMap::new();
         for (row, _, commit_key) in repeated_rows {
-            let holder = added[&row.row_index];
-            let reason = match reasons.get(&holder) {
-                Some(reason) => String::clone(reason),
-                None => {
-                    let reason = OtherImport::find(workspace_id, holder, &file_sha256)
-                        .await?
-                        .line_message();
-                    reasons.insert(holder, reason.clone());
-                    reason
+            let partner = &added[&row.row_index];
+            let holder = match holders.entry(partner.reconciliation_id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(unknown) => {
+                    let holder = OtherImport::find(workspace_id, partner.reconciliation_id, &file_sha256).await?;
+                    unknown.insert(holder)
                 }
             };
+            let reason = holder.line_message(partner.other_text.as_deref());
             results.push(fail_row(context, &row, commit_key, reason, actor).await?);
         }
         let committed_results = commit_rows_batched(

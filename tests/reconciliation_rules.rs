@@ -690,7 +690,7 @@ async fn another_read_of_a_file_is_not_imported_into_a_second_reconciliation(app
     let december = ["2026-11-12", "2026-12-31"];
     let first = books.store_reading_of_file(november_reading(), "one-file").await?;
     let second = books
-        .store_reading_of_file(late_reading("Power bill"), "one-file")
+        .store_reading_of_file(late_reading("Power bill", "-200.00"), "one-file")
         .await?;
     let imported = books.commit_reading(first, books.fa_id, november).await;
     assert_eq!(imported.status(), 200, "body: {}", imported.text());
@@ -751,12 +751,12 @@ async fn another_read_of_a_file_is_not_imported_into_a_second_reconciliation(app
 }
 
 /// A reading of the last lines of the file that `november_reading` begins.
-fn late_reading(first_line: &str) -> Value {
+fn late_reading(first_line: &str, amount: &str) -> Value {
     page_reading(
         "bank_statement",
         "1500.00",
         "1350.00",
-        &[("2026-11-12", first_line, "-200.00"), ("2026-12-02", "Refund", "50.00")],
+        &[("2026-11-12", first_line, amount), ("2026-12-02", "Refund", "50.00")],
     )
 }
 
@@ -767,7 +767,7 @@ async fn another_read_without_a_repeated_line_is_imported_into_a_second_reconcil
     let books = Books::open(&app, "another-read-new-lines").await?;
     let first = books.store_reading_of_file(november_reading(), "one-file").await?;
     let second = books
-        .store_reading_of_file(late_reading("Water bill"), "one-file")
+        .store_reading_of_file(late_reading("Water bill", "-150.00"), "one-file")
         .await?;
     for (read, period) in [
         (first, ["2026-11-01", "2026-11-12"]),
@@ -778,6 +778,32 @@ async fn another_read_without_a_repeated_line_is_imported_into_a_second_reconcil
         assert_eq!(imported.json()["created"], true);
         assert_eq!(imported.json()["lines_added"], 2);
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn another_read_that_spells_a_line_differently_is_not_imported_into_a_second_reconciliation(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "another-read-spelling").await?;
+    let first = books.store_reading_of_file(november_reading(), "one-file").await?;
+    let imported = books
+        .commit_reading(first, books.fa_id, ["2026-11-01", "2026-11-12"])
+        .await;
+    assert_eq!(imported.status(), 200, "body: {}", imported.text());
+    for spelling in ["POWER BILL", "Water bill"] {
+        let reading = late_reading(spelling, "-200.00");
+        let second = books.store_reading_of_file(reading, "one-file").await?;
+        let refused = books
+            .commit_reading(second, books.fa_id, ["2026-11-12", "2026-12-31"])
+            .await;
+        assert_eq!(refused.status(), 409, "body: {}", refused.text());
+        assert_eq!(
+            refused.json()["reconciliation_id"],
+            imported.json()["reconciliation_id"]
+        );
+    }
+    assert_eq!(books.reconciliations().await.len(), 1);
     Ok(())
 }
 

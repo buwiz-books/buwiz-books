@@ -1725,6 +1725,151 @@ async fn a_second_read_adds_the_lines_that_the_first_one_left_out(app: Applicati
     Ok(())
 }
 
+/// Lines of one day with one amount, in the order of the page.
+fn lines_named(descriptions: &[&str]) -> Vec<ExtractedLine> {
+    let mut lines = Vec::new();
+    for (index, description) in (0..).zip(descriptions) {
+        let mut line = line(index, "10.00");
+        line.description = description.to_string();
+        lines.push(line);
+    }
+    lines
+}
+
+const HELD_FOR_WATER: &str = "Another read of this file already added a line with this date and amount to \
+                              Reconciliation Bridge Bank, 2025-11-01 to 2025-11-30: \"Water bill\". It was not added \
+                              again. If this is a different line, add it with Import Statement CSV on the page of the \
+                              reconciliation.";
+
+#[laravel::test]
+async fn a_line_that_two_reads_spell_differently_is_added_once(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-spelling";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let read = lines_named(&["Water bill"]);
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, read, "one file").await?;
+    commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+
+    for (description, reason) in [("WATER  BILL", IN_THE_BOOKS), ("Water works", HELD_FOR_WATER)] {
+        let read = lines_named(&[description]);
+        let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, read, "one file").await?;
+        let read = (envelope_id, &item_ids[..]);
+        let (outcomes, errors) = commit_from_review_page_after_another_read(&app, &user, slug, rec, read).await;
+        assert_eq!((outcomes, errors), (vec![json!("failed")], vec![json!(reason)]));
+    }
+    assert_eq!(stored_lines(ws, rec).await?, ["Water bill: 10.00"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn of_two_lines_with_one_date_and_amount_the_one_left_out_is_added(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-left-out";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let mut lines_in_the_books = 0;
+    // The place of the line in the second read that is in the books. Without an equal text it is the first one.
+    for (second_read, repeated) in [
+        (["Water bill", "Power bill"], 0),
+        (["Power bill", "Water bill"], 1),
+        (["Water works", "Power bill"], 0),
+    ] {
+        for requests in [vec![vec![0, 1]], vec![vec![0], vec![1]], vec![vec![1], vec![0]]] {
+            let file = format!("{second_read:?} {requests:?}");
+            let first_read = lines_named(&["Water bill"]);
+            let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, first_read, &file).await?;
+            commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+
+            let read = lines_named(&second_read);
+            let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, read, &file).await?;
+            for rows in requests {
+                let request: Vec<Uuid> = rows.iter().map(|&row| item_ids[row]).collect();
+                let commit = commit_from_review_page(&app, &user, slug, envelope_id, rec, &request).await;
+                for (result, row) in commit["results"].as_array().expect("results").iter().zip(rows) {
+                    let expected = if row == repeated { "failed" } else { "inserted" };
+                    assert_eq!(result["outcome"], expected, "{file}, row {row}: {commit}");
+                }
+            }
+            lines_in_the_books += 2;
+            assert_eq!(line_count(ws, rec).await?, lines_in_the_books, "{file}");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_upload_is_complete_when_two_reads_hold_all_its_lines(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-two-reads-upload";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let read = lines_named(&["Water bill"]);
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, read, "one file").await?;
+    commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+
+    let read = lines_named(&["WATER BILL", "Power bill", "Rent"]);
+    let (extraction_id, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, read, "one file").await?;
+    let documents = async || -> laravel::Result<Option<i64>> {
+        db::query!("SELECT COUNT(*) FROM reconciliation_statement_documents WHERE reconciliation_id = {rec}")
+            .scalar()
+            .await
+    };
+    let upload = async || commit_from_reconciliations_page(&app, &user, slug, fa, extraction_id, "2025-11-30").await;
+    commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids[1..2]).await;
+    let incomplete = upload().await;
+    incomplete.assert_status(422);
+    assert_eq!(
+        incomplete.json()["message"],
+        "This reconciliation has lines that were committed from the review list and stay there, so this statement was \
+         not added to it. Add the lines that are missing with Import Statement CSV on the page of the reconciliation."
+    );
+    assert_eq!((line_count(ws, rec).await?, documents().await?), (2, Some(0)));
+
+    commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids[2..]).await;
+    for status in ["in_progress", "completed"] {
+        let status = status.to_string();
+        db::query!("UPDATE reconciliations SET status = {status} WHERE workspace_id = {ws} AND id = {rec}")
+            .update()
+            .await?;
+        let complete = upload().await;
+        assert_eq!(complete.status(), 200, "{}", complete.text());
+        assert_eq!(complete.json()["lines_added"], json!(0));
+        assert_eq!((line_count(ws, rec).await?, documents().await?), (3, Some(1)));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_upload_that_misses_no_line_of_another_read_says_so(app: Application) -> laravel::Result<()> {
+    let slug = "recon-commit-nothing-missing";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let fa = financial_account(ws, user_id).await?;
+    let rec = reconciliation(ws, user_id, fa).await?;
+    let read = lines_named(&["Water bill"]);
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, read, "one file").await?;
+    commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
+
+    let read = completed_result(lines_named(&["WATER BILL"]), fa);
+    let extraction_id = seed_extraction_of_file(ws, user_id, read, "one file").await?;
+    let refused = commit_from_reconciliations_page(&app, &user, slug, fa, extraction_id, "2025-11-30").await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "No line of this statement is missing in this reconciliation, so nothing was added."
+    );
+    assert_eq!(line_count(ws, rec).await?, 1);
+    Ok(())
+}
+
 #[laravel::test]
 async fn of_two_equal_printed_lines_one_is_new_when_one_is_in_the_books(app: Application) -> laravel::Result<()> {
     let slug = "recon-commit-equal-lines";
