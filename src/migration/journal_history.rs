@@ -1504,6 +1504,12 @@ impl ReferenceResolver {
                     .map(|value| canonical_mapping_text(&value)),
             );
         }
+        for value in text_values(payload, &["account"]) {
+            let key = canonical_mapping_text(&value);
+            if !self.account_names.contains_key(&key) {
+                collect_candidates(&mut candidates, &self.account_numbers, [key].into_iter());
+            }
+        }
         let numbered = match candidates.len() {
             1 => candidates.first().copied(),
             _ => None,
@@ -1516,20 +1522,20 @@ impl ReferenceResolver {
                 if may_be_number {
                     collect_candidates(&mut exact, &self.account_numbers, [key.clone()].into_iter());
                 }
-                let (number, path, last_part) = if exact.is_empty() {
+                let (numbers, path, similar) = if exact.is_empty() {
                     self.quickbooks_account_name(&key)
                 } else {
-                    (BTreeSet::new(), exact, BTreeSet::new())
+                    (Vec::new(), exact, BTreeSet::new())
                 };
-                let name = if path.is_empty() { last_part } else { path.clone() };
+                let name = if path.is_empty() { similar } else { path.clone() };
                 if let Some(account) = numbered {
-                    for ids in [number, name] {
+                    for ids in numbers.into_iter().chain([name]) {
                         if !ids.contains(&account) {
                             candidates.extend(ids);
                         }
                     }
-                } else if number.is_empty() {
-                    // Another parent can have a sub-account of the same name, so the last part alone names no account.
+                } else if numbers.is_empty() {
+                    // Another parent can have a sub-account of the same name, so a part of the path names no account.
                     if path.is_empty() {
                         return Err(unmatched_account(&value));
                     }
@@ -1537,8 +1543,16 @@ impl ReferenceResolver {
                 } else if name.is_empty() {
                     return Err(unmatched_account(&value));
                 } else {
-                    let both = number.intersection(&name).copied().collect::<BTreeSet<_>>();
-                    candidates.extend(if both.is_empty() { &number | &name } else { both });
+                    let fitting = name
+                        .iter()
+                        .copied()
+                        .filter(|account| numbers.iter().all(|ids| ids.contains(account)))
+                        .collect::<BTreeSet<_>>();
+                    if fitting.is_empty() {
+                        candidates.extend(numbers.into_iter().flatten().chain(name));
+                    } else {
+                        candidates.extend(fitting);
+                    }
                 }
             }
         }
@@ -1552,29 +1566,33 @@ impl ReferenceResolver {
     }
 
     /// QuickBooks writes a sub-account as "Parent:Child" and can put an account number in front of each part. Returns the
-    /// accounts of the number, of the full path, and of the last part alone.
-    fn quickbooks_account_name(&self, key: &str) -> (BTreeSet<Uuid>, BTreeSet<Uuid>, BTreeSet<Uuid>) {
-        let mut numbers = BTreeSet::new();
-        let mut parts = Vec::new();
-        for part in key.split(':') {
-            let (part_numbers, name) = self.without_account_number(part.trim());
-            // A number that belongs to the parent says nothing about the sub-account.
-            let of_parent = parts.len() < key.matches(':').count()
-                && !part_numbers.is_disjoint(&self.accounts_with_last_part(name));
-            if !part_numbers.is_empty() && !of_parent {
-                numbers = part_numbers;
+    /// accounts of each number that is not the number of a parent, the accounts of the full path, and the accounts whose
+    /// name is the end of the path or ends with it.
+    fn quickbooks_account_name(&self, key: &str) -> (Vec<BTreeSet<Uuid>>, BTreeSet<Uuid>, BTreeSet<Uuid>) {
+        let mut numbers = Vec::new();
+        let mut path = String::new();
+        let mut parts = key.split(':').peekable();
+        while let Some(part) = parts.next() {
+            let (ids, name) = self.without_account_number(part.trim());
+            if !path.is_empty() {
+                path.push(':');
             }
-            parts.push(name);
+            path.push_str(name);
+            let of_parent = parts.peek().is_some()
+                && !ids.is_disjoint(&self.accounts_named(|account| ends_with_path(&path, account)));
+            if !ids.is_empty() && !of_parent {
+                numbers.push(ids);
+            }
         }
-        let path = self.account_names.get(&parts.join(":")).cloned().unwrap_or_default();
-        let last_part = parts.last().map(|part| self.accounts_with_last_part(part));
-        (numbers, path, last_part.unwrap_or_default())
+        let full_path = self.accounts_named(|account| account == path);
+        let similar = self.accounts_named(|account| ends_with_path(&path, account) || ends_with_path(account, &path));
+        (numbers, full_path, similar)
     }
 
-    fn accounts_with_last_part(&self, part: &str) -> BTreeSet<Uuid> {
+    fn accounts_named(&self, matches: impl Fn(&str) -> bool) -> BTreeSet<Uuid> {
         self.account_names
             .iter()
-            .filter(|(name, _)| name.rsplit(':').next().is_some_and(|last| last.trim() == part))
+            .filter(|(name, _)| matches(&name.split(':').map(str::trim).collect::<Vec<_>>().join(":")))
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect()
     }
@@ -1752,6 +1770,11 @@ impl EmptyKey for (String, String) {
     fn is_empty_key(&self) -> bool {
         self.1.is_empty()
     }
+}
+
+fn ends_with_path(path: &str, end: &str) -> bool {
+    path.strip_suffix(end)
+        .is_some_and(|parent| parent.is_empty() || parent.ends_with(':'))
 }
 
 fn unmatched_account(value: &str) -> laravel::Error {
@@ -3967,33 +3990,59 @@ mod tests {
 
     #[test]
     fn a_numbered_name_is_found_in_a_chart_of_full_paths() {
-        let [utilities, home, shop] = std::array::from_fn(|_| str::uuid());
+        let [utilities, home, shop, shop_utilities, rent] = std::array::from_fn(|_| str::uuid());
         let resolver = resolver(&[
             (utilities, "6100", "Utilities"),
             (home, "6110", "Utilities:Electric"),
             (shop, "6210", "Shop:Electric"),
+            (shop_utilities, "6200", "Shop:Utilities"),
+            (rent, "100", "Expenses:Rent"),
         ]);
-        for (account, target) in [
-            ("6110 · Electric", home),
-            ("6210 Electric", shop),
-            ("6100 Utilities:6110 Electric", home),
-            ("6100 Utilities:Electric", home),
-            ("Shop:Electric", shop),
+        for (fields, target) in [
+            (json!({"account": "6110 · Electric"}), home),
+            (json!({"account": "6210 Electric"}), shop),
+            (json!({"account": "6100 Utilities:6110 Electric"}), home),
+            (json!({"account": "6100 Utilities:Electric"}), home),
+            (json!({"account": "6110 Utilities:Electric"}), home),
+            (json!({"account": "Shop:Electric"}), shop),
+            (json!({"account": "Shop : Electric"}), shop),
+            (json!({"account": "6110", "account_name": "Electric"}), home),
+            (json!({"account": "6110", "account_name": "Utilities:Electric"}), home),
         ] {
-            assert_eq!(
-                account_of(&resolver, json!({"account": account})),
-                Ok(Some(target)),
-                "{account}"
-            );
+            assert_eq!(account_of(&resolver, fields.clone()), Ok(Some(target)), "{fields}");
         }
-        for account in [
-            "Electric",
-            "Home:Electric",
-            "6100 Utilities:Gas",
-            "6210 Utilities:Electric",
-            "6110 Water",
+        for fields in [
+            json!({"account": "Electric"}),
+            json!({"account": "Home:Electric"}),
+            json!({"account": "6110 Water"}),
+            json!({"account": "6100 Utilities:Gas"}),
+            json!({"account": "6210 Utilities:Electric"}),
+            json!({"account": "6210 Home:Electric"}),
+            json!({"account": "6200 Utilities:Electric"}),
+            json!({"account": "6210 Utilities:6110 Electric"}),
+            json!({"account": "100 Main Street:Rent"}),
+            json!({"account": "6110", "account_name": "Shop:Electric"}),
         ] {
-            assert!(account_of(&resolver, json!({"account": account})).is_err(), "{account}");
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_number_in_the_account_column_decides_beside_a_quickbooks_path() {
+        let [electric, water] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[(electric, "6110", "Electric"), (water, "6120", "Water")]);
+        assert_eq!(
+            account_of(
+                &resolver,
+                json!({"account": "6110", "account_name": "Utilities:Electric"})
+            ),
+            Ok(Some(electric))
+        );
+        for fields in [
+            json!({"account": "6110", "account_name": "Utilities:Water"}),
+            json!({"account": "6110", "account_number": "6120"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
         }
     }
 
