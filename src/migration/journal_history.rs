@@ -1270,6 +1270,7 @@ pub(crate) struct ReferenceResolver {
     account_numbers: BTreeMap<String, BTreeSet<Uuid>>,
     account_number_values: BTreeMap<Uuid, BTreeSet<String>>,
     account_names: BTreeMap<String, BTreeSet<Uuid>>,
+    account_paths: Vec<(String, Uuid)>,
     party_names: BTreeMap<(String, String), BTreeSet<Uuid>>,
     party_tax_ids: BTreeMap<String, BTreeSet<Uuid>>,
     tax_codes: BTreeMap<String, BTreeSet<Uuid>>,
@@ -1370,6 +1371,7 @@ impl ReferenceResolver {
             account_numbers: BTreeMap::new(),
             account_number_values: BTreeMap::new(),
             account_names: BTreeMap::new(),
+            account_paths: Vec::new(),
             party_names: BTreeMap::new(),
             party_tax_ids: BTreeMap::new(),
             tax_codes: BTreeMap::new(),
@@ -1445,7 +1447,37 @@ impl ReferenceResolver {
                 _ => {}
             }
         }
+        resolver.account_paths = resolver.numberless_account_paths();
         Ok(resolver)
+    }
+
+    /// The names of the chart without the numbers that belong to the account or to its parents. Any other number is
+    /// a part of the name, such as the year in "Vehicles:2010 Ford Truck".
+    fn numberless_account_paths(&self) -> Vec<(String, Uuid)> {
+        let mut last_parts = BTreeSet::new();
+        for (name, ids) in &self.account_names {
+            let last = name.rsplit(':').next().unwrap_or(name).trim();
+            last_parts.extend(ids.iter().map(|id| (*id, last)));
+        }
+        let mut paths = Vec::new();
+        for (name, ids) in &self.account_names {
+            let parts = name.split(':').map(str::trim).collect::<Vec<_>>();
+            for id in ids {
+                let path = parts.iter().enumerate().map(|(index, part)| {
+                    let (numbered, rest) = self.without_account_number(part);
+                    let belongs = if index + 1 == parts.len() {
+                        numbered.contains(id)
+                    } else {
+                        numbered.iter().any(|parent| {
+                            last_parts.contains(&(*parent, *part)) || last_parts.contains(&(*parent, rest))
+                        })
+                    };
+                    if belongs { rest } else { part }
+                });
+                paths.push((path.collect::<Vec<_>>().join(":"), *id));
+            }
+        }
+        paths
     }
 
     fn target(
@@ -1596,13 +1628,10 @@ impl ReferenceResolver {
     }
 
     fn accounts_named(&self, matches: impl Fn(&str) -> bool) -> BTreeSet<Uuid> {
-        self.account_names
+        self.account_paths
             .iter()
-            .filter(|(name, _)| {
-                let parts = name.split(':').map(|part| self.without_account_number(part.trim()).1);
-                matches(&parts.collect::<Vec<_>>().join(":"))
-            })
-            .flat_map(|(_, ids)| ids.iter().copied())
+            .filter(|(path, _)| matches(path))
+            .map(|(_, id)| *id)
             .collect()
     }
 
@@ -4060,6 +4089,30 @@ mod tests {
             json!({"account": "Electric"}),
         ] {
             assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_part_of_a_name_stays_in_the_name() {
+        let [vehicles, loans, ford] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (vehicles, "1500", "Vehicles"),
+            (loans, "2010", "Loans Payable"),
+            (ford, "1510", "Vehicles:2010 Ford Truck"),
+        ]);
+        for account in [
+            "Vehicles:2010 Ford Truck",
+            "1500 · Vehicles:1510 · 2010 Ford Truck",
+            "1510 · 2010 Ford Truck",
+        ] {
+            assert_eq!(
+                account_of(&resolver, json!({"account": account})),
+                Ok(Some(ford)),
+                "{account}"
+            );
+        }
+        for account in ["Vehicles:Ford Truck", "2010 Ford Truck"] {
+            assert!(account_of(&resolver, json!({"account": account})).is_err(), "{account}");
         }
     }
 
