@@ -2,6 +2,7 @@ import { AlertTriangle, FileUp, Loader2, Lock, RefreshCw, UploadCloud } from 'lu
 import { useRef, useState } from 'react';
 import { inputClass, labelClass } from '@/components/transactions/constants';
 import { ErrorPanel, formatBytes, shortHash, stateLabel } from '@/components/review/ingestionUi';
+import { canStageUpload } from '@/components/review/manualCsvUpload';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
 import type { FinancialAccountOption, ManualCsvUploadResult, ManualCsvValidationError } from '@/types/books';
@@ -86,7 +87,8 @@ export default function ManualCsvUploadCard({
     };
 
     const upload = async () => {
-        if (!file || uploading || uploadInFlightRef.current || !canUpload) return;
+        if (!file || !canStageUpload(file, financialAccountId)) return;
+        if (uploading || uploadInFlightRef.current || !canUpload) return;
         if (file.size > MAX_MANUAL_CSV_BYTES) {
             setError('Manual CSV uploads cannot exceed 10 MiB.');
             return;
@@ -105,7 +107,7 @@ export default function ManualCsvUploadCard({
                     ingestion_idempotency_key: idempotencyKey,
                     filename: file.name,
                     csv_content_base64: csvContentBase64,
-                    financial_account_id: financialAccountId || null,
+                    financial_account_id: financialAccountId,
                     date_format: dateFormat,
                     positive_is_inflow: positiveMeaning === 'inflow',
                 }),
@@ -206,7 +208,8 @@ export default function ManualCsvUploadCard({
                             {file ? 'Choose a different CSV' : 'Choose CSV file'}
                         </button>
                         <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                            Required headers: date, description, and amount or debit/credit. Maximum 10 MiB.
+                            Required headers: date, description, and amount or debit/credit. Maximum 500 rows and 10
+                            MiB.
                         </p>
                     </div>
 
@@ -224,7 +227,7 @@ export default function ManualCsvUploadCard({
                             className={inputClass}
                             disabled={financialAccounts === null}
                         >
-                            <option value="">Unassigned</option>
+                            <option value="">Choose an account</option>
                             {accountOptions.map((account) => (
                                 <option key={account.id} value={account.id}>
                                     {account.name}
@@ -236,8 +239,8 @@ export default function ManualCsvUploadCard({
                             {financialAccounts === null
                                 ? 'Loading financial accounts…'
                                 : accountOptions.length === 0
-                                  ? 'No financial account is available; rows will remain unassigned.'
-                                  : 'Optional for manual staging.'}
+                                  ? 'Add a financial account before you upload a file.'
+                                  : 'The account that this file belongs to.'}
                         </p>
                     </div>
 
@@ -282,7 +285,7 @@ export default function ManualCsvUploadCard({
 
                     <button
                         type="button"
-                        disabled={!file || uploading}
+                        disabled={!canStageUpload(file, financialAccountId) || uploading}
                         onClick={() => void upload()}
                         className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-md bg-[#2a9d8f] px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#23867a] focus:ring-2 focus:ring-[#2a9d8f] focus:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-slate-900"
                     >

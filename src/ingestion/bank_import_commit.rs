@@ -8,9 +8,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::accounting::bank_reference::{PossibleDuplicate, RepeatCandidate, find_possible_duplicates_except};
 use crate::accounting::{
-    BankImportCommitRowResult, BankImportRequest, BankImportRowInput, BankImportRowOutcome, LedgerTransferService,
+    BankImportCommitRowResult, BankImportReferenceDetails, BankImportRequest, BankImportRowInput, BankImportRowOutcome,
+    LedgerTransferService,
 };
+use crate::batch_item;
 use crate::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
 use crate::ingestion::{
     CommitLinkage, CommitSource, CommitState, EventAxis, EventInput, IngestionActor, IngestionTargetKind,
@@ -28,6 +31,8 @@ pub struct StagedBankImportCommitInput {
     pub item_ids: Vec<Uuid>,
     pub default_category_id: Uuid,
     pub post: bool,
+    /// Rows that the user confirmed as a different payment than an entry with the same date and amount.
+    pub different_payment_item_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,8 +177,10 @@ impl StagedBankImportCommitService {
         };
 
         lock_financial_account_scope(workspace_id, financial_account_id).await?;
+        // The bank import below takes the full lock of this row. Two commits with a shared lock would wait for each other
+        // there, and the full lock here would hold up a person who has the envelope and logs a change of it.
         let workspace_row: Option<WorkspaceLockRow> =
-            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR SHARE")
+            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
                 .select_one_as()
                 .await?;
         let Some(workspace_row) = workspace_row else {
@@ -280,6 +287,11 @@ impl StagedBankImportCommitService {
             return Err(laravel::Error::msg("locked ingestion item rows could not be re-read"));
         }
 
+        let different_payment_ids = input
+            .different_payment_item_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
         let mut retry_rows = Vec::new();
         let mut replay_results = Vec::new();
         for item_id in &requested_ids {
@@ -379,15 +391,13 @@ impl StagedBankImportCommitService {
             }
 
             let next = CommitState::CommitInProgress;
-            super::transition_commit_state_inner(
-                workspace_id,
-                row.id,
-                next,
-                actor,
-                Some("staged bank-import commit authorized".to_string()),
-                false,
-            )
-            .await?;
+            let reason = if different_payment_ids.contains(&row.id) {
+                "staged bank-import commit authorized; confirmed as a different payment"
+            } else {
+                "staged bank-import commit authorized"
+            };
+            super::transition_commit_state_inner(workspace_id, row.id, next, actor, Some(reason.to_string()), false)
+                .await?;
             retry_rows.push((row, effective_category_id, effective_party, commit_key));
         }
 
@@ -396,7 +406,7 @@ impl StagedBankImportCommitService {
             .iter()
             .map(|(row, category_id, party, _)| {
                 Ok(BankImportRowInput {
-                    row: row_index_usize(row.row_index)?,
+                    row: import_row_number(row.row_index)?,
                     date: row.transaction_date.to_string(),
                     amount: bridge_amount_input(row),
                     description: row.description.clone(),
@@ -411,6 +421,16 @@ impl StagedBankImportCommitService {
 
         let mut import_results = Vec::new();
         if !import_rows.is_empty() {
+            let repeats = possible_repeats(
+                workspace_id,
+                envelope_id,
+                account.account_id,
+                retry_rows
+                    .iter()
+                    .map(|(row, _, _, _)| row)
+                    .filter(|row| !different_payment_ids.contains(&row.id)),
+            )
+            .await?;
             let request = BankImportRequest {
                 bank_account_id: account.account_id,
                 default_category_id: input.default_category_id,
@@ -419,26 +439,26 @@ impl StagedBankImportCommitService {
                 post: input.post,
                 rows: import_rows,
             };
-            let import = LedgerTransferService::commit_bank_import(
+            import_results = import_holding_repeats(
                 workspace_id,
                 &live_functional_currency,
                 actor
                     .user_id
                     .ok_or_else(|| laravel::Error::msg("staged bank-import commit requires a user actor"))?,
                 role,
-                &request,
+                request,
+                &repeats,
             )
             .await?;
-            import_results = import.results;
         }
 
         let retry_by_row = retry_rows
             .iter()
-            .map(|(row, _, _, key)| (row.row_index, (row, key)))
-            .collect::<BTreeMap<_, _>>();
+            .map(|(row, _, _, key)| Ok((import_row_number(row.row_index)?, (row, key))))
+            .collect::<laravel::Result<BTreeMap<_, _>>>()?;
         let mut committed_results = Vec::new();
         for service_result in &import_results {
-            let Some((row, commit_key)) = retry_by_row.get(&(service_result.row as i32)) else {
+            let Some((row, commit_key)) = retry_by_row.get(&service_result.row) else {
                 return Err(laravel::Error::msg(
                     "bank-import service returned a row outside the staged bridge request",
                 ));
@@ -527,6 +547,109 @@ fn validate_current_row_shape(
     Ok(())
 }
 
+/// The rows that may repeat an entry of the bank account, by their number in the import.
+async fn possible_repeats<'a>(
+    workspace_id: Uuid,
+    envelope_id: Uuid,
+    bank_account_id: Uuid,
+    rows: impl Iterator<Item = &'a BridgeItemRow>,
+) -> laravel::Result<BTreeMap<usize, PossibleDuplicate>> {
+    // Equal rows of one file are separate payments, so the entries of this upload are no repeats.
+    let own_journal_ids: Vec<Uuid> = db::query!(
+        "SELECT committed_journal_id FROM ingestion_items
+         WHERE workspace_id = {workspace_id} AND envelope_id = {envelope_id} AND committed_journal_id IS NOT NULL"
+    )
+    .select_as()
+    .await?;
+    let own_journal_ids = own_journal_ids.into_iter().collect();
+
+    let mut numbers = Vec::new();
+    let mut candidates = Vec::new();
+    for row in rows {
+        numbers.push(import_row_number(row.row_index)?);
+        candidates.push(Some(RepeatCandidate {
+            entry_date: row.transaction_date,
+            signed_amount: row.amount.clone(),
+            description: row.description.clone(),
+            reference: row.reference.clone(),
+        }));
+    }
+    let found = find_possible_duplicates_except(workspace_id, bank_account_id, &candidates, &own_journal_ids).await?;
+    Ok(numbers
+        .into_iter()
+        .zip(found)
+        .filter_map(|(number, entry)| Some((number, entry?)))
+        .collect())
+}
+
+/// Imports the rows and holds back each one that would book a possible repeat. The import runs first because only it
+/// knows whether a row already has its entry; a run that books a repeat is undone and starts again without that row.
+async fn import_holding_repeats(
+    workspace_id: Uuid,
+    functional_currency: &str,
+    user_id: i64,
+    role: WorkspaceRole,
+    mut request: BankImportRequest,
+    repeats: &BTreeMap<usize, PossibleDuplicate>,
+) -> laravel::Result<Vec<BankImportCommitRowResult>> {
+    let mut results = Vec::new();
+    while !request.rows.is_empty() {
+        let attempt = batch_item::run(async {
+            let import =
+                LedgerTransferService::commit_bank_import(workspace_id, functional_currency, user_id, role, &request)
+                    .await
+                    .map_err(Err)?;
+            if import
+                .results
+                .iter()
+                .any(|result| result.mutated && repeats.contains_key(&result.row))
+            {
+                return Err(Ok(import.results));
+            }
+            Ok(import.results)
+        })
+        .await?;
+        let undone = match attempt {
+            Ok(imported) => {
+                results.extend(imported);
+                break;
+            }
+            Err(undone) => undone?,
+        };
+        for result in undone.into_iter().filter(|result| result.mutated) {
+            if let Some(entry) = repeats.get(&result.row) {
+                request.rows.retain(|row| row.row != result.row);
+                results.push(held_repeat(result, entry));
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn held_repeat(mut result: BankImportCommitRowResult, entry: &PossibleDuplicate) -> BankImportCommitRowResult {
+    let details = BankImportReferenceDetails {
+        code: "possible_duplicate",
+        message: format!(
+            "{} ({}) is already in this bank account with the same date and amount. The row was not imported.",
+            entry.entry_number, entry.description
+        ),
+        correction: "Open the existing entry. If this row is a different payment, confirm that and commit it again.",
+        existing_journal_id: entry.journal_id,
+        existing_entry_number: entry.entry_number.clone(),
+        existing_status: entry.status.clone(),
+        mismatched_fields: Vec::new(),
+    };
+    result.success = false;
+    result.mutated = false;
+    result.outcome = BankImportRowOutcome::Conflict;
+    result.journal_id = Some(entry.journal_id);
+    result.entry_number = Some(entry.entry_number.clone());
+    result.journal_status = Some(entry.status.clone());
+    result.error = Some(details.message.clone());
+    result.conflict = Some(details);
+    result
+}
+
 async fn write_service_outcome(
     workspace_id: Uuid,
     envelope_id: Uuid,
@@ -537,7 +660,7 @@ async fn write_service_outcome(
 ) -> laravel::Result<StagedBankImportCommitRowResult> {
     let mut result = StagedBankImportCommitRowResult {
         item_id: row.id,
-        row: service_result.row,
+        row: row_index_usize(row.row_index)?,
         outcome: service_result.outcome,
         replayed: false,
         journal_id: service_result.journal_id,
@@ -732,6 +855,12 @@ fn bridge_amount_input(row: &BridgeItemRow) -> String {
 
 fn row_index_usize(row_index: i32) -> laravel::Result<usize> {
     usize::try_from(row_index).map_err(|_| laravel::Error::msg("ingestion row_index cannot be negative"))
+}
+
+/// The Transactions page numbers imported rows as lines of the file, and the number is part of the key that recognizes
+/// a row again. The header is line 1.
+fn import_row_number(row_index: i32) -> laravel::Result<usize> {
+    Ok(row_index_usize(row_index)? + 2)
 }
 
 fn bridge_commit_key(input: BridgeCommitKeyInput<'_>) -> String {

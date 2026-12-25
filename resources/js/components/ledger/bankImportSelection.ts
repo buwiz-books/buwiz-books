@@ -20,3 +20,10 @@ export function selectedAfterValidation(row: ReviewRow): boolean {
         row.reviewOutcome === 'conflict';
     return row.valid && !createsNothing && !row.cleared;
 }
+
+/** A journal that may be in the books already is imported only when the user ticks it. */
+export function journalsSelectedAfterValidation(
+    groups: Array<{ reference_number: string; valid: boolean; possible_duplicate?: unknown }>,
+): Set<string> {
+    return new Set(groups.filter((g) => g.valid && !g.possible_duplicate).map((g) => g.reference_number));
+}

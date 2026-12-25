@@ -1,6 +1,7 @@
 use laravel::testing::prelude::*;
 
-use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
+use app::mail::{EmailOtpMailable, EmailVerificationMailable, PasswordLinkMailable, WorkspaceInvitationMailable};
+use app::models::User;
 use laravel::db;
 use laravel::mail::{self, MailFake};
 use laravel::testing::TestResponse;
@@ -119,6 +120,61 @@ async fn email_password_register_login_logout_flow(app: Application) -> laravel:
 }
 
 #[laravel::test]
+async fn sign_ups_are_limited_by_network(app: Application) {
+    let mail = mail::fake();
+    app.freeze_time();
+    let sign_up = |number: usize| {
+        app.post("/auth/register").json(json!({
+            "name": "New Person",
+            "email": format!("person-{number}@books.test"),
+            "password": "password123",
+            "password_confirmation": "password123"
+        }))
+    };
+    let mut browser = sign_up(1).await;
+    for number in 2..=10 {
+        browser.assert_status(201);
+        browser = sign_up(number).with_cookies_from(&browser).await;
+    }
+    browser.assert_status(201);
+
+    sign_up(11).with_cookies_from(&browser).await.assert_status(429);
+    app.assert_database_count("users", 10).await;
+    mail.assert_sent_times::<EmailVerificationMailable>(10);
+    sign_up(11).with_ip([203, 0, 113, 7]).await.assert_status(201);
+}
+
+#[laravel::test]
+async fn public_forms_share_a_count_for_everyone_on_a_network(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    app.freeze_time();
+    let people = User::factory().count(11).create().await?;
+    for (path, limit) in [
+        ("/auth/login", 10),
+        ("/auth/otp/request", 5),
+        ("/auth/otp/verify", 10),
+        ("/forgot-password", 5),
+        ("/reset-password", 10),
+    ] {
+        for (tries, person) in people.iter().enumerate().take(limit + 1) {
+            let answer = app
+                .post(path)
+                .acting_as(person)
+                .json(json!({
+                    "email": format!("someone-{tries}@books.test"),
+                    "code": "000000",
+                    "token": "unknown",
+                    "password": "password123",
+                    "password_confirmation": "password123"
+                }))
+                .await;
+            assert_eq!(answer.status() == 429, tries == limit, "{path}, try {}", tries + 1);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn email_otp_flow_is_hashed_single_use_and_expiring(app: Application) -> laravel::Result<()> {
     let fake_mail = mail::fake();
 
@@ -226,6 +282,7 @@ async fn first_sign_in_by_code_replaces_the_password_and_stays_signed_in(app: Ap
     // The password chosen before the mailbox was proved no longer works, nor does the session it opened.
     app.get("/auth/me")
         .with_cookies_from(&registered)
+        .header("Accept", "application/json")
         .await
         .assert_status(401);
     app.post("/auth/login")
@@ -388,6 +445,439 @@ async fn signing_out_ends_the_page_history_of_the_browser(app: Application) -> l
         .header("X-Inertia", "true")
         .await;
     assert_eq!(login.json()["clearHistory"], true);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_workspace_returns_to_its_form_with_the_reason(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "Carwash", "slug": "carwash" }))
+        .await
+        .assert_status(201);
+
+    for (field, body) in [
+        ("slug", json!({ "name": "Carwash" })),
+        ("slug", json!({ "name": "洗車" })),
+        ("country_code", json!({ "name": "Shop", "country_code": "Nowhere" })),
+        ("functional_currency", json!({ "name": "Shop", "country_code": "JP" })),
+        (
+            "functional_currency",
+            json!({ "name": "Shop", "functional_currency": "Pesos" }),
+        ),
+        ("timezone", json!({ "name": "Shop", "timezone": "Mars/Olympus" })),
+        ("coa_preset", json!({ "name": "Shop", "coa_preset": "unknown" })),
+        (
+            "coa_preset",
+            json!({
+                "name": "Shop",
+                "country_code": "JP",
+                "functional_currency": "JPY",
+                "coa_preset": "philippines_smb"
+            }),
+        ),
+    ] {
+        app.post("/workspaces")
+            .acting_as(&owner)
+            .json(body.clone())
+            .await
+            .assert_status(422)
+            .assert_invalid(&[field]);
+        app.post("/workspaces")
+            .acting_as(&owner)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .from("/workspaces/create")
+            .json(body)
+            .header("Accept", "text/html, application/xhtml+xml")
+            .await
+            .assert_redirect_to("/workspaces/create")
+            .assert_invalid(&[field]);
+    }
+    app.assert_database_count("workspaces", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn accounts_follow_a_new_functional_currency(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    for slug in ["carwash", "other"] {
+        app.post("/workspaces")
+            .acting_as(&owner)
+            .json(json!({ "name": slug, "slug": slug, "functional_currency": "PHP" }))
+            .await
+            .assert_status(201);
+    }
+    app.post("/w/carwash/accounts")
+        .acting_as(&owner)
+        .json(json!({
+            "account_number": "10950",
+            "name": "Euro account",
+            "account_type": "asset",
+            "currency_code": "EUR"
+        }))
+        .await
+        .assert_status(201);
+
+    let currencies = async |slug: &str| -> laravel::Result<Vec<String>> {
+        db::query!(
+            "SELECT DISTINCT a.currency_code FROM accounts a
+             INNER JOIN workspaces w ON w.id = a.workspace_id
+             WHERE w.slug = {slug} ORDER BY 1"
+        )
+        .select_as()
+        .await
+    };
+    assert_eq!(currencies("carwash").await?, ["EUR", "PHP"]);
+
+    app.patch("/w/carwash/settings")
+        .acting_as(&owner)
+        .json(json!({ "functional_currency": "USD" }))
+        .await
+        .assert_ok();
+    assert_eq!(currencies("carwash").await?, ["EUR", "USD"]);
+    assert_eq!(currencies("other").await?, ["PHP"]);
+    Ok(())
+}
+
+/// Opens books in PHP with a bank account in each of the two currencies and returns the ID of the one in PHP.
+async fn books_with_bank_accounts(app: &Application, owner: &User) -> String {
+    app.post("/workspaces")
+        .acting_as(owner)
+        .json(json!({ "name": "Carwash", "slug": "carwash", "functional_currency": "PHP" }))
+        .await
+        .assert_status(201);
+    let mut ids = Vec::new();
+    for (number, currency) in [("10950", "PHP"), ("10960", "EUR")] {
+        let ledger = app
+            .post("/w/carwash/accounts")
+            .acting_as(owner)
+            .json(json!({ "account_number": number, "name": currency, "account_type": "asset", "currency_code": currency }))
+            .await;
+        ledger.assert_status(201);
+        let bank = app
+            .post("/w/carwash/financial-accounts")
+            .acting_as(owner)
+            .json(json!({
+                "account_id": ledger.json()["account"]["id"],
+                "name": format!("{currency} bank"),
+                "account_kind": "bank",
+                "currency_code": currency,
+            }))
+            .await;
+        bank.assert_status(201);
+        ids.push(
+            bank.json()["financial_account"]["id"]
+                .as_str()
+                .expect("bank account")
+                .to_string(),
+        );
+    }
+    ids.swap_remove(0)
+}
+
+async fn currencies_of_the_books() -> laravel::Result<Vec<String>> {
+    db::query!(
+        "SELECT 'books ' || functional_currency FROM workspaces
+         UNION SELECT 'ledger ' || currency_code FROM accounts
+         UNION SELECT 'bank ' || currency_code FROM financial_accounts
+         ORDER BY 1"
+    )
+    .select_as()
+    .await
+}
+
+const BOOKS_IN_PHP: [&str; 5] = ["bank EUR", "bank PHP", "books PHP", "ledger EUR", "ledger PHP"];
+
+#[laravel::test]
+async fn bank_accounts_follow_a_new_functional_currency(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    books_with_bank_accounts(&app, &owner).await;
+    assert_eq!(currencies_of_the_books().await?, BOOKS_IN_PHP);
+
+    app.patch("/w/carwash/settings")
+        .acting_as(&owner)
+        .json(json!({ "functional_currency": "USD" }))
+        .await
+        .assert_ok();
+    assert_eq!(
+        currencies_of_the_books().await?,
+        ["bank EUR", "bank USD", "books USD", "ledger EUR", "ledger USD"]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_functional_currency_stays_while_bank_lines_are_staged_in_it(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    books_with_bank_accounts(&app, &owner).await;
+    app.post("/w/carwash/ingestion/uploads")
+        .acting_as(&owner)
+        .json(json!({
+            "ingestion_idempotency_key": "december",
+            "filename": "december.csv",
+            "csv_content": "date,description,amount,reference,payee,currency,external_line_id\n\
+                            2026-12-01,HILLTOP FUEL,-54.20,REF-1,Hilltop,PHP,line-1\n",
+            "date_format": "YYYY-MM-DD",
+        }))
+        .await
+        .assert_status(201);
+    let uploads = app.get("/w/carwash/ingestion/envelopes").acting_as(&owner).await.json();
+    let upload = uploads["envelopes"][0]["id"].as_str().expect("the upload").to_string();
+
+    let refused = app
+        .patch("/w/carwash/settings")
+        .acting_as(&owner)
+        .json(json!({ "functional_currency": "USD" }))
+        .await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "Functional currency cannot be changed while bank lines in PHP are staged or imported"
+    );
+    assert_eq!(currencies_of_the_books().await?, BOOKS_IN_PHP);
+
+    app.delete(format!("/w/carwash/ingestion/envelopes/{upload}"))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    app.patch("/w/carwash/settings")
+        .acting_as(&owner)
+        .json(json!({ "functional_currency": "USD" }))
+        .await
+        .assert_ok();
+    assert_eq!(
+        currencies_of_the_books().await?,
+        ["bank EUR", "bank USD", "books USD", "ledger EUR", "ledger USD"]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_functional_currency_stays_while_a_bank_account_in_it_has_a_reconciliation(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let bank = books_with_bank_accounts(&app, &owner).await;
+    app.post("/w/carwash/reconciliations")
+        .acting_as(&owner)
+        .json(json!({
+            "financial_account_id": bank,
+            "statement_start_date": "2026-11-01",
+            "statement_end_date": "2026-11-30",
+            "statement_ending_balance": "100",
+        }))
+        .await
+        .assert_status(201);
+
+    let refused = app
+        .patch("/w/carwash/settings")
+        .acting_as(&owner)
+        .json(json!({ "functional_currency": "USD" }))
+        .await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "Functional currency cannot be changed while a bank account in PHP has a reconciliation"
+    );
+    assert_eq!(currencies_of_the_books().await?, BOOKS_IN_PHP);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_limit_of_a_workspace_name_counts_characters(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": "洗".repeat(60), "slug": "carwash" }))
+        .await
+        .assert_status(201);
+
+    for (length, status) in [(60, 200), (160, 200), (161, 422)] {
+        let saved = app
+            .patch("/w/carwash/settings")
+            .acting_as(&owner)
+            .json(json!({ "name": "洗".repeat(length), "timezone": "Asia/Tokyo" }))
+            .await;
+        saved.assert_status(status);
+        if status == 200 {
+            assert_eq!(saved.json()["workspace"]["timezone"], "Asia/Tokyo");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guest_returns_to_the_page_they_asked_for_after_signing_in(app: Application) -> laravel::Result<()> {
+    let person = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&person)
+        .json(json!({ "name": "Shop", "slug": "shop" }))
+        .await
+        .assert_status(201);
+    let sign_in = || {
+        app.post("/login")
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .from("/login")
+            .json(json!({ "email": person.email, "password": "password" }))
+            .header("Accept", "text/html, application/xhtml+xml")
+    };
+
+    let page = "/w/shop/transactions?search=rent";
+    let guest = app.get(page).await;
+    guest.assert_redirect_to("/login");
+    sign_in()
+        .with_cookies_from(&guest)
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", page);
+    sign_in().await.assert_redirect_to("/w/shop");
+
+    for (path, accept) in [
+        ("/w/shop/transactions", "application/json"),
+        ("/w/shop/transactions/export.csv", "application/json, text/csv"),
+    ] {
+        app.get(path).header("Accept", accept).await.assert_status(401);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guest_returns_to_a_page_and_never_to_a_file(app: Application) -> laravel::Result<()> {
+    let person = User::factory().create().await?;
+    for slug in ["first", "second"] {
+        app.post("/workspaces")
+            .acting_as(&person)
+            .json(json!({ "name": slug, "slug": slug }))
+            .await
+            .assert_status(201);
+    }
+    let sign_in = |guest: &TestResponse| {
+        app.post("/login")
+            .with_cookies_from(guest)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .from("/login")
+            .json(json!({ "email": person.email, "password": "password" }))
+            .header("Accept", "text/html, application/xhtml+xml")
+    };
+    let id = "7f8f9f1e-0c3f-4d0e-9a53-1f0a4bb6a001";
+
+    for file in [
+        format!("/w/second/reconciliations/{id}/statement-document"),
+        format!("/w/second/reconciliations/{id}/statement-pages/1"),
+        format!("/w/second/ingestion/artifacts/{id}/bytes"),
+        "/w/second/transactions/export.csv?search=rent".to_string(),
+    ] {
+        let guest = app.get(&file).await;
+        guest.assert_redirect_to("/login");
+        sign_in(&guest).await.assert_redirect_to("/w/second");
+    }
+
+    // A page shows its pictures from such an address.
+    let page = "/w/second/review/transactions?item=1";
+    let picture = format!("/w/second/ingestion/artifacts/{id}/bytes");
+    let guest = app.get(picture).from(page).await;
+    sign_in(&guest).await.assert_redirect_to(page);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_password_leads_to_the_page_that_the_guest_asked_for(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    app.post("/workspaces")
+        .acting_as(&person)
+        .json(json!({ "name": "Shop", "slug": "shop" }))
+        .await
+        .assert_status(201);
+    let page = "/w/shop/transactions?search=rent";
+    let guest = app.get(page).await;
+    app.post("/forgot-password")
+        .json(json!({ "email": person.email }))
+        .await
+        .assert_ok();
+    let queued = mail.queued::<PasswordLinkMailable>();
+    let link = &queued.last().expect("an email with a link").mailable().url;
+    let (_, link) = link.split_once("/reset-password/").expect("a link");
+    let (token, _) = link.split_once('?').expect("the address in the link");
+
+    let saved = app
+        .post("/reset-password")
+        .with_cookies_from(&guest)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({
+            "token": token,
+            "email": person.email,
+            "password": "a-new-password",
+            "password_confirmation": "a-new-password"
+        }))
+        .header("Accept", "text/html, application/xhtml+xml")
+        .await;
+    saved.assert_status(409).assert_header("X-Inertia-Location", page);
+    let opened = app
+        .get(page)
+        .with_cookies_from(&saved)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await;
+    opened.assert_inertia().flash("success", "Your new password is saved.");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_save_returns_to_its_page_after_signing_in(app: Application) -> laravel::Result<()> {
+    let person = User::factory().create().await?;
+    for slug in ["first", "second"] {
+        app.post("/workspaces")
+            .acting_as(&person)
+            .json(json!({ "name": slug, "slug": slug }))
+            .await
+            .assert_status(201);
+    }
+    let save_from = |page: &str| {
+        app.post("/w/second/transactions")
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .from(page)
+            .json(json!({ "description": "Rent" }))
+            .header("Accept", "text/html, application/xhtml+xml")
+    };
+    let sign_in = |guest: &TestResponse| {
+        app.post("/login")
+            .with_cookies_from(guest)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .from("/login")
+            .json(json!({ "email": person.email, "password": "password" }))
+            .header("Accept", "text/html, application/xhtml+xml")
+    };
+
+    let form = "/w/second/transactions/create?type=expense";
+    let guest = save_from(form).await;
+    guest.assert_redirect_to("/login");
+    sign_in(&guest).await.assert_redirect_to(form);
+
+    for elsewhere in [
+        "https://elsewhere.test/w/second/transactions/create",
+        "http://localhost.elsewhere.test/w/second",
+        "/workspaces/create",
+    ] {
+        let guest = save_from(elsewhere).await;
+        guest.assert_redirect_to("/login");
+        sign_in(&guest).await.assert_redirect_to("/w/first");
+    }
+
+    // The page that the person asked for last wins.
+    let guest = save_from(form).await;
+    let guest = app.get("/w/first/accounts").with_cookies_from(&guest).await;
+    sign_in(&guest)
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", "/w/first/accounts");
     Ok(())
 }
 

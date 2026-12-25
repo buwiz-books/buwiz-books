@@ -1,9 +1,12 @@
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
-import { getCurrencyMeta, minorUnitsToMoney } from '@/lib/money';
+import { getCurrencyMeta, minorUnitsToMoney, parseDecimalInput } from '@/lib/money';
 import type {
+    ReconciliationDetail,
     ReconciliationLedgerLine,
     ReconciliationMatchItem,
     ReconciliationStatus,
+    ReconciliationSummary,
+    SmartUploadCommitResult,
     StatementLineItem,
 } from '@/types/books';
 
@@ -33,6 +36,69 @@ export function formatEditableDecimal(raw: string): string {
     const stripped = fracPart.replace(/0+$/, '');
     const displayFrac = stripped.length >= 2 ? stripped : stripped.padEnd(2, '0');
     return `${intPart}.${displayFrac}`;
+}
+
+/** The statement details to change. A detail that is left out keeps its value. */
+export interface ReconfigureReconciliationPayload {
+    statement_start_date?: string;
+    statement_end_date?: string;
+    beginning_balance?: string | null;
+    statement_ending_balance?: string;
+}
+
+/** The edited fields that differ from `saved`. An emptied opening balance is sent as null. */
+export function changedStatementDetails(
+    saved: Pick<
+        ReconciliationDetail,
+        'statement_start_date' | 'statement_end_date' | 'opening_balance' | 'statement_ending_balance'
+    >,
+    edited: { startDate: string; endDate: string; openingBalance: string; endingBalance: string },
+): ReconfigureReconciliationPayload {
+    const opening = edited.openingBalance.trim();
+    const ending = edited.endingBalance.trim();
+    return {
+        ...(edited.startDate !== saved.statement_start_date && { statement_start_date: edited.startDate }),
+        ...(edited.endDate !== saved.statement_end_date && { statement_end_date: edited.endDate }),
+        ...(opening !== formatEditableDecimal(saved.opening_balance) && { beginning_balance: opening || null }),
+        ...(ending !== formatEditableDecimal(saved.statement_ending_balance) && { statement_ending_balance: ending }),
+    };
+}
+
+/**
+ * The reconciliation that an upload for this account and period belongs to, by the rule of the
+ * server: the one with exactly this period, or else the latest that shares more than a boundary day.
+ */
+export function findReconciliationForPeriod(
+    reconciliations: ReconciliationSummary[],
+    accountId: string,
+    startDate: string,
+    endDate: string,
+): ReconciliationSummary | null {
+    const ofAccount = reconciliations.filter((r) => r.financial_account_id === accountId && r.status !== 'cancelled');
+    const exact = ofAccount.find((r) => r.statement_start_date === startDate && r.statement_end_date === endDate);
+    if (exact) return exact;
+    return ofAccount
+        .filter((r) => r.statement_start_date < endDate && r.statement_end_date > startDate)
+        .reduce<ReconciliationSummary | null>(
+            (latest, r) => (latest && latest.statement_end_date >= r.statement_end_date ? latest : r),
+            null,
+        );
+}
+
+/** Counts the finalized statements that end in `year`. */
+export function countFinalizedInYear(reconciliations: ReconciliationSummary[], year: number): number {
+    return reconciliations.filter((r) => r.status === 'completed' && r.statement_end_date.startsWith(String(year)))
+        .length;
+}
+
+/** The statement lines with a voided entry. The server does not count that entry, so the line needs another one. */
+export function statementLineIdsWithVoidedEntry(matches: ReconciliationMatchItem[]): Set<string> {
+    return new Set(matches.filter((m) => m.entry_status === 'void').map((m) => m.statement_line_id));
+}
+
+export function matchedStatementLineIds(matches: ReconciliationMatchItem[]): Set<string> {
+    const open = statementLineIdsWithVoidedEntry(matches);
+    return new Set(matches.map((m) => m.statement_line_id).filter((id) => !open.has(id)));
 }
 
 export interface ReconComputedSummary {
@@ -69,7 +135,7 @@ export function computeReconciliationSummary(params: {
         else if (amt < 0n) bankWithMinor += -amt;
     }
 
-    const matchedStatementIds = new Set(matches.map((m) => m.statement_line_id));
+    const matchedStatementIds = matchedStatementLineIds(matches);
     const matchedLedgerIds = new Set(matches.map((m) => m.journal_line_id));
 
     let ledgerDepMinor = 0n;
@@ -137,18 +203,47 @@ export interface ParsedStatementCsvRow {
     amount: string;
 }
 
+export interface UnreadableStatementCsvLine {
+    /** The line of the text where the row starts, counted from 1. */
+    line: number;
+    reason: string;
+}
+
+interface ParsedStatementCsv {
+    rows: ParsedStatementCsvRow[];
+    unreadable: UnreadableStatementCsvLine[];
+}
+
+const NO_ROWS: ParsedStatementCsv = { rows: [], unreadable: [] };
+
+/** A person's way to write a number, and the plus sign that some banks put before a deposit. */
+function readCsvAmount(cell: string): string | null {
+    return parseDecimalInput(cell.replace(/^\+(?!\s*-)/, ''), { allowNegative: true });
+}
+
 /**
  * Quote-aware RFC-4180 CSV parser for bank statement uploads.
  * Expected headers (case-insensitive): date / transaction_date, description / memo, reference (optional), amount.
  */
-export function parseStatementCsv(csvText: string): ParsedStatementCsvRow[] {
-    const records: string[][] = [];
+export function parseStatementCsv(csvText: string): ParsedStatementCsv {
+    const records: Array<{ line: number; cols: string[] }> = [];
     let currentRecord: string[] = [];
     let currentField = '';
     let inQuotes = false;
+    let line = 1;
+    let recordLine = 1;
+
+    const endRecord = () => {
+        currentRecord.push(currentField.trim());
+        if (currentRecord.some((c) => c !== '')) records.push({ line: recordLine, cols: currentRecord });
+        currentRecord = [];
+        currentField = '';
+        recordLine = line;
+    };
 
     for (let i = 0; i < csvText.length; i++) {
         const ch = csvText[i];
+        if (ch === '\n' || (ch === '\r' && csvText[i + 1] !== '\n')) line++;
         if (inQuotes) {
             if (ch === '"') {
                 if (csvText[i + 1] === '"') {
@@ -165,50 +260,62 @@ export function parseStatementCsv(csvText: string): ParsedStatementCsvRow[] {
         } else if (ch === ',') {
             currentRecord.push(currentField.trim());
             currentField = '';
-        } else if (ch === '\r') {
-            if (csvText[i + 1] === '\n') i++;
-            currentRecord.push(currentField.trim());
-            if (currentRecord.some((c) => c !== '')) records.push(currentRecord);
-            currentRecord = [];
-            currentField = '';
-        } else if (ch === '\n') {
-            currentRecord.push(currentField.trim());
-            if (currentRecord.some((c) => c !== '')) records.push(currentRecord);
-            currentRecord = [];
-            currentField = '';
+        } else if (ch === '\n' || (ch === '\r' && csvText[i + 1] !== '\n')) {
+            endRecord();
         } else {
             currentField += ch;
         }
     }
-    if (currentField !== '' || currentRecord.length > 0) {
-        currentRecord.push(currentField.trim());
-        if (currentRecord.some((c) => c !== '')) records.push(currentRecord);
-    }
+    endRecord();
 
-    if (records.length < 2) return [];
-    const headers = records[0].map((h) => h.toLowerCase().replace(/[^a-z0-9_]/g, ''));
+    if (records.length < 2) return NO_ROWS;
+    const headers = records[0].cols.map((h) => h.toLowerCase().replace(/[^a-z0-9_]/g, ''));
     const dateIdx = headers.findIndex((h) => h === 'date' || h === 'transaction_date' || h === 'txndate');
     const descIdx = headers.findIndex((h) => h === 'description' || h === 'memo' || h === 'details');
     const refIdx = headers.findIndex((h) => h === 'reference' || h === 'ref' || h === 'checkno');
     const amtIdx = headers.findIndex((h) => h === 'amount' || h === 'netamount');
 
-    if (dateIdx === -1 || descIdx === -1 || amtIdx === -1) return [];
+    if (dateIdx === -1 || descIdx === -1 || amtIdx === -1) return NO_ROWS;
 
     const rows: ParsedStatementCsvRow[] = [];
-    for (let i = 1; i < records.length; i++) {
-        const cols = records[i];
+    const unreadable: UnreadableStatementCsvLine[] = [];
+    for (const { line, cols } of records.slice(1)) {
         const date = cols[dateIdx] ?? '';
         const desc = cols[descIdx] ?? '';
-        const amt = (cols[amtIdx] ?? '').replace(/,/g, '');
-        if (!date || !desc || !amt) continue;
+        const amt = cols[amtIdx] ?? '';
+        if (!date && !desc && !amt) continue;
+        // Without quotation marks, a decimal comma cuts an amount in two.
+        if (cols.slice(headers.length).some(Boolean)) {
+            unreadable.push({
+                line,
+                reason: 'It has more columns than the first line. Put a text with a comma in quotation marks.',
+            });
+            continue;
+        }
+        const amount = readCsvAmount(amt);
+        if (amount === null) {
+            unreadable.push({ line, reason: `“${amt}” is not an amount. Write it like 1,000.50 or -1,000.50.` });
+            continue;
+        }
         rows.push({
             transaction_date: date,
             description: desc,
             reference: refIdx !== -1 && cols[refIdx] ? cols[refIdx] : null,
-            amount: amt,
+            amount,
         });
     }
-    return rows;
+    return { rows, unreadable };
+}
+
+/** What an upload did to the reconciliation. An open one takes only the lines that it does not have yet. */
+export function uploadSummary(result: SmartUploadCommitResult): string {
+    const lines = (count: number) => `${count} ${count === 1 ? 'line' : 'lines'}`;
+    const parts = ['Statement uploaded'];
+    if (!result.created && result.lines_added !== undefined) {
+        parts.push(result.lines_added === 0 ? 'No new lines were added' : `Added ${lines(result.lines_added)}`);
+    }
+    if (result.matched_count > 0) parts.push(`Auto-matched ${lines(result.matched_count)}`);
+    return parts.length === 1 ? 'Statement uploaded and ready for matching' : parts.join(' · ');
 }
 
 /** The reverse of `parseStatementCsv`. */

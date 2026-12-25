@@ -1,12 +1,13 @@
 use laravel::crypt;
 use laravel::db;
-use laravel::http::client;
-use laravel::queue::{Queueable, job};
+use laravel::http::{StatusCode, client};
+use laravel::queue::{Job, Queueable, job};
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::http::outbound::pin_to_checked_addrs;
+use crate::http::outbound::send_for_status;
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::WorkspaceRole;
 use crate::proposals::{MAX_APPLY_ATTEMPTS, ProposalService};
 use crate::tenancy::{with_admin_context, with_workspace_context};
@@ -18,7 +19,7 @@ pub struct DeliverWebhookJob {
     pub delivery_id: Uuid,
 }
 
-#[job(queue = "webhooks", tries = 5)]
+#[job(queue = "webhooks", tries = 5, backoff = [30.seconds(), 2.minutes(), 10.minutes(), 1.hours()])]
 impl DeliverWebhookJob {
     pub async fn handle(self) -> laravel::Result<()> {
         let ws_id = self.workspace_id;
@@ -36,7 +37,7 @@ impl DeliverWebhookJob {
             let delivery: Option<DeliveryRow> = db::query!(
                 "SELECT webhook_endpoint_id, event_name, payload, attempt_count
                  FROM webhook_deliveries
-                 WHERE id = {delivery_id} AND workspace_id = {ws_id}"
+                 WHERE id = {delivery_id} AND workspace_id = {ws_id} AND status <> 'delivered'"
             )
             .select_one_as()
             .await?;
@@ -62,8 +63,8 @@ impl DeliverWebhookJob {
             with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
                 db::query!(
                     "UPDATE webhook_deliveries
-                     SET status = 'failed', last_error = {inactive_reason}, updated_at = now()
-                     WHERE id = {delivery_id} AND workspace_id = {ws_id}"
+                     SET status = 'failed', last_error = {inactive_reason}, next_retry_at = NULL, updated_at = now()
+                     WHERE id = {delivery_id} AND workspace_id = {ws_id} AND status <> 'delivered'"
                 )
                 .update()
                 .await?;
@@ -76,15 +77,17 @@ impl DeliverWebhookJob {
         let target = match verify_delivery_target_ssrf(&endpoint.url, false).await {
             Ok(target) => target,
             Err(ssrf_err) => {
-                let err_msg = ssrf_err.to_string();
+                tracing::warn!(%delivery_id, error = %ssrf_err, "webhook address refused");
+                let err_msg = "This address cannot be used.";
                 with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
                     db::query!(
                         "UPDATE webhook_deliveries
                      SET status = 'failed',
                          attempt_count = attempt_count + 1,
                          last_error = {err_msg},
+                         next_retry_at = NULL,
                          updated_at = now()
-                     WHERE id = {delivery_id} AND workspace_id = {ws_id}"
+                     WHERE id = {delivery_id} AND workspace_id = {ws_id} AND status <> 'delivered'"
                     )
                     .update()
                     .await?;
@@ -100,19 +103,18 @@ impl DeliverWebhookJob {
         let ts = Timestamp::now().as_second();
         let signature = sign_payload(&secret, ts, &raw_body);
 
-        let response = pin_to_checked_addrs(client::post(&endpoint.url), &target)
+        let request = client::post(&endpoint.url)
+            .redact_url()
             .header("x-books-event", &delivery.event_name)
             .header("x-books-delivery-id", delivery_id.to_string())
             .header("x-books-timestamp", ts.to_string())
             .header("x-books-signature", signature)
-            .body(raw_body, "application/json")
-            .stream()
-            .await;
+            .body(raw_body, "application/json");
 
         let next_attempt = delivery.attempt_count + 1;
-        match response {
-            Ok(resp) if resp.successful() => {
-                let code = resp.status().as_u16() as i16;
+        match send_for_status(request, &target).await {
+            Ok(status) if status.is_success() => {
+                let code = status.as_u16() as i16;
                 with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
                     db::query!(
                         "UPDATE webhook_deliveries
@@ -120,6 +122,7 @@ impl DeliverWebhookJob {
                              attempt_count = {next_attempt},
                              last_http_status = {code},
                              last_error = NULL,
+                             next_retry_at = NULL,
                              delivered_at = now(),
                              updated_at = now()
                          WHERE id = {delivery_id} AND workspace_id = {ws_id}"
@@ -131,16 +134,17 @@ impl DeliverWebhookJob {
                 .await?;
                 Ok(())
             }
-            Ok(resp) => {
-                let status_u16 = resp.status().as_u16();
+            Ok(status) => {
+                let status_u16 = status.as_u16();
                 let code = status_u16 as i16;
                 let retryable = status_u16 >= 500 || matches!(status_u16, 408 | 409 | 429);
                 let err_msg = format!("Webhook target returned HTTP {status_u16}");
-                let new_status = if !retryable || next_attempt >= 5 {
-                    "failed"
+                let next_retry_at = if retryable {
+                    Self::next_retry_at(next_attempt)
                 } else {
-                    "pending"
+                    None
                 };
+                let new_status = if next_retry_at.is_some() { "pending" } else { "failed" };
 
                 with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
                     db::query!(
@@ -149,8 +153,9 @@ impl DeliverWebhookJob {
                              attempt_count = {next_attempt},
                              last_http_status = {code},
                              last_error = {err_msg},
+                             next_retry_at = {next_retry_at},
                              updated_at = now()
-                         WHERE id = {delivery_id} AND workspace_id = {ws_id}"
+                         WHERE id = {delivery_id} AND workspace_id = {ws_id} AND status <> 'delivered'"
                     )
                     .update()
                     .await?;
@@ -169,15 +174,17 @@ impl DeliverWebhookJob {
             }
             Err(err) => {
                 let err_msg = err.to_string();
-                let new_status = if next_attempt >= 5 { "failed" } else { "pending" };
+                let next_retry_at = Self::next_retry_at(next_attempt);
+                let new_status = if next_retry_at.is_some() { "pending" } else { "failed" };
                 with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
                     db::query!(
                         "UPDATE webhook_deliveries
                          SET status = {new_status},
                              attempt_count = {next_attempt},
                              last_error = {err_msg},
+                             next_retry_at = {next_retry_at},
                              updated_at = now()
-                         WHERE id = {delivery_id} AND workspace_id = {ws_id}"
+                         WHERE id = {delivery_id} AND workspace_id = {ws_id} AND status <> 'delivered'"
                     )
                     .update()
                     .await?;
@@ -187,6 +194,24 @@ impl DeliverWebhookJob {
                 Err(laravel::Error::msg(format!("Webhook transport error: {err}")))
             }
         }
+    }
+
+    async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
+        let workspace_id = self.workspace_id;
+        let delivery_id = self.delivery_id;
+        with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
+            WebhookService::abandon_delivery(workspace_id, delivery_id).await
+        })
+        .await
+    }
+}
+
+impl DeliverWebhookJob {
+    /// When the queue sends the delivery again, or `None` once every wait between the tries is used.
+    fn next_retry_at(failed_tries: i32) -> Option<Timestamp> {
+        let waits = Self::options().backoff;
+        let wait = waits.get(usize::try_from(failed_tries - 1).ok()?)?;
+        Some(Timestamp::now() + **wait)
     }
 }
 
@@ -292,6 +317,11 @@ impl NormalizeStatementExtractionJob {
         let workspace_id = self.workspace_id;
         let extraction_id = self.extraction_id;
         with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
+            match assert_operational_write_allowed(workspace_id).await {
+                // The scheduler sends the read again once the workspace takes these writes.
+                Err(refused) if refused.status() == StatusCode::CONFLICT => return Ok(()),
+                allowed => allowed?,
+            }
             crate::statement_reading::bridge::StatementExtractionBridge::bridge(workspace_id, extraction_id).await?;
             Ok(())
         })
@@ -303,7 +333,8 @@ pub async fn recover_completed_extraction_bridges_task() -> laravel::Result<()> 
     recover_completed_extraction_bridges().await.map(|_| ())
 }
 
-/// Redispatch bridge jobs for completed extractions whose post-completion dispatch was lost.
+/// Redispatch bridge jobs for completed extractions whose post-completion dispatch was lost. Those of a workspace
+/// that `assert_operational_write_allowed` refuses wait until it allows them.
 pub async fn recover_completed_extraction_bridges() -> laravel::Result<usize> {
     #[derive(db::FromRow)]
     struct MissingBridgeRow {
@@ -315,10 +346,14 @@ pub async fn recover_completed_extraction_bridges() -> laravel::Result<usize> {
         db::query!(
             "SELECT e.workspace_id, e.id
              FROM statement_extractions e
+             INNER JOIN workspace_migration_states m ON m.workspace_id = e.workspace_id
              LEFT JOIN ingestion_envelopes i
                  ON i.workspace_id = e.workspace_id AND i.source_extraction_id = e.id
              WHERE e.status = 'completed' AND i.id IS NULL
                AND lower(e.content_type) IN ('application/pdf', 'image/png', 'image/jpeg')
+               AND m.migration_interaction_mode NOT IN ('migration_trial', 'cutover_frozen')
+               AND (m.migration_interaction_mode <> 'quickbooks_authoritative_shadow'
+                    OR m.parallel_run_write_policy <> 'hard_read_only')
              ORDER BY e.workspace_id, e.id
              LIMIT 100"
         )

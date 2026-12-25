@@ -662,7 +662,6 @@ async fn create_target(
             };
             FinancialAccountService::create_with_migration_authority(
                 workspace_id,
-                &batch.functional_currency,
                 input,
                 &MigrationProductionWriteAuthority::issue(),
             )

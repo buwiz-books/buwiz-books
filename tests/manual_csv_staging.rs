@@ -415,7 +415,10 @@ async fn manual_csv_authz_cross_workspace_and_caps_are_enforced(app: Application
     add_member(ws_id, viewer.id as i64, WorkspaceRole::Viewer).await;
     add_member(ws_id, bookkeeper.id as i64, WorkspaceRole::Bookkeeper).await;
 
-    let unauthenticated_review_page = app.get("/w/csv-auth/review/transactions").await;
+    let unauthenticated_review_page = app
+        .get("/w/csv-auth/review/transactions")
+        .header("Accept", "application/json")
+        .await;
     unauthenticated_review_page.assert_status(401);
 
     let csv = "date,description,amount\n2026-12-01,Auth row,10.00\n";
@@ -633,6 +636,95 @@ async fn strong_reference_journal_matches_are_metadata_not_commit_behavior(app: 
     })
     .await
     .expect("assert strong-reference conflict metadata");
+}
+
+#[laravel::test]
+async fn a_row_with_the_date_and_amount_of_an_entry_is_marked_for_review(app: Application) -> laravel::Result<()> {
+    let owner = create_user("csv-repeat-owner@example.com", "CSV Repeat Owner").await;
+    let ws_id = create_workspace(&app, &owner, "CSV Repeat Co", "csv-repeat").await;
+    let owner_id = owner.id as i64;
+    let financial_account_id = financial_account_id(ws_id, owner_id).await;
+    let bank_account_id = account_id(ws_id, owner_id, "10200").await;
+    let category_id = account_id(ws_id, owner_id, "60100").await;
+    let import = app
+        .post("/w/csv-repeat/transactions/import/bank/commit")
+        .acting_as(&owner)
+        .json(json!({
+            "bank_account_id": bank_account_id,
+            "default_category_id": category_id,
+            "date_format": "YYYY-MM-DD",
+            "positive_is_inflow": true,
+            "post": false,
+            "rows": [{ "row": 2, "date": "2026-12-01", "description": "Coffee", "amount": "-120.00" }],
+        }))
+        .await;
+    import.assert_status(200);
+    let entry_number = import.json()["results"][0]["entry_number"].clone();
+
+    let csv = "date,description,amount\n2026-12-01,Coffee,-120.00\n2026-12-01,Taxi,-300.00\n";
+    let mut payload = upload_payload("repeat-of-an-entry", csv);
+    payload["financial_account_id"] = json!(financial_account_id);
+    let response = post_upload(&app, &owner, "csv-repeat", payload).await;
+    response.assert_status(201);
+    let envelope_id: Uuid = response.json()["upload"]["envelope_id"]
+        .as_str()
+        .expect("envelope")
+        .parse()
+        .expect("uuid");
+
+    #[derive(db::FromRow)]
+    struct Row {
+        review_state: String,
+        duplicate_metadata: Value,
+    }
+    let rows: Vec<Row> = db::query!(
+        "SELECT review_state, duplicate_metadata FROM ingestion_items
+         WHERE workspace_id = {ws_id} AND envelope_id = {envelope_id}
+         ORDER BY row_index"
+    )
+    .select_as()
+    .await?;
+    let coffee = &rows[0].duplicate_metadata;
+    assert_eq!(rows[0].review_state, "needs_review");
+    assert_eq!(coffee["duplicate_detected"], true);
+    assert_eq!(coffee["existing_journal_match"]["match_type"], "possible_duplicate");
+    assert_eq!(coffee["existing_journal_match"]["entry_number"], entry_number);
+    let taxi = &rows[1].duplicate_metadata;
+    assert_eq!(rows[1].review_state, "unreviewed");
+    assert_eq!(taxi["duplicate_detected"], false);
+    assert_eq!(taxi["existing_journal_match"], Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_history_of_an_upload_holds_its_own_events_and_not_those_of_its_rows(app: Application) {
+    let owner = create_user("csv-history-owner@example.com", "CSV History Owner").await;
+    create_workspace(&app, &owner, "CSV History Co", "csv-history").await;
+    let mut csv = String::from("date,description,amount\n");
+    for row in 1..=250 {
+        csv.push_str(&format!("2026-12-01,Row {row},{row}.00\n"));
+    }
+    let response = post_upload(&app, &owner, "csv-history", upload_payload("upload-history", &csv)).await;
+    response.assert_status(201);
+    let envelope_id = response.json()["upload"]["envelope_id"]
+        .as_str()
+        .expect("envelope id")
+        .to_string();
+
+    let detail = app
+        .get(format!("/w/csv-history/ingestion/envelopes/{envelope_id}"))
+        .acting_as(&owner)
+        .await;
+    detail.assert_status(200);
+    let detail = detail.json();
+    assert_eq!(detail["item_count"], 250);
+    let events = detail["events"].as_array().expect("events");
+    assert!(events.iter().all(|event| event["item_id"].is_null()));
+    assert!(
+        events
+            .iter()
+            .any(|event| event["axis"] == "envelope_ingestion" && event["next_state"] == "normalized")
+    );
 }
 
 #[laravel::test]

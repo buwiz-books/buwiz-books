@@ -3,15 +3,22 @@ use std::time::{Duration, Instant};
 use laravel::auth::{Auth, Authorizable};
 use laravel::db;
 use laravel::http::{HeaderValue, IntoResponse, Json, Query, Request, Response, StatusCode, header};
+use laravel::rate_limit::TooManyAttempts;
 use laravel::str::Uuid;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::accounting::classification::{
+    BANK_IMPORT_CLASSIFICATION, BANK_IMPORT_CLASSIFICATION_STRUCTURED, suggestions_without_request,
+};
 use crate::accounting::{
     BankImportRequest, BankImportRowInput, FinancialPackageRequest, JournalImportRequest, JournalImportRowInput,
     LedgerReadContext, LedgerTransferService,
 };
+use crate::ai::Ai;
+use crate::assistant::limit_inference;
+use crate::batch_item;
 use crate::http::handlers::transactions::{TransactionsIndexQuery, build_ledger_query_filter};
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{Account, Dimension, Party, User, WorkspacePolicy};
@@ -22,6 +29,9 @@ const BANK_IMPORT_CLASSIFICATION_TIME: Duration = Duration::from_secs(20);
 
 /// The most rows a direct import can hold, so that a commit finishes within its route's timeout.
 const MAX_BANK_IMPORT_ROWS: usize = 1000;
+
+/// The most lines a journal import can hold. An entry has at least two lines, and all of them are in one file.
+const MAX_JOURNAL_IMPORT_LINES: usize = 5000;
 
 fn default_true() -> bool {
     true
@@ -140,7 +150,7 @@ pub async fn export_csv(
         }
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -212,7 +222,7 @@ pub async fn financial_package(
         }
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -228,6 +238,17 @@ fn bank_import_rows(rows: &Value) -> Result<Vec<BankImportRowInput>, String> {
         ));
     }
     Ok(rows)
+}
+
+/// Counts a preview as an AI request when the workspace has a model for it. Without one, no request is sent.
+async fn limit_classification(workspace: Uuid, actor: i64) -> laravel::Result<()> {
+    let ai = Ai::for_workspace(workspace, Some(actor));
+    if ai.has_candidate(BANK_IMPORT_CLASSIFICATION).await?
+        || ai.has_candidate(BANK_IMPORT_CLASSIFICATION_STRUCTURED).await?
+    {
+        limit_inference(workspace, actor).await?;
+    }
+    Ok(())
 }
 
 /// `POST /w/{slug}/transactions/import/bank/validate`
@@ -260,12 +281,13 @@ pub async fn bank_import_validate(
     };
 
     let ws_id = current.workspace.id;
+    let func_ccy = current.workspace.functional_currency.clone();
     let actor_id = user.id as i64;
     let role = current.role;
 
     let bank_account_id = import_req.bank_account_id;
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_tx| {
-        LedgerTransferService::validate_bank_import_deterministic(ws_id, &import_req).await
+        LedgerTransferService::validate_bank_import_deterministic(ws_id, &func_ccy, &import_req).await
     })
     .await;
 
@@ -274,22 +296,33 @@ pub async fn bank_import_validate(
         Err(err) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({ "message": err.to_string() })),
+                Json(json!({ "message": batch_item::refusal_message(err)? })),
             )
                 .into_response());
         }
     };
 
     if !plan.classification_rows.is_empty() {
-        let mut suggestions = crate::accounting::classify_bank_import_rows(
-            ws_id,
-            Some(actor_id),
-            bank_account_id,
-            &plan.accounts,
-            &plan.classification_rows,
-            deadline,
-        )
-        .await;
+        let mut suggestions = match limit_classification(ws_id, actor_id).await {
+            Ok(()) => {
+                crate::accounting::classify_bank_import_rows(
+                    ws_id,
+                    Some(actor_id),
+                    bank_account_id,
+                    &plan.accounts,
+                    &plan.classification_rows,
+                    deadline,
+                )
+                .await
+            }
+            Err(err) => {
+                let suggestions = suggestions_without_request(&plan.classification_rows, &err);
+                if !err.is::<TooManyAttempts>() {
+                    laravel::report(err);
+                }
+                suggestions
+            }
+        };
         for row in &mut plan.result.rows {
             if let Some(suggestion) = suggestions.remove(&row.row) {
                 row.category_suggestion = Some(suggestion);
@@ -343,10 +376,22 @@ pub async fn bank_import_commit(auth: Auth<User>, input: ValidRequest<BankImport
         Ok(v) => Ok((StatusCode::OK, Json(v)).into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::refusal_message(err)? })),
         )
             .into_response()),
     }
+}
+
+fn journal_import_rows(rows: &Value) -> Result<Vec<JournalImportRowInput>, String> {
+    let rows: Vec<JournalImportRowInput> =
+        serde_json::from_value(rows.clone()).map_err(|err| format!("Invalid journal import rows: {err}"))?;
+    if rows.len() > MAX_JOURNAL_IMPORT_LINES {
+        return Err(format!(
+            "This import has {} lines. The limit is {MAX_JOURNAL_IMPORT_LINES}. Split the file between two entries and import each part.",
+            rows.len()
+        ));
+    }
+    Ok(rows)
 }
 
 /// `POST /w/{slug}/transactions/import/journals/validate`
@@ -361,14 +406,10 @@ pub async fn journal_import_validate(
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
 
-    let rows: Vec<JournalImportRowInput> = match serde_json::from_value(input.rows.clone()) {
-        Ok(r) => r,
-        Err(err) => {
-            return Ok((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({ "message": format!("Invalid journal import rows: {err}") })),
-            )
-                .into_response());
+    let rows = match journal_import_rows(&input.rows) {
+        Ok(rows) => rows,
+        Err(message) => {
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": message }))).into_response());
         }
     };
 
@@ -391,7 +432,7 @@ pub async fn journal_import_validate(
         Ok(v) => Ok((StatusCode::OK, Json(v)).into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -413,14 +454,10 @@ pub async fn journal_import_commit(
             .await?;
     }
 
-    let rows: Vec<JournalImportRowInput> = match serde_json::from_value(input.rows.clone()) {
-        Ok(r) => r,
-        Err(err) => {
-            return Ok((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({ "message": format!("Invalid journal import rows: {err}") })),
-            )
-                .into_response());
+    let rows = match journal_import_rows(&input.rows) {
+        Ok(rows) => rows,
+        Err(message) => {
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": message }))).into_response());
         }
     };
 
@@ -444,7 +481,7 @@ pub async fn journal_import_commit(
         Ok(v) => Ok((StatusCode::OK, Json(v)).into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::refusal_message(err)? })),
         )
             .into_response()),
     }

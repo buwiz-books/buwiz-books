@@ -6,8 +6,6 @@ interface DeleteCategoryModalProps {
     title?: string;
     message?: React.ReactNode;
     confirmLabel?: string;
-    hasTransactions?: boolean;
-    transactionCount?: number;
     isSystem?: boolean;
     onConfirm: () => void;
     onCancel: () => void;
@@ -39,8 +37,6 @@ export const DeleteCategoryModal: React.FC<DeleteCategoryModalProps> = ({
     title = 'Delete Category',
     message,
     confirmLabel = 'Delete',
-    hasTransactions = false,
-    transactionCount = 0,
     isSystem = false,
     onConfirm,
     onCancel,
@@ -53,7 +49,7 @@ export const DeleteCategoryModal: React.FC<DeleteCategoryModalProps> = ({
             open
             onClose={onCancel}
             title={title}
-            description="This action cannot be undone"
+            description="You can activate it again from the deactivated categories"
             mobile="center"
             size="sm"
             footer={
@@ -105,14 +101,6 @@ export const DeleteCategoryModal: React.FC<DeleteCategoryModalProps> = ({
             {isSystem && (
                 <WarningBox>
                     <strong>System account.</strong> This is a required system account and cannot be deleted.
-                </WarningBox>
-            )}
-
-            {hasTransactions && !isSystem && (
-                <WarningBox>
-                    <strong>Warning:</strong> This category has <strong>{transactionCount}</strong> transaction
-                    {transactionCount !== 1 ? 's' : ''}. Deleting will archive the category but preserve historical
-                    data.
                 </WarningBox>
             )}
         </Modal>

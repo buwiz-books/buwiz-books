@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import type { ProfitLossReport, ReportAccountLine } from '@/types/books';
-import { buildReportCsv } from './csvExport';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BalanceSheetReport, ProfitLossReport, ReportAccountLine } from '@/types/books';
+import { buildReportCsv, downloadCsv, reportCsvFilename } from './csvExport';
 
 const line = (
     code: string,
@@ -37,6 +37,70 @@ const rows = () =>
     buildReportCsv({ tab: 'profit-loss', profitLoss })
         .split('\r\n')
         .map((row) => row.split(','));
+
+describe('report CSV file name', () => {
+    const loaded = { from: '2026-01-01', to: '2026-01-31' };
+
+    it('has the period of the loaded report while other dates are selected', () => {
+        for (const selected of [loaded, { from: '2026-01-15', to: '2026-02-28' }]) {
+            expect(reportCsvFilename('shop', 'trial-balance', { loaded, selected })).toBe(
+                'shop-trial-balance-2026-01-01-to-2026-01-31.csv',
+            );
+        }
+    });
+
+    it('is missing while the selected start date is after the end date', () => {
+        const selected = { from: '2026-02-01', to: '2026-01-31' };
+        expect(reportCsvFilename('shop', 'trial-balance', { loaded, selected })).toBeNull();
+    });
+});
+
+describe('downloaded CSV file', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('starts with the mark by which Excel knows that the text is UTF-8', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:report');
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', {
+            createElement: () => ({ click: vi.fn() }),
+            body: { appendChild: vi.fn(), removeChild: vi.fn() },
+        });
+        downloadCsv('report.csv', 'Account\r\nCafé Niño');
+
+        const file = createObjectURL.mock.calls[0][0] as Blob;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+        expect(new TextDecoder().decode(bytes)).toBe('Account\r\nCafé Niño');
+    });
+});
+
+describe('balance sheet CSV', () => {
+    it('has the profit of this fiscal year and of the earlier years', () => {
+        const balanceSheet = {
+            as_of: '2027-01-31',
+            assets: [line('10200', 'Cash in Bank', 'asset', '1315.00')],
+            total_assets: '1315.00',
+            liabilities: [],
+            total_liabilities: '0.00',
+            equity: [],
+            retained_earnings: '1300.00',
+            current_period_net_income: '15.00',
+            total_equity: '1315.00',
+            total_liabilities_and_equity: '1315.00',
+        } satisfies BalanceSheetReport;
+
+        expect(buildReportCsv({ tab: 'balance-sheet', balanceSheet })).toContain(
+            [
+                'Equity,,"Retained earnings, earlier years",1300.00',
+                'Equity,,"Net income, this fiscal year",15.00',
+                'Total Equity,,,1315.00',
+            ].join('\r\n'),
+        );
+    });
+});
 
 describe('profit and loss CSV', () => {
     it('has every account, so the rows add up to net income', () => {

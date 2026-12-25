@@ -326,15 +326,39 @@ fn initials_from_name(name: &str) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// The page shows at most this many levels. This is more than `MAX_ACCOUNT_HIERARCHY_DEPTH`, so a deeper stored tree
+/// still opens.
+const MAX_CHILDREN_TREE_LEVELS: usize = 50;
+
+/// The accounts below `parent_id`. Each account appears once, also when the stored parents form a loop.
 pub fn build_children_tree(parent_id: Uuid, all_accounts: &[Account]) -> Vec<AccountTreeNode> {
-    all_accounts
-        .iter()
-        .filter(|a| a.parent_id == Some(parent_id))
-        .map(|child| AccountTreeNode {
-            account: child.clone(),
-            children: build_children_tree(child.id, all_accounts),
-        })
-        .collect()
+    collect_children(
+        parent_id,
+        all_accounts,
+        &mut HashSet::from([parent_id]),
+        MAX_CHILDREN_TREE_LEVELS,
+    )
+}
+
+fn collect_children(
+    parent_id: Uuid,
+    all_accounts: &[Account],
+    visited: &mut HashSet<Uuid>,
+    levels_left: usize,
+) -> Vec<AccountTreeNode> {
+    let mut children = Vec::new();
+    if levels_left == 0 {
+        return children;
+    }
+    for child in all_accounts.iter().filter(|a| a.parent_id == Some(parent_id)) {
+        if visited.insert(child.id) {
+            children.push(AccountTreeNode {
+                account: child.clone(),
+                children: collect_children(child.id, all_accounts, visited, levels_left - 1),
+            });
+        }
+    }
+    children
 }
 
 pub struct CategoryActivityService;
@@ -351,7 +375,7 @@ impl CategoryActivityService {
                  FROM accounts
                  WHERE workspace_id = {workspace_id}
                    AND parent_id = {root_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN tree t ON a.parent_id = t.id
@@ -405,7 +429,7 @@ impl CategoryActivityService {
                  FROM accounts
                  WHERE workspace_id = {workspace_id}
                    AND id = {account_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN scope s ON a.parent_id = s.id
@@ -510,7 +534,7 @@ impl CategoryActivityService {
                  FROM accounts
                  WHERE workspace_id = {workspace_id}
                    AND id = {account_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN scope s ON a.parent_id = s.id
@@ -605,7 +629,7 @@ impl CategoryActivityService {
                  FROM accounts
                  WHERE workspace_id = {workspace_id}
                    AND parent_id = {parent_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN tree t ON a.parent_id = t.id
@@ -693,7 +717,7 @@ impl CategoryActivityService {
                  FROM accounts
                  WHERE workspace_id = {workspace_id}
                    AND parent_id = {parent_id}
-                 UNION ALL
+                 UNION
                  SELECT a.id
                  FROM accounts a
                  INNER JOIN tree t ON a.parent_id = t.id

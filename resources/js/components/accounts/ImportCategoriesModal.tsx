@@ -3,6 +3,7 @@ import React, { useCallback, useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { ACCOUNT_TYPES } from '@/lib/coa';
 import { workspacePath, type AccountType } from '@/types/books';
+import { postJson } from './requests';
 
 interface ImportCategoriesModalProps {
     isOpen: boolean;
@@ -11,8 +12,9 @@ interface ImportCategoriesModalProps {
 }
 
 interface ParsedCsvRow {
+    row: number;
     name: string;
-    account_number?: string;
+    account_number: string;
     parent_name?: string;
     parent_account_number?: string;
     account_type: AccountType;
@@ -101,7 +103,7 @@ function parseCsvRecords(content: string): string[][] {
     return records;
 }
 
-function validateCsvLocally(content: string): ValidationResult {
+export function validateCsvLocally(content: string): ValidationResult {
     const records = parseCsvRecords(content);
 
     if (records.length <= 1) {
@@ -109,6 +111,7 @@ function validateCsvLocally(content: string): ValidationResult {
     }
 
     const rows: ValidationRow[] = [];
+    const rowByNumber = new Map<string, number>();
     let validCount = 0;
     let invalidCount = 0;
 
@@ -127,6 +130,17 @@ function validateCsvLocally(content: string): ValidationResult {
 
         if (!name) errors.push('Category Name is required');
 
+        const usedInRow = rowByNumber.get(accountNumber);
+        if (!accountNumber) {
+            errors.push('Category Number is required');
+        } else if (accountNumber.length > 20) {
+            errors.push('Category Number can have at most 20 characters');
+        } else if (usedInRow) {
+            errors.push(`Category Number ${accountNumber} is already in row ${usedInRow}`);
+        } else {
+            rowByNumber.set(accountNumber, idx + 1);
+        }
+
         const normalizedType = TYPE_LABEL_MAP[rawType.toLowerCase()];
         const accountType =
             normalizedType ??
@@ -138,18 +152,24 @@ function validateCsvLocally(content: string): ValidationResult {
             errors.push(`Invalid account type "${rawType || '(empty)'}"`);
         }
 
+        const status = rawStatus.toLowerCase() || 'active';
+        if (status !== 'active' && status !== 'deactivated') {
+            errors.push(`Unknown status "${rawStatus}". Use Active or Deactivated`);
+        }
+
         if (errors.length === 0 && accountType) {
             validCount++;
             rows.push({
                 row: idx + 1,
                 valid: true,
                 data: {
+                    row: idx + 1,
                     name,
-                    account_number: accountNumber || undefined,
+                    account_number: accountNumber,
                     parent_name: parentName || undefined,
                     parent_account_number: parentNumber || undefined,
                     account_type: accountType,
-                    status: rawStatus.toLowerCase() === 'deactivated' ? 'deactivated' : 'active',
+                    status,
                     description: description || undefined,
                 },
             });
@@ -169,11 +189,6 @@ function validateCsvLocally(content: string): ValidationResult {
         invalid: invalidCount,
         rows,
     };
-}
-
-function getCsrfToken(): string {
-    if (typeof document === 'undefined') return '';
-    return document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
 }
 
 const secondaryButton =
@@ -227,24 +242,11 @@ export const ImportCategoriesModal: React.FC<ImportCategoriesModalProps> = ({ is
         setStep('importing');
         setError(null);
         try {
-            const res = await fetch(workspacePath(workspaceSlug, '/accounts/import'), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN': getCsrfToken(),
-                },
-                body: JSON.stringify({ rows: validRows }),
-            });
-            if (!res.ok) {
-                const payload = (await res.json().catch(() => null)) as { message?: string } | null;
-                throw new Error(payload?.message ?? 'Import failed.');
-            }
-            const data = (await res.json()) as {
-                imported: number;
-                skipped: number;
-                failed: number;
-            };
+            const data = await postJson<{ imported: number; skipped: number; failed: number }>(
+                workspacePath(workspaceSlug, '/accounts/import'),
+                { rows: validRows },
+                'Import failed.',
+            );
             setImportResult(data);
             setStep('complete');
             router.reload({ only: ['accounts'] });

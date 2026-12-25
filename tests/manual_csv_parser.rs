@@ -21,6 +21,22 @@ fn parser_preserves_exact_decimal_scale_and_normalizes_unicode() {
 }
 
 #[test]
+fn parser_decides_an_automatic_date_format_once_for_the_whole_file() {
+    let read = |dates: [&str; 2]| {
+        let [first, second] = dates;
+        let csv = format!("date,description,amount\n{first},Coffee,-1.00\n{second},Rent,-2.00\n");
+        let parsed = parse_manual_csv(csv.as_bytes(), "AUTO", true, "PHP");
+        let dates: Vec<String> = parsed.rows.iter().map(|row| row.transaction_date.to_string()).collect();
+        (dates, parsed.error_count)
+    };
+    let day_first = vec!["2026-04-03".to_string(), "2026-04-25".to_string()];
+    assert_eq!(read(["03/04/2026", "25/04/2026"]), (day_first, 0));
+    let month_first = vec!["2026-03-04".to_string(), "2026-04-25".to_string()];
+    assert_eq!(read(["03/04/2026", "04/25/2026"]), (month_first, 0));
+    assert_eq!(read(["03/04/2026", "05/06/2026"]), (Vec::new(), 2));
+}
+
+#[test]
 fn parser_rejects_excess_decimal_precision_and_ambiguous_columns() {
     let csv = concat!(
         "date,description,amount,debit\n",
@@ -52,6 +68,28 @@ fn parser_normalizes_debit_credit_direction_and_explicit_sign_rules() {
     let mismatched = "date,description,amount,direction\n2026-12-01,Bad sign,10.00,outflow\n";
     let parsed = parse_manual_csv(mismatched.as_bytes(), "YYYY-MM-DD", true, "PHP");
     assert_eq!(parsed.errors[0].code, "amount_direction_sign_mismatch");
+}
+
+#[test]
+fn parser_reads_a_zero_debit_or_credit_as_empty_next_to_a_filled_one() {
+    let csv = concat!(
+        "date,description,debit,credit\n",
+        "2026-12-01,Deposit,0.00,10.00\n",
+        "2026-12-02,Withdrawal,5.00,0\n"
+    );
+    let parsed = parse_manual_csv(csv.as_bytes(), "YYYY-MM-DD", true, "PHP");
+    assert_eq!(parsed.error_count, 0, "{:?}", parsed.errors);
+    assert_eq!(parsed.rows[0].amount.to_string(), "10.00");
+    assert_eq!(parsed.rows[0].direction, ItemDirection::Inflow);
+    assert_eq!(parsed.rows[1].amount.to_string(), "-5.00");
+    assert_eq!(parsed.rows[1].direction, ItemDirection::Outflow);
+
+    for cells in ["5.00,10.00", "0.00,0.00"] {
+        let csv = format!("date,description,debit,credit\n2026-12-01,Unclear,{cells}\n");
+        let parsed = parse_manual_csv(csv.as_bytes(), "YYYY-MM-DD", true, "PHP");
+        assert_eq!(parsed.rows.len(), 0, "{cells}");
+        assert_eq!(parsed.errors[0].code, "ambiguous_debit_credit", "{cells}");
+    }
 }
 
 #[test]
@@ -122,12 +160,21 @@ fn generated_csv_input(seed: u64) -> String {
 #[test]
 fn parser_enforces_row_and_raw_payload_caps() {
     let mut rows = String::from("date,description,amount\n");
-    for day in 1..=5_001 {
-        rows.push_str(&format!("2026-12-01,Row {day},1.00\n"));
+    for row in 1..=500 {
+        rows.push_str(&format!("2026-12-01,Row {row},1.00\n"));
     }
     let parsed = parse_manual_csv(rows.as_bytes(), "YYYY-MM-DD", true, "PHP");
-    assert!(parsed.errors.iter().any(|error| error.code == "row_limit_exceeded"));
-    assert_eq!(parsed.rows.len(), 5_000);
+    assert_eq!(parsed.error_count, 0, "{:?}", parsed.errors);
+    assert_eq!(parsed.rows.len(), 500);
+
+    rows.push_str("2026-12-01,Row 501,1.00\n");
+    let parsed = parse_manual_csv(rows.as_bytes(), "YYYY-MM-DD", true, "PHP");
+    assert_eq!(parsed.error_count, 1);
+    assert_eq!(parsed.errors[0].code, "row_limit_exceeded");
+    assert_eq!(
+        parsed.errors[0].message,
+        "A CSV file can have at most 500 rows. Split it into smaller files."
+    );
     assert!(parsed.normalized_payload_sha256.is_none());
 
     let oversized_description = "x".repeat(64 * 1024);

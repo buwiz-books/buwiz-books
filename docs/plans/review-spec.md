@@ -68,7 +68,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - **Rule:**
   1. A `journal_line` may be cleared by **at most one** statement match across the entire workspace (never double-cleared across reconciliations, and never cleared by both a 1:1 link and a split match simultaneously).
   2. **Preferred v1 schema simplification:** Use a **single** normalized `reconciliation_matches` join table (supporting both 1:1 and 1:N splits) with `UNIQUE (journal_line_id)` instead of dual 1:1 + split tables. If dual tables are kept, enforce exclusivity via `DEFERRABLE INITIALLY DEFERRED` triggers that **re-read commit-time row state** (per `buwiz-books` `0053`, not stale `NEW` tuples).
-  3. **Cleared vs. Uncleared math:** Finalize calculates `beginning_balance + SUM(cleared_ledger_lines) == statement_ending_balance` (exact minor units). Uncleared/unmatched/ignored lines do **not** enter cleared balance.
+  3. **Cleared vs. Uncleared math:** Finalize calculates `beginning_balance + SUM(cleared_ledger_lines) == statement_ending_balance` (exact minor units: each ledger line is rounded to the minor units of the account's currency before the sum). Uncleared/unmatched/ignored lines do **not** enter cleared balance. Every statement line must be matched or ignored before Finalize.
   4. **Sign integrity in splits:** Mixed-sign split allocations (e.g., `+500` and `-200` "summing" to `+300`) are rejected — offsetting entries are not a split of one statement line.
   5. **Bank link immutability while finalized:** A financial account's linked ledger account must be an active, workspace-owned `asset` (`bank_accounts`) or `liability` (`credit_cards`) account, and cannot be repointed/cleared while finalized reconciliations reference it.
   6. **Ignoring a statement line** must release any existing clearing claim in the same transaction.
@@ -120,8 +120,9 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
   - `admin`: Member invites/removal (cannot demote/remove `owner`), COA/category/mapping config, period close, webhook management, all accounting operations.
   - `member` (bookkeeper/accountant): Create/edit drafts, post/reverse journals (configurable or allowed per policy), reconcile, view reports; **cannot** manage workspace settings, secrets, webhooks, or members.
 - **No stale cookie/JWT role claims:** Every request resolves `(user_id, workspace_id) -> live role` from `workspace_members` in Postgres. Session cookies carry identity only, never trusted role/membership claims.
-- **Instant revocation:** Removing a member or demoting their role immediately invalidates access on the very next HTTP request and terminates/re-authorizes any active real-time WebSocket/SSE subscriptions for that workspace.
-- **Tokens and webhooks:** Removing a member revokes the API tokens they made and pauses the webhooks they made, in the same transaction. An Owner/Admin can resume a webhook.
+- **Instant revocation:** Removing a member or demoting their role immediately invalidates access on the very next HTTP request. Each new real-time subscription is checked against the live membership. Broadcasts carry only IDs, the kind of change and its time.
+- **Tokens and webhooks:** Removing a member revokes the API tokens they made and pauses the webhooks they made, in the same transaction. A new role that cannot manage the workspace does the same. An Owner/Admin can resume a webhook.
+- **Assistant data:** The hourly task deletes the assistant threads, memories and runs of a removed member in that workspace.
 
 ### T3. Invitation Security
 - Invite tokens are 40 random letters and digits (about 238 bits of CSPRNG entropy); store only the **SHA-256 hash** in `workspace_invitations` (never plaintext token at rest).
@@ -129,7 +130,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - Only people with a confirmed email address can accept: the route's `require_verified_email` refuses everyone else.
 - Acceptance runs inside a transaction, verifies email match (case-insensitive normalized), checks expiration & unused status, marks `accepted_at` with a conditional `UPDATE` that only one request can win, and inserts `workspace_members`.
 - Inviting an existing member is refused. An address has at most one open invitation per workspace (partial unique index on `(workspace_id, lower(email))`): inviting it again replaces the role, token, expiry and sender, so only the link in the newest email works. Only an Owner can replace an open invitation that gives the role `owner` and hasn't expired.
-- Removing a member revokes the open invitations to their address and the ones they sent.
+- Removing a member revokes the open invitations to their address and the ones they sent. A new role that cannot manage the workspace revokes the ones they sent; open invitations to their address stay.
 
 ### T4. Real PostgreSQL RLS — Non-Owner Role, `FORCE RLS`, Zero `IS NULL` Bypass
 - **Two DB roles from Day 1:**
@@ -160,7 +161,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - Channels are strictly workspace-scoped (e.g., `private-workspace.{workspace_id}`).
 - Channel subscription authentication verifies active session + live `workspace_members` row in Postgres.
 - Broadcast payloads are emitted **after transaction commit** (outbox/LISTEN-NOTIFY or post-commit hook) so clients never receive uncommitted/rolled-back events.
-- Member removal/revocation terminates or denies subsequent events for that user on that workspace channel.
+- A removed member cannot subscribe to the workspace channel again (see T2).
 - Payloads omit sensitive secrets and carry minimal invalidation/entity data (or typed event deltas) so Inertia/React updates cleanly without leaking cross-workspace data.
 
 ---
@@ -223,12 +224,12 @@ Agent 1 (Backend Rust) and Agent 2 (Frontend Inertia/React) plans and PRs will b
    - Updating a `posted` header's `total_amount` or `transaction_date` (including in the same `UPDATE` that sets `status = 'voided'`) fails.
    - Plain void (`status = 'voided'`, `voided_at`, `memo`) succeeds.
    - Updating `account_id`/`debit`/`credit` or deleting a line of a `posted` journal fails; updating `line_description`/dimension succeeds.
-   - Amend-by-reversal creates original + reversal + replacement; second concurrent reversal of same original fails unique index; voiding a reversal allows a new amendment.
+   - Amend-by-reversal creates original + reversal + replacement; second concurrent reversal of same original fails unique index; a reversal itself cannot be voided, amended, reversed or edited (the transaction is entered again instead).
 3. **Period Lock:**
    - Creating, posting, voiding, reversing, batch-editing, importing, or moving a transaction date *into* or *out of* a date `<= closed_through` is rejected across every endpoint.
 4. **Reconciliation Clearing Exclusivity:**
    - Matching a `journal_line` already cleared in another reconciliation (or via split) fails both at app layer (actionable conflict message naming the holding reconciliation) and DB constraint level.
-   - Finalize rejects when `beginning_balance + cleared_delta != statement_ending_balance` by 1 cent; ignores uncleared/ignored lines.
+   - Finalize rejects when `beginning_balance + cleared_delta != statement_ending_balance` by 1 cent, or while a statement line is neither matched nor ignored; ignores uncleared ledger lines and ignored statement lines.
    - Mixed-sign split match (`+500` / `-200` for `+300`) is rejected.
    - Ignoring a previously matched statement line releases its `journal_line` claim.
    - Repointing a bank account's ledger link fails while a finalized reconciliation exists.

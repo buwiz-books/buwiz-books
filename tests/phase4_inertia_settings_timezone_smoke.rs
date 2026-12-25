@@ -38,6 +38,11 @@ async fn add_member(ws_id: Uuid, user: &User, role: WorkspaceRole) -> laravel::R
     .await
 }
 
+async fn journal_count() -> laravel::Result<i64> {
+    let count = with_admin_context(async move || db::query!("SELECT COUNT(*) FROM journal_headers").scalar().await);
+    Ok(count.await?.expect("a count"))
+}
+
 #[laravel::test]
 async fn workspace_timezone_mtd_boundary_and_settings_rbac(app: Application) -> laravel::Result<()> {
     // 1. Verify UTC+8 month boundary: 2026-02-28T17:30:00Z is already 2026-03-01 01:30 in Asia/Manila
@@ -199,9 +204,7 @@ async fn batch_transactions_enforce_period_lock_and_balance_atomically(app: Appl
         .await;
     closed_batch.assert_status(422);
 
-    let list_after_closed = app.get("/w/batch-co/transactions").acting_as(&owner).await;
-    list_after_closed.assert_status(200);
-    assert_eq!(list_after_closed.json()["transactions"].as_array().unwrap().len(), 0);
+    assert_eq!(journal_count().await?, 0);
 
     // 2. Batch where entry 2 is unbalanced -> 422 + atomic rollback (0 created)
     let unbalanced_batch = app
@@ -234,11 +237,7 @@ async fn batch_transactions_enforce_period_lock_and_balance_atomically(app: Appl
         .await;
     unbalanced_batch.assert_status(422);
 
-    let list_after_unbalanced = app.get("/w/batch-co/transactions").acting_as(&owner).await;
-    assert_eq!(
-        list_after_unbalanced.json()["transactions"].as_array().unwrap().len(),
-        0
-    );
+    assert_eq!(journal_count().await?, 0);
 
     // 3. Valid open-period balanced batch -> 201 + both posted
     let ok_batch = app
@@ -420,7 +419,7 @@ async fn end_to_end_inertia_smoke_register_workspace_post_and_reports(app: Appli
 
     // 9. Transactions/Index and Transactions/Show Inertia pages
     let tx_index_page = app
-        .get("/w/smoke-co/transactions")
+        .get("/w/smoke-co/transactions?date_from=2026-03-01&date_to=2026-03-31")
         .acting_as(&user)
         .header("X-Inertia", "true")
         .header("X-Requested-With", "XMLHttpRequest")
@@ -428,8 +427,10 @@ async fn end_to_end_inertia_smoke_register_workspace_post_and_reports(app: Appli
     tx_index_page.assert_status(200);
     let tx_index_json = tx_index_page.json();
     assert_eq!(tx_index_json["component"], "Transactions/Index");
-    assert_eq!(tx_index_json["props"]["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(tx_index_json["props"]["entries"][0]["total_debit"], "15000.00000000");
+    let groups = tx_index_json["props"]["groups"].as_array().unwrap();
+    let cash = groups.iter().find(|g| g["account_id"] == cash_id.as_str()).unwrap();
+    assert_eq!(cash["transactions"].as_array().unwrap().len(), 1);
+    assert_eq!(cash["transactions"][0]["debit"], "15000.00");
 
     let tx_show_page = app
         .get(format!("/w/smoke-co/transactions/{tx_id}"))
@@ -816,24 +817,22 @@ async fn foreign_currency_inertia_roundtrip_otp_and_realtime_revocation(app: App
     assert_eq!(saved_lines[0]["foreign_debit"], "100.00000000");
     assert_eq!(saved_lines[0]["debit"], "5600.00000000");
 
-    // Inertia Transactions/Index shows 100.00000000 USD alongside 5600.00000000 PHP functional total
+    // Inertia Transactions/Index shows 100.00 USD alongside 5600.00 PHP
     let idx_page = app
-        .get("/w/fx-co/transactions")
+        .get("/w/fx-co/transactions?date_from=2026-03-01&date_to=2026-03-31")
         .acting_as(&owner)
         .header("X-Inertia", "true")
         .header("X-Requested-With", "XMLHttpRequest")
         .await;
     idx_page.assert_status(200);
-    assert_eq!(idx_page.json()["props"]["entries"][0]["currency_code"], "USD");
-    assert_eq!(idx_page.json()["props"]["entries"][0]["total_debit"], "100.00000000");
-    assert_eq!(
-        idx_page.json()["props"]["entries"][0]["functional_total_debit"],
-        "5600.00000000"
-    );
-    assert_eq!(
-        idx_page.json()["props"]["entries"][0]["functional_total_credit"],
-        "5600.00000000"
-    );
+    let groups = idx_page.json()["props"]["groups"].as_array().unwrap().clone();
+    let row_of = |account: &str| &groups.iter().find(|g| g["account_id"] == account).unwrap()["transactions"][0];
+    let (cash_row, rev_row) = (row_of(&cash_id), row_of(&rev_id));
+    assert_eq!(cash_row["currency_code"], "USD");
+    assert_eq!(cash_row["foreign_debit"], "100.00");
+    assert_eq!(cash_row["debit"], "5600.00");
+    assert_eq!(rev_row["foreign_credit"], "100.00");
+    assert_eq!(rev_row["credit"], "5600.00");
 
     // Dashboard Recent Transactions returns functional-currency amount (PHP) and foreign_amount (USD) separately
     let dash_page = app

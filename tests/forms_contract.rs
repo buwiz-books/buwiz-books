@@ -1,5 +1,6 @@
 use app::accounting::{
-    CoaPreset, CreateJournalInput, JournalLineInput, JournalService, TransactionKind, apply_coa_preset,
+    AmendJournalInput, CoaPreset, CreateJournalInput, JournalLineInput, JournalService, ReportService, TransactionKind,
+    apply_coa_preset,
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
@@ -10,6 +11,9 @@ use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
+
+#[path = "support/reversal_chain.rs"]
+mod reversal_chain;
 
 const SLUG: &str = "forms-co";
 const SAMPLE: &str = include_str!("fixtures/universal_tax_payload.json");
@@ -75,13 +79,16 @@ async fn books() -> laravel::Result<Books> {
 }
 
 async fn post(ws_id: Uuid, user_id: i64, debit: &str, credit: &str, amount: &str) -> laravel::Result<()> {
-    let amount: Decimal = amount.parse().expect("valid decimal literal");
-    let zero = Decimal::from(0);
+    let lines = [(debit, amount, "0"), (credit, "0", amount)];
+    let input = entry(ws_id, "2026-05-15", &lines).await?;
+    JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
+    Ok(())
+}
+
+/// Each line is (account number, debit, credit).
+async fn entry(ws_id: Uuid, date: &str, amounts: &[(&str, &str, &str)]) -> laravel::Result<CreateJournalInput> {
     let mut lines = Vec::new();
-    for (number, debit, credit) in [
-        (debit, amount.clone(), zero.clone()),
-        (credit, zero.clone(), amount.clone()),
-    ] {
+    for &(number, debit, credit) in amounts {
         let account_id: Option<Uuid> =
             db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = {number}")
                 .scalar()
@@ -89,26 +96,24 @@ async fn post(ws_id: Uuid, user_id: i64, debit: &str, credit: &str, amount: &str
         lines.push(JournalLineInput {
             account_id: account_id.expect("preset account"),
             description: None,
-            debit,
-            credit,
+            debit: debit.parse().expect("valid decimal literal"),
+            credit: credit.parse().expect("valid decimal literal"),
             party_id: None,
             tax_code_id: None,
             dimension_id: None,
         });
     }
-    let input = CreateJournalInput {
-        entry_date: "2026-05-15".parse().expect("valid ISO date"),
+    Ok(CreateJournalInput {
+        entry_date: date.parse().expect("valid ISO date"),
         transaction_type: TransactionKind::Journal,
-        description: "May entry".into(),
+        description: "Entry".into(),
         reference: None,
         currency_code: "PHP".into(),
         exchange_rate: None,
         party_id: None,
         idempotency_key: None,
         lines,
-    };
-    JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
-    Ok(())
+    })
 }
 
 async fn export(app: &Application, books: &Books, query: &str) -> (u16, Value) {
@@ -181,6 +186,191 @@ async fn a_branch_code_of_three_to_five_digits_is_the_same_branch(app: Applicati
         let (status, body) = export(&app, &books, &another_branch).await;
         assert_eq!((status, codes(&body)), (422, vec!["tin_mismatch"]), "{saved}");
     }
+    Ok(())
+}
+
+fn app_without_debug() -> Application {
+    app::testing::configure().with_envs([("APP_DEBUG", "false")]).create()
+}
+
+/// Buwiz Forms may ask again after a 500. A 422 says that the request or the books must change first.
+#[laravel::test(app = app_without_debug)]
+async fn a_report_that_fails_is_a_server_error(app: Application) -> laravel::Result<()> {
+    let books = books().await?;
+    assert_eq!(save_tin(&app, &books, "123-456-789-000").await, 200);
+    let ask = async |from: &str, to: &str| {
+        let period = format!("from={from}&to={to}");
+        let mut answers = vec![("api", export(&app, &books, &period).await)];
+        for report in ["profit-and-loss", "general-ledger", "cash-flow", "tax-summary"] {
+            let response = app
+                .get(format!("/w/{SLUG}/reports/{report}?{period}"))
+                .header("accept", "application/json")
+                .acting_as(&books.user)
+                .await;
+            answers.push((report, (response.status().as_u16(), response.json())));
+        }
+        answers
+    };
+
+    for (report, (status, _)) in ask("2026-04-01", "2026-06-30").await {
+        assert_eq!(status, 200, "{report}");
+    }
+    for (report, (status, body)) in ask("2026-06-30", "2026-04-01").await {
+        assert_eq!(status, 422, "{report}");
+        assert_eq!(
+            body["message"], "Report end date must be on or after start date",
+            "{report}"
+        );
+    }
+
+    db::query!("REVOKE SELECT ON journal_lines FROM app_runtime")
+        .statement()
+        .await?;
+    for (report, (status, body)) in ask("2026-04-01", "2026-06-30").await {
+        assert_eq!(status, 500, "{report}");
+        assert_eq!(body["message"], "Server Error", "{report}");
+    }
+    Ok(())
+}
+
+/// The export has what customers withheld in each quarter, also when the books use that credit on a tax to pay.
+#[laravel::test]
+async fn using_the_withheld_tax_does_not_change_what_customers_withheld(app: Application) -> laravel::Result<()> {
+    let books = books().await?;
+    assert_eq!(save_tin(&app, &books, "123-456-789-000").await, 200);
+    let (ws_id, user_id) = (books.ws_id, books.user_id);
+    let as_owner = async |date: &str, lines: &[(&str, &str, &str)]| {
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            let input = entry(ws_id, date, lines).await?;
+            let journal = JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
+            Ok(journal.header.id)
+        })
+        .await
+    };
+    let amend = async |journal_id: Uuid, date: &str, replacement: &[(&str, &str, &str)]| {
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            let replacement = match replacement {
+                [] => None,
+                lines => Some(entry(ws_id, date, lines).await?),
+            };
+            let amendment = AmendJournalInput {
+                amendment_date: date.parse().expect("valid ISO date"),
+                reason: "Correction".into(),
+                replacement,
+            };
+            JournalService::amend_journal(ws_id, "PHP", user_id, journal_id, amendment).await
+        })
+        .await
+    };
+    let reverse = async |journal_id: Uuid, date: &str| {
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            reversal_chain::store_reversal(ws_id, user_id, journal_id, date).await
+        })
+        .await
+    };
+    let withheld = async |from: &str, to: &str| {
+        let (status, body) = export(&app, &books, &format!("from={from}&to={to}")).await;
+        assert_eq!(status, 200, "{body}");
+        body["creditable_withholdings"].clone()
+    };
+    let two_quarters = async || {
+        json!([
+            withheld("2026-04-01", "2026-06-30").await,
+            withheld("2026-07-01", "2026-09-30").await
+        ])
+    };
+
+    // One entry has the sale, the tax that the customer withheld and the 3% tax that is due.
+    let sale = |received, withheld, sold, due| {
+        [
+            ("10200", received, "0"),
+            ("12200", withheld, "0"),
+            ("60100", due, "0"),
+            ("40100", "0", sold),
+            ("21300", "0", due),
+        ]
+    };
+    as_owner("2026-06-20", &sale("995000", "5000", "1000000", "30000")).await?;
+    let third_quarter_sale = as_owner("2026-07-10", &sale("194000", "6000", "200000", "6000")).await?;
+    let clearing = [("21300", "30000", "0"), ("12200", "0", "5000"), ("10200", "0", "25000")];
+    let paid = as_owner("2026-07-25", &clearing).await?;
+    assert_eq!(two_quarters().await, json!([5000.0, 6000.0]));
+
+    let reversal = amend(paid, "2026-07-26", &[]).await?.reversal.header.id;
+    assert_eq!(two_quarters().await, json!([5000.0, 6000.0]));
+    let used_again = reverse(reversal, "2026-07-27").await?;
+    assert_eq!(two_quarters().await, json!([5000.0, 6000.0]));
+    reverse(used_again, "2026-07-28").await?;
+    assert_eq!(two_quarters().await, json!([5000.0, 6000.0]));
+    as_owner("2026-07-29", &clearing).await?;
+    let last_day = as_owner("2026-06-30", &[("21300", "1000", "0"), ("12200", "0", "1000")]).await?;
+    assert_eq!(two_quarters().await, json!([5000.0, 6000.0]));
+    amend(last_day, "2026-06-30", &[]).await?;
+
+    // A corrected sale is not a use of the credit, although its reversal has the same accounts on the same sides.
+    let corrected = sale("195500", "4500", "200000", "6000");
+    amend(third_quarter_sale, "2026-08-05", &corrected).await?;
+    assert_eq!(two_quarters().await, json!([5000.0, 4500.0]));
+
+    // In a chain of reversals, each one takes back the entry before it.
+    let mut last = as_owner("2026-08-10", &sale("97000", "3000", "100000", "3000")).await?;
+    assert_eq!(two_quarters().await, json!([5000.0, 7500.0]));
+    for third_quarter in [4500.0, 7500.0, 4500.0] {
+        last = reverse(last, "2026-08-11").await?;
+        assert_eq!(two_quarters().await, json!([5000.0, third_quarter]));
+    }
+
+    // The ledger has what was withheld, less the 5,000 that was used.
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let trial = ReportService::trial_balance(ws_id, None, "2026-09-30".parse().expect("valid ISO date")).await?;
+        let account = trial.rows.iter().find(|r| r.account_number == "12200").expect("row");
+        assert_eq!(account.net_debit, Decimal::from(5000 + 4500 - 5000));
+        Ok(())
+    })
+    .await
+}
+
+/// A refund debits the sale, so it lowers the figure, although it also takes back the 3% tax that was due.
+#[laravel::test]
+async fn a_refund_lowers_the_tax_that_customers_withheld(app: Application) -> laravel::Result<()> {
+    let books = books().await?;
+    assert_eq!(save_tin(&app, &books, "123-456-789-000").await, 200);
+    let (ws_id, user_id) = (books.ws_id, books.user_id);
+    let withheld = async || {
+        let (status, body) = export(&app, &books, "from=2026-04-01&to=2026-06-30").await;
+        assert_eq!(status, 200, "{body}");
+        body["creditable_withholdings"].clone()
+    };
+    let sale = [
+        ("10200", "97000", "0"),
+        ("12200", "3000", "0"),
+        ("60100", "3000", "0"),
+        ("40100", "0", "100000"),
+        ("21300", "0", "3000"),
+    ];
+    let refund = [
+        ("40100", "10000", "0"),
+        ("21300", "300", "0"),
+        ("12200", "0", "300"),
+        ("60100", "0", "300"),
+        ("10200", "0", "9700"),
+    ];
+    let mut last = None;
+    for (lines, expected) in [(&sale, 3000.0), (&refund, 2700.0)] {
+        last = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            let input = entry(ws_id, "2026-05-20", lines).await?;
+            let journal = JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
+            Ok(Some(journal.header.id))
+        })
+        .await?;
+        assert_eq!(withheld().await, json!(expected));
+    }
+    let refund_id = last.expect("refund");
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        reversal_chain::store_reversal(ws_id, user_id, refund_id, "2026-05-21").await
+    })
+    .await?;
+    assert_eq!(withheld().await, json!(3000.0));
     Ok(())
 }
 

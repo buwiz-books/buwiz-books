@@ -2,9 +2,11 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { ArrowLeft, Lock, Save, Send } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useAssistantSource, type AssistantSource } from '@/components/assistant/api';
+import { AmountInput } from '@/components/transactions/AmountInput';
 import { draftItems } from '@/components/transactions/assistant';
 import { inputClass, labelClass, TRANSACTION_TABS, TYPE_LABELS } from '@/components/transactions/constants';
 import {
+    AMOUNT_HINT,
     arePayloadLinesFunctionalBalanced,
     arePaySplitsComplete,
     buildJournalPayloadLines,
@@ -13,10 +15,11 @@ import {
     computeJournalBalance,
     computePaySplitsTotal,
     createDraftKey,
+    incompleteJournalLine,
+    incompletePaySplit,
     isInClosedPeriod,
     normalizeDecimalString,
     safeMoneyToMinorUnits,
-    sanitizeDecimalInput,
     todayInTimezone,
     type JournalDraftLine,
     type PaySplitLine,
@@ -26,7 +29,7 @@ import { PayForm } from '@/components/transactions/PayForm';
 import { TransferForm } from '@/components/transactions/TransferForm';
 import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
-import { getCurrencyMeta } from '@/lib/money';
+import { getCurrencyMeta, parseDecimalInput } from '@/lib/money';
 import {
     canDraftJournals,
     canPostJournals,
@@ -410,7 +413,7 @@ export default function TransactionsCreate({
     };
 
     const buildPayloadLines = (): JournalLineItem[] => {
-        const rate = isForeignCurrency ? exchangeRate.trim() || '1' : '1';
+        const rate = isForeignCurrency && exchangeRate.trim() ? normalizeDecimalString(exchangeRate) : '1';
         if (activeTab === 'journal') {
             return buildJournalPayloadLines({
                 lines: journalLines,
@@ -442,10 +445,24 @@ export default function TransactionsCreate({
         });
     };
 
+    const findIncompleteInput = (): string | null => {
+        if (isForeignCurrency && parseDecimalInput(exchangeRate) === null) return `FX rate: ${AMOUNT_HINT}`;
+        if (activeTab === 'journal') return incompleteJournalLine(journalLines, currencyCode);
+        if (activeTab === 'transfer') {
+            return parseDecimalInput(transferAmount) === null ? `Transfer amount: ${AMOUNT_HINT}` : null;
+        }
+        return incompletePaySplit(paySplits, currencyCode);
+    };
+
     const handleSubmit = (status: 'draft' | 'posted') => {
         if (!canDraft) return;
         if (status === 'posted' && (!canPost || !canSubmitBalanced)) return;
         if (status === 'draft' && (!description.trim() || !entryDate || periodLocked)) return;
+        const incomplete = findIncompleteInput();
+        if (incomplete) {
+            showToast(incomplete, { icon: 'error' });
+            return;
+        }
 
         const normalizedRate =
             isForeignCurrency && safeMoneyToMinorUnits(exchangeRate, 8) > 0n
@@ -614,15 +631,12 @@ export default function TransactionsCreate({
                                             <label htmlFor="tx-fx-rate" className={labelClass}>
                                                 FX Rate (1 {currencyCode} → {functionalCurrency})
                                             </label>
-                                            <input
+                                            <AmountInput
                                                 id="tx-fx-rate"
                                                 data-assistant="tx-fx-rate"
-                                                type="text"
-                                                inputMode="decimal"
                                                 value={exchangeRate}
-                                                onChange={(e) => setExchangeRate(sanitizeDecimalInput(e.target.value))}
+                                                onChange={setExchangeRate}
                                                 placeholder="56.2500"
-                                                className={`${inputClass} tabular-figures font-mono`}
                                             />
                                         </div>
                                     )}

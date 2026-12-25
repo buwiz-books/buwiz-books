@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import React, { useEffect, useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { workspacePath, type CoaPresetCatalog, type CoaPresetPreview } from '@/types/books';
+import { postJson } from './requests';
 
 interface PresetPickerModalProps {
     isOpen: boolean;
@@ -11,6 +12,12 @@ interface PresetPickerModalProps {
 }
 
 type Step = 'choose' | 'preview' | 'done';
+
+interface PresetApplied {
+    created: number;
+    mappings_written: number;
+    tax_codes_added: number;
+}
 
 const DEFAULT_CATALOG: CoaPresetCatalog = {
     applied_preset_id: null,
@@ -51,10 +58,49 @@ const secondaryButton =
 const primaryButton =
     'h-11 cursor-pointer rounded-lg bg-[var(--color-app-header-teal)] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#248f82] disabled:cursor-not-allowed disabled:opacity-50';
 
-function getCsrfToken(): string {
-    if (typeof document === 'undefined') return '';
-    return document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
-}
+/** What the template changes when it is applied. */
+export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview }) => {
+    if (preview.is_noop) {
+        return (
+            <p className="text-sm text-[#6b7c93] dark:text-slate-400">
+                Nothing to do — this template is already fully applied.
+            </p>
+        );
+    }
+
+    return (
+        <ul className="mb-3 space-y-1 text-sm text-[#6b7c93] dark:text-slate-300">
+            <li>
+                <strong className="tabular-figures">{preview.will_create.length}</strong> categories will be created
+            </li>
+            {preview.will_reuse.length > 0 && (
+                <li>
+                    <strong className="tabular-figures">{preview.will_reuse.length}</strong> existing categories will be
+                    reused as-is
+                </li>
+            )}
+            {preview.will_fill_subtype.length > 0 && (
+                <li>
+                    <strong className="tabular-figures">{preview.will_fill_subtype.length}</strong> categories will have
+                    a missing subtype filled in: {preview.will_fill_subtype.map((a) => a.name).join(', ')}
+                </li>
+            )}
+            <li>
+                <strong className="tabular-figures">{preview.will_map.length}</strong> category mappings will be set
+                {preview.keeps_existing_mappings > 0 &&
+                    ` (${preview.keeps_existing_mappings} you already set are left alone)`}
+            </li>
+            {preview.will_add_tax_codes.length > 0 && (
+                <li>
+                    <strong className="tabular-figures">{preview.will_add_tax_codes.length}</strong> tax codes will be
+                    added: {preview.will_add_tax_codes.map((t) => t.code).join(', ')}
+                </li>
+            )}
+            {preview.changes_preset && <li>This becomes the template of the workspace</li>}
+            <li className="pt-1 text-xs">No categories are removed, renamed, or re-typed.</li>
+        </ul>
+    );
+};
 
 export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
     isOpen,
@@ -69,7 +115,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
     const [error, setError] = useState<string | null>(null);
     const [isPreviewing, setIsPreviewing] = useState(false);
     const [isApplying, setIsApplying] = useState(false);
-    const [applied, setApplied] = useState<{ created: number; mappings_written: number } | null>(null);
+    const [applied, setApplied] = useState<PresetApplied | null>(null);
 
     useEffect(() => {
         if (initialCatalog) {
@@ -102,23 +148,11 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
         setIsPreviewing(true);
         setError(null);
         try {
-            const res = await fetch(workspacePath(workspaceSlug, '/accounts/presets/preview'), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN': getCsrfToken(),
-                },
-                body: JSON.stringify({
-                    preset_id: selectedId,
-                    options: { on_conflict: 'renumber' },
-                }),
-            });
-            if (!res.ok) {
-                const payload = (await res.json().catch(() => null)) as { message?: string } | null;
-                throw new Error(payload?.message ?? 'Unable to preview template.');
-            }
-            const data = (await res.json()) as CoaPresetPreview;
+            const data = await postJson<CoaPresetPreview>(
+                workspacePath(workspaceSlug, '/accounts/presets/preview'),
+                { preset_id: selectedId, options: { on_conflict: 'renumber' } },
+                'Unable to preview template.',
+            );
             setPreview(data);
             setStep('preview');
         } catch (err) {
@@ -133,27 +167,18 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
         setIsApplying(true);
         setError(null);
         try {
-            const res = await fetch(workspacePath(workspaceSlug, '/accounts/presets/apply'), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-CSRF-TOKEN': getCsrfToken(),
-                },
-                body: JSON.stringify({
+            const data = await postJson<PresetApplied>(
+                workspacePath(workspaceSlug, '/accounts/presets/apply'),
+                {
                     preset_id: preview.preset_id,
                     expected_plan_hash: preview.plan_hash,
                     options: { on_conflict: 'renumber' },
-                }),
-            });
-            if (!res.ok) {
-                const payload = (await res.json().catch(() => null)) as { message?: string } | null;
-                throw new Error(payload?.message ?? 'Unable to apply template.');
-            }
-            const data = (await res.json()) as { created: number; mappings_written: number };
+                },
+                'Unable to apply template.',
+            );
             setApplied(data);
             setStep('done');
-            router.reload({ only: ['accounts'] });
+            router.reload({ only: ['accounts', 'presetCatalog'] });
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Unable to apply template.');
         } finally {
@@ -284,37 +309,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                         {preview.preset_label}
                     </div>
 
-                    {preview.is_noop ? (
-                        <p className="text-sm text-[#6b7c93] dark:text-slate-400">
-                            Nothing to do — this template is already fully applied.
-                        </p>
-                    ) : (
-                        <ul className="mb-3 space-y-1 text-sm text-[#6b7c93] dark:text-slate-300">
-                            <li>
-                                <strong className="tabular-figures">{preview.will_create.length}</strong> categories
-                                will be created
-                            </li>
-                            {preview.will_reuse.length > 0 && (
-                                <li>
-                                    <strong className="tabular-figures">{preview.will_reuse.length}</strong> existing
-                                    categories will be reused as-is
-                                </li>
-                            )}
-                            {preview.will_fill_subtype.length > 0 && (
-                                <li>
-                                    <strong className="tabular-figures">{preview.will_fill_subtype.length}</strong>{' '}
-                                    categories will have a missing subtype filled in
-                                </li>
-                            )}
-                            <li>
-                                <strong className="tabular-figures">{preview.will_map.length}</strong> category mappings
-                                will be set
-                                {preview.keeps_existing_mappings > 0 &&
-                                    ` (${preview.keeps_existing_mappings} you already set are left alone)`}
-                            </li>
-                            <li className="pt-1 text-xs">No categories are removed, renamed, or re-typed.</li>
-                        </ul>
-                    )}
+                    <PresetChanges preview={preview} />
 
                     {hasConflicts && (
                         <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -339,8 +334,8 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                     )}
 
                     {preview.warnings.length > 0 && (
-                        <ul className="mb-3 space-y-0.5 text-xs text-[#6b7c93] dark:text-slate-400">
-                            {preview.warnings.slice(0, 6).map((w) => (
+                        <ul className="mb-3 max-h-48 space-y-0.5 overflow-y-auto text-xs text-[#6b7c93] dark:text-slate-400">
+                            {preview.warnings.map((w) => (
                                 <li key={w}>• {w}</li>
                             ))}
                         </ul>
@@ -385,6 +380,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                     </div>
                     <p className="tabular-figures text-sm text-[#6b7c93] dark:text-slate-400">
                         {applied.created} categories created and {applied.mappings_written} mappings set.
+                        {applied.tax_codes_added > 0 && ` ${applied.tax_codes_added} tax codes added.`}
                     </p>
                 </div>
             )}

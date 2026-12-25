@@ -1,10 +1,13 @@
 use laravel::auth::{Auth, Authorizable};
 use laravel::http::{IntoResponse, Json, Request, Response};
+use laravel::rate_limit::TooManyAttempts;
 use laravel::str::Uuid;
 use serde::Deserialize;
+use serde_json::json;
 
 use super::business_rules::business_rule_error_response;
 use super::workspaces::current_workspace;
+use crate::assistant::limit_inference;
 use crate::business_rules::scans;
 use crate::http::json::parse_json;
 use crate::models::{User, WorkspacePolicy};
@@ -41,7 +44,14 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         Err(err) => return business_rule_error_response(err),
     };
     if scan.explain {
-        result["ai"] = scans::explain(ws, actor, &result["rows"][0]).await?;
+        result["ai"] = match limit_inference(ws, actor).await {
+            Ok(()) => scans::explain(ws, actor, &result["rows"][0]).await?,
+            Err(err) if err.is::<TooManyAttempts>() => json!({ "error": "rate_limited" }),
+            Err(err) => {
+                laravel::report(err);
+                json!({ "error": "internal_error" })
+            }
+        };
     }
     Ok(Json(result).into_response())
 }

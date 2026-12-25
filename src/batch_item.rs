@@ -20,21 +20,27 @@ pub fn run<T, E>(item: impl Future<Output = Result<T, E>>) -> impl Future<Output
 
 /// Say why an item failed. A database error quotes the SQL, so that goes to the log instead.
 pub fn failure_message(error: laravel::Error) -> String {
+    refusal_message(error).unwrap_or_else(|failure| {
+        laravel::report(failure);
+        "The database refused it. Whoever runs Books can find the reason in the server log.".to_string()
+    })
+}
+
+/// Say why a request was refused. A failure of the database comes back as the error that it is: returned from a
+/// handler, it goes to the log and its text stays out of the response.
+pub fn refusal_message(error: laravel::Error) -> laravel::Result<String> {
     let Some(database_error) = error.downcast_ref::<DatabaseError>() else {
-        return error.to_string();
+        return Ok(error.to_string());
     };
     match database_error.as_server_error() {
         // Our triggers name no constraint and write their own explanation.
         Some(refusal) if refusal.kind == ErrorKind::CheckViolation && refusal.constraint.is_none() => {
-            refusal.message.clone()
+            Ok(refusal.message.clone())
         }
         Some(refusal) if refusal.kind == ErrorKind::Deadlock => {
-            "Someone else was changing it at the same moment. Try again.".to_string()
+            Ok("Someone else was changing it at the same moment. Try again.".to_string())
         }
-        Some(refusal) if refusal.code.as_deref() == Some("22003") => "An amount is too large.".to_string(),
-        _ => {
-            laravel::report(error);
-            "The database refused it. Whoever runs Books can find the reason in the server log.".to_string()
-        }
+        Some(refusal) if refusal.code.as_deref() == Some("22003") => Ok("An amount is too large.".to_string()),
+        _ => Err(error),
     }
 }

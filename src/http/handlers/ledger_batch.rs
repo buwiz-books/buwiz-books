@@ -9,9 +9,13 @@ use serde_json::{Value, json};
 use crate::accounting::{
     AccountService, BatchJournalUpdates, BatchUpdateRequest, LedgerBatchService, LedgerReadContext,
 };
+use crate::batch_item;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{Dimension, Party, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
+
+/// The most transactions that one request can create, change or delete, so that it finishes within its route's timeout.
+pub(super) const MAX_BATCH_TRANSACTIONS: usize = 500;
 
 #[derive(Deserialize, Validate)]
 #[validate(authenticated)]
@@ -46,6 +50,17 @@ pub struct MatchConfirmPayload {
     pub idempotency_key: String,
 }
 
+fn over_batch_limit(ids: &[Uuid]) -> Option<Response> {
+    if ids.len() <= MAX_BATCH_TRANSACTIONS {
+        return None;
+    }
+    let message = format!(
+        "You selected {} transactions. The limit is {MAX_BATCH_TRANSACTIONS}. Select fewer and repeat this for the rest.",
+        ids.len()
+    );
+    Some((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": message }))).into_response())
+}
+
 pub async fn batch_update(auth: Auth<User>, input: ValidRequest<BatchUpdatePayload>) -> laravel::Result<Response> {
     let Some(user) = auth.user().await? else {
         laravel::abort!(401, "Authentication required");
@@ -53,6 +68,10 @@ pub async fn batch_update(auth: Auth<User>, input: ValidRequest<BatchUpdatePaylo
     let current = current_workspace(input.request())?;
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
+
+    if let Some(refusal) = over_batch_limit(&input.ids) {
+        return Ok(refusal);
+    }
 
     let updates: BatchJournalUpdates = match serde_json::from_value(input.updates.clone()) {
         Ok(u) => u,
@@ -92,7 +111,7 @@ pub async fn batch_update(auth: Auth<User>, input: ValidRequest<BatchUpdatePaylo
         Ok(result) => Ok(Json(result).into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::failure_message(err) })),
         )
             .into_response()),
     }
@@ -105,6 +124,9 @@ pub async fn batch_delete(auth: Auth<User>, input: ValidRequest<BatchDeletePaylo
     let current = current_workspace(input.request())?;
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
+    if let Some(refusal) = over_batch_limit(&input.ids) {
+        return Ok(refusal);
+    }
 
     let ids = input.ids.clone();
     let ws_id = current.workspace.id;
@@ -120,7 +142,7 @@ pub async fn batch_delete(auth: Auth<User>, input: ValidRequest<BatchDeletePaylo
         Ok(result) => Ok(Json(result).into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::failure_message(err) })),
         )
             .into_response()),
     }
@@ -181,7 +203,7 @@ pub async fn match_preview(auth: Auth<User>, input: ValidRequest<MatchPreviewPay
         Ok(preview) => Ok(Json(preview).into_response()),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "message": err.to_string() })),
+            Json(json!({ "message": batch_item::refusal_message(err)? })),
         )
             .into_response()),
     }
@@ -220,7 +242,7 @@ pub async fn match_confirm(auth: Auth<User>, input: ValidRequest<MatchConfirmPay
     match res {
         Ok(result) => Ok(Json(result).into_response()),
         Err(err) => {
-            let msg = err.to_string();
+            let msg = batch_item::failure_message(err);
             let status = if msg.contains("permission is required") {
                 StatusCode::FORBIDDEN
             } else {

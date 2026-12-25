@@ -44,7 +44,10 @@ pub fn configure() -> ApplicationBuilder {
                     .append(remember_known_browser);
             });
         })
-        .with_errors(|errors, _| crate::http::json::return_refused_saves_to_form(errors))
+        .with_errors(|errors, _| {
+            crate::http::json::return_refused_saves_to_form(errors);
+            crate::http::handlers::auth::remember_pages_of_refused_requests(errors);
+        })
 }
 
 pub fn create() -> Application {

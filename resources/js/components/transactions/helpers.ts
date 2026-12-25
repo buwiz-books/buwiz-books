@@ -1,10 +1,12 @@
 import type { ComboboxOption } from '@/components/ui/Combobox';
 import { ACCOUNT_TYPE_LABELS } from '@/lib/coa';
-import { convertWithRate, getCurrencyMeta, minorUnitsToMoney, moneyToMinorUnits } from '@/lib/money';
+import { convertWithRate, getCurrencyMeta, minorUnitsToMoney, moneyToMinorUnits, parseDecimalInput } from '@/lib/money';
+import { saveError } from '@/lib/saveError';
 import type {
     AccountItem,
     AccountType,
     DimensionOption,
+    JournalEntryDetail,
     JournalLineItem,
     PartyOption,
     TaxCodeOption,
@@ -12,6 +14,8 @@ import type {
 
 export interface JournalDraftLine {
     key: string;
+    /** The stored line that this line comes from. A copy keeps it, a new line has none. */
+    line_id?: string;
     account_id: string;
     description: string;
     debit: string;
@@ -93,28 +97,13 @@ export function buildDimensionOptions(dimensions: DimensionOption[]): ComboboxOp
     }));
 }
 
-export function sanitizeDecimalInput(raw: string): string {
-    const cleaned = raw.replace(/[^0-9.]/g, '');
-    const dotIndex = cleaned.indexOf('.');
-    if (dotIndex === -1) return cleaned;
-    return `${cleaned.slice(0, dotIndex + 1)}${cleaned.slice(dotIndex + 1).replace(/\./g, '')}`;
-}
+export const AMOUNT_HINT = 'Enter a positive number, such as 1,000.50.';
+export const SIGNED_AMOUNT_HINT = 'Enter a number, such as 1,000.50.';
 
 export function normalizeDecimalString(value: string | null | undefined): string {
-    if (!value) return '0';
-    let normalized = value.trim().replace(/,/g, '');
-    if (normalized === '' || normalized === '.' || normalized === '-' || normalized === '-.') {
-        return '0';
-    }
-    if (normalized.endsWith('.')) {
-        normalized = normalized.slice(0, -1);
-    }
-    if (normalized.startsWith('.')) {
-        normalized = `0${normalized}`;
-    } else if (normalized.startsWith('-.')) {
-        normalized = `-0${normalized.slice(1)}`;
-    }
-    return normalized;
+    const trimmed = value?.trim() ?? '';
+    if (['', '.', '-', '-.'].includes(trimmed)) return '0';
+    return parseDecimalInput(trimmed, { allowNegative: true }) ?? trimmed;
 }
 
 export function todayInTimezone(timeZone?: string | null): string {
@@ -132,6 +121,12 @@ export function todayInTimezone(timeZone?: string | null): string {
         const d = String(now.getDate()).padStart(2, '0');
         return `${y}-${m}-${d}`;
     }
+}
+
+/** The date that a reversal starts with: today, but never before the entry that it reverses. */
+export function reversalDate(entryDate: string, timeZone?: string | null): string {
+    const today = todayInTimezone(timeZone);
+    return today > entryDate ? today : entryDate;
 }
 
 /**
@@ -173,7 +168,7 @@ export function computeJournalBalance(lines: JournalDraftLine[], currency: strin
         if (hasAnyAmount && !line.account_id) {
             hasIncompleteLine = true;
         }
-        if (line.account_id && !hasAnyAmount && (line.debit.trim() !== '' || line.credit.trim() !== '')) {
+        if (!hasAnyAmount && (line.debit.trim() !== '' || line.credit.trim() !== '')) {
             hasIncompleteLine = true;
         }
 
@@ -222,6 +217,44 @@ export function arePaySplitsComplete(lines: PaySplitLine[], currency: string): b
         validCount++;
     }
     return validCount >= 1;
+}
+
+/** Names the first line that has some input but is not complete. The saved entry would not have such a line. */
+export function incompleteJournalLine(lines: JournalDraftLine[], currency: string): string | null {
+    // An entry keeps at least two lines.
+    const advice = lines.length > 2 ? 'Complete the line or remove it.' : 'Complete the line.';
+    for (const [idx, line] of lines.entries()) {
+        const tags = [line.party_id, line.tax_code_id, line.dimension_id];
+        if (![line.account_id, line.description, line.debit, line.credit, ...tags].some((value) => value.trim())) {
+            continue;
+        }
+        const name = `Line ${idx + 1}`;
+        if (parseDecimalInput(line.debit) === null || parseDecimalInput(line.credit) === null) {
+            return `${name}: ${AMOUNT_HINT}`;
+        }
+        if (!line.account_id) return `${name} has no account. ${advice}`;
+        if (hasPositiveMoney(line.debit, currency) === hasPositiveMoney(line.credit, currency)) {
+            return `${name} needs either a debit or a credit. ${advice}`;
+        }
+    }
+    return null;
+}
+
+/** Names the first split that has some input but is not complete. The saved entry would not have such a split. */
+export function incompletePaySplit(splits: PaySplitLine[], currency: string): string | null {
+    // A payment keeps at least one split.
+    const advice = splits.length > 1 ? 'Complete the split or remove it.' : 'Complete the split.';
+    for (const [idx, split] of splits.entries()) {
+        const tags = [split.tax_code_id, split.dimension_id];
+        if (![split.account_id, split.description, split.amount, ...tags].some((value) => value.trim())) continue;
+        const name = `Split ${idx + 1}`;
+        if (parseDecimalInput(split.amount) === null) return `${name}: ${AMOUNT_HINT}`;
+        if (!split.account_id) return `${name} has no category. ${advice}`;
+        if (!hasPositiveMoney(split.amount, currency)) {
+            return `${name} has no amount. ${advice}`;
+        }
+    }
+    return null;
 }
 
 function toBaseAndForeignAmounts(params: {
@@ -310,6 +343,7 @@ export function buildJournalPayloadLines(params: {
                   : baseAmount;
 
             return {
+                id: l.line_id,
                 line_number: idx + 1,
                 account_id: l.account_id,
                 description: l.description.trim() || null,
@@ -324,6 +358,44 @@ export function buildJournalPayloadLines(params: {
                 dimension_id: l.dimension_id || null,
             };
         });
+}
+
+/**
+ * What the entry page sends to save a draft: the fields that it edits, the rest as it is stored, and the
+ * time of the draft that it shows, because a draft that changed since then is not saved.
+ */
+export function buildDraftUpdate(params: {
+    entry: JournalEntryDetail;
+    entryDate: string;
+    description: string;
+    reference: string;
+    lines: JournalDraftLine[];
+    functionalCurrency: string;
+}) {
+    const { entry, entryDate, description, reference, lines, functionalCurrency } = params;
+    const entryCurrency = entry.currency_code || functionalCurrency;
+    const exchangeRate = entry.lines?.[0]?.exchange_rate || '1';
+
+    return {
+        expected_updated_at: entry.updated_at,
+        entry_date: entryDate,
+        description: description.trim(),
+        reference: reference.trim() || null,
+        party_id: entry.party_id ?? null,
+        currency_code: entryCurrency,
+        exchange_rate: entryCurrency !== functionalCurrency ? exchangeRate : null,
+        lines: buildJournalPayloadLines({ lines, entryCurrency, functionalCurrency, exchangeRate }).map((line) => ({
+            ...line,
+        })),
+    };
+}
+
+/** Why a draft was not saved or posted. A draft that someone else changed is shown again as they left it. */
+export function draftError(errors: Record<string, string>, action: 'save' | 'post'): string {
+    const reason = saveError(errors, action === 'save' ? 'Could not update draft' : 'Could not post entry');
+    if (reason !== 'This entry has changed since it was read.') return reason;
+    const outcome = action === 'save' ? 'your changes were not saved' : 'it was not posted';
+    return `Someone else changed this entry, so ${outcome}. The page now shows the latest version.`;
 }
 
 export function buildPayJournalLines(params: {

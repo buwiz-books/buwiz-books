@@ -84,7 +84,6 @@ async fn setup_workspace_with_reconciliation(
 
         let fa = FinancialAccountService::create(
             ws_id,
-            "USD",
             CreateFinancialAccountInput {
                 account_id: bank_acct_id,
                 name: "Operating Checking".to_string(),
@@ -363,6 +362,23 @@ async fn patch_reconfigure_enforces_dates_closed_periods_finalized_and_rbac(app:
         resp.header("location"),
         Some(format!("/w/{slug}/reconciliations/{rec_id}").as_str())
     );
+
+    // Each statement line is matched or ignored before finalizing
+    let shown: Value = app
+        .get(format!("/w/{slug}/reconciliations/{rec_id}"))
+        .acting_as(&owner)
+        .header("accept", "application/json")
+        .await
+        .json();
+    let line_id = shown["statement_lines"][0]["id"].as_str().expect("statement line");
+    let ignored = app
+        .post(format!(
+            "/w/{slug}/reconciliations/{rec_id}/statement-lines/{line_id}/ignore"
+        ))
+        .acting_as(&owner)
+        .json(json!({ "ignored": true }))
+        .await;
+    assert_eq!(ignored.status(), 200, "body: {}", ignored.text());
 
     // Finalize (beginning == ending == 1000.00 with 0 cleared lines -> difference 0)
     let fin = app

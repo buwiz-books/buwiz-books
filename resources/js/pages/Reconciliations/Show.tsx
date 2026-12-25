@@ -1,7 +1,6 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
-    CheckCircle2,
     ChevronRight,
     MoreHorizontal,
     PanelLeft,
@@ -14,8 +13,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     canPairLines,
     computeReconciliationSummary,
+    matchedStatementLineIds,
     type ParsedStatementCsvRow,
+    type ReconfigureReconciliationPayload,
 } from '@/components/reconciliations/helpers';
+import { FinalizeReconciliationModal } from '@/components/reconciliations/FinalizeReconciliationModal';
 import {
     ImportStatementCsvModal,
     type RefusedStatementCsvRow,
@@ -29,18 +31,16 @@ import {
 import ReconciliationMatchPanel from '@/components/reconciliations/ReconciliationMatchPanel';
 import type { ReconciliationMatchReceipt } from '@/components/reconciliations/reconciliationMatchApproval';
 import ReconciliationReviewStep from '@/components/reconciliations/ReconciliationReviewStep';
+import { ReconciliationSaveStatus } from '@/components/reconciliations/ReconciliationSaveStatus';
 import ReconciliationStatementDetailsPanel from '@/components/reconciliations/ReconciliationStatementDetailsPanel';
 import ReconciliationStepperBar, {
     type ReconciliationStep,
 } from '@/components/reconciliations/ReconciliationStepperBar';
-import {
-    ReconfigureReconciliationModal,
-    type ReconfigureReconciliationPayload,
-} from '@/components/reconciliations/ReconfigureReconciliationModal';
+import { ReconfigureReconciliationModal } from '@/components/reconciliations/ReconfigureReconciliationModal';
 import ReconJournalWorkbench, { type JournalFilterTab } from '@/components/reconciliations/ReconJournalWorkbench';
 import { ReconSummary } from '@/components/reconciliations/ReconSummary';
 import { StatementLinesList } from '@/components/reconciliations/StatementLinesList';
-import { ConfirmModal } from '@/components/shared/ConfirmModal';
+import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import { inputClass, labelClass } from '@/components/transactions/constants';
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
 import { Modal } from '@/components/ui/Modal';
@@ -50,6 +50,7 @@ import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getCsrfHeaders } from '@/lib/csrf';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
+import { readMachineJson, requestErrorMessage } from '@/lib/requestError';
 import {
     canClosePeriod,
     canManageWorkspace,
@@ -94,7 +95,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     const slug = workspace?.slug ?? 'default';
     const currency = reconciliation.currency_code || workspace?.functional_currency || 'PHP';
     const allowReconcile = canReconcile(workspace?.role);
-    const allowReopen = canClosePeriod(workspace?.role);
+    const allowFinalizeAndReopen = canClosePeriod(workspace?.role);
     const canDeleteAnyComment = canManageWorkspace(workspace?.role);
     const readOnly = !allowReconcile || reconciliation.status !== 'in_progress';
 
@@ -133,6 +134,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     const [importOpen, setImportOpen] = useState(false);
     const [reconfigureOpen, setReconfigureOpen] = useState(false);
     const [finalizeOpen, setFinalizeOpen] = useState(false);
+    const [detailsDirty, setDetailsDirty] = useState(false);
     const [reopenOpen, setReopenOpen] = useState(false);
     const [reopenReason, setReopenReason] = useState('');
     const [isBusy, setIsBusy] = useState(false);
@@ -156,7 +158,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         }
     };
 
-    useWorkspaceRealtime({
+    const isEditingDetails = detailsDirty || reconfigureOpen;
+    const { hasPendingUpdate, lastEvent, refreshNow, dismissUpdate } = useWorkspaceRealtime({
         events: [
             'reconciliation.updated',
             'reconciliation.finalized',
@@ -164,8 +167,12 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             'journal.voided',
             'journal.amended',
         ],
-        isDirty: false,
+        isDirty: isEditingDetails,
     });
+
+    useEffect(() => {
+        if (hasPendingUpdate && !isEditingDetails) refreshNow();
+    }, [hasPendingUpdate, isEditingDetails, refreshNow]);
 
     const [gatedReceiptsByStatementLine, setGatedReceiptsByStatementLine] = useState<
         Record<string, ReconciliationMatchReceipt>
@@ -202,7 +209,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     );
 
     const matchedStatementIds = useMemo(
-        () => new Set(reconciliation.matches.map((m) => m.statement_line_id)),
+        () => matchedStatementLineIds(reconciliation.matches),
         [reconciliation.matches],
     );
     const matchedLedgerIds = useMemo(
@@ -400,8 +407,13 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         return ledgerLineById.get(id) ?? null;
     }, [chosenLedgerLineId, suggestedLedgerLineId, matchedLedgerIds, ledgerLineById]);
 
+    // A split match keeps its other entries when one is voided, so the voided one is the one to show.
     const selectedMatchedRecord = selectedStatementLine
-        ? (matchByStatementId.get(selectedStatementLine.id) ?? null)
+        ? (reconciliation.matches.find(
+              (m) => m.statement_line_id === selectedStatementLine.id && m.entry_status === 'void',
+          ) ??
+          matchByStatementId.get(selectedStatementLine.id) ??
+          null)
         : null;
     const selectedMatchedLedgerLine = selectedMatchedRecord
         ? (ledgerLineById.get(selectedMatchedRecord.journal_line_id) ?? null)
@@ -586,14 +598,14 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 }
             }
             const matched = matchByStatementId.get(lineId);
-            if (matched) {
+            if (matched && matchedStatementIds.has(lineId)) {
                 if (matchFilter === 'unmatched') {
                     setMatchFilter('all');
                 }
                 setPendingScrollTarget({ type: 'ledger', id: matched.journal_line_id });
             }
         },
-        [boundingBoxes, statementPageCount, matchByStatementId, matchFilter],
+        [boundingBoxes, statementPageCount, matchByStatementId, matchedStatementIds, matchFilter],
     );
 
     const handleSelectFromViewer = (lineId: string) => {
@@ -603,7 +615,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         selectStatementLineAndJump(lineId);
     };
 
-    const jsonMutation = async (url: string, method: 'POST' | 'DELETE', body?: unknown) => {
+    const jsonMutation = async <T extends object = object>(url: string, method: 'POST' | 'DELETE', body?: unknown) => {
         const res = await fetch(url, {
             method,
             credentials: 'same-origin',
@@ -614,9 +626,9 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             },
             ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await readMachineJson<T>(res);
         router.reload({ preserveUrl: true });
-        return res;
+        return data;
     };
 
     const handleMatchPair = useCallback(
@@ -667,8 +679,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                     setSelectedStatementId(null);
                 }
                 showToast('Lines matched & cleared', { icon: 'success' });
-            } catch {
-                showToast('Could not create reconciliation match', { icon: 'error' });
+            } catch (err) {
+                showToast(requestErrorMessage(err, 'Could not create reconciliation match'), { icon: 'error' });
             } finally {
                 setIsBusy(false);
             }
@@ -751,8 +763,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 'DELETE',
             );
             showToast('Match removed', { icon: 'success' });
-        } catch {
-            showToast('Could not remove match', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not remove match'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -773,8 +785,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 setChosenLedgerLineId(null);
             }
             showToast(ignored ? 'Statement line ignored' : 'Statement line restored', { icon: 'info' });
-        } catch {
-            showToast('Could not update statement line status', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not update statement line status'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -784,20 +796,15 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         if (readOnly) return null;
         setIsBusy(true);
         try {
-            const res = await jsonMutation(
-                workspacePath(slug, `/reconciliations/${reconciliation.id}/statement-lines`),
-                'POST',
-                { lines: rows },
-            );
-            const { statement_lines, errors } = (await res.json()) as {
+            const { statement_lines, errors } = await jsonMutation<{
                 statement_lines: unknown[];
                 errors: Array<{ index: number; message: string }>;
-            };
+            }>(workspacePath(slug, `/reconciliations/${reconciliation.id}/statement-lines`), 'POST', { lines: rows });
             const added = statement_lines.length;
             if (added > 0) showToast(`Imported ${added} statement line${added === 1 ? '' : 's'}`, { icon: 'success' });
             return errors.map(({ index, message }) => ({ row: rows[index], reason: message }));
-        } catch {
-            showToast('Could not import statement lines', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not import statement lines'), { icon: 'error' });
             return null;
         } finally {
             setIsBusy(false);
@@ -853,8 +860,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             showToast(clearLines ? 'Statement and unmatched lines removed' : 'Statement document removed', {
                 icon: 'info',
             });
-        } catch {
-            showToast('Could not remove statement document', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not remove statement document'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -874,25 +881,14 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 },
                 body: JSON.stringify(payload),
             });
-            if (!res.ok) {
-                let message = `Could not update configuration (${res.status})`;
-                try {
-                    const data = (await res.json()) as { message?: string; error?: string };
-                    if (data.message || data.error) message = data.message ?? data.error ?? message;
-                } catch {
-                    // ignore non-JSON error body
-                }
-                showToast(message, { icon: 'error' });
-                throw new Error(message);
-            }
+            await readMachineJson(res);
             setReconfigureOpen(false);
             router.reload();
             showToast('Reconciliation configuration updated', { icon: 'success' });
         } catch (err) {
-            if (!(err instanceof Error)) {
-                showToast('Could not update reconciliation configuration', { icon: 'error' });
-            }
-            throw err;
+            const message = requestErrorMessage(err, 'Could not update reconciliation configuration');
+            showToast(message, { icon: 'error' });
+            throw new Error(message);
         } finally {
             setIsBusy(false);
         }
@@ -908,8 +904,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             });
             showToast('Note posted', { icon: 'success' });
             return true;
-        } catch {
-            showToast('Could not post note', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not post note'), { icon: 'error' });
             return false;
         } finally {
             setIsBusy(false);
@@ -925,22 +921,24 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 'DELETE',
             );
             showToast('Note deleted', { icon: 'info' });
-        } catch {
-            showToast('Could not delete note', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not delete note'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
     };
 
-    const handleFinalize = async () => {
-        if (readOnly || !summary.isBalanced) return;
+    const handleFinalize = async (reason: string | null) => {
+        if (readOnly || !allowFinalizeAndReopen || !summary.isBalanced) return;
         setIsBusy(true);
         try {
-            await jsonMutation(workspacePath(slug, `/reconciliations/${reconciliation.id}/finalize`), 'POST', {});
+            await jsonMutation(workspacePath(slug, `/reconciliations/${reconciliation.id}/finalize`), 'POST', {
+                reason,
+            });
             setFinalizeOpen(false);
             showToast('Reconciliation finalized', { icon: 'success' });
-        } catch {
-            showToast('Could not finalize reconciliation', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not finalize reconciliation'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -948,17 +946,23 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
 
     const handleReopen = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!allowReopen || reconciliation.status !== 'completed' || !reopenReason.trim()) return;
+        if (!allowFinalizeAndReopen || reconciliation.status !== 'completed' || !reopenReason.trim()) return;
         setIsBusy(true);
         try {
-            await jsonMutation(workspacePath(slug, `/reconciliations/${reconciliation.id}/reopen`), 'POST', {
-                reason: reopenReason.trim(),
-            });
+            const { warning } = await jsonMutation<{ warning?: string | null }>(
+                workspacePath(slug, `/reconciliations/${reconciliation.id}/reopen`),
+                'POST',
+                { reason: reopenReason.trim() },
+            );
             setReopenOpen(false);
             setReopenReason('');
-            showToast('Reconciliation reopened', { icon: 'info' });
-        } catch {
-            showToast('Could not reopen reconciliation', { icon: 'error' });
+            if (warning) {
+                showToast(`Reconciliation reopened. ${warning}`, { icon: 'info', duration: 12_000 });
+            } else {
+                showToast('Reconciliation reopened', { icon: 'info' });
+            }
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not reopen reconciliation'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -1020,7 +1024,6 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             params.set('description', prefill.description);
             params.set('amount', prefill.amount);
             if (prefill.reference) params.set('reference', prefill.reference);
-            params.set('financial_account_id', prefill.financial_account_id);
         } else if (statementLine) {
             params.set('date', statementLine.transaction_date);
             params.set('description', statementLine.description);
@@ -1120,7 +1123,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
 
     const periodLabel = formatPeriodLabel(reconciliation.statement_start_date, reconciliation.statement_end_date);
     const totalStatementCount = reconciliation.statement_lines.length;
-    const matchedStatementCount = reconciliation.matches.length;
+    const matchedStatementCount = matchedStatementIds.size;
 
     const statusBadge =
         reconciliation.status === 'completed'
@@ -1158,11 +1161,15 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                             <ChevronRight className="h-3.5 w-3.5 text-slate-300 dark:text-slate-600" />
                             <span className="font-medium text-slate-700 dark:text-slate-200">{periodLabel}</span>
                         </nav>
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#1E7E5F]" />
-                            <span>{isBusy ? 'Saving changes…' : 'All changes saved'}</span>
-                        </div>
+                        <ReconciliationSaveStatus isBusy={isBusy} isDirty={detailsDirty} />
                     </div>
+
+                    <RealtimeBanner
+                        visible={hasPendingUpdate}
+                        lastEvent={lastEvent}
+                        onRefresh={refreshNow}
+                        onDismiss={dismissUpdate}
+                    />
 
                     {/* Account Title Header */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1264,7 +1271,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                                 </button>
                                             </>
                                         )}
-                                        {reconciliation.status === 'completed' && allowReopen && (
+                                        {reconciliation.status === 'completed' && allowFinalizeAndReopen && (
                                             <button
                                                 type="button"
                                                 onClick={() => {
@@ -1338,6 +1345,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                     onAddComment={(body, lineId) => handleAddComment(body, lineId)}
                                     onDeleteComment={(commentId) => handleDeleteComment(commentId)}
                                     saveRef={statementDetailsSaveRef}
+                                    onDirtyChange={setDetailsDirty}
                                 />
                             </div>
                         </div>
@@ -1656,6 +1664,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                             reconciliation={reconciliation}
                             currency={currency}
                             summary={summary}
+                            statementConfirmed={statementConfirmed}
                             pageCount={statementPageCount}
                             pageByLineId={pageByLineId}
                             unmatchedStatementLines={unmatchedStatementLines}
@@ -1663,7 +1672,8 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                             matchedCount={matchedStatementCount}
                             totalCount={totalStatementCount}
                             readOnly={readOnly}
-                            allowReopen={allowReopen}
+                            allowFinalize={allowFinalizeAndReopen}
+                            allowReopen={allowFinalizeAndReopen}
                             allowComment={allowReconcile}
                             canDeleteAnyComment={canDeleteAnyComment}
                             currentUserId={auth?.user?.id ?? null}
@@ -1689,6 +1699,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
             </div>
 
             <ImportStatementCsvModal
+                accountKind={reconciliation.account_kind}
                 open={importOpen}
                 onClose={() => setImportOpen(false)}
                 onImport={handleImportCsv}
@@ -1707,14 +1718,14 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 isBusy={isBusy}
             />
 
-            <ConfirmModal
+            <FinalizeReconciliationModal
                 open={finalizeOpen}
+                openingBalance={reconciliation.opening_balance}
+                previousClosingBalance={reconciliation.previous_closing_balance}
+                currency={currency}
+                isBusy={isBusy}
                 onCancel={() => setFinalizeOpen(false)}
-                onConfirm={() => void handleFinalize()}
-                title="Finalize reconciliation?"
-                message="Finalizing locks all cleared journal lines against voiding or amendment until the reconciliation is reopened."
-                confirmLabel="Finalize Reconciliation"
-                isLoading={isBusy}
+                onConfirm={(reason) => void handleFinalize(reason)}
             />
 
             <Modal

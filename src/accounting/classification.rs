@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use laravel::rate_limit::TooManyAttempts;
 use laravel::str::Uuid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use typesafe_sdk::{Answer, Question};
 
+use crate::ai::mask::long_numbers;
 use crate::ai::{Ai, AiError, AiRequest, AiTask, DecisionRequest};
 use crate::models::{Account, AiCapability};
 
@@ -159,14 +161,14 @@ fn candidates(workspace_id: Uuid, bank_account_id: Uuid, accounts: &[Account]) -
 }
 
 fn candidate_description(account: &Account) -> String {
-    format!(
+    long_numbers(&format!(
         "{} · {} — type {}, subtype {}, normal balance {}",
         account.account_number,
         account.name,
         account.account_type,
         account.subtype.as_deref().unwrap_or("none"),
         account.normal_balance
-    )
+    ))
 }
 
 fn criteria(candidates: &[Candidate]) -> Vec<(String, Option<typesafe_sdk::JsonContent>)> {
@@ -193,9 +195,9 @@ fn row_state(row: &BankImportClassificationRow) -> Value {
         "amount": row.amount,
         "direction": if row.is_inflow { "bank_inflow" } else { "bank_outflow" },
         "offset_side": if row.is_inflow { "credit" } else { "debit" },
-        "description": row.description,
-        "reference": row.reference,
-        "party": row.party,
+        "description": long_numbers(&row.description),
+        "reference": row.reference.as_deref().map(long_numbers),
+        "party": row.party.as_deref().map(long_numbers),
     })
 }
 
@@ -348,12 +350,16 @@ fn classify_choice_values(
     BankImportCategorySuggestion::suggested(account, confidence, invocation_id, model_label.to_string())
 }
 
-fn top_two_margin(answer: &typesafe_sdk::ChoiceAnswer) -> f64 {
-    let mut probabilities: Vec<f64> = answer.probabilities.values().copied().collect();
-    probabilities.sort_by(|left, right| right.partial_cmp(left).unwrap_or(std::cmp::Ordering::Equal));
-    let top = probabilities.first().copied().unwrap_or(0.0);
-    let second = probabilities.get(1).copied().unwrap_or(0.0);
-    top - second
+/// How far the chosen label is ahead of the best other label. It is negative when another label is more probable.
+fn choice_margin(answer: &typesafe_sdk::ChoiceAnswer) -> f64 {
+    let chosen = answer.probabilities.get(&answer.choice).copied().unwrap_or(0.0);
+    let best_other = answer
+        .probabilities
+        .iter()
+        .filter(|(label, _)| **label != answer.choice)
+        .map(|(_, probability)| *probability)
+        .fold(0.0, f64::max);
+    chosen - best_other
 }
 
 fn classify_answer(
@@ -391,7 +397,7 @@ fn classify_answer(
     classify_choice_values(
         &choice.choice,
         choice.confidence,
-        top_two_margin(choice),
+        choice_margin(choice),
         candidates_by_surrogate,
         invocation_id,
         model_label,
@@ -460,6 +466,30 @@ fn out_of_time_suggestion() -> BankImportCategorySuggestion {
     )
 }
 
+fn infrastructure_suggestion() -> BankImportCategorySuggestion {
+    BankImportCategorySuggestion::unavailable(
+        "classification_infrastructure",
+        "AI classification infrastructure failed; validation remains unchanged.",
+    )
+}
+
+/// The suggestions of a preview that does not ask the AI: the user or the workspace has reached the AI request limit,
+/// or the request could not be counted.
+pub fn suggestions_without_request(
+    rows: &[BankImportClassificationRow],
+    error: &laravel::Error,
+) -> HashMap<usize, BankImportCategorySuggestion> {
+    let suggestion = if error.is::<TooManyAttempts>() {
+        BankImportCategorySuggestion::unavailable(
+            "rate_limited",
+            "Too many AI requests in the last minute. Validate again in a minute for a suggestion.",
+        )
+    } else {
+        infrastructure_suggestion()
+    };
+    rows.iter().map(|row| (row.row, suggestion.clone())).collect()
+}
+
 fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
     if error == &AiError::SchemaInvalid {
         return BankImportCategorySuggestion::abstained(
@@ -471,6 +501,27 @@ fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
     }
     let (reason, message) = unavailable_for_error(error);
     BankImportCategorySuggestion::unavailable(reason, message)
+}
+
+/// One way to ask the AI for the chunks of a file. A missing model stays the same for every chunk. A refused key can
+/// belong to a fallback model that only one chunk needed, so it must be refused for two chunks in a row.
+#[derive(Default)]
+struct AskPath {
+    refused_in_a_row: usize,
+    stopped: Option<AiError>,
+}
+
+impl AskPath {
+    fn record(&mut self, error: Option<&AiError>) {
+        self.refused_in_a_row = if error == Some(&AiError::Auth) {
+            self.refused_in_a_row + 1
+        } else {
+            0
+        };
+        if self.refused_in_a_row >= 2 || matches!(error, Some(AiError::Unconfigured(_))) {
+            self.stopped = error.cloned();
+        }
+    }
 }
 
 fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
@@ -539,15 +590,24 @@ pub async fn classify_bank_import_rows(
     let criteria = criteria(&candidates);
     let ai = Ai::for_workspace(workspace_id, user_id).until(deadline);
     let mut suggestions = HashMap::new();
+    let mut decision_path = AskPath::default();
+    let mut structured_path = AskPath::default();
 
     for chunk in rows.chunks(MAX_ROWS_PER_DECISION) {
         if ai.out_of_time() {
             suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
             continue;
         }
-        let request = decision_request(chunk, &criteria);
-        match ai.decide(BANK_IMPORT_CLASSIFICATION, &request).await {
+        let decided = match &decision_path.stopped {
+            Some(error) => Ok(Err(error.clone())),
+            None => {
+                let request = decision_request(chunk, &criteria);
+                ai.decide(BANK_IMPORT_CLASSIFICATION, &request).await
+            }
+        };
+        match decided {
             Ok(Ok(outcome)) => {
+                decision_path.record(None);
                 for row in chunk {
                     let name = question_name(row.row);
                     suggestions.insert(
@@ -562,24 +622,29 @@ pub async fn classify_bank_import_rows(
                 }
             }
             Ok(Err(native_error)) => {
+                decision_path.record(Some(&native_error));
                 if native_error == AiError::Budget {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));
                     }
                     continue;
                 }
-
                 if ai.out_of_time() {
                     suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
                     continue;
                 }
 
-                let structured = structured_request(chunk, &criteria);
-                match ai
-                    .json::<StructuredClassificationResponse>(BANK_IMPORT_CLASSIFICATION_STRUCTURED, &structured)
-                    .await
-                {
+                let classified = match &structured_path.stopped {
+                    Some(error) => Ok(Err(error.clone())),
+                    None => {
+                        let structured = structured_request(chunk, &criteria);
+                        ai.json::<StructuredClassificationResponse>(BANK_IMPORT_CLASSIFICATION_STRUCTURED, &structured)
+                            .await
+                    }
+                };
+                match classified {
                     Ok(Ok(outcome)) => {
+                        structured_path.record(None);
                         suggestions.extend(classify_structured_response(
                             chunk,
                             &outcome.value,
@@ -592,6 +657,7 @@ pub async fn classify_bank_import_rows(
                         suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
                     }
                     Ok(Err(structured_error)) => {
+                        structured_path.record(Some(&structured_error));
                         let error = if matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported) {
                             structured_error
                         } else {
@@ -602,28 +668,12 @@ pub async fn classify_bank_import_rows(
                         }
                     }
                     Err(_) => {
-                        for row in chunk {
-                            suggestions.insert(
-                                row.row,
-                                BankImportCategorySuggestion::unavailable(
-                                    "classification_infrastructure",
-                                    "AI classification infrastructure failed; validation remains unchanged.",
-                                ),
-                            );
-                        }
+                        suggestions.extend(chunk.iter().map(|row| (row.row, infrastructure_suggestion())));
                     }
                 }
             }
             Err(_) => {
-                for row in chunk {
-                    suggestions.insert(
-                        row.row,
-                        BankImportCategorySuggestion::unavailable(
-                            "classification_infrastructure",
-                            "AI classification infrastructure failed; validation remains unchanged.",
-                        ),
-                    );
-                }
+                suggestions.extend(chunk.iter().map(|row| (row.row, infrastructure_suggestion())));
             }
         }
     }

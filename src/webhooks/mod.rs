@@ -7,10 +7,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::jobs::{DeliverWebhookJob, ProcessInboundWebhookJob};
+use crate::lock_order::lock_workspace_no_key_update;
 use crate::models::{WebhookDelivery, WebhookEndpoint, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 pub const DEFAULT_REPLAY_WINDOW_SECS: i64 = 300;
+
+/// Every saved entry writes one delivery for each active webhook before the request ends.
+const MAX_ACTIVE_ENDPOINTS: i64 = 20;
 
 pub const ALLOWED_WEBHOOK_EVENTS: &[&str] = &[
     "journal.posted",
@@ -266,6 +270,7 @@ impl WebhookService {
         .insert_returning_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("Failed to create webhook endpoint"))?;
+        Self::ensure_active_endpoints_fit(workspace_id).await?;
 
         Ok(CreatedWebhookEndpoint {
             endpoint: row.into(),
@@ -273,11 +278,21 @@ impl WebhookService {
         })
     }
 
+    /// Also tells whether the webhook changed between active and paused.
     pub async fn set_endpoint_active(
         workspace_id: Uuid,
         endpoint_id: Uuid,
         is_active: bool,
-    ) -> laravel::Result<WebhookEndpointView> {
+    ) -> laravel::Result<(WebhookEndpointView, bool)> {
+        // A full `FOR UPDATE` would hold up an import that queues a delivery to this webhook.
+        let was_active: Option<bool> = db::query!(
+            "SELECT is_active FROM webhook_endpoints
+             WHERE id = {endpoint_id} AND workspace_id = {workspace_id} AND deleted_at IS NULL
+             FOR NO KEY UPDATE"
+        )
+        .scalar()
+        .await?;
+        let changed = was_active != Some(is_active);
         let row: EndpointWithEventsRow = db::query!(
             "UPDATE webhook_endpoints
              SET is_active = {is_active}, updated_at = now()
@@ -288,7 +303,29 @@ impl WebhookService {
         .update_returning_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("Webhook endpoint not found"))?;
-        Ok(row.into())
+        if is_active && changed {
+            Self::ensure_active_endpoints_fit(workspace_id).await?;
+        }
+        Ok((row.into(), changed))
+    }
+
+    /// Refuses the change that this transaction has just made if it leaves too many active webhooks. Changes at the
+    /// same time wait for each other, so that each one counts the others.
+    async fn ensure_active_endpoints_fit(workspace_id: Uuid) -> laravel::Result<()> {
+        lock_workspace_no_key_update(workspace_id).await?;
+        let active: i64 = db::query!(
+            "SELECT COUNT(*) FROM webhook_endpoints
+             WHERE workspace_id = {workspace_id} AND is_active AND deleted_at IS NULL"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if active > MAX_ACTIVE_ENDPOINTS {
+            return Err(laravel::Error::msg(format!(
+                "You can have up to {MAX_ACTIVE_ENDPOINTS} active webhooks. Pause or delete one first."
+            )));
+        }
+        Ok(())
     }
 
     /// Pauses what a removed member set up. An admin can check each webhook and resume it.
@@ -452,7 +489,7 @@ impl WebhookService {
 
         let updated: WebhookDelivery = db::query!(
             "UPDATE webhook_deliveries
-             SET status = 'pending', last_error = NULL, next_retry_at = NULL, updated_at = now()
+             SET status = 'pending', attempt_count = 0, last_error = NULL, next_retry_at = NULL, updated_at = now()
              WHERE id = {delivery_id} AND workspace_id = {workspace_id} AND webhook_endpoint_id = {endpoint_id}
              RETURNING id, workspace_id, webhook_endpoint_id, event_name, status, attempt_count,
                        last_http_status, last_error, next_retry_at, delivered_at, created_at, updated_at"
@@ -469,6 +506,21 @@ impl WebhookService {
         .await?;
 
         Ok(updated)
+    }
+
+    /// Ends a delivery that still waits for its job after the job gave up, and keeps the reason of its last try. Any
+    /// other delivery stays as it is.
+    pub async fn abandon_delivery(workspace_id: Uuid, delivery_id: Uuid) -> laravel::Result<()> {
+        db::query!(
+            "UPDATE webhook_deliveries
+             SET status = 'failed',
+                 last_error = COALESCE(last_error, 'This delivery did not finish. Replay it to try again.'),
+                 next_retry_at = NULL, updated_at = now()
+             WHERE id = {delivery_id} AND workspace_id = {workspace_id} AND status = 'pending'"
+        )
+        .update()
+        .await?;
+        Ok(())
     }
 
     pub async fn fetch_endpoint_for_delivery(

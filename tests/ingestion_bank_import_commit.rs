@@ -20,6 +20,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
 
+#[path = "support/external_database.rs"]
+mod external_database;
+use external_database::finish_once_waited_for;
+use external_database::raw_postgres::PgConnection;
+
 async fn create_user(email: &str) -> User {
     let password = Password::from("Bridge!2026");
     create!(User {
@@ -154,6 +159,7 @@ async fn commit_input(
         item_ids,
         default_category_id,
         post,
+        different_payment_item_ids: Vec::new(),
     }
 }
 
@@ -165,6 +171,38 @@ async fn journal_count(workspace_id: Uuid, user_id: i64) -> laravel::Result<i64>
             .ok_or_else(|| laravel::Error::msg("journal count missing"))
     })
     .await
+}
+
+/// Imports rows the way the Transactions page does: it numbers them as lines of the file, so the first data row is 2.
+async fn import_from_transactions_page(
+    app: &Application,
+    user: &User,
+    slug: &str,
+    bank_account_id: Uuid,
+    category_id: Uuid,
+    rows: &[(&str, &str, &str)],
+) {
+    let rows: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, (date, description, amount))| {
+            json!({ "row": index + 2, "date": date, "description": description, "amount": amount })
+        })
+        .collect();
+    let response = app
+        .post(format!("/w/{slug}/transactions/import/bank/commit"))
+        .acting_as(user)
+        .json(json!({
+            "bank_account_id": bank_account_id,
+            "default_category_id": category_id,
+            "date_format": "YYYY-MM-DD",
+            "positive_is_inflow": true,
+            "post": false,
+            "rows": rows,
+        }))
+        .await;
+    response.assert_status(200);
+    assert_eq!(response.json()["created"], json!(rows.len()));
 }
 
 struct BankExternalFixture {
@@ -839,7 +877,7 @@ async fn staged_and_legacy_imports_interoperate_through_exact_replay_and_strong_
         positive_is_inflow: true,
         post: false,
         rows: vec![BankImportRowInput {
-            row: 0,
+            row: 2,
             date: "2026-11-05".into(),
             amount: "100.00".into(),
             description: "Same deposit".into(),
@@ -889,7 +927,7 @@ async fn staged_and_legacy_imports_interoperate_through_exact_replay_and_strong_
         positive_is_inflow: true,
         post: false,
         rows: vec![BankImportRowInput {
-            row: 0,
+            row: 2,
             date: "2026-11-06".into(),
             amount: "200.00".into(),
             description: "Legacy description".into(),
@@ -932,6 +970,289 @@ async fn staged_and_legacy_imports_interoperate_through_exact_replay_and_strong_
 }
 
 #[laravel::test]
+async fn the_row_detail_warns_about_a_payee_that_is_not_a_party(app: Application) -> laravel::Result<()> {
+    let slug = "bridge-unknown-payee";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let (financial_account_id, _) = financial_account(ws).await?;
+    let category_id = account_number(ws, "60100").await?;
+    let (envelope_id, item_ids) = stage_ready_rows(
+        ws,
+        user_id,
+        financial_account_id,
+        "date,description,amount,payee\n2026-11-20,Coffee,-120.00,Corner Cafe\n",
+    )
+    .await?;
+    let input = commit_input(ws, envelope_id, item_ids.clone(), category_id, false).await;
+    with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+        StagedBankImportCommitService::commit(input, WorkspaceRole::Owner, actor(user_id)).await
+    })
+    .await?;
+
+    let detail = app
+        .get(format!("/w/{slug}/ingestion/items/{}", item_ids[0]))
+        .acting_as(&user)
+        .await;
+    detail.assert_status(200);
+    let detail = detail.json();
+    let outcome = detail["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .find(|event| event["event_type"] == "item.bank_import_commit_outcome")
+        .expect("outcome");
+    let warnings = outcome["metadata"]["service_result"]["warnings"].to_string();
+    assert!(warnings.contains("Corner Cafe"), "{outcome}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_row_already_imported_from_the_transactions_page_is_linked_to_its_entry(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "bridge-same-file";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let (financial_account_id, bank_account_id) = financial_account(ws).await?;
+    let category_id = account_number(ws, "60100").await?;
+    let rows = [
+        ("2026-11-20", "Coffee", "-120.00"),
+        ("2026-11-21", "Office rent", "-5000.00"),
+    ];
+    import_from_transactions_page(&app, &user, slug, bank_account_id, category_id, &rows).await;
+
+    let (envelope_id, item_ids) = stage_ready_rows(
+        ws,
+        user_id,
+        financial_account_id,
+        "date,description,amount\n2026-11-20,Coffee,-120.00\n2026-11-21,Office rent,-5000.00\n",
+    )
+    .await?;
+    let response = app
+        .post(format!("/w/{slug}/ingestion/bank-import-commits"))
+        .acting_as(&user)
+        .json(json!({
+            "envelope_id": envelope_id,
+            "item_ids": item_ids,
+            "default_category_id": category_id,
+        }))
+        .await;
+    response.assert_status(200);
+    let commit = response.json()["commit"].clone();
+    assert_eq!(commit["already_imported"], json!(2), "{commit}");
+    assert_eq!(commit["results"][0]["row"], json!(0));
+    assert_eq!(commit["results"][1]["row"], json!(1));
+    assert_eq!(journal_count(ws, user_id).await?, 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_row_with_the_date_and_amount_of_an_entry_waits_until_it_is_confirmed_as_another_payment(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "bridge-possible-repeat";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let (financial_account_id, bank_account_id) = financial_account(ws).await?;
+    let first_category = account_number(ws, "60100").await?;
+    let other_category = account_number(ws, "60200").await?;
+    let rows = [("2026-11-20", "Coffee", "-120.00")];
+    import_from_transactions_page(&app, &user, slug, bank_account_id, first_category, &rows).await;
+
+    let (envelope_id, item_ids) = stage_ready_rows(
+        ws,
+        user_id,
+        financial_account_id,
+        "date,description,amount\n2026-11-20,Coffee,-120.00\n2026-11-21,Taxi,-300.00\n",
+    )
+    .await?;
+    let payload = json!({
+        "envelope_id": envelope_id,
+        "item_ids": item_ids,
+        "default_category_id": other_category,
+    });
+    let held = app
+        .post(format!("/w/{slug}/ingestion/bank-import-commits"))
+        .acting_as(&user)
+        .json(payload.clone())
+        .await;
+    held.assert_status(200);
+    let commit = held.json()["commit"].clone();
+    assert_eq!(commit["conflicts"], json!(1), "{commit}");
+    assert_eq!(commit["created"], json!(1), "{commit}");
+    assert_eq!(commit["results"][0]["outcome"], json!("conflict"));
+    assert_eq!(commit["results"][1]["outcome"], json!("created"));
+    assert_eq!(journal_count(ws, user_id).await?, 2);
+
+    let coffee = item_ids[0];
+    let entry_number: Option<String> =
+        db::query!("SELECT entry_number FROM journal_headers WHERE workspace_id = {ws} AND description = 'Coffee'")
+            .scalar()
+            .await?;
+    #[derive(db::FromRow)]
+    struct HeldRow {
+        commit_state: String,
+        committed_journal_id: Option<Uuid>,
+        code: Option<String>,
+        existing_entry_number: Option<String>,
+    }
+    let row: HeldRow = db::query!(
+        "SELECT i.commit_state, i.committed_journal_id,
+                e.metadata #>> '{{service_result,conflict,code}}' AS code,
+                e.metadata #>> '{{service_result,conflict,existing_entry_number}}' AS existing_entry_number
+         FROM ingestion_items i
+         JOIN ingestion_events e ON e.workspace_id = i.workspace_id AND e.item_id = i.id
+         WHERE i.workspace_id = {ws} AND i.id = {coffee} AND e.event_type = 'item.bank_import_commit_outcome'"
+    )
+    .select_one_as()
+    .await?
+    .expect("outcome of the held row");
+    assert_eq!(row.commit_state, "commit_failed");
+    assert_eq!(row.committed_journal_id, None);
+    assert_eq!(row.code.as_deref(), Some("possible_duplicate"));
+    assert_eq!(row.existing_entry_number, entry_number);
+
+    let mut confirmed_payload = payload.clone();
+    confirmed_payload["different_payment_item_ids"] = json!([coffee]);
+    let confirmed = app
+        .post(format!("/w/{slug}/ingestion/bank-import-commits"))
+        .acting_as(&user)
+        .json(confirmed_payload)
+        .await;
+    confirmed.assert_status(200);
+    assert_eq!(confirmed.json()["commit"]["created"], json!(1), "{}", confirmed.json());
+    assert_eq!(confirmed.json()["commit"]["replayed"], json!(1));
+    assert_eq!(journal_count(ws, user_id).await?, 3);
+
+    let replay = app
+        .post(format!("/w/{slug}/ingestion/bank-import-commits"))
+        .acting_as(&user)
+        .json(payload)
+        .await;
+    replay.assert_status(200);
+    assert_eq!(replay.json()["commit"]["replayed"], json!(2));
+    assert_eq!(journal_count(ws, user_id).await?, 3);
+    Ok(())
+}
+
+/// One entry from the Transactions page, and an upload with two equal rows of which the second one is booked.
+/// Returns the envelope, its rows, the entry of the page and the entry of the second row.
+async fn upload_with_a_held_row_and_a_booked_row(
+    app: &Application,
+    user: &User,
+    slug: &str,
+    workspace_id: Uuid,
+    category_id: Uuid,
+) -> laravel::Result<(Uuid, Vec<Uuid>, String, Uuid)> {
+    let user_id = user.id as i64;
+    enable_staging(workspace_id, user_id).await?;
+    let (financial_account_id, bank_account_id) = financial_account(workspace_id).await?;
+    let first_category = account_number(workspace_id, "60100").await?;
+    let rows = [("2026-11-20", "Coffee", "-120.00")];
+    import_from_transactions_page(app, user, slug, bank_account_id, first_category, &rows).await;
+    let outside: String = db::query!("SELECT entry_number FROM journal_headers WHERE workspace_id = {workspace_id}")
+        .scalar()
+        .await?
+        .expect("entry of the page");
+
+    let (envelope_id, item_ids) = stage_ready_rows(
+        workspace_id,
+        user_id,
+        financial_account_id,
+        "date,description,amount\n2026-11-20,Coffee,-120.00\n2026-11-20,Coffee,-120.00\n",
+    )
+    .await?;
+    let first = commit_rows(app, user, slug, envelope_id, &item_ids, category_id).await;
+    assert_eq!(first["results"][0]["entry_number"], json!(outside), "{first}");
+    assert_eq!(first["results"][0]["outcome"], json!("conflict"));
+    assert_eq!(first["results"][1]["outcome"], json!("created"));
+    let booked = first["results"][1]["journal_id"].as_str().unwrap().parse().unwrap();
+    Ok((envelope_id, item_ids, outside, booked))
+}
+
+async fn commit_rows(
+    app: &Application,
+    user: &User,
+    slug: &str,
+    envelope_id: Uuid,
+    item_ids: &[Uuid],
+    category_id: Uuid,
+) -> serde_json::Value {
+    let response = app
+        .post(format!("/w/{slug}/ingestion/bank-import-commits"))
+        .acting_as(user)
+        .json(bank_payload(envelope_id, item_ids, category_id))
+        .await;
+    response.assert_status(200);
+    response.json()["commit"].clone()
+}
+
+#[laravel::test]
+async fn a_held_row_names_the_entry_from_outside_the_upload_again(app: Application) -> laravel::Result<()> {
+    let slug = "bridge-held-again";
+    let (ws, user) = workspace(&app, slug).await;
+    let category_id = account_number(ws, "60200").await?;
+    let (envelope_id, item_ids, outside, _) =
+        upload_with_a_held_row_and_a_booked_row(&app, &user, slug, ws, category_id).await?;
+
+    let again = commit_rows(&app, &user, slug, envelope_id, &item_ids[..1], category_id).await;
+    assert_eq!(again["results"][0]["outcome"], json!("conflict"), "{again}");
+    assert_eq!(again["results"][0]["entry_number"], json!(outside), "{again}");
+    assert_eq!(journal_count(ws, user.id as i64).await?, 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_held_row_waits_also_after_the_entry_of_its_equal_row_was_edited(app: Application) -> laravel::Result<()> {
+    let slug = "bridge-held-edited";
+    let (ws, user) = workspace(&app, slug).await;
+    let category_id = account_number(ws, "60200").await?;
+    let (envelope_id, item_ids, outside, booked) =
+        upload_with_a_held_row_and_a_booked_row(&app, &user, slug, ws, category_id).await?;
+    db::query!("UPDATE journal_headers SET entry_date = '2026-11-25' WHERE workspace_id = {ws} AND id = {booked}")
+        .update()
+        .await?;
+
+    let again = commit_rows(&app, &user, slug, envelope_id, &item_ids[..1], category_id).await;
+    assert_eq!(again["results"][0]["outcome"], json!("conflict"), "{again}");
+    assert_eq!(again["results"][0]["entry_number"], json!(outside), "{again}");
+    assert_eq!(journal_count(ws, user.id as i64).await?, 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn equal_rows_of_one_upload_are_each_booked(app: Application) -> laravel::Result<()> {
+    let slug = "bridge-equal-rows";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    enable_staging(ws, user_id).await?;
+    let (financial_account_id, _) = financial_account(ws).await?;
+    let category_id = account_number(ws, "60100").await?;
+    let (envelope_id, item_ids) = stage_ready_rows(
+        ws,
+        user_id,
+        financial_account_id,
+        "date,description,amount\n2026-11-20,Coffee,-120.00\n2026-11-20,Coffee,-120.00\n2026-11-20,Coffee,-120.00\n",
+    )
+    .await?;
+
+    for ids in [vec![item_ids[1]], vec![item_ids[0], item_ids[1], item_ids[2]]] {
+        let new_rows = if ids.len() == 1 { 1 } else { 2 };
+        let input = commit_input(ws, envelope_id, ids, category_id, false).await;
+        let result = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            StagedBankImportCommitService::commit(input, WorkspaceRole::Owner, actor(user_id)).await
+        })
+        .await?;
+        assert_eq!(result.created, new_rows, "{result:?}");
+    }
+    assert_eq!(journal_count(ws, user_id).await?, 3);
+    Ok(())
+}
+
+#[laravel::test]
 async fn bridge_marks_conflicts_and_period_failures_without_journals(app: Application) -> laravel::Result<()> {
     let slug = "bridge-failures";
     let (ws, user) = workspace(&app, slug).await;
@@ -947,7 +1268,7 @@ async fn bridge_marks_conflicts_and_period_failures_without_journals(app: Applic
         positive_is_inflow: true,
         post: false,
         rows: vec![BankImportRowInput {
-            row: 0,
+            row: 2,
             date: "2026-11-07".into(),
             amount: "300.00".into(),
             description: "Existing conflicting amount".into(),
@@ -1034,7 +1355,7 @@ async fn bridge_marks_conflicts_and_period_failures_without_journals(app: Applic
 }
 
 #[laravel::test]
-async fn bridge_rejects_cross_workspace_unapproved_and_mode_disabled_rows(app: Application) -> laravel::Result<()> {
+async fn bridge_rejects_cross_workspace_and_unapproved_rows(app: Application) -> laravel::Result<()> {
     let (ws, user) = workspace(&app, "bridge-rls").await;
     let (other_ws, other_user) = workspace(&app, "bridge-rls-other").await;
     let user_id = user.id as i64;
@@ -1056,7 +1377,7 @@ async fn bridge_rejects_cross_workspace_unapproved_and_mode_disabled_rows(app: A
         StagedBankImportCommitService::commit(cross_input, WorkspaceRole::Owner, actor(other_user_id)).await
     })
     .await;
-    assert!(cross.is_err(), "FORCE RLS must hide another workspace's envelope");
+    assert_eq!(cross.unwrap_err().to_string(), "Ingestion envelope not found");
 
     let rejected_item = item_ids[0];
     with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
@@ -1091,7 +1412,11 @@ async fn bridge_rejects_cross_workspace_unapproved_and_mode_disabled_rows(app: A
         StagedBankImportCommitService::commit(input, WorkspaceRole::Owner, actor(user_id)).await
     })
     .await;
-    assert!(rejected.is_err(), "rejected commit_not_applicable rows cannot commit");
+    let rejected = rejected.unwrap_err().to_string();
+    assert!(
+        rejected.contains("is not ready to commit or authorized for retry"),
+        "{rejected}"
+    );
     Ok(())
 }
 
@@ -1294,7 +1619,7 @@ async fn debit_credit_csv_rows_preserve_signed_amount_scale_for_exact_legacy_rep
         positive_is_inflow: true,
         post: false,
         rows: vec![BankImportRowInput {
-            row: 0,
+            row: 2,
             date: "2026-11-14".into(),
             amount: "-25.50".into(),
             description: "Office payment".into(),
@@ -1532,7 +1857,7 @@ async fn concurrent_staged_and_legacy_imports_resolve_to_one_exact_journal(app: 
         "positive_is_inflow": true,
         "post": false,
         "rows": [{
-            "row": 0,
+            "row": 2,
             "date": "2026-11-18",
             "amount": "80.00",
             "description": "Concurrent interop deposit",
@@ -1596,7 +1921,7 @@ async fn exact_replay_of_voided_legacy_journal_links_as_terminal_post_commit(app
         positive_is_inflow: true,
         post: true,
         rows: vec![BankImportRowInput {
-            row: 0,
+            row: 2,
             date: "2026-11-19".into(),
             amount: "90.00".into(),
             description: "Voided legacy deposit".into(),
@@ -2041,6 +2366,53 @@ async fn second_financial_account(workspace_id: Uuid) -> laravel::Result<Uuid> {
     .insert()
     .await?;
     Ok(id)
+}
+
+#[laravel::test]
+async fn uploads_of_two_bank_accounts_are_booked_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("two_bank_accounts").await?;
+    let mut colleague = PgConnection::connect(&external_database::database_url(&database)?).await?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            let slug = "bridge-two-accounts";
+            let (ws, user) = workspace(&app, slug).await;
+            let user_id = user.id as i64;
+            enable_staging(ws, user_id).await?;
+            let category_id = account_number(ws, "40100").await?;
+            let (first, _) = financial_account(ws).await?;
+            let second = second_financial_account(ws).await?;
+            let mut uploads = Vec::new();
+            for (account, amount) in [(first, "10.00"), (second, "20.00")] {
+                let csv = format!("date,description,amount\n2026-11-03,Client deposit,{amount}\n");
+                let (envelope_id, item_ids) = stage_ready_rows(ws, user_id, account, &csv).await?;
+                uploads.push(bank_payload(envelope_id, &item_ids, category_id));
+            }
+
+            // Holds up both people before they book a row.
+            colleague
+                .batch("BEGIN; SELECT mode FROM ingestion_compatibility_modes FOR UPDATE")
+                .await?;
+            let book = |upload: &serde_json::Value| {
+                app.post(format!("/w/{slug}/ingestion/bank-import-commits"))
+                    .acting_as(&user)
+                    .json(upload.clone())
+            };
+            let (one, other, released) = tokio::join!(
+                book(&uploads[0]),
+                book(&uploads[1]),
+                finish_once_waited_for(&mut colleague, 2, ""),
+            );
+            released?;
+            for booked in [one, other] {
+                assert_eq!(booked.status(), 200, "{}", booked.text());
+                assert_eq!(booked.json()["commit"]["created"], 1);
+            }
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
 }
 
 #[laravel::test]

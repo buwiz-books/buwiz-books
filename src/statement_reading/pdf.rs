@@ -23,6 +23,7 @@ const MAX_PROCESS_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PROCESS_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT_BYTES: usize = 64 * 1024;
 const RUNTIME_UNAVAILABLE_PREFIX: &str = "PDF runtime unavailable:";
+const PREPARATION_BUSY: &str = "PDF preparation is busy; retry the upload in a few seconds";
 const RUNTIME_UNSUPPORTED_PREFIX: &str = "PDF runtime unsupported:";
 const PDFINFO_TIMEOUT: Duration = Duration::from_secs(10);
 const PDFTEXT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -138,19 +139,18 @@ pub async fn read_text_layer(bytes: &[u8]) -> laravel::Result<PdfText> {
     extract_text_layer(&input, &info).await
 }
 
-/// Reads optional metadata for the legacy manual path. Runtime availability
-/// problems degrade to no PDF text, while malformed input/output still fails.
+/// Reads optional metadata for the legacy manual path. The text is only a hint there,
+/// so a PDF that can't be read degrades to no PDF text. A busy server says nothing about the
+/// file, so that error stays.
 pub async fn read_text_layer_for_manual_metadata(bytes: &[u8]) -> laravel::Result<Option<PdfText>> {
     match read_text_layer(bytes).await {
         Ok(text) => Ok(Some(text)),
-        Err(error) if is_runtime_availability_error(&error) => Ok(None),
-        Err(error) => Err(error),
+        Err(error) if error.to_string() == PREPARATION_BUSY => Err(error),
+        Err(error) => {
+            tracing::info!(%error, "no statement metadata from the PDF text layer");
+            Ok(None)
+        }
     }
-}
-
-pub fn is_runtime_availability_error(error: &laravel::Error) -> bool {
-    let message = error.to_string();
-    message.starts_with(RUNTIME_UNAVAILABLE_PREFIX) || message.starts_with(RUNTIME_UNSUPPORTED_PREFIX)
 }
 
 fn runtime_unavailable(message: impl std::fmt::Display) -> laravel::Error {
@@ -263,9 +263,7 @@ async fn start_pdf(bytes: &[u8]) -> laravel::Result<(PdfTempDir, PathBuf, PdfInf
     let permit = match tokio::time::timeout(PREPARATION_WAIT, PDF_PREPARATION_SLOTS.acquire()).await {
         Ok(Ok(permit)) => permit,
         _ => {
-            return Err(laravel::Error::msg(
-                "PDF preparation is busy; retry the upload in a few seconds",
-            ));
+            return Err(laravel::Error::msg(PREPARATION_BUSY));
         }
     };
     validate_poppler_runtime().await?;
@@ -451,7 +449,6 @@ fn empty_text_pages(info: &PdfInfo) -> Vec<PdfTextPage> {
 
 fn parse_pdfinfo(stdout: &str) -> laravel::Result<PdfInfo> {
     let mut page_count = None;
-    let mut encrypted = false;
     let mut sizes = BTreeMap::new();
     let mut rotations = BTreeMap::new();
 
@@ -459,8 +456,6 @@ fn parse_pdfinfo(stdout: &str) -> laravel::Result<PdfInfo> {
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if let Some(value) = line.strip_prefix("Pages:") {
             page_count = value.trim().parse::<usize>().ok();
-        } else if let Some(value) = line.strip_prefix("Encrypted:") {
-            encrypted = value.trim_start().to_ascii_lowercase().starts_with("yes");
         } else if tokens.len() >= 6 && tokens[0] == "Page" && tokens[2] == "size:" {
             let page = tokens[1].parse::<usize>().ok();
             let width = tokens[3].parse::<f64>().ok();
@@ -477,11 +472,6 @@ fn parse_pdfinfo(stdout: &str) -> laravel::Result<PdfInfo> {
         }
     }
 
-    if encrypted {
-        return Err(laravel::Error::msg(
-            "The PDF is password-protected; remove the password and upload it again",
-        ));
-    }
     let page_count = page_count.ok_or_else(|| laravel::Error::msg("The PDF page count cannot be read"))?;
     if page_count == 0 {
         return Err(laravel::Error::msg("The PDF contains no pages"));
@@ -686,7 +676,8 @@ fn apply_process_limits() -> io::Result<()> {
         rlim_max: 60,
     };
     unsafe {
-        if libc::setrlimit(libc::RLIMIT_AS, &memory) != 0
+        // macOS refuses RLIMIT_AS, so the memory cap holds on the other systems only.
+        if (cfg!(not(target_os = "macos")) && libc::setrlimit(libc::RLIMIT_AS, &memory) != 0)
             || libc::setrlimit(libc::RLIMIT_FSIZE, &file_size) != 0
             || libc::setrlimit(libc::RLIMIT_CPU, &cpu) != 0
         {
@@ -860,16 +851,23 @@ mod tests {
     }
 
     #[test]
-    fn malformed_tsv_is_rejected_not_panicked() {
+    fn malformed_tsv_is_rejected() {
         let info = one_page_info();
         for input in [
-            "",
             "garbage",
             "level\tpage_num\tpar_num\tblock_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1",
             "level\tpage_num\tpar_num\tblock_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\tNaN\t0\t0\t0\t0\t0\t0\t1\t1\t100\tx",
+            "level\tpage_num\tpar_num\tblock_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t0\t0\t0\t0\tNaN\t0\t1\t1\t100\tx",
         ] {
-            let _ = parse_tsv(input, &info);
+            assert!(parse_tsv(input, &info).is_err(), "accepted: {input}");
         }
+    }
+
+    #[test]
+    fn empty_tsv_is_one_page_without_lines() {
+        let pages = parse_tsv("", &one_page_info()).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].lines.is_empty());
     }
 
     proptest! {
@@ -947,10 +945,15 @@ mod tests {
         runtime.block_on(async {
             let first = PDF_PREPARATION_SLOTS.acquire().await.expect("first slot");
             let second = PDF_PREPARATION_SLOTS.acquire().await.expect("second slot");
-            let result = start_pdf(b"not a pdf").await;
+            let (result, manual) = tokio::join!(
+                start_pdf(b"not a pdf"),
+                read_text_layer_for_manual_metadata(b"not a pdf"),
+            );
             let error = result
                 .err()
                 .expect("a third preparation must not start while both slots are held");
+            assert!(error.to_string().contains("busy"));
+            let error = manual.expect_err("a busy server says nothing about the text of the file");
             assert!(error.to_string().contains("busy"));
             drop(first);
             drop(second);
@@ -985,6 +988,8 @@ mod tests {
             file.sync_all().unwrap();
         }
         std::fs::rename(&scratch, &path).unwrap();
+        // macOS checks a new program on its first run, which can outlast the time limit of the command under test.
+        let _ = std::process::Command::new(&path).output();
         path.to_string_lossy().into_owned()
     }
 

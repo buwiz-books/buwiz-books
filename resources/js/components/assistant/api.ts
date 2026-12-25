@@ -1,4 +1,5 @@
 import { createContext, useContext, useLayoutEffect } from 'react';
+import { TOO_MANY_REQUESTS } from '@/lib/requestError';
 import type { AppliedView, GuidedAction } from './tokens';
 
 export interface Snapshot {
@@ -49,7 +50,7 @@ export function useAssistantSource(source: AssistantSource) {
 export function refusal({ status, headers }: Response) {
     if (status === 401 || (status === 403 && headers.get('X-CSRF-Error') === 'token-mismatch'))
         return 'You are signed out. Sign in again.';
-    if (status === 429) return 'Too many requests. Try again in a minute.';
+    if (status === 429) return TOO_MANY_REQUESTS;
 }
 
 export const aiFailed = 'The AI provider could not answer. Try again.';

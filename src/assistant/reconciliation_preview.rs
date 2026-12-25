@@ -9,7 +9,7 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounting::reconciliation::ReconciliationService;
+use crate::accounting::reconciliation::{ReconciliationService, round_to_minor_units};
 use crate::assistant::codemode_query::assert_no_sensitive_keys;
 use crate::assistant::draft_preview::{
     DraftReversibilityDto, DraftWriteReviewDto, assistant_draft_writes_enabled, audit_write,
@@ -394,14 +394,18 @@ async fn compute_posted_unmatch_differences(
         } else {
             signed_impact(&acct.normal_balance, row.debit, row.credit)
         };
+        let impact = round_to_minor_units(&impact, &fa.currency_code);
         cleared_before += impact.clone();
         if row.statement_line_id != target_statement_line_id {
             cleared_after += impact;
         }
     }
 
-    let diff_before = rec.statement_ending_balance.clone() - (rec.beginning_balance.clone() + cleared_before);
-    let diff_after = rec.statement_ending_balance.clone() - (rec.beginning_balance.clone() + cleared_after);
+    let difference = |cleared: Decimal| {
+        round_to_minor_units(&rec.statement_ending_balance, &fa.currency_code)
+            - round_to_minor_units(&(rec.beginning_balance.clone() + cleared), &fa.currency_code)
+    };
+    let (diff_before, diff_after) = (difference(cleared_before), difference(cleared_after));
     Ok((fa.currency_code, diff_before, diff_after))
 }
 
@@ -503,7 +507,8 @@ async fn resolve_match_candidate(
     }
 
     let use_foreign = fa.currency_code != ws_currency;
-    let expected_positive = stmt_line.amount > Decimal::from(0);
+    let statement_amount = round_to_minor_units(&stmt_line.amount, &fa.currency_code);
+    let expected_positive = statement_amount > Decimal::from(0);
     let mut matched_signed_sum = Decimal::from(0);
     let mut resolved_lines = Vec::with_capacity(journal_line_ids.len());
 
@@ -572,15 +577,16 @@ async fn resolve_match_candidate(
         if already_claimed {
             return Ok(Err((
                 409,
-                format!("Journal line {jl_id} is already cleared by another reconciliation match"),
+                "This entry is already matched to another statement line".into(),
             )));
         }
 
-        let impact = if use_foreign {
+        let ledger_amount = if use_foreign {
             signed_impact(&acct.normal_balance, jl.foreign_debit, jl.foreign_credit)
         } else {
             signed_impact(&acct.normal_balance, jl.debit, jl.credit)
         };
+        let impact = round_to_minor_units(&ledger_amount, &fa.currency_code);
         if impact == Decimal::from(0) {
             return Ok(Err((422, "Journal line has zero net impact".into())));
         }
@@ -605,12 +611,11 @@ async fn resolve_match_candidate(
         });
     }
 
-    if matched_signed_sum != stmt_line.amount {
+    if matched_signed_sum != statement_amount {
         return Ok(Err((
             422,
             format!(
-                "Matched journal lines total ({matched_signed_sum}) does not equal statement line amount ({})",
-                stmt_line.amount
+                "Matched journal lines total ({matched_signed_sum}) does not equal statement line amount ({statement_amount})"
             ),
         )));
     }
@@ -619,7 +624,8 @@ async fn resolve_match_candidate(
     let cleared_balance_before = detail.cleared_balance;
     let cleared_balance_after = cleared_balance_before.clone() + matched_signed_sum.clone();
     let difference_before = detail.difference;
-    let difference_after = rec.statement_ending_balance.clone() - cleared_balance_after.clone();
+    let difference_after = round_to_minor_units(&rec.statement_ending_balance, &fa.currency_code)
+        - round_to_minor_units(&cleared_balance_after, &fa.currency_code);
 
     Ok(Ok(ResolvedMatchCandidate {
         reconciliation: rec,
@@ -1441,6 +1447,7 @@ pub async fn approve_reconciliation_unmatch(
 
                     Box::pin(ReconciliationService::unmatch_statement_line(
                         workspace_id,
+                        actor_id,
                         payload.reconciliation_id,
                         payload.statement_line_id,
                     ))

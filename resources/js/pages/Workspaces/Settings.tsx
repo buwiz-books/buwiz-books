@@ -22,6 +22,7 @@ import {
     Users,
     Webhook,
 } from 'lucide-react';
+import { EndingTokensAndWebhooks, accessThatEnds, endsAnything } from '@/components/settings/AccessThatEnds';
 import { AiSettingsTab } from '@/components/settings/AiSettingsTab';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { Combobox } from '@/components/ui/Combobox';
@@ -32,6 +33,7 @@ import { AppLayout } from '@/layouts/AppLayout';
 import { COMMON_TIMEZONES, SUPPORTED_CURRENCIES, WEBHOOK_EVENT_OPTIONS, WORKSPACE_ROLE_META } from '@/lib/constants';
 import { countryOptions } from '@/lib/country';
 import { getCsrfHeaders } from '@/lib/csrf';
+import { readMachineJson, requestErrorMessage } from '@/lib/requestError';
 import { WORKSPACE_ROLES, canManageWorkspace, workspacePath } from '@/types/books';
 import type {
     AccountOptionSummary,
@@ -87,23 +89,6 @@ const EMPTY_WEBHOOKS: WebhookEndpointItem[] = [];
 const EMPTY_API_TOKENS: WorkspaceApiTokenItem[] = [];
 const EMPTY_DELIVERIES_MAP: Record<string, WebhookDeliveryItem[]> = {};
 
-type ApiErrorPayload = {
-    message?: string;
-    error?: string;
-};
-
-async function readMachineJson<T extends object>(res: Response, fallback: string): Promise<T> {
-    const payload = (await res.json().catch(() => null)) as (T & ApiErrorPayload) | null;
-    if (!res.ok) {
-        throw new Error(payload?.message ?? payload?.error ?? `${fallback} (HTTP ${res.status})`);
-    }
-    return (payload ?? {}) as T;
-}
-
-function requestErrorMessage(error: unknown, fallback: string): string {
-    return error instanceof Error && error.message ? error.message : fallback;
-}
-
 function webhookSecretPreview(hook: WebhookEndpointItem): string | null {
     if (hook.secret_preview) return hook.secret_preview;
     if (hook.secret_last4) return `••••${hook.secret_last4}`;
@@ -132,6 +117,8 @@ export default function WorkspaceSettings({
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
     const [memberToRemove, setMemberToRemove] = useState<WorkspaceMember | null>(null);
     const [removingMember, setRemovingMember] = useState(false);
+    const [roleToConfirm, setRoleToConfirm] = useState<{ member: WorkspaceMember; role: WorkspaceRole } | null>(null);
+    const [changingRole, setChangingRole] = useState(false);
     const [inviteToRevoke, setInviteToRevoke] = useState<WorkspaceInvitation | null>(null);
     const [webhookModalOpen, setWebhookModalOpen] = useState(false);
     const [webhookToDelete, setWebhookToDelete] = useState<WebhookEndpointItem | null>(null);
@@ -223,12 +210,11 @@ export default function WorkspaceSettings({
         setMappingDrafts(next);
     }, [categoryMappings]);
     const pendingInvitations = invitations.filter((invite) => invite.status === 'pending');
-    const tokensToRevoke = tokenList.filter(
-        (token) => token.created_by === memberToRemove?.user_id && !token.revoked_at,
-    );
-    const activeWebhooks = webhookList.filter((hook) => hook.is_active);
-    const webhooksToPause = activeWebhooks.filter((hook) => hook.created_by === memberToRemove?.user_id);
-    const webhooksWithoutCreator = activeWebhooks.filter((hook) => !hook.created_by);
+    const access = { tokens: tokenList, webhooks: webhookList, invitations };
+    const webhooksWithoutCreator = webhookList.filter((hook) => hook.is_active && !hook.created_by);
+    const endingInvitations = roleToConfirm
+        ? accessThatEnds(roleToConfirm.member.user_id, roleToConfirm.role, access).invitations
+        : [];
     const [savingMappings, setSavingMappings] = useState(false);
     const changedMappings = categoryMappings.flatMap((item) => {
         const accountId = mappingDrafts[item.mapping_key];
@@ -313,14 +299,35 @@ export default function WorkspaceSettings({
         });
     };
 
+    // The new props look the same as the old ones when this page has resumed a webhook since it loaded.
+    const showWebhooksAsPaused = (creatorId: string) =>
+        setWebhookList((prev) =>
+            prev.map((hook) => (hook.created_by === creatorId ? { ...hook, is_active: false } : hook)),
+        );
+
     const handleRoleChange = (member: WorkspaceMember, nextRole: WorkspaceRole) => {
-        if (!slug || member.role === nextRole) return;
+        if (member.role === nextRole) return;
+        if (endsAnything(accessThatEnds(member.user_id, nextRole, access))) {
+            setRoleToConfirm({ member, role: nextRole });
+        } else {
+            saveRole(member, nextRole);
+        }
+    };
+
+    const saveRole = (member: WorkspaceMember, nextRole: WorkspaceRole) => {
+        if (!slug) return;
         router.patch(
             workspacePath(slug, `/members/${member.id}`),
             { role: nextRole },
             {
                 preserveScroll: true,
-                onSuccess: () => showToast(`Updated ${member.name}'s role`, { icon: 'success' }),
+                onStart: () => setChangingRole(true),
+                onFinish: () => setChangingRole(false),
+                onSuccess: () => {
+                    if (!canManageWorkspace(nextRole)) showWebhooksAsPaused(member.user_id);
+                    setRoleToConfirm(null);
+                    showToast(`Updated ${member.name}'s role`, { icon: 'success' });
+                },
                 onError: (errors) => showToast(saveError(errors, 'Could not change the role'), { icon: 'error' }),
             },
         );
@@ -333,12 +340,7 @@ export default function WorkspaceSettings({
             onStart: () => setRemovingMember(true),
             onFinish: () => setRemovingMember(false),
             onSuccess: () => {
-                // The new props look the same as the old ones when this page has resumed a webhook since it loaded.
-                setWebhookList((prev) =>
-                    prev.map((hook) =>
-                        hook.created_by === memberToRemove.user_id ? { ...hook, is_active: false } : hook,
-                    ),
-                );
+                showWebhooksAsPaused(memberToRemove.user_id);
                 setMemberToRemove(null);
                 showToast('Member removed from workspace', { icon: 'info' });
             },
@@ -400,10 +402,7 @@ export default function WorkspaceSettings({
                 },
                 body: JSON.stringify({ url, events: webhookEvents }),
             });
-            const data = await readMachineJson<{ endpoint?: WebhookEndpointItem; signing_secret?: string }>(
-                res,
-                'Could not create webhook endpoint',
-            );
+            const data = await readMachineJson<{ endpoint?: WebhookEndpointItem; signing_secret?: string }>(res);
             if (!data.endpoint) throw new Error('Webhook endpoint was not returned by the server');
             setWebhookList((prev) => [data.endpoint as WebhookEndpointItem, ...prev]);
             if (data.signing_secret) {
@@ -440,10 +439,7 @@ export default function WorkspaceSettings({
                 },
                 body: JSON.stringify({ is_active: !hook.is_active }),
             });
-            const data = await readMachineJson<{ endpoint?: WebhookEndpointItem }>(
-                res,
-                'Could not update webhook endpoint',
-            );
+            const data = await readMachineJson<{ endpoint?: WebhookEndpointItem }>(res);
             const updated = data.endpoint ?? { ...hook, is_active: !hook.is_active };
             setWebhookList((prev) => prev.map((item) => (item.id === hook.id ? updated : item)));
             showToast(updated.is_active ? 'Webhook resumed' : 'Webhook paused', { icon: 'info' });
@@ -468,7 +464,7 @@ export default function WorkspaceSettings({
                     ...getCsrfHeaders(),
                 },
             });
-            await readMachineJson<{ endpoint?: WebhookEndpointItem }>(res, 'Could not delete webhook endpoint');
+            await readMachineJson<{ endpoint?: WebhookEndpointItem }>(res);
             setWebhookList((prev) => prev.filter((item) => item.id !== deleting.id));
             setDeliveriesByHook((prev) => {
                 const next = { ...prev };
@@ -494,10 +490,7 @@ export default function WorkspaceSettings({
                 credentials: 'same-origin',
                 headers: { Accept: 'application/json' },
             });
-            const data = await readMachineJson<{ deliveries?: WebhookDeliveryItem[] }>(
-                res,
-                'Could not load webhook deliveries',
-            );
+            const data = await readMachineJson<{ deliveries?: WebhookDeliveryItem[] }>(res);
             setDeliveriesByHook((prev) => ({
                 ...prev,
                 [hookId]: data.deliveries ?? [],
@@ -537,10 +530,7 @@ export default function WorkspaceSettings({
                 },
                 body: '{}',
             });
-            const data = await readMachineJson<{ delivery?: WebhookDeliveryItem }>(
-                res,
-                'Could not replay webhook delivery',
-            );
+            const data = await readMachineJson<{ delivery?: WebhookDeliveryItem }>(res);
             if (data.delivery) {
                 const updated = data.delivery;
                 setDeliveriesByHook((prev) => ({
@@ -576,8 +566,7 @@ export default function WorkspaceSettings({
                     scopes: ['tax:read'],
                 }),
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = (await res.json()) as { token?: WorkspaceApiTokenItem; plaintext_token?: string };
+            const data = await readMachineJson<{ token?: WorkspaceApiTokenItem; plaintext_token?: string }>(res);
             if (data.token) {
                 setTokenList((prev) => [data.token as WorkspaceApiTokenItem, ...prev]);
             }
@@ -587,8 +576,8 @@ export default function WorkspaceSettings({
             setTokenName('');
             setTokenModalOpen(false);
             showToast('API token created — copy it now', { icon: 'success' });
-        } catch {
-            showToast('Could not create API token', { icon: 'error' });
+        } catch (error) {
+            showToast(requestErrorMessage(error, 'Could not create API token'), { icon: 'error' });
         } finally {
             setTokenBusy(false);
         }
@@ -606,8 +595,7 @@ export default function WorkspaceSettings({
                     ...getCsrfHeaders(),
                 },
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = (await res.json()) as { api_token?: WorkspaceApiTokenItem };
+            const data = await readMachineJson<{ api_token?: WorkspaceApiTokenItem }>(res);
             setTokenList((prev) =>
                 prev.map((t) =>
                     t.id === tokenToRevoke.id ? (data.api_token ?? { ...t, revoked_at: new Date().toISOString() }) : t,
@@ -615,8 +603,8 @@ export default function WorkspaceSettings({
             );
             setTokenToRevoke(null);
             showToast('API token revoked', { icon: 'info' });
-        } catch {
-            showToast('Could not revoke API token', { icon: 'error' });
+        } catch (error) {
+            showToast(requestErrorMessage(error, 'Could not revoke API token'), { icon: 'error' });
         } finally {
             setTokenBusy(false);
         }
@@ -1354,6 +1342,12 @@ export default function WorkspaceSettings({
                                                                         : d.status === 'failed'
                                                                           ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                                                                           : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300';
+                                                                const nextTry =
+                                                                    hook.is_active &&
+                                                                    d.status === 'pending' &&
+                                                                    d.next_retry_at
+                                                                        ? `Next try at ${d.next_retry_at.slice(0, 19).replace('T', ' ')} UTC`
+                                                                        : null;
                                                                 return (
                                                                     <div
                                                                         key={d.id}
@@ -1387,6 +1381,11 @@ export default function WorkspaceSettings({
                                                                                         .replace('T', ' ')}
                                                                                 </span>
                                                                             </div>
+                                                                            {nextTry && (
+                                                                                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                                                                                    {nextTry}
+                                                                                </p>
+                                                                            )}
                                                                             {d.last_error && (
                                                                                 <p className="font-mono text-[11px] break-words text-red-600 dark:text-red-400">
                                                                                     {d.last_error}
@@ -1404,7 +1403,8 @@ export default function WorkspaceSettings({
                                                                                 !hook.is_active
                                                                                     ? 'Resume endpoint before replaying deliveries'
                                                                                     : d.status === 'pending'
-                                                                                      ? 'Delivery is already queued'
+                                                                                      ? (nextTry ??
+                                                                                        'Delivery is already queued')
                                                                                       : 'Replay webhook delivery'
                                                                             }
                                                                             onClick={() =>
@@ -1736,18 +1736,11 @@ export default function WorkspaceSettings({
                                 <strong>{workspace?.name}</strong>? Their historical audit trail remains intact. Pending
                                 invitations that they sent will stop working.
                             </p>
-                            {tokensToRevoke.length > 0 && (
-                                <p>
-                                    Their API tokens stop working for good, so the apps that use them need new ones:{' '}
-                                    <strong>{tokensToRevoke.map((token) => token.name).join(', ')}</strong>.
-                                </p>
-                            )}
-                            {webhooksToPause.length > 0 && (
-                                <p>
-                                    Their webhooks are paused until someone resumes them:{' '}
-                                    <strong>{webhooksToPause.map((hook) => hook.url).join(', ')}</strong>.
-                                </p>
-                            )}
+                            <p>
+                                Their assistant chats, memories and runs in this workspace are deleted within about an
+                                hour.
+                            </p>
+                            <EndingTokensAndWebhooks {...accessThatEnds(memberToRemove.user_id, null, access)} />
                             {webhooksWithoutCreator.length > 0 && (
                                 <p>
                                     Active webhooks without a recorded creator keep running:{' '}
@@ -1762,6 +1755,37 @@ export default function WorkspaceSettings({
                 isLoading={removingMember}
                 onConfirm={handleRemoveMember}
                 onCancel={() => setMemberToRemove(null)}
+            />
+
+            <ConfirmModal
+                open={Boolean(roleToConfirm)}
+                title="Change role?"
+                subtitle="Some of what this member set up will stop working"
+                message={
+                    roleToConfirm ? (
+                        <div className="space-y-3 break-words">
+                            <p>
+                                Change the role of <strong>{roleToConfirm.member.name}</strong> (
+                                {roleToConfirm.member.email}) to{' '}
+                                <strong>{WORKSPACE_ROLE_META[roleToConfirm.role].label}</strong>?
+                            </p>
+                            {endingInvitations.length > 0 && (
+                                <p>
+                                    Pending invitations that they sent will stop working:{' '}
+                                    <strong>{endingInvitations.map((invite) => invite.email).join(', ')}</strong>.
+                                </p>
+                            )}
+                            <EndingTokensAndWebhooks
+                                {...accessThatEnds(roleToConfirm.member.user_id, roleToConfirm.role, access)}
+                            />
+                        </div>
+                    ) : null
+                }
+                confirmLabel="Change Role"
+                icon={<ShieldCheck className="h-6 w-6" style={{ color: '#dc2626' }} />}
+                isLoading={changingRole}
+                onConfirm={() => roleToConfirm && saveRole(roleToConfirm.member, roleToConfirm.role)}
+                onCancel={() => setRoleToConfirm(null)}
             />
 
             <ConfirmModal

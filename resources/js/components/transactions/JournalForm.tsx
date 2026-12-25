@@ -3,6 +3,7 @@ import React, { useMemo } from 'react';
 import { Combobox } from '@/components/ui/Combobox';
 import { formatMoney } from '@/lib/money';
 import type { AccountItem, DimensionOption, PartyOption, TaxCodeOption } from '@/types/books';
+import { AmountInput } from './AmountInput';
 import { inputClass, labelClass } from './constants';
 import {
     buildAccountComboboxOptions,
@@ -11,7 +12,6 @@ import {
     buildTaxCodeOptions,
     computeJournalBalance,
     hasPositiveMoney,
-    sanitizeDecimalInput,
     type JournalDraftLine,
 } from './helpers';
 
@@ -222,13 +222,10 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                     <label className="mb-1 block text-[10px] font-semibold tracking-wider text-slate-400 uppercase lg:hidden">
                                         Debit
                                     </label>
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
+                                    <AmountInput
                                         value={line.debit}
                                         data-assistant={`draft:${line.key}:debit`}
-                                        onChange={(e) => {
-                                            const val = sanitizeDecimalInput(e.target.value);
+                                        onChange={(val) => {
                                             onUpdateLine(line.key, 'debit', val);
                                             if (val && line.credit) {
                                                 onUpdateLine(line.key, 'credit', '');
@@ -236,20 +233,17 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                         }}
                                         placeholder="Debit 0.00"
                                         aria-label={`Line ${idx + 1} debit`}
-                                        className={`${inputClass} tabular-figures text-right font-mono`}
+                                        className="text-right"
                                     />
                                 </div>
                                 <div>
                                     <label className="mb-1 block text-[10px] font-semibold tracking-wider text-slate-400 uppercase lg:hidden">
                                         Credit
                                     </label>
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
+                                    <AmountInput
                                         value={line.credit}
                                         data-assistant={`draft:${line.key}:credit`}
-                                        onChange={(e) => {
-                                            const val = sanitizeDecimalInput(e.target.value);
+                                        onChange={(val) => {
                                             onUpdateLine(line.key, 'credit', val);
                                             if (val && line.debit) {
                                                 onUpdateLine(line.key, 'debit', '');
@@ -257,7 +251,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                         }}
                                         placeholder="Credit 0.00"
                                         aria-label={`Line ${idx + 1} credit`}
-                                        className={`${inputClass} tabular-figures text-right font-mono`}
+                                        className="text-right"
                                     />
                                 </div>
                             </div>
@@ -293,6 +287,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                             options={partyOptions}
                                             value={line.party_id}
                                             onChange={(val) => onUpdateLine(line.key, 'party_id', val)}
+                                            allowClear
                                             placeholder="Party (optional)"
                                             ariaLabel={`Line ${idx + 1} party`}
                                         />
@@ -304,6 +299,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                             options={taxCodeOptions}
                                             value={line.tax_code_id}
                                             onChange={(val) => onUpdateLine(line.key, 'tax_code_id', val)}
+                                            allowClear
                                             placeholder="Tax / ATC code (optional)"
                                             ariaLabel={`Line ${idx + 1} tax code`}
                                         />
@@ -315,6 +311,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                                             options={dimensionOptions}
                                             value={line.dimension_id}
                                             onChange={(val) => onUpdateLine(line.key, 'dimension_id', val)}
+                                            allowClear
                                             placeholder="Dimension (optional)"
                                             ariaLabel={`Line ${idx + 1} dimension`}
                                         />

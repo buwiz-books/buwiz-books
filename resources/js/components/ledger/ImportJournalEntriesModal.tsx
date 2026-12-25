@@ -1,3 +1,4 @@
+import { Link } from '@inertiajs/react';
 import {
     AlertCircle,
     AlertTriangle,
@@ -12,9 +13,11 @@ import {
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import { getJsonHeaders } from '@/lib/csrf';
-import { parseCsv, triggerBlobDownload } from '@/lib/csv';
+import { parseCsv, readCsvText, triggerBlobDownload } from '@/lib/csv';
 import { formatMoney } from '@/lib/money';
 import { workspacePath } from '@/types/books';
+import { journalsSelectedAfterValidation } from './bankImportSelection';
+import { detectJournalColumns, type JournalColumnMapping } from './importColumns';
 
 interface ImportJournalEntriesModalProps {
     open: boolean;
@@ -28,23 +31,10 @@ interface ImportJournalEntriesModalProps {
 type WizardStep = 'upload' | 'map' | 'preview' | 'complete';
 type ReviewTab = 'all' | 'valid' | 'invalid';
 
-interface JournalColumnMapping {
-    reference_number: string;
-    date: string;
-    category_name: string;
-    category_number: string;
-    party: string;
-    department: string;
-    location: string;
-    debit: string;
-    credit: string;
-    memo: string;
-    description: string;
-}
-
 interface ValidatedJournalLine {
     row: number;
     account_id?: string | null;
+    account_number?: string | null;
     account_name?: string | null;
     debit: string;
     credit: string;
@@ -58,6 +48,8 @@ interface ValidatedJournalGroup {
     total_debit: string;
     total_credit: string;
     errors: string[];
+    warnings?: string[];
+    possible_duplicate?: { journal_id: string; entry_number: string; status: string; description: string } | null;
     lines: ValidatedJournalLine[];
 }
 
@@ -69,12 +61,18 @@ interface JournalValidateResponse {
 
 interface JournalCommitResponse {
     imported: number;
+    already_imported?: number;
     failed: number;
     total: number;
     results: Array<{
         reference_number: string;
         success: boolean;
+        outcome?: 'created' | 'already_imported' | 'failed';
         entry_number?: string | null;
+        journal_id?: string | null;
+        journal_status?: string | null;
+        journal_reversed?: boolean;
+        warnings?: string[];
         error?: string | null;
     }>;
 }
@@ -94,36 +92,23 @@ const SAMPLE_JOURNAL_CSV = [
     'JE-IMP-001,2026-12-12,20100,Accounts Payable,Meralco & PLDT Enterprise,Operations,Makati HQ,,3500.00,December utility accrual,Accrued payable',
 ].join('\n');
 
-function autoDetectJournalMapping(headers: string[]): JournalColumnMapping {
-    const lower = headers.map((h) => h.toLowerCase().trim());
-    const find = (candidates: string[]): string => {
-        for (const c of candidates) {
-            const exact = lower.findIndex((h) => h === c);
-            if (exact !== -1) return headers[exact];
-        }
-        for (const c of candidates) {
-            const partial = lower.findIndex((h) => h.includes(c));
-            if (partial !== -1) return headers[partial];
-        }
-        return '';
-    };
-    const detected = {
-        reference_number: find(['reference #', 'reference_number', 'reference', 'ref #', 'journal #', 'entry #']),
-        date: find(['date', 'entry date', 'entry_date', 'posting date']),
-        category_name: find(['category name', 'category_name', 'account name', 'account', 'category']),
-        category_number: find(['category number', 'category_number', 'account number', 'account code', 'code']),
-        party: find(['party', 'payee', 'vendor', 'customer', 'name']),
-        department: find(['department', 'dept']),
-        location: find(['location', 'branch']),
-        debit: find(['debit', 'debit amount', 'dr']),
-        credit: find(['credit', 'credit amount', 'cr']),
-        memo: find(['memo', 'notes', 'header memo']),
-        description: find(['description', 'line description', 'particulars']),
-    };
-    if (detected.category_name && detected.category_name === detected.category_number) {
-        detected.category_name = '';
-    }
-    return detected;
+function toggled(refs: Set<string>, ref: string): Set<string> {
+    const next = new Set(refs);
+    if (!next.delete(ref)) next.add(ref);
+    return next;
+}
+
+function WarningList({ warnings = [], className }: { warnings?: string[]; className: string }) {
+    if (warnings.length === 0) return null;
+    return (
+        <ul className={`space-y-0.5 text-[11px] text-amber-800 dark:text-amber-200 ${className}`}>
+            {warnings.map((warning) => (
+                <li key={warning} className="break-words">
+                    {warning}
+                </li>
+            ))}
+        </ul>
+    );
 }
 
 export default function ImportJournalEntriesModal({
@@ -158,6 +143,7 @@ export default function ImportJournalEntriesModal({
 
     const [groups, setGroups] = useState<ValidatedJournalGroup[]>([]);
     const [expandedRefs, setExpandedRefs] = useState<Set<string>>(() => new Set());
+    const [selectedRefs, setSelectedRefs] = useState<Set<string>>(() => new Set());
     const [reviewTab, setReviewTab] = useState<ReviewTab>('all');
     const [isValidating, setIsValidating] = useState(false);
     const [isCommitting, setIsCommitting] = useState(false);
@@ -171,6 +157,7 @@ export default function ImportJournalEntriesModal({
         setRawRows([]);
         setGroups([]);
         setExpandedRefs(new Set());
+        setSelectedRefs(new Set());
         setReviewTab('all');
         setErrorMsg(null);
         setCommitResult(null);
@@ -184,23 +171,25 @@ export default function ImportJournalEntriesModal({
         if (didImport) onImported();
     }, [isValidating, isCommitting, commitResult, resetWizard, onClose, onImported]);
 
-    const handleFileSelected = useCallback((file: File | undefined) => {
+    const handleFileSelected = useCallback(async (file: File | undefined) => {
         if (!file) return;
         setErrorMsg(null);
-        const reader = new FileReader();
-        reader.onload = () => {
-            const text = typeof reader.result === 'string' ? reader.result : '';
-            const parsed = parseCsv(text);
-            if (parsed.headers.length === 0 || parsed.rows.length === 0) {
-                setErrorMsg('The CSV file is empty or has no data rows.');
-                return;
-            }
-            setFileName(file.name);
-            setHeaders(parsed.headers);
-            setRawRows(parsed.rows);
-            setMapping(autoDetectJournalMapping(parsed.headers));
-        };
-        reader.readAsText(file);
+        const text = await readCsvText(file).catch(() => null);
+        if (text === null) {
+            // The browser reports the same file again only after the field is empty.
+            if (fileInputRef.current) fileInputRef.current.value = '';
+            setErrorMsg('The file could not be read. Choose it again.');
+            return;
+        }
+        const parsed = parseCsv(text);
+        if (parsed.headers.length === 0 || parsed.rows.length === 0) {
+            setErrorMsg('The CSV file is empty or has no data rows.');
+            return;
+        }
+        setFileName(file.name);
+        setHeaders(parsed.headers);
+        setRawRows(parsed.rows);
+        setMapping(detectJournalColumns(parsed.headers));
     }, []);
 
     const buildMappedRows = useCallback(() => {
@@ -247,6 +236,7 @@ export default function ImportJournalEntriesModal({
                 throw new Error('Unexpected validation response from the server.');
             }
             setGroups(data.groups);
+            setSelectedRefs(journalsSelectedAfterValidation(data.groups));
             setExpandedRefs(new Set((data.groups ?? []).slice(0, 3).map((g) => g.reference_number)));
             setStep('preview');
         } catch (err) {
@@ -256,24 +246,19 @@ export default function ImportJournalEntriesModal({
         }
     }, [slug, mapping, dateFormat, buildMappedRows]);
 
-    const validGroupRefs = useMemo(
-        () => new Set(groups.filter((g) => g.valid).map((g) => g.reference_number)),
-        [groups],
-    );
-
     const handleCommit = useCallback(async () => {
-        if (!slug || validGroupRefs.size === 0 || isCommitting) return;
+        if (!slug || selectedRefs.size === 0 || isCommitting) return;
         setIsCommitting(true);
         setErrorMsg(null);
         try {
-            const validRows = buildMappedRows().filter((r) => validGroupRefs.has(r.reference_number));
+            const selectedRows = buildMappedRows().filter((r) => selectedRefs.has(r.reference_number.trim()));
             const res = await fetch(workspacePath(slug, '/transactions/import/journals/commit'), {
                 method: 'POST',
                 headers: getJsonHeaders(),
                 body: JSON.stringify({
                     date_format: dateFormat,
                     post: canPost && postImmediately,
-                    rows: validRows,
+                    rows: selectedRows,
                 }),
             });
             if (!res.ok) {
@@ -292,10 +277,18 @@ export default function ImportJournalEntriesModal({
         } finally {
             setIsCommitting(false);
         }
-    }, [slug, validGroupRefs, isCommitting, buildMappedRows, dateFormat, canPost, postImmediately]);
+    }, [slug, selectedRefs, isCommitting, buildMappedRows, dateFormat, canPost, postImmediately]);
 
     const validCount = useMemo(() => groups.filter((g) => g.valid).length, [groups]);
     const invalidCount = useMemo(() => groups.filter((g) => !g.valid).length, [groups]);
+    const repeatCount = groups.filter((g) => g.possible_duplicate).length;
+    const notImported = [
+        [commitResult?.already_imported, 'already imported'],
+        [commitResult?.failed, 'failed'],
+    ]
+        .filter(([count]) => count)
+        .map((part) => part.join(' '))
+        .join(', ');
 
     const visibleGroups = useMemo(() => {
         if (reviewTab === 'valid') return groups.filter((g) => g.valid);
@@ -377,7 +370,7 @@ export default function ImportJournalEntriesModal({
                         {step === 'preview' && (
                             <button
                                 type="button"
-                                disabled={validCount === 0 || isCommitting}
+                                disabled={selectedRefs.size === 0 || isCommitting}
                                 onClick={() => void handleCommit()}
                                 data-testid="journal-import-commit-btn"
                                 className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-app-header-teal,#1a6b3c)] px-4 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
@@ -385,7 +378,7 @@ export default function ImportJournalEntriesModal({
                                 {isCommitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                                 {isCommitting
                                     ? 'Importing…'
-                                    : `Import ${validCount} Valid Journal${validCount !== 1 ? 's' : ''}`}
+                                    : `Import ${selectedRefs.size} Valid Journal${selectedRefs.size !== 1 ? 's' : ''}`}
                             </button>
                         )}
                         {step === 'complete' && (
@@ -467,7 +460,7 @@ export default function ImportJournalEntriesModal({
                             onDragOver={(e) => e.preventDefault()}
                             onDrop={(e) => {
                                 e.preventDefault();
-                                handleFileSelected(e.dataTransfer.files?.[0]);
+                                void handleFileSelected(e.dataTransfer.files?.[0]);
                             }}
                             className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-6 py-8 text-center dark:border-slate-700 dark:bg-slate-800/40"
                         >
@@ -476,7 +469,7 @@ export default function ImportJournalEntriesModal({
                                 type="file"
                                 accept=".csv,text/csv"
                                 className="hidden"
-                                onChange={(e) => handleFileSelected(e.target.files?.[0])}
+                                onChange={(e) => void handleFileSelected(e.target.files?.[0])}
                             />
                             <Upload className="mb-2 h-7 w-7 text-slate-400" />
                             {fileName ? (
@@ -484,7 +477,7 @@ export default function ImportJournalEntriesModal({
                                     <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
                                         {fileName}
                                     </p>
-                                    <p className="text-xs text-slate-500">
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
                                         {rawRows.length} journal line{rawRows.length !== 1 ? 's' : ''} detected across{' '}
                                         {headers.length} columns
                                     </p>
@@ -589,7 +582,21 @@ export default function ImportJournalEntriesModal({
                                     </button>
                                 ))}
                             </div>
+                            <span className="text-xs text-slate-500 dark:text-slate-400">
+                                {selectedRefs.size} selected to import
+                            </span>
                         </div>
+
+                        {repeatCount > 0 && (
+                            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                                <span>
+                                    {repeatCount === 1
+                                        ? '1 journal may already be in your books. It is imported only when you tick it.'
+                                        : `${repeatCount} journals may already be in your books. They are imported only when you tick them.`}
+                                </span>
+                            </div>
+                        )}
 
                         <div className="max-h-80 space-y-2 overflow-auto">
                             {visibleGroups.length === 0 && (
@@ -621,54 +628,92 @@ export default function ImportJournalEntriesModal({
                                                 : 'border-rose-200 bg-rose-50/40 dark:border-rose-900 dark:bg-rose-950/20'
                                         }`}
                                     >
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                setExpandedRefs((prev) => {
-                                                    const next = new Set(prev);
-                                                    if (next.has(g.reference_number)) next.delete(g.reference_number);
-                                                    else next.add(g.reference_number);
-                                                    return next;
-                                                })
-                                            }
-                                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs"
-                                        >
-                                            <div className="flex min-w-0 items-center gap-2">
-                                                {expanded ? (
-                                                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                                                ) : (
-                                                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                                                )}
-                                                <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
-                                                    {g.reference_number}
-                                                </span>
-                                                <span className="text-slate-500">{g.entry_date}</span>
-                                                <span className="text-slate-400">
-                                                    ({g.lines.length} line{g.lines.length !== 1 ? 's' : ''})
-                                                </span>
-                                            </div>
-                                            <div className="flex items-center gap-3">
-                                                <span className="font-mono text-slate-600 dark:text-slate-300">
-                                                    Dr {formatMoney(g.total_debit, currency)} / Cr{' '}
-                                                    {formatMoney(g.total_credit, currency)}
-                                                </span>
-                                                {g.valid ? (
-                                                    <span className="inline-flex items-center gap-1 text-emerald-600">
-                                                        <CheckCircle2 className="h-3.5 w-3.5" />
-                                                        Valid
+                                        <div className="flex items-center">
+                                            <input
+                                                type="checkbox"
+                                                disabled={!g.valid || isCommitting}
+                                                checked={selectedRefs.has(g.reference_number)}
+                                                aria-label={`Select journal ${g.reference_number} for import`}
+                                                onChange={() =>
+                                                    setSelectedRefs((prev) => toggled(prev, g.reference_number))
+                                                }
+                                                className="ml-3 h-3.5 w-3.5 shrink-0 accent-[var(--color-app-header-teal,#1a6b3c)]"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setExpandedRefs((prev) => toggled(prev, g.reference_number))
+                                                }
+                                                className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-xs"
+                                            >
+                                                <div className="flex min-w-0 items-center gap-2">
+                                                    {expanded ? (
+                                                        <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                                                    ) : (
+                                                        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                                                    )}
+                                                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                                                        {g.reference_number}
                                                     </span>
-                                                ) : (
-                                                    <span className="font-medium text-rose-600">Invalid</span>
-                                                )}
+                                                    <span className="text-slate-500 dark:text-slate-400">
+                                                        {g.entry_date}
+                                                    </span>
+                                                    <span className="text-slate-400">
+                                                        ({g.lines.length} line{g.lines.length !== 1 ? 's' : ''})
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-3">
+                                                    <span className="font-mono text-slate-600 dark:text-slate-300">
+                                                        Dr {formatMoney(g.total_debit, currency)} / Cr{' '}
+                                                        {formatMoney(g.total_credit, currency)}
+                                                    </span>
+                                                    {g.possible_duplicate ? (
+                                                        <span className="inline-flex items-center gap-1 font-medium text-amber-800 dark:text-amber-200">
+                                                            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                                                            Possible repeat
+                                                        </span>
+                                                    ) : g.valid ? (
+                                                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                                                            <CheckCircle2 className="h-3.5 w-3.5" />
+                                                            Valid
+                                                        </span>
+                                                    ) : (
+                                                        <span className="font-medium text-rose-600 dark:text-rose-400">
+                                                            Invalid
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </button>
+                                        </div>
+                                        {g.possible_duplicate && (
+                                            <div className="border-t border-amber-200/70 px-3 py-1.5 text-[11px] text-amber-800 dark:border-amber-900 dark:text-amber-200">
+                                                Same reference, date and total as{' '}
+                                                <a
+                                                    href={workspacePath(
+                                                        slug,
+                                                        `/transactions/${g.possible_duplicate.journal_id}`,
+                                                    )}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="font-medium underline underline-offset-2"
+                                                >
+                                                    {g.possible_duplicate.entry_number}
+                                                    <span className="sr-only"> (opens in a new tab)</span>
+                                                </a>{' '}
+                                                ({g.possible_duplicate.status})
                                             </div>
-                                        </button>
+                                        )}
                                         {g.errors.length > 0 && (
                                             <div className="border-t border-rose-200/70 px-3 py-1.5 text-[11px] text-rose-700 dark:border-rose-900 dark:text-rose-300">
                                                 {g.errors.join(' · ')}
                                             </div>
                                         )}
+                                        <WarningList
+                                            warnings={g.warnings}
+                                            className="border-t border-amber-200/70 px-3 py-1.5 dark:border-amber-900"
+                                        />
                                         {expanded && (
-                                            <div className="border-t border-slate-100 dark:border-slate-800">
+                                            <div className="overflow-x-auto border-t border-slate-100 dark:border-slate-800">
                                                 <table className="w-full text-left text-[11px]">
                                                     <thead className="bg-slate-50 text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">
                                                         <tr>
@@ -686,9 +731,13 @@ export default function ImportJournalEntriesModal({
                                                                     {line.row}
                                                                 </td>
                                                                 <td className="px-3 py-1 font-medium text-slate-700 dark:text-slate-200">
-                                                                    {line.account_name || 'Unresolved account'}
+                                                                    {line.account_name
+                                                                        ? [line.account_number, line.account_name]
+                                                                              .filter(Boolean)
+                                                                              .join(' · ')
+                                                                        : 'Unresolved account'}
                                                                 </td>
-                                                                <td className="px-3 py-1 text-slate-500">
+                                                                <td className="px-3 py-1 text-slate-500 dark:text-slate-400">
                                                                     {line.description || '—'}
                                                                 </td>
                                                                 <td className="px-3 py-1 text-right font-mono">
@@ -718,12 +767,12 @@ export default function ImportJournalEntriesModal({
                     <div className="space-y-3">
                         <div
                             className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs ${
-                                commitResult.failed > 0
+                                notImported
                                     ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
                                     : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
                             }`}
                         >
-                            {commitResult.failed > 0 ? (
+                            {notImported ? (
                                 <AlertTriangle className="h-4 w-4 shrink-0" />
                             ) : (
                                 <FileSpreadsheet className="h-4 w-4 shrink-0" />
@@ -731,7 +780,7 @@ export default function ImportJournalEntriesModal({
                             <span>
                                 Imported <strong>{commitResult.imported}</strong> of {commitResult.total} journal
                                 {commitResult.total !== 1 ? 's' : ''}
-                                {commitResult.failed > 0 ? ` (${commitResult.failed} failed)` : ''}.
+                                {notImported && ` (${notImported})`}.
                             </span>
                         </div>
                         <div className="max-h-72 overflow-auto rounded-lg border border-slate-200 dark:border-slate-700">
@@ -750,14 +799,35 @@ export default function ImportJournalEntriesModal({
                                                 {res.reference_number}
                                             </td>
                                             <td className="px-3 py-1.5">
-                                                {res.success ? (
-                                                    <span className="font-medium text-emerald-600">Imported</span>
+                                                {res.outcome === 'already_imported' ? (
+                                                    <span className="font-medium text-amber-800 dark:text-amber-200">
+                                                        Already imported,{' '}
+                                                        {res.journal_reversed ? 'reversed' : res.journal_status}
+                                                    </span>
+                                                ) : res.success ? (
+                                                    <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                                                        Imported
+                                                    </span>
                                                 ) : (
-                                                    <span className="font-medium text-rose-600">Failed</span>
+                                                    <span className="font-medium text-rose-600 dark:text-rose-400">
+                                                        Failed
+                                                    </span>
                                                 )}
                                             </td>
                                             <td className="px-3 py-1.5 text-slate-700 dark:text-slate-300">
-                                                {res.success ? res.entry_number || 'Created' : res.error || 'Failed'}
+                                                {res.success && res.journal_id ? (
+                                                    <Link
+                                                        href={workspacePath(slug, `/transactions/${res.journal_id}`)}
+                                                        className="font-medium text-[var(--color-app-header-teal,#1a6b3c)] hover:underline"
+                                                    >
+                                                        {res.entry_number}
+                                                    </Link>
+                                                ) : res.success ? (
+                                                    res.entry_number || 'Created'
+                                                ) : (
+                                                    res.error || 'Failed'
+                                                )}
+                                                <WarningList warnings={res.warnings} className="pt-1" />
                                             </td>
                                         </tr>
                                     ))}

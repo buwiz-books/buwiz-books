@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
+    awaitsDifferentPaymentConfirmation,
     bankCommitEligibility,
+    bankCommitRequest,
     latestBankCommitOutcomeEvidence,
     outcomeHasJournalLinkage,
     type BankImportReferenceDetails,
@@ -227,6 +229,7 @@ export function BankCommitPanel({
 }) {
     const [defaultCategoryId, setDefaultCategoryId] = useState('');
     const [postImmediately, setPostImmediately] = useState(false);
+    const [differentPayment, setDifferentPayment] = useState(false);
     const [committing, setCommitting] = useState(false);
     const [commitError, setCommitError] = useState<string | null>(null);
     const [lastResult, setLastResult] = useState<StagedBankImportCommitRowResult | null>(null);
@@ -234,6 +237,7 @@ export function BankCommitPanel({
     useEffect(() => {
         setDefaultCategoryId('');
         setPostImmediately(false);
+        setDifferentPayment(false);
         setCommitting(false);
         setCommitError(null);
         setLastResult(null);
@@ -255,6 +259,7 @@ export function BankCommitPanel({
         [accounts, financialAccount?.account_id],
     );
     const evidence = useMemo(() => latestBankCommitOutcomeEvidence(events), [events]);
+    const possibleRepeat = awaitsDifferentPaymentConfirmation(evidence);
     const canDraft = canDraftJournals(workspaceRole);
     const canPost = canPostJournals(workspaceRole);
     const eligibility = bankCommitEligibility({
@@ -295,17 +300,20 @@ export function BankCommitPanel({
             const response = await postWorkspaceJson<StagedBankImportCommitResponse>(
                 slug,
                 '/ingestion/bank-import-commits',
-                {
-                    envelope_id: envelope.id,
-                    item_ids: [item.id],
-                    default_category_id: defaultCategoryId,
+                bankCommitRequest({
+                    envelopeId: envelope.id,
+                    itemId: item.id,
+                    defaultCategoryId,
                     post: postImmediately,
-                },
+                    evidence,
+                    differentPayment,
+                }),
                 'Your current workspace role cannot commit staged bank rows.',
             );
             const result =
                 response.commit.results.find((row) => row.item_id === item.id) ?? response.commit.results[0] ?? null;
             setLastResult(result);
+            setDifferentPayment(false);
             await onDetailReload();
             onQueueChanged();
         } catch (error) {
@@ -390,8 +398,12 @@ export function BankCommitPanel({
             )}
 
             <ReferenceOutcome slug={slug} label="Strong-reference duplicate handoff" details={evidence?.duplicate} />
-            <ReferenceOutcome slug={slug} label="Strong-reference conflict handoff" details={evidence?.conflict} />
-            {(evidence?.duplicate || evidence?.conflict) && (
+            <ReferenceOutcome
+                slug={slug}
+                label={possibleRepeat ? 'Possible repeat of an entry' : 'Strong-reference conflict handoff'}
+                details={evidence?.conflict}
+            />
+            {(evidence?.duplicate || evidence?.conflict) && !possibleRepeat && (
                 <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                     This surface does not invent a resolution action. Open the linked existing journal or correct the
                     source/category scope through the appropriate workflow, then use explicit retry only when the row is
@@ -461,6 +473,21 @@ export function BankCommitPanel({
                             </span>
                         </label>
                     </div>
+                    {possibleRepeat && (
+                        <label className="mt-3 flex min-h-10 items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+                            <input
+                                type="checkbox"
+                                checked={differentPayment}
+                                onChange={(event) => setDifferentPayment(event.target.checked)}
+                                disabled={committing}
+                                className="h-4 w-4 shrink-0 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f] disabled:opacity-50"
+                            />
+                            <span>
+                                This is a different payment than{' '}
+                                {evidence?.conflict?.existing_entry_number ?? 'the existing entry'}
+                            </span>
+                        </label>
+                    )}
                     <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                             {financialAccount

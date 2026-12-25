@@ -171,20 +171,20 @@ impl WorkspaceMember {
         Ok(())
     }
 
-    /// Application-level last-owner guard complementing the Postgres trigger.
+    /// Application-level last-owner guard complementing the Postgres trigger. It locks all owners, so that two of them
+    /// who leave at the same moment wait for each other.
     pub async fn ensure_not_last_owner(workspace_id: Uuid, member_id: Uuid) -> laravel::Result<()> {
-        let count: i64 = db::query!(
-            "SELECT COUNT(*) FROM workspace_members
-             WHERE workspace_id = {workspace_id}
-               AND role = 'owner'
-               AND id <> {member_id}"
+        let owners: Vec<Uuid> = db::query!(
+            "SELECT id FROM workspace_members
+             WHERE workspace_id = {workspace_id} AND role = 'owner'
+             ORDER BY id
+             FOR NO KEY UPDATE"
         )
-        .scalar::<i64>()
-        .await?
-        .unwrap_or(0);
+        .select_as()
+        .await?;
 
-        if count == 0 {
-            return Err(laravel::Error::msg("Workspace must retain at least one owner"));
+        if owners.iter().all(|id| *id == member_id) {
+            laravel::abort!(422, "Workspace must retain at least one owner");
         }
 
         Ok(())

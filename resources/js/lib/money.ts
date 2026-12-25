@@ -26,6 +26,9 @@ export const CURRENCY_MAP: Record<string, CurrencyMeta> = {
     MYR: { code: 'MYR', name: 'Malaysian Ringgit', symbol: 'RM', minorUnits: 2, locale: 'ms-MY' },
 };
 
+const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
+
+/** The server rounds by the same minor units: `round_to_minor_units` in `src/accounting/reconciliation.rs`. */
 export function getCurrencyMeta(currencyCode: string): CurrencyMeta {
     const code = currencyCode.toUpperCase();
     return (
@@ -33,10 +36,24 @@ export function getCurrencyMeta(currencyCode: string): CurrencyMeta {
             code,
             name: code,
             symbol: `${code} `,
-            minorUnits: 2,
+            minorUnits: THREE_DECIMAL_CURRENCIES.has(code) ? 3 : 2,
             locale: 'en-US',
         }
     );
+}
+
+/**
+ * Reads a number that a person typed, such as "₱1,000.50", as a plain decimal string ("1000.50"). Blank input
+ * is '' and anything else is null. A comma only separates thousands, so "12,50" is not a number.
+ */
+export function parseDecimalInput(raw: string, options?: { allowNegative?: boolean }): string | null {
+    const trimmed = raw.trim();
+    if (trimmed === '') return '';
+    const match = /^(-?)[₱$€£¥\s]*(\d+|\d{1,3}(?:,\d{3})+)?(?:\.(\d*))?$/.exec(trimmed);
+    if (!match) return null;
+    const [, sign, whole = '', fraction = ''] = match;
+    if ((!whole && !fraction) || (sign && !options?.allowNegative)) return null;
+    return `${sign}${whole.replaceAll(',', '') || '0'}${fraction && `.${fraction}`}`;
 }
 
 /**
@@ -44,13 +61,14 @@ export function getCurrencyMeta(currencyCode: string): CurrencyMeta {
  * at `minorUnits` decimal places. Rejects invalid syntax without using floats.
  */
 export function moneyToMinorUnits(value: string, minorUnits = 2, field = 'amount'): bigint {
-    const normalized = value.trim().replace(/,/g, '');
-    if (normalized === '' || normalized === '-') {
+    const trimmed = value.trim();
+    if (trimmed === '' || trimmed === '-') {
         return 0n;
     }
-    if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) {
+    if (!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(trimmed)) {
         throw new Error(`${field} must be a valid monetary amount`);
     }
+    const normalized = trimmed.replaceAll(',', '');
 
     const negative = normalized.startsWith('-');
     const unsigned = negative ? normalized.slice(1) : normalized;

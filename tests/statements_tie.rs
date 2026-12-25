@@ -1,6 +1,7 @@
 use app::accounting::{
-    AccountService, AmendJournalInput, CategoryActivityService, CoaPreset, CreateAccountInput, CreateJournalInput,
-    JournalLineInput, JournalService, LedgerReadService, ReportService, TransactionKind, apply_coa_preset,
+    AccountService, AmendJournalInput, CashFlowSection, CategoryActivityService, CoaPreset, CreateAccountInput,
+    CreateFinancialAccountInput, CreateJournalInput, FinancialAccountService, JournalLineInput, JournalService,
+    LedgerReadService, ReportService, TransactionKind, apply_coa_preset, classify_cash_flow_section,
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
@@ -77,6 +78,201 @@ fn entry(date: &str, description: &str, debit: Uuid, credit: Uuid, amount: &str)
         idempotency_key: None,
         lines: vec![line(debit, d(amount), d("0")), line(credit, d("0"), d(amount))],
     }
+}
+
+/// Every subtype that the account form offers for a balance-sheet account, by its part of the Cash Flow.
+#[test]
+fn every_subtype_of_the_account_form_has_its_part_of_the_cash_flow() {
+    let form = include_str!("../resources/js/lib/coa.ts");
+    let mut parts = [
+        (CashFlowSection::Cash, Vec::new()),
+        (CashFlowSection::Investing, Vec::new()),
+        (CashFlowSection::Financing, Vec::new()),
+    ];
+    for account_type in ["asset", "liability", "equity"] {
+        let (_, list) = form
+            .split_once(&format!("    {account_type}: ["))
+            .expect("subtype list");
+        let (list, _) = list.split_once(']').expect("end of the list");
+        let subtypes: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+        assert!(subtypes.len() > 5, "{account_type}: {subtypes:?}");
+        for subtype in subtypes {
+            let section = classify_cash_flow_section(account_type, Some(subtype));
+            if let Some((_, names)) = parts.iter_mut().find(|(part, _)| *part == section) {
+                names.push(subtype);
+            }
+        }
+    }
+    let [cash, investing, financing] = parts.map(|(_, names)| names);
+    assert_eq!(cash, ["bank_accounts"]);
+    let long_term_assets = [
+        "fixed_assets",
+        "goodwill",
+        "intangible_assets",
+        "investments",
+        "other_long_term_assets",
+        "shareholder_loans",
+    ];
+    assert_eq!(investing, long_term_assets);
+    let debt_and_equity = [
+        "convertible_notes",
+        "long_term_debt",
+        "other_long_term_liabilities",
+        "short_term_debt",
+        "additional_paid_in_capital",
+        "common_stock",
+        "other_comprehensive_income",
+        "owners_equity",
+        "preferred_stock",
+        "retained_earnings",
+        "safes",
+        "treasury_stock",
+        "uncategorized_equity",
+    ];
+    assert_eq!(financing, debt_and_equity);
+
+    // Money that an owner lent to the business is a loan received.
+    let owner_loan = classify_cash_flow_section("liability", Some("shareholder_loans"));
+    assert_eq!(owner_loan, CashFlowSection::Financing);
+}
+
+/// An account that is linked as a bank, cash or e-wallet account is cash on the dashboard and in the Cash Flow, also
+/// without a subtype. The two agree with the ledger.
+#[laravel::test]
+async fn a_linked_money_account_is_cash_without_a_subtype(_app: Application) -> laravel::Result<()> {
+    let (user, ws_id) = owner_and_workspace().await?;
+    let user_id = i64::try_from(user.id).expect("user id fits i64");
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        apply_coa_preset(ws_id, "PHP", CoaPreset::PhilippinesSmb).await?;
+        let accounts = AccountService::list(ws_id).await?;
+        let sales = accounts.iter().find(|a| a.account_number == "40100").expect("sales").id;
+
+        let mut linked = Vec::new();
+        for (number, kind) in [
+            ("10310", "bank"),
+            ("10320", "cash"),
+            ("10330", "ewallet"),
+            ("10340", "other"),
+        ] {
+            let account = CreateAccountInput {
+                parent_id: None,
+                account_number: number.into(),
+                name: format!("My {kind}"),
+                account_type: "asset".into(),
+                subtype: None,
+                currency_code: Some("PHP".into()),
+                description: None,
+                bir_income_category: None,
+                vat_classification: None,
+                is_vat_exempt: false,
+                default_atc_code: None,
+            };
+            let account_id = AccountService::create(ws_id, "PHP", account).await?.id;
+            let link = CreateFinancialAccountInput {
+                account_id,
+                name: format!("My {kind}"),
+                institution_name: None,
+                account_mask: None,
+                account_kind: kind.into(),
+                currency_code: None,
+            };
+            FinancialAccountService::create(ws_id, link).await?;
+            for (date, amount) in [("2026-01-15", "100"), ("2026-02-15", "10")] {
+                let input = entry(date, "Sale", account_id, sales, amount);
+                JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
+            }
+            linked.push(account_id);
+        }
+
+        let (from, to) = (dt("2026-02-01"), dt("2026-02-28"));
+        let mut in_ledger = d("0");
+        for account in &linked[..3] {
+            let ledger = ReportService::general_ledger(ws_id, Some(*account), from, to).await?;
+            in_ledger += ledger.accounts[0].closing_balance.clone();
+        }
+        assert_eq!(in_ledger, d("330"));
+        let dashboard = ReportService::dashboard_summary(ws_id, to).await?;
+        assert_eq!(dashboard.cash_on_hand, in_ledger);
+        let flow = ReportService::cash_flow(ws_id, from, to).await?;
+        assert_eq!(flow.beginning_cash, d("300"));
+        assert_eq!(flow.ending_cash, in_ledger);
+        let changes: Vec<&str> = flow.operating_items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(changes, ["Change in My other"]);
+        Ok(())
+    })
+    .await
+}
+
+/// The profit before the first day of the fiscal year is retained earnings, and the profit from that day on is the net
+/// income of the year. Both are the figures of the Profit & Loss for the same dates.
+#[laravel::test]
+async fn the_balance_sheet_shows_this_fiscal_year_apart_from_earlier_years(app: Application) -> laravel::Result<()> {
+    let (user, ws_id) = owner_and_workspace().await?;
+    let user_id = i64::try_from(user.id).expect("user id fits i64");
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET fiscal_year_start_month = 7 WHERE id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        apply_coa_preset(ws_id, "PHP", CoaPreset::PhilippinesSmb).await?;
+        let accounts = AccountService::list(ws_id).await?;
+        let number = |number: &str| {
+            let account = accounts.iter().find(|a| a.account_number == number);
+            account.expect("preset account").id
+        };
+        let (bank, capital, sales, expenses) = (number("10200"), number("30100"), number("40100"), number("60100"));
+        for (date, debit, credit, amount) in [
+            ("2025-08-10", bank, capital, "100"),
+            ("2025-08-11", bank, sales, "500"),
+            ("2026-06-30", bank, sales, "800"),
+            ("2026-07-01", bank, sales, "20"),
+            ("2027-01-31", expenses, bank, "5"),
+            ("2027-07-01", bank, sales, "7"),
+        ] {
+            let input = entry(date, "Entry", debit, credit, amount);
+            JournalService::create_journal(ws_id, "PHP", user_id, input, true).await?;
+        }
+
+        for (as_of, first_day, earlier, this_year) in [
+            ("2026-06-30", "2025-07-01", "0", "1300"),
+            ("2026-07-01", "2026-07-01", "1300", "20"),
+            ("2027-01-31", "2026-07-01", "1300", "15"),
+            ("2027-06-30", "2026-07-01", "1300", "15"),
+            ("2027-07-01", "2027-07-01", "1315", "7"),
+        ] {
+            let sheet = ReportService::balance_sheet(ws_id, dt(as_of)).await?;
+            assert_eq!(sheet.retained_earnings, d(earlier), "earlier years on {as_of}");
+            assert_eq!(sheet.current_earnings, d(this_year), "this year on {as_of}");
+            let pnl = ReportService::profit_and_loss(ws_id, dt(first_day), dt(as_of)).await?;
+            assert_eq!(sheet.current_earnings, pnl.net_income, "P&L of the year to {as_of}");
+            let before = ReportService::profit_and_loss(ws_id, dt("2020-01-01"), dt(first_day).yesterday()?).await?;
+            assert_eq!(sheet.retained_earnings, before.net_income, "P&L before {first_day}");
+
+            assert_eq!(sheet.total_equity, d("100") + d(earlier) + d(this_year));
+            assert_eq!(sheet.total_assets, sheet.total_liabilities + sheet.total_equity);
+            assert!(sheet.is_balanced);
+        }
+        Ok(())
+    })
+    .await?;
+
+    let page: Value = app
+        .get(format!(
+            "/w/{SLUG}/financials?tab=balance-sheet&from=2027-01-01&to=2027-01-31"
+        ))
+        .acting_as(&user)
+        .await
+        .json();
+    let sheet = &page["balanceSheet"];
+    let amount = |field: &str| d(sheet[field].as_str().unwrap_or_else(|| panic!("{field}: {sheet}")));
+    assert_eq!(amount("retained_earnings"), d("1300"));
+    assert_eq!(amount("current_period_net_income"), d("15"));
+    assert_eq!(amount("total_equity"), d("1415"));
+    Ok(())
 }
 
 /// Entries are posted, voided and reversed over two months. Every report must give the same figures for the

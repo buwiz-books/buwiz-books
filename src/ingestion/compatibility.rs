@@ -76,7 +76,10 @@ pub struct StatementLineExternalIdPreflight {
     pub external_id_rows: i64,
     pub duplicate_groups: i64,
     pub duplicate_rows: i64,
+    /// Counted over every workspace, so these two stay on the server.
+    #[serde(skip_serializing)]
     pub global_duplicate_groups: i64,
+    #[serde(skip_serializing)]
     pub global_duplicate_rows: i64,
     pub unique_index_enforced: bool,
     pub enforcement_possible: bool,

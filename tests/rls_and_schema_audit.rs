@@ -260,3 +260,148 @@ async fn a_workspace_context_refuses_to_open_inside_another_one(_app: Applicatio
 
     Ok(())
 }
+
+/// Checked by `the_table_with_an_open_policy_is_closed_to_the_app` instead.
+const TABLE_CLOSED_TO_THE_APP: &str = "ingestion_statement_line_external_id_rows";
+
+/// The app adds rows to these tables and never changes or removes one.
+const TABLES_THAT_KEEP_THEIR_ROWS: &[&str] = &["activity_logs"];
+
+const OF_THE_WORKSPACE: &str = "(workspace_id=current_workspace_id())";
+const OF_THE_WORKSPACE_AND_PERSON: &str = "((workspace_id=current_workspace_id())AND(actor_id=(NULLIF(current_setting('app.current_user_id'::text,true),''::text))::bigint))";
+const POSTED_IN_THE_WORKSPACE: &str = "((workspace_id=current_workspace_id())AND(status='posted'::text))";
+const THE_WORKSPACE_ITSELF: &str = "(id=current_workspace_id())";
+
+#[derive(db::FromRow)]
+struct PolicyRow {
+    table_name: String,
+    policy_name: String,
+    #[db(json)]
+    roles: Vec<String>,
+    command: String,
+    using_expression: Option<String>,
+    check_expression: Option<String>,
+}
+
+impl PolicyRow {
+    fn is_allowed(&self) -> bool {
+        let shape = |expression: &str| expression.replace("public.", "").split_whitespace().collect::<String>();
+        let reads = shape(self.using_expression.as_deref().unwrap_or_default());
+        // PostgreSQL checks new rows with the USING expression when a policy has no other...
+        let writes = self.check_expression.as_deref().map_or_else(|| reads.clone(), shape);
+        let roles: Vec<&str> = self.roles.iter().map(String::as_str).collect();
+        let table = self.table_name.as_str();
+
+        match (roles.as_slice(), self.command.as_str()) {
+            (["app_runtime"], "ALL") => {
+                let expected = if table == "workspaces" {
+                    THE_WORKSPACE_ITSELF
+                } else if table.starts_with("assistant_") {
+                    OF_THE_WORKSPACE_AND_PERSON
+                } else {
+                    OF_THE_WORKSPACE
+                };
+                reads == expected && writes == expected
+            }
+            (["app_assistant_view_owner"], "SELECT") => match table {
+                "accounts" | "dimensions" | "journal_lines" => reads == OF_THE_WORKSPACE,
+                "journal_headers" => reads == POSTED_IN_THE_WORKSPACE,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// The policies that let somebody reach more than the rows of the current workspace, or of the current person there.
+async fn policies_that_are_too_open() -> laravel::Result<Vec<String>> {
+    let policies: Vec<PolicyRow> = db::query!(
+        "SELECT tablename::text AS table_name, policyname::text AS policy_name, to_json(roles) AS roles,
+                cmd AS command, qual AS using_expression, with_check AS check_expression
+         FROM pg_policies
+         WHERE schemaname = 'public' AND tablename <> {TABLE_CLOSED_TO_THE_APP}
+         ORDER BY tablename, policyname"
+    )
+    .select_as()
+    .await?;
+    assert!(policies.len() >= 100, "only {} policies found", policies.len());
+    Ok(policies
+        .iter()
+        .filter(|policy| !policy.is_allowed())
+        .map(|policy| policy.policy_name.clone())
+        .collect())
+}
+
+async fn app_may(table: &str, privilege: &str) -> laravel::Result<bool> {
+    Ok(
+        db::query!("SELECT has_table_privilege('app_runtime', {table}, {privilege})")
+            .scalar()
+            .await?
+            .expect("privilege"),
+    )
+}
+
+#[laravel::test]
+async fn every_policy_limits_rows_to_the_workspace_or_the_person(_app: Application) -> laravel::Result<()> {
+    assert_eq!(policies_that_are_too_open().await?, Vec::<String>::new());
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_policy_check_names_each_policy_that_is_too_open(_app: Application) -> laravel::Result<()> {
+    for statement in [
+        "CREATE TABLE audit_probes (workspace_id UUID, actor_id BIGINT)",
+        "CREATE TABLE assistant_audit_probes (workspace_id UUID, actor_id BIGINT)",
+        "CREATE POLICY probe_1_everything ON audit_probes FOR ALL TO app_runtime USING (true)",
+        "CREATE POLICY probe_2_any_write ON audit_probes FOR ALL TO app_runtime
+         USING (workspace_id = current_workspace_id()) WITH CHECK (true)",
+        "CREATE POLICY probe_3_or ON audit_probes FOR ALL TO app_runtime
+         USING (workspace_id = current_workspace_id() OR current_setting('app.probe', true) = 'on')",
+        "CREATE POLICY probe_4_everybody ON audit_probes FOR ALL TO PUBLIC USING (workspace_id = current_workspace_id())",
+        "CREATE POLICY probe_5_other_reader ON audit_probes FOR SELECT TO app_assistant_view_owner
+         USING (workspace_id = current_workspace_id())",
+        "CREATE POLICY probe_6_other_people ON assistant_audit_probes FOR ALL TO app_runtime
+         USING (workspace_id = current_workspace_id())",
+        "CREATE POLICY probe_7_allowed ON audit_probes FOR ALL TO app_runtime
+         USING (workspace_id = public.current_workspace_id())",
+    ] {
+        db::default_connection()?
+            .query(db::AssertSqlSafe(statement.to_string()))
+            .statement()
+            .await?;
+    }
+
+    let mut named = policies_that_are_too_open().await?;
+    named.sort();
+    assert_eq!(
+        named,
+        [
+            "probe_1_everything",
+            "probe_2_any_write",
+            "probe_3_or",
+            "probe_4_everybody",
+            "probe_5_other_reader",
+            "probe_6_other_people",
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_table_with_an_open_policy_is_closed_to_the_app(_app: Application) -> laravel::Result<()> {
+    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
+        assert!(!app_may(TABLE_CLOSED_TO_THE_APP, privilege).await?, "{privilege}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn tables_that_keep_their_rows_refuse_changes_by_the_app(_app: Application) -> laravel::Result<()> {
+    for table in TABLES_THAT_KEEP_THEIR_ROWS {
+        assert!(app_may(table, "INSERT").await?, "{table}");
+        for privilege in ["UPDATE", "DELETE", "TRUNCATE"] {
+            assert!(!app_may(table, privilege).await?, "{table} {privilege}");
+        }
+    }
+    Ok(())
+}

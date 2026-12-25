@@ -2,6 +2,7 @@ import { CheckCircle2, EyeOff, Link2, RotateCcw, Unlink } from 'lucide-react';
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
 import type { ReconciliationMatchItem, StatementLineItem } from '@/types/books';
+import { matchedStatementLineIds, statementLineIdsWithVoidedEntry } from './helpers';
 
 interface StatementLinesListProps {
     lines: StatementLineItem[];
@@ -18,6 +19,14 @@ interface StatementLinesListProps {
     onHoverMatch: (matchId: string | null) => void;
     onUnmatch: (matchId: string) => void;
     onToggleIgnore?: (statementLineId: string, ignored: boolean) => void;
+}
+
+export function VoidedEntryBadge() {
+    return (
+        <span className="inline-flex shrink-0 items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+            Entry voided
+        </span>
+    );
 }
 
 export function StatementLinesList({
@@ -41,8 +50,9 @@ export function StatementLinesList({
     for (const m of matches) {
         matchByStatementId.set(m.statement_line_id, m);
     }
+    const withVoidedEntry = statementLineIdsWithVoidedEntry(matches);
     const denominator = totalCount ?? lines.length;
-    const numerator = matchedCount ?? matchByStatementId.size;
+    const numerator = matchedCount ?? matchedStatementLineIds(matches).size;
 
     return (
         <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/80">
@@ -66,6 +76,7 @@ export function StatementLinesList({
                     {lines.map((line) => {
                         const match = matchByStatementId.get(line.id);
                         const isIgnored = line.status === 'ignored';
+                        const isDone = Boolean(match) && !withVoidedEntry.has(line.id);
                         const isSelected = !isIgnored && selectedStatementId === line.id;
                         const isHighlighted =
                             hoveredStatementLineId === line.id || Boolean(match && hoveredMatchId === match.id);
@@ -83,7 +94,7 @@ export function StatementLinesList({
                                     onHoverStatementLine?.(null);
                                     if (match) onHoverMatch(null);
                                 }}
-                                onClick={() => !readOnly && !match && !isIgnored && onSelect(line.id)}
+                                onClick={() => !readOnly && !isDone && !isIgnored && onSelect(line.id)}
                                 className={`flex items-center justify-between gap-3 px-4 py-3 text-sm transition-colors ${
                                     isIgnored
                                         ? 'bg-slate-50/70 opacity-60 dark:bg-slate-900/30'
@@ -91,7 +102,7 @@ export function StatementLinesList({
                                           ? 'bg-emerald-50 ring-1 ring-emerald-400 dark:bg-emerald-950/40'
                                           : isSelected
                                             ? 'bg-[var(--color-app-header-teal)]/10 ring-1 ring-[var(--color-app-header-teal)]'
-                                            : match
+                                            : isDone
                                               ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
                                               : !readOnly
                                                 ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/30'
@@ -107,6 +118,8 @@ export function StatementLinesList({
                                             <span className="inline-flex items-center rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
                                                 Ignored
                                             </span>
+                                        ) : withVoidedEntry.has(line.id) ? (
+                                            <VoidedEntryBadge />
                                         ) : match ? (
                                             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
                                                 <CheckCircle2 className="h-3 w-3" />

@@ -94,6 +94,7 @@ export interface WorkspaceInvitation {
     invite_url?: string;
     expires_at: string;
     created_at: string;
+    invited_by?: string | null;
     invited_by_name?: string | null;
 }
 
@@ -157,10 +158,7 @@ export interface AccountItem extends BirTaxMetadata {
     is_system?: boolean;
     is_active?: boolean;
     status?: AccountStatus;
-    /** Exact decimal string in workspace functional currency (zero floats). */
-    balance?: string | null;
     has_transactions?: boolean;
-    transaction_count?: number;
     connections?: AccountConnection[];
     children?: AccountItem[];
 }
@@ -197,6 +195,8 @@ export interface CoaPresetPreview {
     will_reuse: Array<{ name: string; account_number: string | null; matched_by: string }>;
     will_fill_subtype: Array<{ name: string; subtype: string }>;
     will_map: Array<{ mapping_type: string; source_key: string; source: string }>;
+    will_add_tax_codes: Array<{ code: string; name: string }>;
+    changes_preset: boolean;
     keeps_existing_mappings: number;
     conflicts: Array<{
         account_number: string;
@@ -522,6 +522,8 @@ export interface IngestionEnvelopeDetail {
     artifacts: IngestionArtifactSummary[];
     events: IngestionEvent[];
     item_count: number;
+    /** The currency of the rows; `null` without rows. */
+    currency_code: string | null;
     extraction_provenance: ExtractionProvenanceDetail | null;
 }
 
@@ -1092,6 +1094,8 @@ export interface ReconciliationMatchItem {
     matched_amount: string;
     matched_by?: string | null;
     created_at?: string;
+    /** Status of the matched journal entry */
+    entry_status?: JournalStatus;
 }
 
 export interface ReconciliationLedgerLine {
@@ -1294,6 +1298,8 @@ export interface SmartUploadProbeResult {
 export interface SmartUploadCommitResult extends AutoMatchResult {
     reconciliation_id: string;
     created: boolean;
+    /** How many lines of a read statement this upload added. */
+    lines_added?: number;
     redirect_url: string;
     extraction_id?: string;
     extraction?: StatementExtraction | null;
@@ -1313,6 +1319,8 @@ export interface ReconciliationCommentItem {
 
 export interface ReconciliationDetail extends ReconciliationSummary {
     opening_balance: string;
+    /** The closing balance of the account's last finalized statement before this one. */
+    previous_closing_balance?: string | null;
     statement_lines: StatementLineItem[];
     ledger_lines: ReconciliationLedgerLine[];
     matches: ReconciliationMatchItem[];
@@ -1531,6 +1539,14 @@ export interface TaxControlDelta {
     period_delta: string;
 }
 
+/** Tax on lines without a tax code. It is not in the totals of the tax summary. */
+export interface UncodedTaxAccount {
+    account_id: string;
+    account_number: string;
+    account_name: string;
+    amount: string;
+}
+
 export interface TaxSummaryReport {
     workspace_id: string;
     workspace_name: string;
@@ -1542,6 +1558,7 @@ export interface TaxSummaryReport {
     unlabelled_income: UnlabelledIncome[];
     tax_code_aggregates: TaxCodeAggregate[];
     tagged_other_accounts: TaggedAccount[];
+    uncoded_tax_accounts: UncodedTaxAccount[];
     creditable_withholdings: string;
     percentage_tax_withheld: string;
     ewt_payable_total: string;
@@ -1654,6 +1671,8 @@ export interface LedgerRowData {
     status: JournalStatus | 'voided';
     source: string;
     is_matched: boolean;
+    is_reversal?: boolean;
+    is_reversed?: boolean;
     party_id: string | null;
     party_name: string | null;
     category_account_id: string | null;
@@ -1712,7 +1731,6 @@ export interface LedgerIndexPageProps {
     rows?: LedgerRowData[];
     opening_balance?: string | null;
     groups?: LedgerAccountGroup[];
-    entries?: JournalEntrySummary[];
     initialView?: 'ledger' | 'general_ledger';
 }
 

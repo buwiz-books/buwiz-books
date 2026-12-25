@@ -1132,7 +1132,6 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
         assert_hard_read_only_block(
             FinancialAccountService::create(
                 workspace_id,
-                "PHP",
                 CreateFinancialAccountInput {
                     account_id: random_id,
                     name: "Blocked financial account".into(),
@@ -1154,6 +1153,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
                     name: "Blocked financial account update".into(),
                     institution_name: None,
                     account_mask: None,
+                    currency_code: None,
                     is_active: None,
                 },
             )
@@ -1198,6 +1198,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
                     item_ids: vec![other_id],
                     default_category_id: random_id,
                     post: false,
+                    different_payment_item_ids: Vec::new(),
                 },
                 WorkspaceRole::Owner,
                 IngestionActor::user(actor, str::uuid()),

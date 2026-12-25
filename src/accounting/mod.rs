@@ -41,9 +41,8 @@ pub use country::{COUNTRY_CODES, PHILIPPINES, normalize_country};
 pub use exchange_rate::{ConvertedAmount, ExchangeRateService};
 pub use forms_payload::{ExportProblem, FormsPayload, full_tin};
 pub use journal::{
-    AmendJournalInput, AmendJournalResult, CreateJournalInput, JournalLineInput, JournalListFilter, JournalService,
-    JournalWithLines, PostedLineMetadataUpdate, SugarLine, TransactionKind, UpdateDraftInput,
-    UpdatePostedMetadataInput,
+    AmendJournalInput, AmendJournalResult, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines,
+    PostedLineMetadataUpdate, SugarLine, TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput,
 };
 pub use ledger_batch::{
     BatchDeleteResult, BatchItemError, BatchJournalUpdates, BatchUpdateRequest, BatchUpdateResult,

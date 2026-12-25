@@ -3,11 +3,12 @@ use std::str::FromStr;
 use laravel::testing::prelude::*;
 
 use app::accounting::{
-    AccountService, AmendJournalInput, CategoryMappingService, CoaPreset, CreateAccountInput, CreateJournalInput,
-    ExchangeRateService, JournalService, PeriodCloseService, PostedLineMetadataUpdate, SugarLine, TransactionKind,
-    UpdateAccountInput, UpdateDraftInput, UpdatePostedMetadataInput, apply_coa_preset, parse_strict_decimal,
+    AccountService, AmendJournalInput, AmendJournalResult, CategoryMappingService, CoaPreset, CreateAccountInput,
+    CreateJournalInput, ExchangeRateService, JournalLineInput, JournalService, JournalWithLines, PeriodCloseService,
+    PostedLineMetadataUpdate, SugarLine, TransactionKind, UpdateAccountInput, UpdateDraftInput,
+    UpdatePostedMetadataInput, apply_coa_preset, parse_strict_decimal,
 };
-use app::models::WorkspaceRole;
+use app::models::{JournalLine, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
 use laravel::db;
 use laravel::hash;
@@ -1060,6 +1061,504 @@ async fn amend_by_reversal_period_close_and_finalized_reconciliation_guards(_app
         "Amending a journal cleared in a finalized reconciliation must fail"
     );
 
+    Ok(())
+}
+
+async fn post_rent(ws_id: Uuid, owner_id: i64, entry_date: Date) -> laravel::Result<JournalWithLines> {
+    let bank_id = account_by_number(ws_id, "10200").await?;
+    let rent_id = account_by_number(ws_id, "60100").await?;
+    let lines = JournalService::build_pay_out_lines(
+        bank_id,
+        vec![SugarLine {
+            account_id: rent_id,
+            amount: Decimal::from(1000_i64),
+            description: None,
+            tax_code_id: None,
+            dimension_id: None,
+        }],
+        None,
+    )?;
+    with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Accountant, async move |_ctx| {
+        JournalService::create_journal(
+            ws_id,
+            "PHP",
+            owner_id,
+            CreateJournalInput {
+                entry_date,
+                transaction_type: TransactionKind::PayOut,
+                description: "Office rent".into(),
+                reference: None,
+                currency_code: "PHP".into(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: None,
+                lines,
+            },
+            true,
+        )
+        .await
+    })
+    .await
+}
+
+async fn reverse(
+    ws_id: Uuid,
+    owner_id: i64,
+    journal_id: Uuid,
+    amendment_date: Date,
+) -> laravel::Result<AmendJournalResult> {
+    with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Accountant, async move |_ctx| {
+        JournalService::amend_journal(
+            ws_id,
+            "PHP",
+            owner_id,
+            journal_id,
+            AmendJournalInput {
+                amendment_date,
+                reason: "Entered by mistake".into(),
+                replacement: None,
+            },
+        )
+        .await
+    })
+    .await
+}
+
+async fn journal_count(ws_id: Uuid) -> laravel::Result<i64> {
+    with_admin_context(async move || {
+        let count = db::query!("SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {ws_id}")
+            .scalar()
+            .await?;
+        Ok(count.unwrap_or(0))
+    })
+    .await
+}
+
+async fn insert_dimension(ws_id: Uuid, kind: &str, code: &str) -> laravel::Result<Uuid> {
+    let id = str::uuid();
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name)
+             VALUES ({id}, {ws_id}, {kind}, {code}, {code})"
+        )
+        .insert()
+        .await
+    })
+    .await?;
+    Ok(id)
+}
+
+#[laravel::test]
+async fn an_entry_that_cancels_another_one_is_read_only(_app: Application) -> laravel::Result<()> {
+    let owner_id = create_test_user("Read Only", "read-only@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-reversal-read-only", "PHP", owner_id).await?;
+    let entry_date = Date::new(2026, 12, 5).expect("valid date");
+    let department_id = insert_dimension(ws_id, "department", "OPS").await?;
+    let original = post_rent(ws_id, owner_id, entry_date).await?;
+    let reversal = reverse(ws_id, owner_id, original.header.id, entry_date).await?.reversal;
+
+    let refusal = reverse(ws_id, owner_id, reversal.header.id, entry_date)
+        .await
+        .expect_err("a reversal cannot be reversed");
+    assert_eq!(
+        refusal.to_string(),
+        "This entry cancels another one and cannot be reversed or amended; enter the transaction again instead"
+    );
+    assert_eq!(journal_count(ws_id).await?, 2);
+
+    let edit = |journal: &JournalWithLines, reference: Option<&str>, dimension_id| {
+        let (journal_id, line_id) = (journal.header.id, journal.lines[0].id);
+        let input = UpdatePostedMetadataInput {
+            reference: reference.map(str::to_string),
+            line_updates: vec![PostedLineMetadataUpdate {
+                line_id,
+                description: None,
+                dimension_id,
+                location_dimension_id: None,
+            }],
+        };
+        with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Accountant, async move |_ctx| {
+            JournalService::update_posted_metadata(ws_id, owner_id, journal_id, input).await
+        })
+    };
+    assert!(edit(&reversal, Some("OR-1"), None).await.is_err());
+    assert!(edit(&reversal, None, Some(Some(department_id))).await.is_err());
+
+    // The reversed entry keeps the department that its reversal has, but its reference can still change.
+    assert!(edit(&original, None, Some(Some(department_id))).await.is_err());
+    let renamed = edit(&original, Some("OR-1"), None).await?;
+    assert_eq!(renamed.header.reference.as_deref(), Some("OR-1"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_entry_cannot_be_reversed_before_its_own_date(_app: Application) -> laravel::Result<()> {
+    let owner_id = create_test_user("Reversal Date", "reversal-date@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-reversal-date", "PHP", owner_id).await?;
+    let entry_date = Date::new(2026, 12, 20).expect("valid date");
+    let original = post_rent(ws_id, owner_id, entry_date).await?;
+
+    let refusal = reverse(
+        ws_id,
+        owner_id,
+        original.header.id,
+        Date::new(2026, 11, 1).expect("valid date"),
+    )
+    .await
+    .expect_err("the reversal is dated before the entry");
+    assert_eq!(
+        refusal.to_string(),
+        "The entry is dated 2026-12-20, so it cannot be reversed on 2026-11-01"
+    );
+    assert_eq!(journal_count(ws_id).await?, 1);
+
+    let reversed = reverse(ws_id, owner_id, original.header.id, entry_date).await?;
+    assert_eq!(reversed.reversal.header.entry_date, entry_date);
+    Ok(())
+}
+
+/// A draft with rent in Makati, electricity in Cebu, and the bank without a location.
+async fn draft_in_two_locations(
+    ws_id: Uuid,
+    owner_id: i64,
+    [makati, cebu]: [Uuid; 2],
+) -> laravel::Result<JournalWithLines> {
+    let mut lines = Vec::new();
+    for (number, debit, credit) in [("60100", 100, 0), ("60400", 50, 0), ("10200", 0, 150)] {
+        lines.push(JournalLineInput {
+            account_id: account_by_number(ws_id, number).await?,
+            description: None,
+            debit: Decimal::from(debit),
+            credit: Decimal::from(credit),
+            party_id: None,
+            tax_code_id: None,
+            dimension_id: None,
+        });
+    }
+    with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Bookkeeper, async move |_ctx| {
+        let draft = JournalService::create_journal(
+            ws_id,
+            "PHP",
+            owner_id,
+            CreateJournalInput {
+                entry_date: Date::new(2026, 12, 5).expect("valid date"),
+                transaction_type: TransactionKind::Journal,
+                description: "Branch costs".into(),
+                reference: None,
+                currency_code: "PHP".into(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: None,
+                lines,
+            },
+            false,
+        )
+        .await?;
+        for (line, location) in draft.lines.iter().zip([makati, cebu]) {
+            let line_id = line.id;
+            db::query!("UPDATE journal_lines SET location_dimension_id = {location} WHERE id = {line_id}")
+                .update()
+                .await?;
+        }
+        Ok(draft)
+    })
+    .await
+}
+
+/// Saves the draft with `lines`. Each one comes with the ID of the stored line that it was, if any.
+async fn save_draft(
+    ws_id: Uuid,
+    owner_id: i64,
+    draft_id: Uuid,
+    lines: &[(&JournalLine, Option<Uuid>)],
+) -> laravel::Result<Vec<JournalLine>> {
+    let input = UpdateDraftInput {
+        entry_date: Date::new(2026, 12, 5).expect("valid date"),
+        description: "Branch costs, checked".into(),
+        reference: None,
+        currency_code: "PHP".into(),
+        exchange_rate: None,
+        party_id: None,
+        lines: lines
+            .iter()
+            .map(|(line, _)| JournalLineInput {
+                account_id: line.account_id,
+                description: line.description.clone(),
+                debit: line.debit.clone(),
+                credit: line.credit.clone(),
+                party_id: line.party_id,
+                tax_code_id: line.tax_code_id,
+                dimension_id: line.dimension_id,
+            })
+            .collect(),
+    };
+    let line_ids: Vec<Option<Uuid>> = lines.iter().map(|(_, id)| *id).collect();
+    let saved = with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Bookkeeper, async move |_ctx| {
+        JournalService::update_draft_with_line_ids(ws_id, "PHP", owner_id, draft_id, input, &line_ids).await
+    })
+    .await?;
+    Ok(saved.lines)
+}
+
+async fn locations(journal_id: Uuid) -> laravel::Result<Vec<Option<Uuid>>> {
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT location_dimension_id FROM journal_lines WHERE journal_header_id = {journal_id} ORDER BY line_number"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_draft_line_keeps_its_location_when_other_lines_come_and_go(_app: Application) -> laravel::Result<()> {
+    let owner_id = create_test_user("Two Branches", "two-branches@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-line-locations", "PHP", owner_id).await?;
+    let makati = insert_dimension(ws_id, "location", "MKT").await?;
+    let cebu = insert_dimension(ws_id, "location", "CEB").await?;
+    let draft = draft_in_two_locations(ws_id, owner_id, [makati, cebu]).await?;
+    let draft_id = draft.header.id;
+    let [rent, power, bank] = &draft.lines[..] else {
+        panic!("three lines");
+    };
+
+    let without_rent = [(power, Some(power.id)), (bank, Some(bank.id)), (rent, None)];
+    let saved = save_draft(ws_id, owner_id, draft_id, &without_rent).await?;
+    assert_eq!(locations(draft_id).await?, [Some(cebu), None, None]);
+
+    let [power, bank, new_rent] = &saved[..] else {
+        panic!("three lines");
+    };
+    let with_a_copy_and_a_new_line = [
+        (power, Some(power.id)),
+        (power, Some(power.id)),
+        (rent, None),
+        (bank, Some(bank.id)),
+        (new_rent, Some(new_rent.id)),
+    ];
+    save_draft(ws_id, owner_id, draft_id, &with_a_copy_and_a_new_line).await?;
+    assert_eq!(locations(draft_id).await?, [Some(cebu), Some(cebu), None, None, None]);
+
+    // The save gave every line a new ID, so these are of a draft that no longer looks like that.
+    let outdated = [(power, Some(power.id)), (bank, Some(bank.id))];
+    let refusal = save_draft(ws_id, owner_id, draft_id, &outdated)
+        .await
+        .expect_err("the draft has no such lines");
+    assert_eq!(
+        refusal.to_string(),
+        "The lines of this draft have changed since you opened it; reload it and try again"
+    );
+    assert_eq!(locations(draft_id).await?.len(), 5);
+    Ok(())
+}
+
+#[laravel::test]
+async fn line_ids_that_do_not_cover_every_line_are_refused(_app: Application) -> laravel::Result<()> {
+    let owner_id = create_test_user("Short List", "short-list@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-short-list", "PHP", owner_id).await?;
+    let makati = insert_dimension(ws_id, "location", "MKT").await?;
+    let cebu = insert_dimension(ws_id, "location", "CEB").await?;
+    let draft = draft_in_two_locations(ws_id, owner_id, [makati, cebu]).await?;
+    let draft_id = draft.header.id;
+    let line_ids: Vec<Option<Uuid>> = draft.lines.iter().map(|line| Some(line.id)).collect();
+
+    for ids in [line_ids[..1].to_vec(), [&line_ids[..], &[None]].concat()] {
+        let input = UpdateDraftInput {
+            entry_date: draft.header.entry_date,
+            description: "Branch costs, checked".into(),
+            reference: None,
+            currency_code: "PHP".into(),
+            exchange_rate: None,
+            party_id: None,
+            lines: draft
+                .lines
+                .iter()
+                .map(|line| JournalLineInput {
+                    account_id: line.account_id,
+                    description: None,
+                    debit: line.debit.clone(),
+                    credit: line.credit.clone(),
+                    party_id: None,
+                    tax_code_id: None,
+                    dimension_id: None,
+                })
+                .collect(),
+        };
+        let count = ids.len();
+        let refusal = with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Bookkeeper, async move |_ctx| {
+            JournalService::update_draft_with_line_ids(ws_id, "PHP", owner_id, draft_id, input, &ids).await
+        })
+        .await
+        .expect_err("one ID for each line");
+        assert_eq!(
+            refusal.to_string(),
+            format!("The draft has 3 lines, but {count} line IDs were given")
+        );
+    }
+    assert_eq!(locations(draft_id).await?, [Some(makati), Some(cebu), None]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_draft_saved_without_line_ids_keeps_the_locations_of_unchanged_lines(
+    _app: Application,
+) -> laravel::Result<()> {
+    let owner_id = create_test_user("No Line Ids", "no-line-ids@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-no-line-ids", "PHP", owner_id).await?;
+    let makati = insert_dimension(ws_id, "location", "MKT").await?;
+    let cebu = insert_dimension(ws_id, "location", "CEB").await?;
+    let draft = draft_in_two_locations(ws_id, owner_id, [makati, cebu]).await?;
+    let draft_id = draft.header.id;
+    let [rent, power, bank] = &draft.lines[..] else {
+        panic!("three lines");
+    };
+
+    save_draft(ws_id, owner_id, draft_id, &[(rent, None), (power, None), (bank, None)]).await?;
+    assert_eq!(locations(draft_id).await?, [Some(makati), Some(cebu), None]);
+
+    let mut higher_power = power.clone();
+    higher_power.debit = Decimal::from(60_i64);
+    save_draft(
+        ws_id,
+        owner_id,
+        draft_id,
+        &[(rent, None), (&higher_power, None), (bank, None)],
+    )
+    .await?;
+    assert_eq!(locations(draft_id).await?, [Some(makati), None, None]);
+
+    save_draft(ws_id, owner_id, draft_id, &[(power, None), (bank, None)]).await?;
+    assert_eq!(locations(draft_id).await?, [None, None]);
+    Ok(())
+}
+
+/// The metadata of every `action` that the activity log has for the entry.
+async fn logged(journal_id: Uuid, action: &str) -> laravel::Result<Vec<Value>> {
+    with_admin_context(async move || {
+        db::query!("SELECT metadata FROM activity_logs WHERE entity_id = {journal_id} AND action = {action}")
+            .select_as()
+            .await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_activity_log_has_the_old_and_new_values_of_an_edited_entry(_app: Application) -> laravel::Result<()> {
+    let owner_id = create_test_user("Edit Log", "edit-log@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-edit-log", "PHP", owner_id).await?;
+    let sales = insert_dimension(ws_id, "department", "SALES").await?;
+    let admin = insert_dimension(ws_id, "department", "ADMIN").await?;
+    let makati = insert_dimension(ws_id, "location", "MKT").await?;
+    let entry = post_rent(ws_id, owner_id, Date::new(2026, 12, 5).expect("valid date")).await?;
+    let (entry_id, payment, rent) = (entry.header.id, entry.lines[0].id, entry.lines[1].id);
+
+    for (reference, description, department, location) in [
+        (Some("OR-1"), None, Some(Some(sales)), None),
+        (None, Some("Unit 4"), Some(Some(admin)), Some(Some(makati))),
+    ] {
+        let input = UpdatePostedMetadataInput {
+            reference: reference.map(str::to_string),
+            line_updates: vec![PostedLineMetadataUpdate {
+                line_id: rent,
+                description: description.map(str::to_string),
+                dimension_id: department,
+                location_dimension_id: location,
+            }],
+        };
+        with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Accountant, async move |_ctx| {
+            JournalService::update_posted_metadata(ws_id, owner_id, entry_id, input).await
+        })
+        .await?;
+    }
+
+    let rows = logged(entry_id, "journal.metadata_updated").await?;
+    assert_eq!(rows.len(), 2);
+    let entry_number = &entry.header.entry_number;
+    let first = json!({
+        "entry_number": entry_number,
+        "changes": { "reference": { "old": null, "new": "OR-1" } },
+        "line_changes": [
+            { "line_id": payment, "field": "dimension_id", "old": null, "new": sales },
+            { "line_id": rent, "field": "dimension_id", "old": null, "new": sales },
+        ],
+    });
+    let second = json!({
+        "entry_number": entry_number,
+        "changes": {},
+        "line_changes": [
+            { "line_id": payment, "field": "dimension_id", "old": sales, "new": admin },
+            { "line_id": payment, "field": "location_dimension_id", "old": null, "new": makati },
+            { "line_id": rent, "field": "description", "old": null, "new": "Unit 4" },
+            { "line_id": rent, "field": "dimension_id", "old": sales, "new": admin },
+            { "line_id": rent, "field": "location_dimension_id", "old": null, "new": makati },
+        ],
+    });
+    assert!(rows.contains(&first), "{rows:#?}");
+    assert!(rows.contains(&second), "{rows:#?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_activity_log_has_what_changed_on_a_draft_and_what_a_deleted_draft_was(
+    _app: Application,
+) -> laravel::Result<()> {
+    let owner_id = create_test_user("Draft Log", "draft-log@journal-engine.test").await?;
+    let ws_id = setup_workspace_with_owner("je-draft-log", "PHP", owner_id).await?;
+    let makati = insert_dimension(ws_id, "location", "MKT").await?;
+    let cebu = insert_dimension(ws_id, "location", "CEB").await?;
+    let draft = draft_in_two_locations(ws_id, owner_id, [makati, cebu]).await?;
+    let draft_id = draft.header.id;
+    let [rent, power, bank] = &draft.lines[..] else {
+        panic!("three lines");
+    };
+
+    save_draft(
+        ws_id,
+        owner_id,
+        draft_id,
+        &[(rent, Some(rent.id)), (bank, Some(bank.id))],
+    )
+    .await?;
+    assert_eq!(
+        logged(draft_id, "journal.draft_updated").await?,
+        [json!({
+            "entry_number": draft.header.entry_number,
+            "changes": { "description": { "old": "Branch costs", "new": "Branch costs, checked" } },
+            "total": { "old": "150", "new": "100" },
+        })]
+    );
+
+    let other = draft_in_two_locations(ws_id, owner_id, [makati, cebu]).await?;
+    let other_id = other.header.id;
+    with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Bookkeeper, async move |_ctx| {
+        JournalService::delete_draft(ws_id, owner_id, other_id).await
+    })
+    .await?;
+    let line = |account_id, debit: &str, credit: &str, location: Option<Uuid>| {
+        json!({
+            "account_id": account_id, "description": null, "debit": debit, "credit": credit,
+            "party_id": null, "tax_code_id": null, "dimension_id": null, "location_dimension_id": location,
+        })
+    };
+    assert_eq!(
+        logged(other_id, "journal.draft_deleted").await?,
+        [json!({
+            "entry_number": other.header.entry_number,
+            "entry_date": "2026-12-05",
+            "description": "Branch costs",
+            "reference": null,
+            "party_id": null,
+            "currency_code": "PHP",
+            "exchange_rate": "1",
+            "lines": [
+                line(rent.account_id, "100", "0", Some(makati)),
+                line(power.account_id, "50", "0", Some(cebu)),
+                line(bank.account_id, "0", "150", None),
+            ],
+            "reset_ingestion_item_ids": [],
+        })]
+    );
     Ok(())
 }
 

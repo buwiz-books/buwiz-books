@@ -339,6 +339,23 @@ async fn a_code_works_for_ten_minutes(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+#[laravel::test]
+async fn codes_are_deleted_a_day_after_they_end(_app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    send_code("gone@books.test").await?;
+    db::query!("UPDATE email_otp_codes SET expires_at = now() - INTERVAL '2 days'")
+        .update()
+        .await?;
+    let code = send_code("here@books.test").await?;
+
+    EmailOtpCode::purge_expired().await?;
+
+    let left: Vec<String> = db::query!("SELECT email FROM email_otp_codes").select_as().await?;
+    assert_eq!(left, ["here@books.test"]);
+    assert!(EmailOtpCode::redeem("here@books.test", &code).await?);
+    Ok(())
+}
+
 fn app_with_resend() -> Application {
     app::testing::configure()
         .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])

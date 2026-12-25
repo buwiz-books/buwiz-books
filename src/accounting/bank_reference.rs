@@ -122,7 +122,7 @@ pub enum BankReferenceMatch {
     },
 }
 
-/// An entry already in the bank account that a file row may repeat.
+/// An entry already in the books that a file row or a file entry may repeat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PossibleDuplicate {
     pub journal_id: Uuid,
@@ -159,6 +159,16 @@ pub async fn find_possible_duplicates(
     bank_account_id: Uuid,
     rows: &[Option<RepeatCandidate>],
 ) -> laravel::Result<Vec<Option<PossibleDuplicate>>> {
+    find_possible_duplicates_except(workspace_id, bank_account_id, rows, &BTreeSet::new()).await
+}
+
+/// [`find_possible_duplicates`] without the entries in `own_journal_ids`.
+pub async fn find_possible_duplicates_except(
+    workspace_id: Uuid,
+    bank_account_id: Uuid,
+    rows: &[Option<RepeatCandidate>],
+    own_journal_ids: &BTreeSet<Uuid>,
+) -> laravel::Result<Vec<Option<PossibleDuplicate>>> {
     let mut found = vec![None; rows.len()];
     let dates: BTreeSet<Date> = rows.iter().flatten().map(|row| row.entry_date).collect();
     if dates.is_empty() {
@@ -186,7 +196,7 @@ pub async fn find_possible_duplicates(
     .await?;
 
     let mut open: HashMap<(Date, Decimal), Vec<ExistingBankEntryRow>> = HashMap::new();
-    for entry in entries {
+    for entry in entries.into_iter().filter(|entry| !own_journal_ids.contains(&entry.id)) {
         open.entry((entry.entry_date, entry.signed_amount.normalized()))
             .or_default()
             .push(entry);
@@ -221,6 +231,77 @@ pub async fn find_possible_duplicates(
         }
     }
     Ok(found)
+}
+
+/// An entry of a journal file to compare with the books.
+#[derive(Debug, Clone)]
+pub struct JournalRepeatCandidate {
+    pub reference: String,
+    pub entry_date: Date,
+    pub total: Decimal,
+}
+
+#[derive(Debug, FromRow)]
+struct ExistingJournalRow {
+    id: Uuid,
+    entry_number: String,
+    status: String,
+    entry_date: Date,
+    description: String,
+    reference: String,
+    total: Decimal,
+}
+
+/// Finds for each file entry an active entry with the same reference, date and total.
+pub async fn find_possible_journal_duplicates(
+    workspace_id: Uuid,
+    entries: &[Option<JournalRepeatCandidate>],
+) -> laravel::Result<Vec<Option<PossibleDuplicate>>> {
+    let dates: BTreeSet<Date> = entries.iter().flatten().map(|entry| entry.entry_date).collect();
+    if dates.is_empty() {
+        return Ok(vec![None; entries.len()]);
+    }
+    let dates_csv = dates.iter().map(Date::to_string).collect::<Vec<_>>().join(",");
+    let references: BTreeSet<&str> = entries.iter().flatten().map(|entry| entry.reference.trim()).collect();
+    let references = serde_json::to_string(&references)?;
+    // The characters that `trim` removes; BTRIM alone removes only the plain space.
+    let blanks: String = ('\t'..='\u{3000}').filter(|c| c.is_whitespace()).collect();
+    let existing: Vec<ExistingJournalRow> = db::query!(
+        "SELECT jh.id, jh.entry_number, jh.status, jh.entry_date, jh.description, jh.reference,
+                SUM(jl.debit) AS total
+         FROM journal_headers jh
+         INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id
+         WHERE jh.workspace_id = {workspace_id}
+           AND jh.status <> 'void'
+           AND jh.reversed_by_journal_id IS NULL
+           AND jh.reverses_journal_id IS NULL
+           AND BTRIM(jh.reference, {blanks}) IN (SELECT jsonb_array_elements_text({references}::jsonb))
+           AND jh.entry_date = ANY(string_to_array({dates_csv}, ',')::date[])
+         GROUP BY jh.id
+         ORDER BY jh.created_at ASC, jh.entry_number ASC"
+    )
+    .select_as()
+    .await?;
+
+    let mut by_identity = HashMap::new();
+    for entry in &existing {
+        by_identity
+            .entry((entry.reference.trim(), entry.entry_date, entry.total.normalized()))
+            .or_insert(entry);
+    }
+    Ok(entries
+        .iter()
+        .map(|entry| {
+            let entry = entry.as_ref()?;
+            let found = by_identity.get(&(entry.reference.trim(), entry.entry_date, entry.total.normalized()))?;
+            Some(PossibleDuplicate {
+                journal_id: found.id,
+                entry_number: found.entry_number.clone(),
+                status: found.status.clone(),
+                description: found.description.clone(),
+            })
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy)]

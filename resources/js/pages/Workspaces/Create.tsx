@@ -135,7 +135,7 @@ export default function WorkspaceCreate({
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
                 <div className="books-header-gradient px-6 py-6 text-white">
                     <div className="flex items-center gap-3">
-                        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 backdrop-blur-xs">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 backdrop-blur-xs">
                             <Building2 className="h-6 w-6 text-white" />
                         </div>
                         <div>

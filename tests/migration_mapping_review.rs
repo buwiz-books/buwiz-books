@@ -2017,6 +2017,7 @@ async fn migration_batch_inventory_http_exposes_readonly_batch_source_inventory(
 
     let unauthenticated = app
         .get(format!("/w/migration-inventory-http/migration/batches/{batch_id}"))
+        .header("Accept", "application/json")
         .await;
     unauthenticated.assert_status(401);
 
@@ -2116,6 +2117,7 @@ async fn migration_batch_inventory_http_exposes_readonly_batch_source_inventory(
         .get(format!(
             "/w/migration-inventory-http/migration/target-snapshots/account/{account_id}"
         ))
+        .header("Accept", "application/json")
         .await;
     target_unauthenticated.assert_status(401);
     let target = app

@@ -215,8 +215,11 @@ Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `pub
 # HTTP server (listens on :8000 by default)
 ./target/release/books
 
-# Queue worker for short jobs (webhooks, approved proposals, staging of read statements, broadcasts, mail)
-./target/release/books queue:work --queue webhooks,proposals,default,ingestion --concurrency 4
+# Queue worker for outgoing webhooks, which can wait 10 seconds for each receiver
+./target/release/books queue:work --queue webhooks --concurrency 4
+
+# Queue worker for short jobs (approved proposals, staging of read statements, broadcasts, mail)
+./target/release/books queue:work --queue proposals,default,ingestion --concurrency 4
 
 # Queue worker for AI jobs (statement reads, assistant runs), which can take minutes each
 ./target/release/books queue:work --queue ai
@@ -225,7 +228,7 @@ Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `pub
 ./target/release/books reverb:start
 ```
 
-Keep the AI jobs in their own worker. An approved proposal has two minutes to start; the scheduler queues it again when it misses that, and marks it as failed after three tries.
+Keep the webhooks and the AI jobs in workers of their own. An approved proposal has two minutes to start; the scheduler queues it again when it misses that, and marks it as failed after three tries.
 
 Run the scheduler every minute from cron, on one server only:
 
@@ -233,7 +236,7 @@ Run the scheduler every minute from cron, on one server only:
 * * * * * cd /path/to/books && ./target/release/books schedule:run >> /dev/null 2>&1
 ```
 
-It retries work that a stopped worker left behind, and removes expired statement files and assistant threads. Start both queue workers before you add it.
+It retries work that a stopped worker left behind, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
 
 ### 5. Reverse proxy & TLS
 

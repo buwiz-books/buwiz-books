@@ -1,6 +1,7 @@
 use app::accounting::{CoaPreset, apply_coa_preset};
 use app::ingestion::{
-    IngestionActor, IngestionService, IngestionTargetKind, ItemDirection, NewEnvelope, NewItem, SourceChannel,
+    EnvelopeIngestionState, IngestionActor, IngestionService, IngestionTargetKind, ItemDirection, NewEnvelope, NewItem,
+    SourceChannel,
 };
 use app::models::WorkspaceRole;
 use app::tenancy::with_workspace_context;
@@ -324,6 +325,68 @@ async fn null_account_scope_uses_workspace_currency_for_mismatch_checks(_app: Ap
             .to_string()
             .contains("ingestion_item_currency_scope_mismatch")
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn ended_items_do_not_hold_a_currency_and_keep_their_own(_app: Application) -> laravel::Result<()> {
+    for ended in ["removed", "superseded"] {
+        let (ws, user_id) = setup_workspace(&format!("ingestion-ended-{ended}"), "PHP").await?;
+        let bank = financial_account(ws, user_id, "PHP", "10200").await?;
+        with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            let mut uploads = Vec::new();
+            for (key, account) in [("in-the-books", None), ("in-the-bank", Some(bank)), ("newer", None)] {
+                let input = NewEnvelope {
+                    financial_account_id: account,
+                    ..envelope_input(ws, user_id, key)
+                };
+                uploads.push(IngestionService::create_envelope(input, actor(user_id)).await?.id);
+            }
+            let newer = uploads.pop().expect("the newer upload");
+            for upload in uploads {
+                IngestionService::create_item(item_input(ws, upload, "PHP"), actor(user_id)).await?;
+                for state in [EnvelopeIngestionState::Normalizing, EnvelopeIngestionState::Normalized] {
+                    IngestionService::transition_envelope_ingestion_state(ws, upload, state, actor(user_id), None)
+                        .await?;
+                }
+                if ended == "removed" {
+                    let state = EnvelopeIngestionState::Removed;
+                    IngestionService::transition_envelope_ingestion_state(ws, upload, state, actor(user_id), None)
+                        .await?;
+                } else {
+                    IngestionService::supersede_envelope(ws, upload, newer, actor(user_id), None).await?;
+                }
+            }
+            db::query!("UPDATE financial_accounts SET currency_code = 'USD' WHERE workspace_id = {ws}")
+                .update()
+                .await?;
+            db::query!("UPDATE workspaces SET functional_currency = 'USD' WHERE id = {ws}")
+                .update()
+                .await?;
+            // As when the person who uploaded them is deleted.
+            let without_a_person = db::query!(
+                "UPDATE ingestion_items SET created_by = NULL WHERE workspace_id = {ws} AND ingestion_state = {ended}"
+            )
+            .update()
+            .await?;
+            assert_eq!(without_a_person, 2);
+            Ok(())
+        })
+        .await?;
+
+        let recoded = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            db::query!("UPDATE ingestion_items SET currency_code = 'EUR' WHERE workspace_id = {ws}")
+                .update()
+                .await
+        })
+        .await;
+        assert!(
+            recoded
+                .expect_err("an ended item keeps its currency")
+                .to_string()
+                .contains("ingestion_item_currency_scope_mismatch")
+        );
+    }
     Ok(())
 }
 

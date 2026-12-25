@@ -6,7 +6,9 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 
 use crate::accounting::money::parse_strict_decimal;
+use crate::accounting::reconciliation::round_to_minor_units;
 use crate::models::{FinancialAccount, StatementLine};
+use crate::statement_reading::extraction::money_digits;
 
 #[derive(Debug, Clone)]
 pub struct LedgerCandidate {
@@ -147,6 +149,7 @@ fn clean_ref(s: Option<&str>) -> Option<String> {
 }
 
 pub fn compute_match_suggestions(
+    currency_code: &str,
     statement_lines: &[StatementLine],
     ledger_lines: &[LedgerCandidate],
     matched_stmt_ids: &HashSet<Uuid>,
@@ -168,12 +171,13 @@ pub fn compute_match_suggestions(
         let sl_tokens = meaningful_tokens(&sl.description);
         let sl_ref = clean_ref(sl.reference.as_deref());
         let sl_ext = clean_ref(sl.external_id.as_deref());
+        let sl_amount = round_to_minor_units(&sl.amount, currency_code);
 
         for jl in ledger_lines {
             if matched_journal_ids.contains(&jl.journal_line_id) {
                 continue;
             }
-            if sl.amount != jl.signed_amount {
+            if sl_amount != jl.signed_amount {
                 continue;
             }
 
@@ -322,7 +326,7 @@ pub fn compute_match_suggestions(
 }
 
 pub fn compute_exceptions(
-    financial_account_id: Uuid,
+    financial_account: &FinancialAccount,
     statement_lines: &[StatementLine],
     ledger_lines: &[LedgerCandidate],
     matched_stmt_ids: &HashSet<Uuid>,
@@ -373,7 +377,8 @@ pub fn compute_exceptions(
             .and_then(|e| external_id_counts.get(&e.to_ascii_lowercase()).copied())
             .unwrap_or(0)
             > 1;
-        let dup_of_matched = matched_ledger_keys.contains(&(sl.transaction_date, sl.amount.clone()));
+        let ledger_amount = round_to_minor_units(&sl.amount, &financial_account.currency_code);
+        let dup_of_matched = matched_ledger_keys.contains(&(sl.transaction_date, ledger_amount.clone()));
 
         if dup_by_date_amount || dup_by_ext || dup_of_matched {
             let detail = if dup_of_matched {
@@ -403,7 +408,7 @@ pub fn compute_exceptions(
 
         let same_amount_candidates: Vec<(&LedgerCandidate, i64)> = unmatched_ledger
             .iter()
-            .filter(|jl| jl.signed_amount == sl.amount)
+            .filter(|jl| jl.signed_amount == ledger_amount)
             .map(|jl| (*jl, date_diff_days(sl.transaction_date, jl.entry_date)))
             .collect();
 
@@ -425,7 +430,7 @@ pub fn compute_exceptions(
                     amount: sl.amount.clone(),
                     description: sl.description.clone(),
                     reference: sl.reference.clone(),
-                    financial_account_id,
+                    financial_account_id: financial_account.id,
                 }),
             });
             continue;
@@ -709,12 +714,14 @@ fn detect_ending_balance(text: &str) -> Option<String> {
 }
 
 fn try_parse_balance_token(raw: &str) -> Option<String> {
-    let cleaned = raw.replace(',', "");
-    if !cleaned.contains('.') {
+    // A comma at an end separates the amount from the text around it.
+    let raw = raw.trim_matches(',');
+    if !raw.contains('.') {
         return None;
     }
-    parse_strict_decimal(&cleaned).ok()?;
-    Some(cleaned)
+    let (digits, negative) = money_digits(raw)?;
+    parse_strict_decimal(&digits).ok()?;
+    Some(if negative { format!("-{digits}") } else { digits })
 }
 
 fn account_identifier_tokens(s: &str) -> HashSet<String> {

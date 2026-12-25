@@ -127,7 +127,7 @@ fn extraction_for_mask(mask: u8) -> StatementExtraction {
         }
     }
     let accounts = if mask & 4 != 0 { Vec::new() } else { vec![bpi_account()] };
-    assemble(&[page_input(0, reading)], &accounts, |_| None)
+    assemble(&[page_input(0, reading)], &accounts, |_, _| None)
 }
 
 fn failed_check_count(result: &StatementExtraction) -> usize {
@@ -280,7 +280,7 @@ proptest! {
             })
             .collect();
 
-        let result = assemble(&pages, &[bpi_account()], |_| None);
+        let result = assemble(&pages, &[bpi_account()], |_, _| None);
 
         prop_assert_eq!(result.status, ExtractionStatus::Completed);
         prop_assert_eq!(
@@ -302,7 +302,7 @@ proptest! {
         }
         let expected_len = reading.lines.len();
 
-        let result = assemble(&[page_input(0, reading)], &[bpi_account()], |_| None);
+        let result = assemble(&[page_input(0, reading)], &[bpi_account()], |_, _| None);
 
         prop_assert_eq!(result.status, ExtractionStatus::Completed);
         prop_assert_eq!(result.lines.len(), expected_len);

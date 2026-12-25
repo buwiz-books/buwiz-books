@@ -1513,3 +1513,62 @@ async fn deleting_connection_prunes_cascaded_models_from_defaults_and_task_overr
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_activity_log_names_who_changed_a_connection_and_never_the_key(app: Application) -> laravel::Result<()> {
+    #[derive(db::FromRow)]
+    struct Entry {
+        action: String,
+        actor_user_id: i64,
+        entity_type: String,
+        entity_id: Uuid,
+        metadata: Value,
+    }
+    let owner = make_user("Owner", "owner@ai-log.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-log").await;
+    let connection_id = add_openai(&app, &owner, "ai-log").await;
+    let path = format!("/w/ai-log/ai/connections/{connection_id}");
+    for change in [json!({ "label": "Main" }), json!({ "api_key": "another-fake-key" })] {
+        app.patch(&path).acting_as(&owner).json(change).await.assert_status(200);
+    }
+    app.patch(&path)
+        .acting_as(&owner)
+        .json(json!({ "label": "x".repeat(81) }))
+        .await
+        .assert_status(422);
+    app.delete(&path).acting_as(&owner).await.assert_status(200);
+
+    let entries: Vec<Entry> = with_admin_context(async move || {
+        db::query!(
+            "SELECT action, actor_user_id, entity_type, entity_id, metadata FROM activity_logs
+             WHERE workspace_id = {ws_id} AND entity_type = 'ai_connection'"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    let mut logged: Vec<(&str, Value)> = Vec::new();
+    for entry in &entries {
+        assert_eq!(entry.actor_user_id, owner.id as i64);
+        assert_eq!(entry.entity_type, "ai_connection");
+        assert_eq!(entry.entity_id.to_string(), connection_id);
+        logged.push((&entry.action, entry.metadata.clone()));
+    }
+    logged.sort_by_key(|(action, metadata)| (*action, metadata.to_string()));
+    let details = |label: &str| json!({ "kind": "openai", "label": label, "base_url": null });
+    let changed = |new_key: bool| {
+        let mut details = details("Main");
+        details["key_replaced"] = json!(new_key);
+        details
+    };
+    assert_eq!(
+        logged,
+        [
+            ("ai_connection.created", details("OpenAI")),
+            ("ai_connection.deleted", details("Main")),
+            ("ai_connection.updated", changed(false)),
+            ("ai_connection.updated", changed(true)),
+        ]
+    );
+    Ok(())
+}

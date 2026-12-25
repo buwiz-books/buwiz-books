@@ -1,4 +1,7 @@
 use app::accounting::{CreateReconciliationInput, ReconciliationService};
+use app::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
+use app::ingestion::reconciliation_commit::{StagedReconciliationCommitInput, StagedReconciliationCommitService};
+use app::ingestion::{CommitState, IngestionActor, IngestionService, ReviewState};
 use app::jobs::{ExtractStatementJob, NormalizeStatementExtractionJob};
 use app::models::{User, WorkspaceRole, encrypt_api_key, mask_api_key};
 use app::statement_reading::extraction::{
@@ -8,7 +11,7 @@ use app::statement_reading::extraction::{
 use app::statement_reading::{StatementReading, normalize_image};
 use app::tenancy::{with_admin_context, with_workspace_context};
 use base64::{Engine as _, engine::general_purpose};
-use image::{ImageFormat, RgbImage};
+use image::{GrayImage, ImageFormat, RgbImage};
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::hash::Password;
@@ -17,9 +20,19 @@ use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::queue;
 use laravel::str::{self, Uuid};
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{InteractsWithDatabase, MakesHttpRequests};
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+#[path = "support/external_database.rs"]
+mod external_database;
+use external_database::raw_postgres::{PgConnection, query_scalar};
+
+#[path = "support/migration_state.rs"]
+mod migration_state;
+use migration_state::set_migration_state;
 
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 
@@ -98,7 +111,7 @@ fn bpi_account() -> AccountCandidate {
 }
 
 fn read(pages: &[PageInput], accounts: &[AccountCandidate]) -> StatementExtraction {
-    assemble(pages, accounts, |_| None)
+    assemble(pages, accounts, |_, _| None)
 }
 
 #[test]
@@ -187,7 +200,7 @@ fn ambiguous_text_layer_rows_do_not_snap_or_change_line_values() {
             text: "2026-11-03 Client deposit 5,000.00".to_string(),
         },
     ];
-    let result = assemble_with_text_lines(&[page(0, reading)], &[bpi_account()], |_| None, &evidence);
+    let result = assemble_with_text_lines(&[page(0, reading)], &[bpi_account()], |_, _| None, &evidence);
 
     assert_eq!(result.lines[0].bbox, None);
     assert!(result.lines[0].flags.contains(&"bbox_invalid".to_string()));
@@ -248,6 +261,30 @@ fn bad_boxes_are_dropped_and_flagged() {
     assert_eq!(valid_bbox(&[300, 40, 330]), None);
 }
 
+fn november_page_with_a_zero_row() -> Value {
+    let mut reading = november_page();
+    reading["lines"].as_array_mut().unwrap().insert(
+        1,
+        line("2026-11-05", "Interest", "0.00", "105000.00", [335, 40, 339, 960]),
+    );
+    reading
+}
+
+#[test]
+fn a_row_with_a_zero_amount_is_left_out_with_a_warning() {
+    let result = read(&[page(0, november_page_with_a_zero_row())], &[bpi_account()]);
+
+    let descriptions: Vec<&str> = result.lines.iter().map(|line| line.description.as_str()).collect();
+    assert_eq!(descriptions, ["Client deposit", "MERALCO BILLS PAYMENT"]);
+    let check = result.check("zero_amount_lines").expect("zero amount check");
+    assert!(!check.passed);
+    assert!(check.detail.as_deref().unwrap().starts_with("1 line(s)"));
+    assert!(result.check("lines_readable").unwrap().passed);
+
+    let without = read(&[page(0, november_page())], &[bpi_account()]);
+    assert!(without.check("zero_amount_lines").unwrap().passed);
+}
+
 #[test]
 fn unmatched_accounts_and_unread_pages_stay_below_high() {
     let unmatched = read(&[page(0, november_page())], &[]);
@@ -275,10 +312,18 @@ fn an_implausible_period_is_rejected() {
 
 #[test]
 fn opening_balance_must_continue_the_last_reconciliation() {
-    let result = assemble(&[page(0, november_page())], &[bpi_account()], |_| {
+    let previous_closing = |_, start: Date| {
+        assert_eq!(start.to_string(), "2026-11-01");
         Some(Decimal::from(99_000_i64))
-    });
+    };
+    let result = assemble(&[page(0, november_page())], &[bpi_account()], previous_closing);
     assert!(!result.check("opening_continuity").unwrap().passed);
+
+    let mut without_period = november_page();
+    without_period["period_start"] = json!(null);
+    let result = assemble(&[page(0, without_period)], &[bpi_account()], previous_closing);
+    assert!(result.period.derived_from_lines);
+    assert!(result.check("opening_continuity").is_none());
 }
 
 #[test]
@@ -303,6 +348,62 @@ fn money_is_parsed_exactly() {
     assert!(parse_money("1,000.00 USD").is_none());
 }
 
+#[test]
+fn commas_in_money_only_group_digits() {
+    for (raw, value) in [
+        ("1,234", "1234"),
+        ("1,234.56", "1234.56"),
+        ("1,234,567.89", "1234567.89"),
+        ("1,23,456.00", "123456"),
+        ("1 234.56", "1234.56"),
+    ] {
+        assert_eq!(parse_money(raw), Some(dec(value)), "{raw}");
+    }
+    for raw in [
+        "250,00",
+        "-250,00",
+        "1,23",
+        "1.234,56",
+        "1 234,56",
+        "1,234,56",
+        "1,2,345",
+        "1234,567",
+        "1,234.56,7",
+        "1,234,",
+    ] {
+        assert_eq!(parse_money(raw), None, "{raw}");
+    }
+}
+
+#[test]
+fn a_statement_with_decimal_commas_keeps_no_amount_from_them() {
+    let mut reading = november_page();
+    reading["opening_balance"] = json!("100.000,00");
+    reading["lines"][0]["amount"] = json!("5000,00");
+    let result = read(&[page(0, reading)], &[bpi_account()]);
+
+    assert_eq!(result.balances.opening, None);
+    assert_eq!(result.lines.len(), 1);
+    assert!(!result.check("balance_equation").unwrap().passed);
+    assert!(!result.check("lines_readable").unwrap().passed);
+}
+
+#[test]
+fn a_comma_after_an_amount_in_the_text_layer_still_corroborates_it() {
+    let evidence = [
+        ([300, 40, 330, 960], "2026-11-03 Client deposit 5,000.00, received"),
+        ([340, 40, 370, 960], "2026-11-12 MERALCO BILLS PAYMENT -1,250.50"),
+    ]
+    .map(|(bbox, text)| TextLineEvidence {
+        page: 0,
+        bbox,
+        text: text.to_string(),
+    });
+    let result = assemble_with_text_lines(&[page(0, november_page())], &[bpi_account()], |_, _| None, &evidence);
+
+    assert!(result.check("text_layer_evidence").unwrap().passed);
+}
+
 fn dec(raw: &str) -> Decimal {
     raw.parse().unwrap()
 }
@@ -325,6 +426,53 @@ fn images_are_normalized_and_bounded() {
     assert_eq!((normalized.width, normalized.height), (2000, 1000));
     assert!(normalize_image(b"not an image").is_err());
     assert!(normalize_image(b"GIF89a....").is_err());
+}
+
+/// A PNG that states its size but carries no pixels, so only the size limits can refuse it before the decode does.
+fn png_without_pixels(width: u32, height: u32, bit_depth: u8, color_type: u8) -> Vec<u8> {
+    let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+    header.extend([bit_depth, color_type, 0, 0, 0]);
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", header.as_slice()), (b"IDAT", &[]), (b"IEND", &[])] {
+        let chunk = [kind.as_slice(), data].concat();
+        bytes.extend((data.len() as u32).to_be_bytes());
+        bytes.extend(&chunk);
+        bytes.extend(crc32(&chunk).to_be_bytes());
+    }
+    bytes
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xEDB8_8320 * (crc & 1)))
+    })
+}
+
+#[test]
+fn pictures_over_the_pixel_or_memory_limit_are_refused_before_the_decode() {
+    const GRAY: u8 = 0;
+    const RGBA: u8 = 6;
+    for (width, height, bit_depth, color_type, too_large) in [
+        (12_000, 12_000, 16, RGBA, true),
+        (5_120, 5_121, 16, RGBA, true),
+        (5_120, 5_120, 16, RGBA, false),
+        (12_000, 5_001, 8, GRAY, true),
+        (12_000, 5_000, 8, GRAY, false),
+    ] {
+        let error = normalize_image(&png_without_pixels(width, height, bit_depth, color_type)).unwrap_err();
+        assert_eq!(
+            error.to_string().contains("too many pixels"),
+            too_large,
+            "{width} x {height} at {bit_depth} bits: {error}"
+        );
+    }
+
+    let mut largest = Vec::new();
+    GrayImage::new(12_000, 5_000)
+        .write_to(&mut std::io::Cursor::new(&mut largest), ImageFormat::Png)
+        .unwrap();
+    let normalized = normalize_image(&largest).unwrap();
+    assert_eq!((normalized.width, normalized.height), (2000, 833));
 }
 
 fn openai_reply(content: &str) -> Value {
@@ -727,6 +875,43 @@ async fn a_transient_provider_timeout_is_retried_and_resumes_completed_pages(app
 }
 
 #[laravel::test]
+async fn a_retried_read_stops_when_its_first_page_is_not_a_statement(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "statement-reject-retry").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let vision = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[vision]).await?;
+    let owner = owner_id(ws_id).await?;
+    let _q = queue::fake();
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+
+    let pages = vec![normalize_image(&png(800, 600))?, normalize_image(&png(800, 601))?];
+    let id = StatementReading::start(ws_id, owner, "two-page.png", "image/png", pages)
+        .await?
+        .unwrap();
+    let first_page = db::Json(benchmark_screenshot("screenshot", false, 0.03));
+    with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
+        db::query!(
+            "UPDATE statement_extraction_pages
+             SET status = 'completed', result = {first_page}, model = 'openai · gpt-4.1-mini', updated_at = now()
+             WHERE workspace_id = {ws_id} AND extraction_id = {id} AND page_index = 0"
+        )
+        .update()
+        .await
+    })
+    .await?;
+
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Rejected);
+    http.assert_sent_count(0);
+    Ok(())
+}
+
+#[laravel::test]
 async fn completed_pages_preserve_model_provenance_across_finish_retry(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "statement-model-retry").await?;
     let conn = connection(ws_id, "openai", None, true).await?;
@@ -897,6 +1082,93 @@ async fn without_a_vision_model_nothing_is_read(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn a_picture_is_decoded_only_for_a_workspace_with_a_vision_model(app: Application) -> laravel::Result<()> {
+    let without = workspace(&app, "statement-picture-off").await?;
+    let undecodable = b"not an image".to_vec();
+    assert!(
+        StatementReading::prepare_image(without, undecodable.clone())
+            .await?
+            .is_none()
+    );
+
+    let ws_id = workspace(&app, "statement-picture-on").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let vision = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[vision]).await?;
+    assert!(StatementReading::prepare_image(ws_id, undecodable).await.is_err());
+    let image = StatementReading::prepare_image(ws_id, png(3000, 1500))
+        .await?
+        .expect("vision is configured");
+    assert_eq!((image.width, image.height), (2000, 1000));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_upload_says_why_its_picture_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = client::fake().prevent_stray_requests();
+    let slug = "statement-large-picture";
+    let ws_id = workspace(&app, slug).await?;
+    let owner = User::find_or_fail(owner_id(ws_id).await? as u64).await?;
+    let probe = async || {
+        app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+            .acting_as(&owner)
+            .json(json!({
+                "filename": "bpi-november.png",
+                "content_type": "image/png",
+                "data_base64": general_purpose::STANDARD.encode(png_without_pixels(10_000, 7_000, 8, 2)),
+                "commit": false,
+            }))
+            .await
+    };
+
+    let by_hand = probe().await;
+    assert_eq!(by_hand.status(), 200, "body: {}", by_hand.text());
+    assert_eq!(by_hand.json()["extraction_id"], Value::Null);
+
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let vision = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[vision]).await?;
+    let refused = probe().await;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    assert!(
+        refused.text().contains("The picture has too many pixels to read"),
+        "body: {}",
+        refused.text()
+    );
+    queue.assert_not_pushed::<ExtractStatementJob>();
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_upload_starts_no_read_while_a_migration_freezes_the_books(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = client::fake().prevent_stray_requests();
+    for (slug, mode) in [
+        ("statement-trial", "migration_trial"),
+        ("statement-cutover", "cutover_frozen"),
+    ] {
+        let (ws_id, owner) = configured_reader(&app, slug).await?;
+        let owner = User::find_or_fail(owner as u64).await?;
+        set_migration_state(ws_id, mode, None).await?;
+
+        let refused = app
+            .post(format!("/w/{slug}/reconciliations/smart-upload"))
+            .acting_as(&owner)
+            .json(json!({
+                "filename": "bpi-november.png",
+                "content_type": "image/png",
+                "data_base64": general_purpose::STANDARD.encode(png(400, 500)),
+                "commit": false,
+            }))
+            .await;
+        assert_eq!(refused.status(), 409, "{mode}: {}", refused.text());
+    }
+    queue.assert_not_pushed::<ExtractStatementJob>();
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_spent_budget_fails_without_reading(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "statement-budget").await?;
     let conn = connection(ws_id, "openai", None, true).await?;
@@ -984,7 +1256,6 @@ async fn create_financial_account(ws_id: Uuid, owner: i64) -> laravel::Result<Uu
                 .expect("10200 bank account");
         let fa = FinancialAccountService::create(
             ws_id,
-            "PHP",
             CreateFinancialAccountInput {
                 account_id: bank_acct_id,
                 name: "BPI Corporate Checking".to_string(),
@@ -998,6 +1269,99 @@ async fn create_financial_account(ws_id: Uuid, owner: i64) -> laravel::Result<Uu
         Ok(fa.id)
     })
     .await
+}
+
+async fn completed_reconciliation(
+    ws_id: Uuid,
+    fa_id: Uuid,
+    start: &str,
+    end: &str,
+    closing: &str,
+) -> laravel::Result<Uuid> {
+    let id = str::uuid();
+    let start: Date = start.parse()?;
+    let end: Date = end.parse()?;
+    let closing = dec(closing);
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO reconciliations
+                 (id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
+                  statement_ending_balance, status)
+             VALUES ({id}, {ws_id}, {fa_id}, {start}, {end}, {closing}, 'completed')"
+        )
+        .insert()
+        .await
+    })
+    .await?;
+    Ok(id)
+}
+
+#[laravel::test]
+async fn an_opening_balance_continues_the_reconciliation_before_the_statement(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "statement-gap-month").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let vision = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[vision]).await?;
+    let owner = owner_id(ws_id).await?;
+    let fa_id = create_financial_account(ws_id, owner).await?;
+    let _queue = queue::fake();
+    let mut october = november_page();
+    october["period_start"] = json!("2026-10-01");
+    october["period_end"] = json!("2026-10-31");
+    october["lines"][0]["transaction_date"] = json!("2026-10-03");
+    october["lines"][1]["transaction_date"] = json!("2026-10-12");
+    let _http = client::fake()
+        .with("api.openai.com/v1/chat/completions", openai_reply(&october.to_string()))
+        .prevent_stray_requests();
+    let september = completed_reconciliation(ws_id, fa_id, "2026-09-01", "2026-09-30", "100000.00").await?;
+    completed_reconciliation(ws_id, fa_id, "2026-11-01", "2026-11-30", "50000.00").await?;
+
+    let read_october = async |height: u32| -> laravel::Result<StatementExtraction> {
+        let image = normalize_image(&png(800, height))?;
+        let id = StatementReading::start(ws_id, owner, "bpi-october.png", "image/png", vec![image])
+            .await?
+            .expect("vision is configured");
+        StatementReading::run(ws_id, id).await
+    };
+    let result = read_october(600).await?;
+    assert_eq!(result.account.financial_account_id, Some(fa_id));
+    assert!(result.check("opening_continuity").expect("continuity check").passed);
+
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE reconciliations SET status = 'in_progress' WHERE workspace_id = {ws_id} AND id = {september}"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let result = read_october(601).await?;
+    assert!(
+        result.check("opening_continuity").is_none(),
+        "a later reconciliation says nothing about an earlier statement"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_opening_balance_continues_a_statement_that_ends_on_its_first_day(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-shared-day").await?;
+    let fa_id = create_financial_account(ws_id, owner).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    completed_reconciliation(ws_id, fa_id, "2026-09-01", "2026-10-01", "90000.00").await?;
+    completed_reconciliation(ws_id, fa_id, "2026-10-01", "2026-11-01", "100000.00").await?;
+
+    let id = upload(ws_id, owner, &png(400, 500), false).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    let continuity = result.check("opening_continuity").expect("continuity check");
+    assert!(continuity.passed, "{:?}", continuity.detail);
+    Ok(())
 }
 
 async fn completed_contract_extraction(ws_id: Uuid, owner: i64, fa_id: Uuid) -> laravel::Result<Uuid> {
@@ -1037,6 +1401,83 @@ async fn completed_contract_extraction(ws_id: Uuid, owner: i64, fa_id: Uuid) -> 
     })
     .await?;
     Ok(extraction_id)
+}
+
+#[laravel::test]
+async fn a_statement_with_a_zero_amount_row_commits_and_stages_its_other_rows(app: Application) -> laravel::Result<()> {
+    let slug = "statement-zero-row";
+    let ws_id = workspace(&app, slug).await?;
+    let owner = owner_id(ws_id).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let vision = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[vision]).await?;
+    create_financial_account(ws_id, owner).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page_with_a_zero_row().to_string()),
+        )
+        .prevent_stray_requests();
+
+    let original = png(400, 500);
+    let extraction_id = StatementReading::start_with_file(
+        ws_id,
+        owner,
+        "bpi-november.png",
+        "image/png",
+        vec![normalize_image(&original)?],
+        Some(original),
+    )
+    .await?
+    .expect("vision is configured");
+    let result = StatementReading::run(ws_id, extraction_id).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed);
+
+    let commit = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": extraction_id, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(commit.status(), 200, "body: {}", commit.text());
+    app.assert_database_count("statement_lines", 2).await;
+
+    NormalizeStatementExtractionJob {
+        workspace_id: ws_id,
+        extraction_id,
+    }
+    .handle()
+    .await?;
+    let staged = staged_reads(ws_id).await?;
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].ingestion_state, "normalized");
+    assert_eq!(staged[0].open_lines, 2);
+    Ok(())
+}
+
+#[derive(db::FromRow)]
+struct StagedReadRow {
+    extraction_id: Uuid,
+    ingestion_state: String,
+    open_lines: i64,
+}
+
+/// The staged reads of a workspace, with the number of their lines that are still open for review.
+async fn staged_reads(ws_id: Uuid) -> laravel::Result<Vec<StagedReadRow>> {
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT e.source_extraction_id AS extraction_id, e.ingestion_state,
+                    COUNT(i.id) FILTER (WHERE i.ingestion_state = 'normalized') AS open_lines
+             FROM ingestion_envelopes e
+             LEFT JOIN ingestion_items i ON i.workspace_id = e.workspace_id AND i.envelope_id = e.id
+             WHERE e.workspace_id = {ws_id}
+             GROUP BY e.id"
+        )
+        .select_as()
+        .await
+    })
+    .await
 }
 
 #[derive(db::FromRow)]
@@ -1711,6 +2152,788 @@ async fn committed_unbridged_extraction_evidence_survives_purge_for_bridge_recov
         "completed unbridged original upload bytes are retained for bridge recovery"
     );
 
+    Ok(())
+}
+
+async fn configured_reader(app: &Application, slug: &str) -> laravel::Result<(Uuid, i64)> {
+    let ws_id = workspace(app, slug).await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let vision = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[vision]).await?;
+    Ok((ws_id, owner_id(ws_id).await?))
+}
+
+async fn upload(ws_id: Uuid, owner: i64, original: &[u8], force_re_read: bool) -> laravel::Result<Uuid> {
+    let started = StatementReading::start_with_file_outcome(
+        ws_id,
+        owner,
+        "bpi-november.png",
+        "image/png",
+        vec![normalize_image(original)?],
+        Some(original.to_vec()),
+        force_re_read,
+    )
+    .await?
+    .expect("vision is configured");
+    Ok(started.extraction_id)
+}
+
+async fn stage(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<()> {
+    NormalizeStatementExtractionJob {
+        workspace_id: ws_id,
+        extraction_id,
+    }
+    .handle()
+    .await
+}
+
+/// Moves the start of a read into the past, which runtime SQL must not do.
+async fn backdate_read(ws_id: Uuid, extraction_id: Uuid, minutes: i32) -> laravel::Result<()> {
+    with_admin_context(async move || {
+        db::query!("ALTER TABLE statement_extractions DISABLE TRIGGER statement_extractions_terminal_immutability")
+            .statement()
+            .await?;
+        db::query!(
+            "UPDATE statement_extractions SET created_at = now() - make_interval(mins => {minutes})
+             WHERE workspace_id = {ws_id} AND id = {extraction_id}"
+        )
+        .update()
+        .await?;
+        db::query!("ALTER TABLE statement_extractions ENABLE TRIGGER statement_extractions_terminal_immutability")
+            .statement()
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn staged_states(ws_id: Uuid) -> laravel::Result<HashMap<Uuid, (String, i64)>> {
+    Ok(staged_reads(ws_id)
+        .await?
+        .into_iter()
+        .map(|read| (read.extraction_id, (read.ingestion_state, read.open_lines)))
+        .collect())
+}
+
+#[laravel::test]
+async fn the_newest_read_of_a_file_is_the_one_staged_for_review(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-re-read").await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    let second = upload(ws_id, owner, &original, true).await?;
+    backdate_read(ws_id, second, 30).await?;
+    StatementReading::run(ws_id, second).await?;
+    let other_file = upload(ws_id, owner, &png(400, 501), false).await?;
+    StatementReading::run(ws_id, other_file).await?;
+    stage(ws_id, other_file).await?;
+
+    stage(ws_id, first).await?;
+    stage(ws_id, second).await?;
+    let staged = staged_states(ws_id).await?;
+    assert_eq!(staged[&first], ("superseded".to_string(), 0));
+    assert_eq!(staged[&second], ("normalized".to_string(), 2));
+    assert_eq!(staged[&other_file], ("normalized".to_string(), 2));
+
+    let third = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, third).await?;
+    let late = upload(ws_id, owner, &original, true).await?;
+    backdate_read(ws_id, late, 10).await?;
+    StatementReading::run(ws_id, late).await?;
+    stage(ws_id, third).await?;
+    stage(ws_id, late).await?;
+    let staged = staged_states(ws_id).await?;
+    assert_eq!(staged[&second], ("superseded".to_string(), 0));
+    assert_eq!(staged[&third], ("normalized".to_string(), 2));
+    assert_eq!(
+        staged[&late],
+        ("superseded".to_string(), 0),
+        "an older read that is staged last does not replace the newest one"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_staged_read_with_lines_in_commit_is_not_replaced(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-re-read-commit").await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    stage(ws_id, first).await?;
+    with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+        let item_id: Uuid = db::query!(
+            "SELECT id FROM ingestion_items
+             WHERE workspace_id = {ws_id} AND extraction_id = {first} ORDER BY row_index LIMIT 1"
+        )
+        .scalar()
+        .await?
+        .expect("staged line");
+        for state in [CommitState::ReadyToCommit, CommitState::CommitInProgress] {
+            let actor = IngestionActor::user(owner, str::uuid());
+            IngestionService::transition_commit_state(ws_id, item_id, state, actor, None).await?;
+        }
+        Ok(())
+    })
+    .await?;
+
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+    let staged = staged_states(ws_id).await?;
+    assert_eq!(staged[&first], ("normalized".to_string(), 2));
+    assert_eq!(staged[&second], ("normalized".to_string(), 2));
+    Ok(())
+}
+
+/// Runs `scenario` in a database of its own, where every upload and job has its own connection. The scenario also gets
+/// one more connection, for a colleague's open transaction.
+async fn in_own_database(
+    slug: &str,
+    scenario: impl AsyncFnOnce(&Application, Uuid, i64, PgConnection) -> laravel::Result<()>,
+) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("statement_reads").await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            let (ws_id, owner) = configured_reader(&app, slug).await?;
+            let colleague = PgConnection::connect(&url).await?;
+            scenario(&app, ws_id, owner, colleague).await
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
+}
+
+/// Runs `last_words` in the colleague's open transaction and commits it, once `count` others wait for a lock.
+async fn finish_once_waited_for(colleague: &mut PgConnection, count: i64, last_words: &str) -> laravel::Result<()> {
+    for _ in 0..500 {
+        // A transaction keeps seeing the connections of its first look, unless it clears them.
+        colleague.batch("SELECT pg_stat_clear_snapshot()").await?;
+        let waiting: i64 = query_scalar(
+            "SELECT COUNT(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(colleague)
+        .await?;
+        if waiting == count {
+            colleague.batch(last_words).await?;
+            return Ok(colleague.batch("COMMIT").await?);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    colleague.batch("ROLLBACK").await?;
+    Err(laravel::Error::msg("nobody waited for the open transaction"))
+}
+
+/// The SQL that opens a transaction and takes the lock that `key` names.
+fn hold_key(key: &str) -> String {
+    format!("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('{key}', 0))")
+}
+
+#[laravel::test]
+async fn two_uploads_of_one_file_at_the_same_moment_share_one_read(_app: Application) -> laravel::Result<()> {
+    let slug = "statement-same-moment";
+    in_own_database(slug, async |app, ws_id, owner, mut colleague| {
+        let owner_user = User::find_or_fail(owner as u64).await?;
+        let queue = queue::fake();
+        let _http = client::fake().prevent_stray_requests();
+        let original = png(400, 500);
+        let picture = general_purpose::STANDARD.encode(&original);
+        let probe = async || {
+            app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+                .acting_as(&owner_user)
+                .json(json!({
+                    "filename": "bpi-november.png",
+                    "content_type": "image/png",
+                    "data_base64": picture,
+                    "commit": false,
+                }))
+                .await
+        };
+
+        let file_sha256 = hex::encode(Sha256::digest(&original));
+        colleague
+            .batch(&hold_key(&format!("statement-upload:{ws_id}:{file_sha256}")))
+            .await?;
+        let (first, second, released) = tokio::join!(probe(), probe(), finish_once_waited_for(&mut colleague, 2, ""));
+        released?;
+        assert_eq!(first.status(), 200, "body: {}", first.text());
+        assert_eq!(second.status(), 200, "body: {}", second.text());
+        let first: Value = first.json();
+        let second: Value = second.json();
+        assert!(first["extraction_id"].is_string());
+        assert_eq!(first["extraction_id"], second["extraction_id"]);
+        queue.assert_pushed_times::<ExtractStatementJob>(1);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn two_reads_of_one_file_staged_at_the_same_moment_leave_the_newest(_app: Application) -> laravel::Result<()> {
+    in_own_database(
+        "statement-staged-together",
+        async |_app, ws_id, owner, mut colleague| {
+            let _queue = queue::fake();
+            let _http = client::fake()
+                .with(
+                    "api.openai.com/v1/chat/completions",
+                    openai_reply(&november_page().to_string()),
+                )
+                .prevent_stray_requests();
+            let original = png(400, 500);
+            let first = upload(ws_id, owner, &original, false).await?;
+            StatementReading::run(ws_id, first).await?;
+            let second = upload(ws_id, owner, &original, true).await?;
+            StatementReading::run(ws_id, second).await?;
+
+            let file_sha256 = hex::encode(Sha256::digest(&original));
+            colleague
+                .batch(&hold_key(&format!("statement-bridge:{ws_id}:{file_sha256}")))
+                .await?;
+            let (one, other, released) = tokio::join!(
+                stage(ws_id, first),
+                stage(ws_id, second),
+                finish_once_waited_for(&mut colleague, 2, ""),
+            );
+            released?;
+            one?;
+            other?;
+            let staged = staged_states(ws_id).await?;
+            assert_eq!(staged[&first], ("superseded".to_string(), 0));
+            assert_eq!(staged[&second], ("normalized".to_string(), 2));
+            Ok(())
+        },
+    )
+    .await
+}
+
+#[laravel::test]
+async fn staging_a_newer_read_waits_for_a_proposal_on_a_line_of_the_older_one(
+    _app: Application,
+) -> laravel::Result<()> {
+    in_own_database("statement-lock-order", async |_app, ws_id, owner, mut colleague| {
+        let _queue = queue::fake();
+        let _http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                openai_reply(&november_page().to_string()),
+            )
+            .prevent_stray_requests();
+        let original = png(400, 500);
+        let first = upload(ws_id, owner, &original, false).await?;
+        StatementReading::run(ws_id, first).await?;
+        stage(ws_id, first).await?;
+        let second = upload(ws_id, owner, &original, true).await?;
+        StatementReading::run(ws_id, second).await?;
+        let item_id: Uuid = with_admin_context(async move || {
+            db::query!(
+                "SELECT id FROM ingestion_items
+                 WHERE workspace_id = {ws_id} AND extraction_id = {first} ORDER BY id LIMIT 1"
+            )
+            .scalar()
+            .await
+        })
+        .await?
+        .expect("staged line");
+
+        // As when a proposal is applied: the line is locked, and then an event refers to its envelope.
+        colleague
+            .batch(&hold_key(&format!("proposal-staging-assignment:{ws_id}:{item_id}")))
+            .await?;
+        colleague
+            .batch(&format!(
+                "SELECT id FROM ingestion_items WHERE id = '{item_id}' FOR UPDATE"
+            ))
+            .await?;
+        let refer_to_the_envelope =
+            format!("SELECT id FROM ingestion_envelopes WHERE source_extraction_id = '{first}' FOR KEY SHARE");
+        let (newer, applied) = tokio::join!(
+            stage(ws_id, second),
+            finish_once_waited_for(&mut colleague, 1, &refer_to_the_envelope),
+        );
+        applied?;
+        newer?;
+        let staged = staged_states(ws_id).await?;
+        assert_eq!(staged[&first], ("superseded".to_string(), 0));
+        assert_eq!(staged[&second], ("normalized".to_string(), 2));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_unfinished_read_is_reused_for_an_hour(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-stalled").await?;
+    let queue = queue::fake();
+    let _http = client::fake().prevent_stray_requests();
+    let original = png(400, 500);
+    let first = upload(ws_id, owner, &original, false).await?;
+
+    backdate_read(ws_id, first, 5).await?;
+    assert_eq!(upload(ws_id, owner, &original, false).await?, first);
+    queue.assert_pushed_times::<ExtractStatementJob>(1);
+
+    backdate_read(ws_id, first, 120).await?;
+    assert_ne!(upload(ws_id, owner, &original, false).await?, first);
+    queue.assert_pushed_times::<ExtractStatementJob>(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_finished_read_is_reused_for_as_long_as_it_is_kept(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-finished").await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+    let first = upload(ws_id, owner, &original, false).await?;
+    StatementReading::run(ws_id, first).await?;
+
+    backdate_read(ws_id, first, 120).await?;
+    assert_eq!(upload(ws_id, owner, &original, false).await?, first);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_read_without_lines_does_not_replace_a_read_with_lines(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-empty-re-read").await?;
+    let _queue = queue::fake();
+    let mut without_lines = november_page();
+    without_lines["lines"] = json!([]);
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&without_lines.to_string()))
+                .push(openai_reply(&november_page().to_string())),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    stage(ws_id, first).await?;
+    let empty = upload(ws_id, owner, &original, true).await?;
+    backdate_read(ws_id, empty, 30).await?;
+    let read = StatementReading::run(ws_id, empty).await?;
+    assert_eq!(read.status, ExtractionStatus::Completed);
+    assert!(read.lines.is_empty());
+    stage(ws_id, empty).await?;
+    let staged = staged_states(ws_id).await?;
+    assert_eq!(staged[&first], ("normalized".to_string(), 2));
+    assert_eq!(staged[&empty], ("normalized".to_string(), 0));
+    assert_eq!(
+        upload(ws_id, owner, &original, false).await?,
+        first,
+        "the next upload shows the newest read that has lines"
+    );
+
+    let third = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, third).await?;
+    stage(ws_id, third).await?;
+    let staged = staged_states(ws_id).await?;
+    assert_eq!(staged[&first], ("superseded".to_string(), 0));
+    assert_eq!(staged[&empty], ("superseded".to_string(), 0));
+    assert_eq!(staged[&third], ("normalized".to_string(), 2));
+    Ok(())
+}
+
+/// How many staged lines of a read are marked as imported already.
+async fn lines_marked_as_imported(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<i64> {
+    with_admin_context(async move || {
+        Ok(db::query!(
+            "SELECT COUNT(DISTINCT i.id) FROM ingestion_items i
+             JOIN ingestion_events e ON e.workspace_id = i.workspace_id AND e.item_id = i.id
+             WHERE i.workspace_id = {ws_id} AND i.extraction_id = {extraction_id}
+               AND i.review_state = 'needs_review'
+               AND i.duplicate_metadata ->> 'duplicate_detected' = 'true'
+               AND e.axis = 'review'
+               AND strpos(e.reason, 'Another read of this file is already imported into a reconciliation') > 0"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0))
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_read_imported_from_the_upload_card_stays_and_marks_the_lines_of_a_newer_read(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "statement-imported-re-read";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    stage(ws_id, first).await?;
+    let commit = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": first, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(commit.status(), 200, "body: {}", commit.text());
+
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+    let staged = staged_states(ws_id).await?;
+    assert_eq!(staged[&first], ("normalized".to_string(), 2));
+    assert_eq!(staged[&second], ("normalized".to_string(), 2));
+    assert_eq!(lines_marked_as_imported(ws_id, first).await?, 0);
+    assert_eq!(lines_marked_as_imported(ws_id, second).await?, 2);
+    Ok(())
+}
+
+/// How many open staged lines of a read wait for a review because another read of the file is imported.
+async fn lines_waiting_after_an_import(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<i64> {
+    with_admin_context(async move || {
+        Ok(db::query!(
+            "SELECT COUNT(DISTINCT i.id) FROM ingestion_items i
+             JOIN ingestion_events e ON e.workspace_id = i.workspace_id AND e.item_id = i.id
+             WHERE i.workspace_id = {ws_id} AND i.extraction_id = {extraction_id}
+               AND i.review_state = 'needs_review' AND e.axis = 'review'
+               AND strpos(e.reason, 'Another read of this file is already imported into a reconciliation') > 0"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0))
+    })
+    .await
+}
+
+async fn staged_line_ids(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<Vec<Uuid>> {
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT id FROM ingestion_items
+             WHERE workspace_id = {ws_id} AND extraction_id = {extraction_id} ORDER BY row_index"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_import_from_the_upload_card_marks_the_open_lines_of_another_read(app: Application) -> laravel::Result<()> {
+    let slug = "statement-import-marks-other";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let mut three_lines = november_page();
+    three_lines["lines"].as_array_mut().expect("lines").push(line(
+        "2026-11-20",
+        "Coffee",
+        "-10.00",
+        "103739.50",
+        [380, 40, 410, 960],
+    ));
+    three_lines["closing_balance"] = json!("103739.50");
+    three_lines["total_debits"] = json!("1260.50");
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&three_lines.to_string()))
+                .push(openai_reply(&november_page().to_string())),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    stage(ws_id, first).await?;
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+    let other_file = upload(ws_id, owner, &png(400, 501), false).await?;
+    StatementReading::run(ws_id, other_file).await?;
+    stage(ws_id, other_file).await?;
+
+    let lines = staged_line_ids(ws_id, second).await?;
+    let [ready, waiting, rejected] = lines[..] else {
+        panic!("three staged lines, not {}", lines.len());
+    };
+    let reviewed = [
+        (ready, ReviewState::Ready),
+        (waiting, ReviewState::NeedsReview),
+        (rejected, ReviewState::Rejected),
+    ];
+    with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+        for (item_id, state) in reviewed {
+            let actor = IngestionActor::user(owner, str::uuid());
+            IngestionService::transition_review_state(ws_id, item_id, state, actor, None).await?;
+        }
+        Ok(())
+    })
+    .await?;
+
+    let commit = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": first, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(commit.status(), 200, "body: {}", commit.text());
+    assert_eq!(lines_waiting_after_an_import(ws_id, second).await?, 2);
+    assert_eq!(lines_waiting_after_an_import(ws_id, other_file).await?, 0);
+    let rejected_state: Option<String> = with_admin_context(async move || {
+        db::query!("SELECT review_state FROM ingestion_items WHERE workspace_id = {ws_id} AND id = {rejected}")
+            .scalar()
+            .await
+    })
+    .await?;
+    assert_eq!(rejected_state.as_deref(), Some("rejected"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_import_and_the_staging_of_another_read_at_the_same_moment_leave_a_mark(
+    _app: Application,
+) -> laravel::Result<()> {
+    let slug = "statement-import-while-staged";
+    in_own_database(slug, async |app, ws_id, owner, mut colleague| {
+        create_financial_account(ws_id, owner).await?;
+        let owner_user = User::find_or_fail(owner as u64).await?;
+        let _queue = queue::fake();
+        let _http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                openai_reply(&november_page().to_string()),
+            )
+            .prevent_stray_requests();
+        let original = png(400, 500);
+        let first = upload(ws_id, owner, &original, false).await?;
+        StatementReading::run(ws_id, first).await?;
+        let second = upload(ws_id, owner, &original, true).await?;
+        StatementReading::run(ws_id, second).await?;
+
+        let file_sha256 = hex::encode(Sha256::digest(&original));
+        colleague
+            .batch(&hold_key(&format!("statement-bridge:{ws_id}:{file_sha256}")))
+            .await?;
+        let import = async {
+            app.post(format!("/w/{slug}/reconciliations/smart-upload"))
+                .acting_as(&owner_user)
+                .json(json!({ "extraction_id": first, "commit": true, "auto_match": false }))
+                .await
+        };
+        let (imported, staged, released) = tokio::join!(
+            import,
+            stage(ws_id, second),
+            finish_once_waited_for(&mut colleague, 2, "")
+        );
+        released?;
+        staged?;
+        assert_eq!(imported.status(), 200, "body: {}", imported.text());
+        assert_eq!(lines_waiting_after_an_import(ws_id, second).await?, 2);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_read_with_a_committed_line_marks_the_lines_of_a_newer_read(app: Application) -> laravel::Result<()> {
+    let slug = "statement-staged-commit-marks";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    stage(ws_id, first).await?;
+    let commit = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": first, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(commit.status(), 200, "body: {}", commit.text());
+    let reconciliation_id: Uuid = commit.json()["reconciliation_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .unwrap();
+    let item_id = staged_line_ids(ws_id, first).await?[0];
+    with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+        let actor = IngestionActor::user(owner, str::uuid());
+        for mode in [CompatibilityMode::ShadowStaging, CompatibilityMode::StagingOptional] {
+            CompatibilityService::set_mode(ws_id, WorkspaceRole::Owner, mode, actor, None).await?;
+        }
+        IngestionService::transition_review_state(ws_id, item_id, ReviewState::Ready, actor, None).await?;
+        IngestionService::transition_commit_state(ws_id, item_id, CommitState::ReadyToCommit, actor, None).await?;
+        let envelope_id = db::query!("SELECT envelope_id FROM ingestion_items WHERE id = {item_id}")
+            .scalar()
+            .await?
+            .expect("envelope");
+        let input = StagedReconciliationCommitInput {
+            workspace_id: ws_id,
+            envelope_id,
+            reconciliation_id,
+            item_ids: vec![item_id],
+        };
+        let committed = StagedReconciliationCommitService::commit(input, actor).await?;
+        assert_eq!(committed.existing, 1);
+        // Staged commits have not always written the reconciliation on the read.
+        db::query!(
+            "UPDATE statement_extractions SET reconciliation_id = NULL WHERE workspace_id = {ws_id} AND id = {first}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+    assert_eq!(lines_marked_as_imported(ws_id, second).await?, 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_review_list_shows_each_line_of_a_file_once_after_a_new_read(app: Application) -> laravel::Result<()> {
+    let slug = "statement-listed-once";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+
+    let first = upload(ws_id, owner, &original, false).await?;
+    backdate_read(ws_id, first, 60).await?;
+    StatementReading::run(ws_id, first).await?;
+    stage(ws_id, first).await?;
+    let replaced = staged_line_ids(ws_id, first).await?;
+    let second = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, second).await?;
+    stage(ws_id, second).await?;
+
+    let listed = async |query: String| {
+        let response = app
+            .get(format!("/w/{slug}/ingestion/items{query}"))
+            .acting_as(&owner_user)
+            .await;
+        assert_eq!(response.status(), 200, "body: {}", response.text());
+        let mut ids: Vec<Uuid> = response.json()["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| item["id"].as_str().expect("id").parse().unwrap())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut newest = staged_line_ids(ws_id, second).await?;
+    newest.sort();
+    assert_eq!(listed(String::new()).await, newest);
+
+    let replaced_id = replaced[0];
+    let old_envelope: Uuid = with_admin_context(async move || {
+        db::query!("SELECT envelope_id FROM ingestion_items WHERE workspace_id = {ws_id} AND id = {replaced_id}")
+            .scalar()
+            .await
+    })
+    .await?
+    .expect("envelope");
+    assert!(listed(format!("?envelope_id={old_envelope}")).await.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn equal_lines_that_are_in_the_reconciliation_are_no_open_duplicates(app: Application) -> laravel::Result<()> {
+    let slug = "statement-equal-lines";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let mut reading = november_page();
+    let withdrawal = |balance: &str, bbox| line("2026-11-12", "ATM withdrawal", "-1000.00", balance, bbox);
+    reading["lines"][1] = withdrawal("104000.00", [340, 40, 370, 960]);
+    reading["lines"]
+        .as_array_mut()
+        .expect("lines")
+        .push(withdrawal("103000.00", [380, 40, 410, 960]));
+    reading["total_debits"] = json!("2,000.00");
+    reading["closing_balance"] = json!("103,000.00");
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with("api.openai.com/v1/chat/completions", openai_reply(&reading.to_string()))
+        .prevent_stray_requests();
+    let id = upload(ws_id, owner, &png(400, 500), false).await?;
+    StatementReading::run(ws_id, id).await?;
+    stage(ws_id, id).await?;
+
+    // The open rows in all, then the unmatched lines, the duplicates and the rows without details.
+    let open = async || {
+        let overview = app
+            .get(format!("/w/{slug}/assistant/exceptions"))
+            .acting_as(&owner_user)
+            .await
+            .json();
+        let reports = &overview["reports"];
+        [&overview, &reports[0], &reports[1], &reports[2]].map(|counted| counted["total_count"].as_i64())
+    };
+    assert_eq!(open().await, [3, 0, 2, 3].map(Some));
+
+    let commit = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": id, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(commit.status(), 200, "body: {}", commit.text());
+    assert_eq!(open().await, [3, 3, 0, 0].map(Some));
     Ok(())
 }
 

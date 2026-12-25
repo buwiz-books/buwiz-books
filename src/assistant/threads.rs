@@ -364,7 +364,37 @@ pub async fn sweep_all_expired_ephemeral() -> laravel::Result<u64> {
     .await
 }
 
+/// Deletes what the assistant kept for people who left the workspace. Nobody else can see or delete it.
+async fn sweep_former_members() -> laravel::Result<()> {
+    with_admin_context(async move || {
+        db::query!(
+            "DELETE FROM assistant_threads kept
+             WHERE NOT EXISTS (SELECT 1 FROM workspace_members member
+                               WHERE member.workspace_id = kept.workspace_id AND member.user_id = kept.actor_id)"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "DELETE FROM assistant_memories kept
+             WHERE NOT EXISTS (SELECT 1 FROM workspace_members member
+                               WHERE member.workspace_id = kept.workspace_id AND member.user_id = kept.actor_id)"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "DELETE FROM assistant_runs kept
+             WHERE NOT EXISTS (SELECT 1 FROM workspace_members member
+                               WHERE member.workspace_id = kept.workspace_id AND member.user_id = kept.actor_id)"
+        )
+        .delete()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
 pub async fn sweep_expired_threads_task() -> laravel::Result<()> {
+    sweep_former_members().await?;
     let _ = sweep_all_expired_threads().await?;
     let _ = sweep_all_expired_ephemeral().await?;
     Ok(())

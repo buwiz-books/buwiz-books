@@ -12,16 +12,18 @@ import {
     Scale,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { RECON_STATUS_LABELS, RECON_STATUS_STYLES } from '@/components/reconciliations/helpers';
+import { RECON_STATUS_LABELS, RECON_STATUS_STYLES, countFinalizedInYear } from '@/components/reconciliations/helpers';
 import SmartStatementUploadCard from '@/components/reconciliations/SmartStatementUploadCard';
 import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
+import { AmountInput } from '@/components/transactions/AmountInput';
 import { inputClass, labelClass } from '@/components/transactions/constants';
-import { normalizeDecimalString, safeMoneyToMinorUnits, todayInTimezone } from '@/components/transactions/helpers';
+import { safeMoneyToMinorUnits, todayInTimezone } from '@/components/transactions/helpers';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getCsrfHeaders } from '@/lib/csrf';
-import { CURRENCY_MAP, formatMoney, getCurrencyMeta } from '@/lib/money';
+import { CURRENCY_MAP, formatMoney, getCurrencyMeta, parseDecimalInput } from '@/lib/money';
+import { readMachineJson, requestErrorMessage } from '@/lib/requestError';
 import {
     canClosePeriod,
     canManageAccounts,
@@ -154,6 +156,9 @@ export default function ReconciliationsIndex({
         [reconciliations, accountId, closedThrough],
     );
 
+    // An account keeps its currency from its first reconciliation on.
+    const canChangeCurrency = !reconciliations.some((r) => r.financial_account_id === editingFa?.id);
+
     const openCreateFinancialAccount = () => {
         setEditingFa(null);
         setFaAccountId(linkableCoaAccounts[0]?.id ?? '');
@@ -189,6 +194,7 @@ export default function ReconciliationsIndex({
                       name: faName.trim(),
                       institution_name: faInstitution.trim() || null,
                       account_mask: faMask.trim() || null,
+                      ...(canChangeCurrency ? { currency_code: faCurrency } : {}),
                   }
                 : {
                       account_id: faAccountId,
@@ -208,12 +214,12 @@ export default function ReconciliationsIndex({
                 },
                 body: JSON.stringify(payload),
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            await readMachineJson(res);
             setFaModalOpen(false);
             showToast(editingFa ? 'Financial account updated' : 'Financial account linked', { icon: 'success' });
             router.reload({ preserveUrl: true });
-        } catch {
-            showToast('Could not save financial account', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not save financial account'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -232,6 +238,8 @@ export default function ReconciliationsIndex({
         return map;
     }, [reconciliations, activeYear]);
 
+    const statementEndingBalance = parseDecimalInput(endingBalance, { allowNegative: true });
+
     const handleStartReconciliation = async (e: React.FormEvent) => {
         e.preventDefault();
         if (
@@ -240,7 +248,7 @@ export default function ReconciliationsIndex({
             selectedAccountOpenRecon ||
             !startDate ||
             !endDate ||
-            !endingBalance.trim()
+            !statementEndingBalance
         ) {
             return;
         }
@@ -258,16 +266,16 @@ export default function ReconciliationsIndex({
                     financial_account_id: accountId,
                     statement_start_date: startDate,
                     statement_end_date: endDate,
-                    statement_ending_balance: normalizeDecimalString(endingBalance),
+                    statement_ending_balance: statementEndingBalance,
                 }),
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            await readMachineJson(res);
             setStartOpen(false);
             setEndingBalance('');
             showToast('Reconciliation session started', { icon: 'success' });
             router.reload({ preserveUrl: true });
-        } catch {
-            showToast('Could not start reconciliation', { icon: 'error' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not start reconciliation'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -372,7 +380,7 @@ export default function ReconciliationsIndex({
         return <span className="inline-block h-2 w-2 rounded-full bg-slate-200 dark:bg-slate-700" />;
     };
 
-    const completedCount = reconciliations.filter((r) => r.status === 'completed').length;
+    const completedCount = countFinalizedInYear(reconciliations, activeYear);
     const inProgressCount = reconciliations.filter((r) => r.status === 'in_progress').length;
 
     return (
@@ -739,15 +747,13 @@ export default function ReconciliationsIndex({
                         <label htmlFor="recon-balance" className={labelClass}>
                             Statement Ending Balance *
                         </label>
-                        <input
+                        <AmountInput
                             id="recon-balance"
-                            type="text"
-                            inputMode="decimal"
                             value={endingBalance}
-                            onChange={(e) => setEndingBalance(e.target.value.replace(/[^0-9.-]/g, ''))}
+                            onChange={setEndingBalance}
+                            allowNegative
                             placeholder="0.00"
                             required
-                            className={`${inputClass} tabular-figures font-mono`}
                         />
                     </div>
                     {selectedAccountOpenRecon && (
@@ -768,7 +774,7 @@ export default function ReconciliationsIndex({
                         <button
                             type="submit"
                             disabled={
-                                isBusy || !accountId || Boolean(selectedAccountOpenRecon) || !endingBalance.trim()
+                                isBusy || !accountId || Boolean(selectedAccountOpenRecon) || !statementEndingBalance
                             }
                             className="cursor-pointer rounded-lg bg-[var(--color-app-header-teal)] px-4 py-2 text-sm font-semibold text-white hover:bg-[#248f82] disabled:cursor-not-allowed disabled:opacity-50"
                         >
@@ -855,25 +861,27 @@ export default function ReconciliationsIndex({
                             />
                         </div>
                     </div>
-                    {!editingFa && (
+                    {canChangeCurrency && (
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div>
-                                <label htmlFor="fa-kind" className={labelClass}>
-                                    Account Kind *
-                                </label>
-                                <select
-                                    id="fa-kind"
-                                    value={faKind}
-                                    onChange={(e) => setFaKind(e.target.value as FinancialAccountKind)}
-                                    className={inputClass}
-                                >
-                                    {ACCOUNT_KINDS.map((k) => (
-                                        <option key={k.value} value={k.value}>
-                                            {k.label}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
+                            {!editingFa && (
+                                <div>
+                                    <label htmlFor="fa-kind" className={labelClass}>
+                                        Account Kind *
+                                    </label>
+                                    <select
+                                        id="fa-kind"
+                                        value={faKind}
+                                        onChange={(e) => setFaKind(e.target.value as FinancialAccountKind)}
+                                        className={inputClass}
+                                    >
+                                        {ACCOUNT_KINDS.map((k) => (
+                                            <option key={k.value} value={k.value}>
+                                                {k.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
                             <div>
                                 <label htmlFor="fa-curr" className={labelClass}>
                                     Currency
@@ -884,6 +892,7 @@ export default function ReconciliationsIndex({
                                     onChange={(e) => setFaCurrency(e.target.value)}
                                     className={inputClass}
                                 >
+                                    {!CURRENCY_MAP[faCurrency] && <option value={faCurrency}>{faCurrency}</option>}
                                     {CURRENCY_OPTIONS.map((c) => (
                                         <option key={c.code} value={c.code}>
                                             {c.code}

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::accounting::reconciliation::{
-    ExtractedStatementLineDisposition, ExtractedStatementLineInput, ReconciliationService,
+    ExtractedStatementLineDisposition, ExtractedStatementLineInput, ReconciliationService, statement_line_amount,
 };
 use crate::batch_item;
 use crate::events::{ReconciliationUpdated, now_iso8601};
@@ -77,6 +77,7 @@ struct EnvelopeRow {
 
 #[derive(db::FromRow)]
 struct FinancialAccountRow {
+    account_kind: String,
     currency_code: String,
 }
 
@@ -148,11 +149,12 @@ struct BridgeCommitKeyInput<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CommitRowContext {
+struct CommitRowContext<'a> {
     workspace_id: Uuid,
     envelope_id: Uuid,
     reconciliation_id: Uuid,
     extraction_id: Uuid,
+    account_kind: &'a str,
 }
 
 pub struct StagedReconciliationCommitService;
@@ -214,15 +216,22 @@ impl StagedReconciliationCommitService {
         };
 
         // Legacy extraction commit locks its extraction row before the account-scope token.
-        // Take the minimum child-reference lock in that same position; otherwise the late
-        // foreign-key check on statement_lines.extraction_id would invert token/extraction order.
-        db::query!(
-            "SELECT id FROM statement_extractions
+        // Take the lock in that same position; otherwise the late foreign-key check on
+        // statement_lines.extraction_id would invert token/extraction order.
+        let statement_reconciliation_id = db::query!(
+            "SELECT reconciliation_id FROM statement_extractions
              WHERE workspace_id = {workspace_id} AND id = {extraction_id}
-             FOR KEY SHARE"
+             FOR NO KEY UPDATE"
         )
-        .statement()
-        .await?;
+        .scalar::<Option<Uuid>>()
+        .await?
+        .flatten();
+        if statement_reconciliation_id.is_some_and(|taken_by| taken_by != reconciliation_id) {
+            return Err(laravel::abort_with(
+                laravel::http::StatusCode::CONFLICT,
+                "This statement already belongs to another reconciliation of this account.",
+            ));
+        }
         lock_financial_account_scope(workspace_id, financial_account_id).await?;
         let reconciliation: Option<ReconciliationRow> = db::query!(
             "SELECT financial_account_id, status, statement_start_date, statement_end_date
@@ -289,7 +298,7 @@ impl StagedReconciliationCommitService {
             ));
         }
         let account: Option<FinancialAccountRow> = db::query!(
-            "SELECT currency_code FROM financial_accounts
+            "SELECT account_kind, currency_code FROM financial_accounts
              WHERE workspace_id = {workspace_id} AND id = {financial_account_id}"
         )
         .select_one_as()
@@ -343,6 +352,13 @@ impl StagedReconciliationCommitService {
         }
         rows.sort_by_key(|row| (row.row_index, row.id));
 
+        let context = CommitRowContext {
+            workspace_id,
+            envelope_id,
+            reconciliation_id,
+            extraction_id,
+            account_kind: &account.account_kind,
+        };
         let mut retry_rows = Vec::new();
         let mut replay_results = Vec::new();
         for row in rows {
@@ -385,7 +401,7 @@ impl StagedReconciliationCommitService {
                             "staged reconciliation commit replay statement-line linkage is missing",
                         ));
                     };
-                    if !statement_line_matches_terminal_replay(&line, &row, bbox, reconciliation_id, extraction_id) {
+                    if !statement_line_matches_terminal_replay(context, &line, &row, bbox) {
                         return Err(laravel::Error::msg(
                             "staged reconciliation commit replay statement-line linkage diverged",
                         ));
@@ -431,12 +447,6 @@ impl StagedReconciliationCommitService {
 
         retry_rows.sort_by_key(|(row, _, _)| row.row_index);
         transition_rows_to_commit_in_progress(workspace_id, envelope_id, &retry_rows, actor).await?;
-        let context = CommitRowContext {
-            workspace_id,
-            envelope_id,
-            reconciliation_id,
-            extraction_id,
-        };
         let committed_results = commit_rows_batched(
             context,
             &reconciliation,
@@ -449,6 +459,18 @@ impl StagedReconciliationCommitService {
         let mut results = replay_results;
         results.extend(committed_results);
         results.sort_by_key(|result| (result.row, result.item_id));
+        let has_lines = results
+            .iter()
+            .any(|row| row.outcome != StagedReconciliationRowOutcome::Failed);
+        if has_lines && statement_reconciliation_id.is_none() {
+            db::query!(
+                "UPDATE statement_extractions
+                 SET reconciliation_id = {reconciliation_id}, updated_at = now()
+                 WHERE workspace_id = {workspace_id} AND id = {extraction_id}"
+            )
+            .update()
+            .await?;
+        }
         let count = |outcome| results.iter().filter(|row| row.outcome == outcome).count();
         Ok(StagedReconciliationCommitResult {
             envelope_id,
@@ -539,12 +561,16 @@ fn validate_current_row_shape(
     Ok(())
 }
 
-fn extracted_statement_input(row: &BridgeItemRow, bbox: Option<[i32; 4]>) -> ExtractedStatementLineInput {
+fn extracted_statement_input(
+    row: &BridgeItemRow,
+    bbox: Option<[i32; 4]>,
+    account_kind: &str,
+) -> ExtractedStatementLineInput {
     ExtractedStatementLineInput {
         transaction_date: row.transaction_date,
         description: row.description.clone(),
         reference: row.reference.clone(),
-        amount: row.amount.clone(),
+        amount: statement_line_amount(account_kind, row.amount.clone()),
         external_id: row.external_line_id.clone(),
         bbox,
         page: row.page,
@@ -556,23 +582,25 @@ fn extracted_statement_input(row: &BridgeItemRow, bbox: Option<[i32; 4]>) -> Ext
 }
 
 fn statement_line_matches_terminal_replay(
+    context: CommitRowContext<'_>,
     line: &StatementLineReplayRow,
     row: &BridgeItemRow,
     bbox: Option<[i32; 4]>,
-    reconciliation_id: Uuid,
-    extraction_id: Uuid,
 ) -> bool {
-    let expected = extracted_statement_input(row, bbox);
-    line.reconciliation_id == reconciliation_id
+    let expected = extracted_statement_input(row, bbox, context.account_kind);
+    // A card line can be stored with its printed sign. It is still the line of this row, so it is not added again.
+    let same_amount =
+        line.amount == expected.amount || (context.account_kind == "credit_card" && line.amount == row.amount);
+    line.reconciliation_id == context.reconciliation_id
         && line.transaction_date == expected.transaction_date
         && line.description == expected.description.trim()
         && line.reference == expected.reference
-        && line.amount == expected.amount
+        && same_amount
         && line.external_id == expected.external_id
         && line.bbox == expected.bbox.map(|bbox| json!(bbox))
         && line.page == expected.page
         && line.confidence == Some(expected.confidence)
-        && line.extraction_id == Some(extraction_id)
+        && line.extraction_id == Some(context.extraction_id)
 }
 
 type RetryRow = (BridgeItemRow, Option<[i32; 4]>, String);
@@ -717,7 +745,7 @@ fn validate_batch_service_shape(
 }
 
 async fn commit_rows_batched(
-    context: CommitRowContext,
+    context: CommitRowContext<'_>,
     reconciliation: &ReconciliationRow,
     books_closed_through: Option<Date>,
     retry_rows: Vec<RetryRow>,
@@ -748,7 +776,7 @@ async fn commit_rows_batched(
 }
 
 async fn commit_rows_batch_fast(
-    context: CommitRowContext,
+    context: CommitRowContext<'_>,
     retry_rows: &[RetryRow],
     actor: IngestionActor,
     financial_account_id: Uuid,
@@ -786,7 +814,7 @@ async fn commit_rows_batch_fast(
             transaction_date: row.transaction_date,
             description: row.description.trim().to_string(),
             reference: row.reference.clone(),
-            amount: row.amount.clone(),
+            amount: statement_line_amount(context.account_kind, row.amount.clone()),
             external_id: row.external_line_id.clone(),
             bbox: bbox.map(|bbox| json!(bbox)),
             page: row.page,
@@ -900,7 +928,7 @@ async fn commit_rows_batch_fast(
 }
 
 async fn insert_batch_success_events(
-    context: CommitRowContext,
+    context: CommitRowContext<'_>,
     results: &[StagedReconciliationCommitRowResult],
     actor: IngestionActor,
 ) -> laravel::Result<()> {
@@ -971,14 +999,14 @@ async fn insert_batch_success_events(
 }
 
 async fn commit_one_row(
-    context: CommitRowContext,
+    context: CommitRowContext<'_>,
     row: BridgeItemRow,
     bbox: Option<[i32; 4]>,
     commit_key: String,
     actor: IngestionActor,
 ) -> laravel::Result<StagedReconciliationCommitRowResult> {
     let row_index = row_index_usize(row.row_index)?;
-    let input = extracted_statement_input(&row, bbox);
+    let input = extracted_statement_input(&row, bbox, context.account_kind);
 
     let service_result = batch_item::run(ReconciliationService::add_extracted_statement_lines_with_outcomes(
         context.workspace_id,

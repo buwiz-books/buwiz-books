@@ -39,14 +39,23 @@ export async function postWorkspaceJson<T>(
         headers: getJsonHeaders(),
         body: JSON.stringify(body),
     });
-    if (!response.ok) {
-        let message = response.statusText || `Request failed with HTTP ${response.status}`;
-        const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
-        if (typeof body?.message === 'string' && body.message.trim()) message = body.message;
-        if (response.status === 403) {
-            message = forbiddenMessage;
-        }
-        throw new ApiRequestError(response.status, message);
-    }
+    if (!response.ok) throw await refusal(response, forbiddenMessage);
     return (await response.json()) as T;
+}
+
+export async function deleteFromWorkspace(slug: string, path: string, forbiddenMessage: string): Promise<void> {
+    const response = await fetch(workspacePath(slug, path), {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: getJsonHeaders(),
+    });
+    if (!response.ok) throw await refusal(response, forbiddenMessage);
+}
+
+async function refusal(response: Response, forbiddenMessage: string): Promise<ApiRequestError> {
+    if (response.status === 403) return new ApiRequestError(response.status, forbiddenMessage);
+    let message = response.statusText || `Request failed with HTTP ${response.status}`;
+    const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+    if (typeof body?.message === 'string' && body.message.trim()) message = body.message;
+    return new ApiRequestError(response.status, message);
 }

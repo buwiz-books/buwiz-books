@@ -6,6 +6,11 @@ use laravel::db;
 use laravel::hash;
 use laravel::str::{self, Uuid};
 
+#[path = "support/external_database.rs"]
+mod external_database;
+use external_database::finish_once_waited_for;
+use external_database::raw_postgres::PgConnection;
+
 async fn create_user(name: &str, email: &str) -> laravel::Result<User> {
     let pw = hash::make("password123").await?;
     db::query!(
@@ -120,8 +125,72 @@ async fn five_role_rbac_policy_matrix_enforces_all_permissions(_app: Application
 }
 
 #[laravel::test]
+async fn role_changes_and_removals_are_logged(app: Application) -> laravel::Result<()> {
+    let owner = create_user("Owner", "owner@rbac.test").await?;
+    let colleague = create_user("Colleague", "colleague@rbac.test").await?;
+    let (ws, _) = create_workspace_with_owner("logged-members", &owner).await?;
+    let (member_id, ws_id, user_id) = (str::uuid(), ws.id, colleague.id as i64);
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({member_id}, {ws_id}, {user_id}, 'admin')"
+    )
+    .insert()
+    .await?;
+
+    let member = format!("/w/logged-members/members/{member_id}");
+    for role in ["viewer", "viewer"] {
+        app.patch(&member)
+            .acting_as(&owner)
+            .json(json!({ "role": role }))
+            .await
+            .assert_ok();
+    }
+    app.delete(&member).acting_as(&owner).await.assert_ok();
+
+    app.assert_database_count("activity_logs", 2).await;
+    for (action, metadata) in [
+        (
+            "member.role_changed",
+            json!({ "user_id": user_id, "from": "admin", "to": "viewer" }),
+        ),
+        ("member.removed", json!({ "user_id": user_id, "role": "viewer" })),
+    ] {
+        app.assert_database_has(
+            "activity_logs",
+            json!({
+                "workspace_id": ws_id,
+                "actor_user_id": owner.id,
+                "action": action,
+                "entity_type": "workspace_member",
+                "entity_id": member_id,
+                "metadata": metadata,
+            }),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unknown_role_is_refused_with_the_reason(app: Application) -> laravel::Result<()> {
+    let owner = create_user("Owner", "owner@rbac.test").await?;
+    let (_, member_id) = create_workspace_with_owner("unknown-role", &owner).await?;
+    for request in [
+        app.patch(format!("/w/unknown-role/members/{member_id}"))
+            .json(json!({ "role": "boss" })),
+        app.post("/w/unknown-role/invitations")
+            .json(json!({ "email": "boss@rbac.test", "role": "boss" })),
+    ] {
+        let refused = request.acting_as(&owner).await;
+        refused.assert_status(422);
+        assert_eq!(refused.json()["message"], "Invalid workspace role");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn last_owner_protection_blocks_demotion_and_removal_at_app_and_db_layers(
-    _app: Application,
+    app: Application,
 ) -> laravel::Result<()> {
     let owner1 = create_user("Sole Owner", "sole-owner@rbac.test").await?;
     let owner2 = create_user("Second Owner", "second-owner@rbac.test").await?;
@@ -133,6 +202,16 @@ async fn last_owner_protection_blocks_demotion_and_removal_at_app_and_db_layers(
             .await
             .is_err()
     );
+
+    // The person who tries it gets the reason
+    let member = format!("/w/last-owner-guard/members/{owner1_member_id}");
+    for request in [app.patch(&member).json(json!({ "role": "admin" })), app.delete(&member)] {
+        let refused = request.acting_as(&owner1).await;
+        refused.assert_status(422);
+        assert_eq!(refused.json()["message"], "Workspace must retain at least one owner");
+    }
+    app.assert_database_has("workspace_members", json!({ "id": owner1_member_id, "role": "owner" }))
+        .await;
 
     // Postgres trigger rejects direct SQL demotion of sole owner
     let demote_err = db::query!("UPDATE workspace_members SET role = 'admin' WHERE id = {owner1_member_id}")
@@ -163,4 +242,44 @@ async fn last_owner_protection_blocks_demotion_and_removal_at_app_and_db_layers(
         .await?;
 
     Ok(())
+}
+
+#[laravel::test]
+async fn two_owners_who_leave_at_the_same_moment_keep_one_owner(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("last_owner").await?;
+    let mut colleague = PgConnection::connect(&external_database::database_url(&database)?).await?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            for (slug, leave) in [("both-step-down", "demote"), ("both-go", "remove")] {
+                let first = create_user("First", &format!("first@{slug}.test")).await?;
+                let second = create_user("Second", &format!("second@{slug}.test")).await?;
+                let (ws, first_member) = create_workspace_with_owner(slug, &first).await?;
+                let (second_member, ws_id, second_id) = (str::uuid(), ws.id, second.id as i64);
+                db::query!(
+                    "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+                     VALUES ({second_member}, {ws_id}, {second_id}, 'owner')"
+                )
+                .insert()
+                .await?;
+
+                let step_down = format!("UPDATE workspace_members SET role = 'admin' WHERE id = '{second_member}'");
+                colleague.batch(&format!("BEGIN; {step_down}")).await?;
+                let member = format!("/w/{slug}/members/{first_member}");
+                let request = if leave == "demote" {
+                    app.patch(&member).json(json!({ "role": "admin" }))
+                } else {
+                    app.delete(&member)
+                };
+                let (refused, committed) =
+                    tokio::join!(request.acting_as(&first), finish_once_waited_for(&mut colleague, 1, ""),);
+                committed?;
+                assert_eq!(refused.status(), 422, "{leave}: {}", refused.text());
+                assert_eq!(refused.json()["message"], "Workspace must retain at least one owner");
+            }
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
 }

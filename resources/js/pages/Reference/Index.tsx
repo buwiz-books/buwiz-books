@@ -8,6 +8,7 @@ import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getCsrfHeaders } from '@/lib/csrf';
 import { CURRENCY_MAP } from '@/lib/money';
+import { readMachineJson, requestErrorMessage } from '@/lib/requestError';
 import {
     canDraftJournals,
     canManageAccounts,
@@ -126,8 +127,7 @@ export default function ReferenceIndex({
                     address: partyAddress.trim() || null,
                 }),
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = (await res.json()) as { party?: PartyItem };
+            const data = await readMachineJson<{ party?: PartyItem }>(res);
             if (data.party) {
                 setPartyList((prev) => [...prev, data.party as PartyItem].sort((a, b) => a.name.localeCompare(b.name)));
             }
@@ -138,8 +138,8 @@ export default function ReferenceIndex({
             setPartyPhone('');
             setPartyAddress('');
             setPartyModalOpen(false);
-        } catch {
-            showToast('Could not create party', { icon: 'error' });
+        } catch (error) {
+            showToast(requestErrorMessage(error, 'Could not create party'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -164,8 +164,7 @@ export default function ReferenceIndex({
                     name: dimName.trim(),
                 }),
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = (await res.json()) as { dimension?: DimensionItem };
+            const data = await readMachineJson<{ dimension?: DimensionItem }>(res);
             if (data.dimension) {
                 setDimensionList((prev) => [...prev, data.dimension as DimensionItem]);
             }
@@ -173,8 +172,8 @@ export default function ReferenceIndex({
             setDimCode('');
             setDimName('');
             setDimModalOpen(false);
-        } catch {
-            showToast('Could not create dimension (check unique code)', { icon: 'error' });
+        } catch (error) {
+            showToast(requestErrorMessage(error, 'Could not create dimension'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }
@@ -206,8 +205,7 @@ export default function ReferenceIndex({
                     source: rateSource,
                 }),
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = (await res.json()) as { exchange_rate?: ExchangeRateItem };
+            const data = await readMachineJson<{ exchange_rate?: ExchangeRateItem }>(res);
             if (data.exchange_rate) {
                 const saved = data.exchange_rate;
                 setRateList((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
@@ -215,8 +213,8 @@ export default function ReferenceIndex({
             showToast(`Saved ${fromCurrency} → ${toCurrency} rate (${normalized})`, { icon: 'success' });
             setRateValue('');
             setRateModalOpen(false);
-        } catch {
-            showToast('Could not save exchange rate', { icon: 'error' });
+        } catch (error) {
+            showToast(requestErrorMessage(error, 'Could not save exchange rate'), { icon: 'error' });
         } finally {
             setIsBusy(false);
         }

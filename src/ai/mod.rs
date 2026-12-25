@@ -4,6 +4,7 @@
 
 pub mod decision;
 pub mod errors;
+pub mod mask;
 pub mod providers;
 pub mod request;
 pub mod usage;

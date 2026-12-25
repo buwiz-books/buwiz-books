@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useTheme } from '@/components/ThemeContext';
-import { birCategoryOptions, subtypeOptions, SUBTYPE_OPTIONS_BY_TYPE, VAT_CLASSIFICATION_OPTIONS } from '@/lib/coa';
+import {
+    birCategoryOptions,
+    subtypeLabel,
+    subtypeOptions,
+    SUBTYPE_OPTIONS_BY_TYPE,
+    VAT_CLASSIFICATION_OPTIONS,
+} from '@/lib/coa';
 import type { AccountType, BirTaxMetadata, VatClassification } from '@/types/books';
 import { ICON_NAMES, ICON_PATHS } from './icons';
 
@@ -19,7 +24,6 @@ export interface CategoryFormData extends BirTaxMetadata {
     accountType: AccountType;
     subtype?: string;
     parentId?: string;
-    icon?: string;
 }
 
 interface CategoryFormProps {
@@ -29,6 +33,8 @@ interface CategoryFormProps {
     onCancel: () => void;
     onDeactivate?: () => void;
     isActive?: boolean;
+    /** The app itself needs a system category, so its name and parent stay and it cannot be deactivated. */
+    isSystem?: boolean;
     isLoading?: boolean;
     /** The Philippine tax labels. Hidden values stay as they are when the category is saved. */
     showTaxLabels: boolean;
@@ -335,7 +341,6 @@ const SubtypePicker: React.FC<{
         }
     };
 
-    const selected = options.find((o) => o.value === value);
     const selectedIcon = value ? SUBTYPE_ICONS[value] : null;
 
     return (
@@ -353,9 +358,7 @@ const SubtypePicker: React.FC<{
                                 {renderIconSvg(selectedIcon, 20)}
                             </span>
                         )}
-                        <span style={{ opacity: selected ? 1 : 0.5 }}>
-                            {selected ? selected.label : 'Select subtype...'}
-                        </span>
+                        <span style={{ opacity: value ? 1 : 0.5 }}>{subtypeLabel(value) || 'Select subtype...'}</span>
                     </span>
                     <svg
                         width="14"
@@ -647,90 +650,22 @@ const ParentCategoryPicker: React.FC<{
     );
 };
 
-const IconPicker: React.FC<{
-    value: string;
-    onChange: (val: string) => void;
-}> = ({ value, onChange }) => {
-    const [open, setOpen] = useState(false);
-    const [search, setSearch] = useState('');
-    const ref = useRef<HTMLDivElement>(null);
-    const { resolved } = useTheme();
-    const isDark = resolved === 'dark';
+/** What a chosen parent changes in the form. Only a new category takes the type and the subtype of its parent. */
+export function fieldsFromParent(
+    parent: ParentCategoryOption | undefined,
+    isEditMode: boolean,
+): Pick<ParentCategoryOption, 'accountType' | 'subtype'> {
+    return parent && !isEditMode ? { accountType: parent.accountType, subtype: parent.subtype } : {};
+}
 
-    useEffect(() => {
-        const handler = (e: MouseEvent) => {
-            if (ref.current && !ref.current.contains(e.target as Node)) {
-                setOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handler);
-        return () => document.removeEventListener('mousedown', handler);
-    }, []);
-
-    const hasIcon = value && ICON_PATHS[value];
-    const filtered = search
-        ? iconLibrary.filter(
-              (i) =>
-                  i.label.toLowerCase().includes(search.toLowerCase()) ||
-                  i.id.toLowerCase().includes(search.toLowerCase()),
-          )
-        : iconLibrary;
-
-    return (
-        <div ref={ref} className="relative">
-            <button
-                type="button"
-                aria-label="Choose category icon"
-                onClick={() => setOpen(!open)}
-                className="flex w-auto min-w-[56px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white p-2 text-sm text-[var(--color-app-text-navy)] transition-colors focus:border-[var(--color-app-header-teal)] focus:outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
-            >
-                {hasIcon ? renderIconSvg(value) : <span className="opacity-40">?</span>}
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d={open ? 'M18 15l-6-6-6 6' : 'M6 9l6 6 6-6'} />
-                </svg>
-            </button>
-
-            {open && (
-                <div
-                    className="absolute top-full left-0 z-[200] mt-1 w-[240px] rounded-[10px] border border-gray-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-800"
-                    style={{
-                        boxShadow: isDark ? '0 10px 40px rgba(0,0,0,0.4)' : '0 10px 40px rgba(0,0,0,0.18)',
-                    }}
-                >
-                    <input
-                        type="text"
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Find icon..."
-                        className="mb-2 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-base text-[var(--color-app-text-navy)] transition-colors focus:border-[var(--color-app-header-teal)] focus:outline-none sm:text-[0.8rem] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
-                        autoFocus
-                    />
-                    <div className="grid max-h-[180px] grid-cols-5 gap-1 overflow-y-auto">
-                        {filtered.map((icon) => (
-                            <button
-                                key={icon.id}
-                                type="button"
-                                title={icon.label}
-                                onClick={() => {
-                                    onChange(icon.id);
-                                    setOpen(false);
-                                    setSearch('');
-                                }}
-                                className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg transition-colors ${
-                                    value === icon.id
-                                        ? 'border-2 border-[#2a9d8f] bg-[#e0f2f1] text-[#32497f] dark:bg-[#1a332f] dark:text-teal-300'
-                                        : 'border border-transparent bg-transparent text-[#32497f] hover:bg-[#f0f1f3] dark:text-slate-400 dark:hover:bg-slate-700'
-                                }`}
-                            >
-                                {renderIconSvg(icon.id)}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            )}
-        </div>
-    );
-};
+/** The parents to choose from. The account type of a saved category is fixed, and its parent must have the same one. */
+export function parentChoices(
+    parents: ParentCategoryOption[],
+    category?: { id?: string; accountType: AccountType },
+): ParentCategoryOption[] {
+    if (!category?.id) return parents;
+    return parents.filter((p) => p.id !== category.id && p.accountType === category.accountType);
+}
 
 export const CategoryForm: React.FC<CategoryFormProps> = ({
     parentCategories,
@@ -739,11 +674,11 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
     onCancel,
     onDeactivate,
     isActive = true,
+    isSystem = false,
     isLoading = false,
     showTaxLabels,
 }) => {
     const isEditMode = !!initialData?.id;
-    const isRootCategory = isEditMode && !initialData?.parentId;
 
     const [name, setName] = useState(initialData?.name ?? '');
     const [accountNumber, setAccountNumber] = useState(initialData?.accountNumber ?? '');
@@ -751,7 +686,6 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
     const [accountType, setAccountType] = useState<AccountType>(initialData?.accountType ?? 'asset');
     const [subtype, setSubtype] = useState(initialData?.subtype ?? '');
     const [parentId, setParentId] = useState(initialData?.parentId ?? '');
-    const [icon, setIcon] = useState(initialData?.icon ?? 'Bank');
 
     const [birIncomeCategory, setBirIncomeCategory] = useState(initialData?.bir_income_category ?? '');
     const [vatClassification, setVatClassification] = useState<VatClassification | ''>(
@@ -759,6 +693,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
     );
     const [isVatExempt, setIsVatExempt] = useState(Boolean(initialData?.is_vat_exempt));
     const [defaultAtcCode, setDefaultAtcCode] = useState(initialData?.default_atc_code ?? '');
+    const hasVat = vatClassification === 'vatable' || vatClassification === 'zero_rated';
     const isIncome = accountType === 'revenue' || accountType === 'other_income';
     const [showBirSection, setShowBirSection] = useState(() =>
         Boolean(
@@ -778,7 +713,6 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
             setAccountType(initialData.accountType);
             setSubtype(initialData.subtype ?? '');
             setParentId(initialData.parentId ?? '');
-            setIcon(initialData.icon ?? 'Bank');
             setBirIncomeCategory(initialData.bir_income_category ?? '');
             setVatClassification(initialData.vat_classification ?? '');
             setIsVatExempt(Boolean(initialData.is_vat_exempt));
@@ -802,12 +736,8 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
     );
 
     const filteredParents = useMemo(
-        () =>
-            parentCategories.filter((p) => {
-                if (initialData?.id && p.id === initialData.id) return false;
-                return true;
-            }),
-        [parentCategories, initialData?.id],
+        () => parentChoices(parentCategories, initialData),
+        [parentCategories, initialData?.id, initialData?.accountType],
     );
 
     const handleSubmit = (e: React.FormEvent) => {
@@ -819,10 +749,9 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
             accountType,
             subtype: subtype || undefined,
             parentId: parentId || undefined,
-            icon,
             bir_income_category: birIncomeCategory || null,
             vat_classification: vatClassification || null,
-            is_vat_exempt: isVatExempt,
+            is_vat_exempt: isVatExempt && !hasVat,
             default_atc_code: defaultAtcCode.trim().toUpperCase() || null,
         });
     };
@@ -862,28 +791,23 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                             onChange={(e) => setName(e.target.value)}
                             placeholder="Enter category name..."
                             required
-                            disabled={isRootCategory}
-                            className={`${inputClass} ${isRootCategory ? 'cursor-not-allowed opacity-70' : ''}`}
-                            title={isRootCategory ? 'Root category names cannot be changed' : undefined}
+                            disabled={isSystem}
+                            className={`${inputClass} ${isSystem ? 'cursor-not-allowed opacity-70' : ''}`}
+                            title={isSystem ? 'System category names cannot be changed' : undefined}
                         />
                     </div>
 
-                    {(!isEditMode || !isRootCategory) && (
+                    {!isSystem && (
                         <div>
                             <label className={labelClass}>Parent Category</label>
                             <ParentCategoryPicker
                                 value={parentId}
                                 onChange={(newParentId) => {
                                     setParentId(newParentId);
-                                    if (newParentId) {
-                                        const selectedParent = parentCategories.find((p) => p.id === newParentId);
-                                        if (selectedParent?.accountType) {
-                                            handleTypeChange(selectedParent.accountType);
-                                        }
-                                        if (selectedParent?.subtype) {
-                                            setSubtype(selectedParent.subtype);
-                                        }
-                                    }
+                                    const parent = parentCategories.find((p) => p.id === newParentId);
+                                    const taken = fieldsFromParent(parent, isEditMode);
+                                    if (taken.accountType) handleTypeChange(taken.accountType);
+                                    if (taken.subtype) setSubtype(taken.subtype);
                                 }}
                                 parents={filteredParents}
                             />
@@ -899,33 +823,34 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                         />
                     </div>
 
-                    {(!isEditMode || !isRootCategory) && (
-                        <div>
-                            <label className={labelClass}>Subtype</label>
-                            <SubtypePicker value={subtype} onChange={setSubtype} options={availableSubtypes} />
-                        </div>
-                    )}
+                    <div>
+                        <label className={labelClass}>Subtype</label>
+                        <SubtypePicker value={subtype} onChange={setSubtype} options={availableSubtypes} />
+                    </div>
 
-                    <div className="flex gap-3">
-                        <div className="shrink-0">
-                            <label className={labelClass}>Icon</label>
-                            <IconPicker value={icon} onChange={setIcon} />
-                        </div>
-                        <div className="flex-1">
-                            <label htmlFor="coa-number" className={labelClass}>
-                                Category Number{' '}
+                    <div>
+                        <label htmlFor="coa-number" className={labelClass}>
+                            Category Number{' '}
+                            {!isEditMode && (
                                 <span className="text-[10px] font-normal opacity-60">(auto-generated if empty)</span>
-                            </label>
-                            <input
-                                id="coa-number"
-                                type="text"
-                                value={accountNumber}
-                                onChange={(e) => setAccountNumber(e.target.value)}
-                                placeholder="Auto-generated"
-                                maxLength={16}
-                                className={`${inputClass} tabular-figures font-mono`}
-                            />
-                        </div>
+                            )}
+                        </label>
+                        <input
+                            id="coa-number"
+                            type="text"
+                            value={accountNumber}
+                            onChange={(e) => setAccountNumber(e.target.value)}
+                            placeholder="Auto-generated"
+                            maxLength={16}
+                            disabled={isEditMode}
+                            aria-describedby={isEditMode ? 'coa-number-note' : undefined}
+                            className={`${inputClass} tabular-figures font-mono ${isEditMode ? 'cursor-not-allowed opacity-70' : ''}`}
+                        />
+                        {isEditMode && (
+                            <p id="coa-number-note" className="mt-1 text-xs text-[var(--color-app-text-light)]">
+                                The number stays the same after the category is created.
+                            </p>
+                        )}
                     </div>
 
                     <div>
@@ -1006,9 +931,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                                             onChange={(e) => {
                                                 const val = e.target.value as VatClassification | '';
                                                 setVatClassification(val);
-                                                if (val === 'vat_exempt') {
-                                                    setIsVatExempt(true);
-                                                }
+                                                setIsVatExempt(val === 'vat_exempt');
                                             }}
                                             className={inputClass}
                                         >
@@ -1036,12 +959,15 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                                         />
                                     </div>
 
-                                    <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                                    <label
+                                        className={`flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300 ${hasVat ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                                    >
                                         <input
                                             type="checkbox"
-                                            checked={isVatExempt}
+                                            checked={isVatExempt && !hasVat}
                                             onChange={(e) => setIsVatExempt(e.target.checked)}
-                                            className="h-4 w-4 cursor-pointer rounded accent-[#2a9d8f]"
+                                            disabled={hasVat}
+                                            className="h-4 w-4 cursor-[inherit] rounded accent-[#2a9d8f]"
                                         />
                                         <span>VAT-Exempt Account</span>
                                     </label>
@@ -1055,7 +981,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                     <div className="bg-white px-4 pt-1 pb-4 dark:bg-slate-800">
                         <div
                             className={`overflow-hidden rounded-xl border bg-white dark:bg-slate-800 ${
-                                isRootCategory
+                                isSystem
                                     ? 'border-gray-100 dark:border-slate-700'
                                     : 'border-gray-200 dark:border-slate-600'
                             }`}
@@ -1063,17 +989,17 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                             <button
                                 type="button"
                                 className={`inline-flex w-full items-center justify-center border-none bg-white px-5 py-3 text-sm font-semibold transition-all dark:bg-slate-800 ${
-                                    isRootCategory
+                                    isSystem
                                         ? 'cursor-not-allowed text-gray-400 dark:text-slate-500'
                                         : isActive
                                           ? 'cursor-pointer text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30'
                                           : 'cursor-pointer text-green-600 hover:bg-green-50 dark:hover:bg-green-950/30'
                                 }`}
-                                disabled={isRootCategory}
-                                onClick={isRootCategory ? undefined : onDeactivate}
+                                disabled={isSystem}
+                                onClick={isSystem ? undefined : onDeactivate}
                                 title={
-                                    isRootCategory
-                                        ? 'Root categories cannot be deactivated'
+                                    isSystem
+                                        ? 'System categories cannot be deactivated'
                                         : isActive
                                           ? 'Deactivate this category'
                                           : 'Activate this category'

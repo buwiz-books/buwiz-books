@@ -1,6 +1,8 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::{Throttle, Timeout};
+use laravel::http::{Next, middleware};
 use laravel::prelude::*;
+use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
@@ -26,18 +28,18 @@ pub fn routes(route: &mut Router) {
             route.get("/login", auth::show_login);
             route
                 .post("/login", auth::login)
-                .middleware(Throttle::per_minute(10).bucket("auth-login"));
+                .middleware(throttle_by_network(10, "auth-login"));
             route.get("/login/otp", auth::show_login_code);
             route
                 .post("/login/otp", auth::request_otp)
-                .middleware(Throttle::per_minute(5).bucket("auth-otp-request"));
+                .middleware(throttle_by_network(5, "auth-otp-request"));
             route
                 .post("/login/otp/verify", auth::verify_otp)
-                .middleware(Throttle::per_minute(10).bucket("auth-otp-verify"));
+                .middleware(throttle_by_network(10, "auth-otp-verify"));
             route.get("/register", auth::show_register);
             route
                 .post("/register", auth::register)
-                .middleware(Throttle::per_minute(10).bucket("auth-register"));
+                .middleware(throttle_by_network(10, "auth-register"));
         });
     route
         .post("/logout", auth::logout)
@@ -51,17 +53,17 @@ pub fn routes(route: &mut Router) {
         .group(|route| {
             route
                 .post("/register", auth::register)
-                .middleware(Throttle::per_minute(10).bucket("auth-register"));
+                .middleware(throttle_by_network(10, "auth-register"));
             route
                 .post("/login", auth::login)
-                .middleware(Throttle::per_minute(10).bucket("auth-login"));
+                .middleware(throttle_by_network(10, "auth-login"));
             route.post("/logout", auth::logout);
             route
                 .post("/otp/request", auth::request_otp)
-                .middleware(Throttle::per_minute(5).bucket("auth-otp-request"));
+                .middleware(throttle_by_network(5, "auth-otp-request"));
             route
                 .post("/otp/verify", auth::verify_otp)
-                .middleware(Throttle::per_minute(10).bucket("auth-otp-verify"));
+                .middleware(throttle_by_network(10, "auth-otp-verify"));
             route.get("/me", auth::me).middleware(Authenticate);
         });
 
@@ -72,11 +74,11 @@ pub fn routes(route: &mut Router) {
             route.get("/forgot-password", password_links::create);
             route
                 .post("/forgot-password", password_links::store)
-                .middleware(Throttle::per_minute(5).bucket("auth-password-link"));
+                .middleware(throttle_by_network(5, "auth-password-link"));
             route.get("/reset-password/{token}", passwords::edit);
             route
                 .post("/reset-password", passwords::update)
-                .middleware(Throttle::per_minute(10).bucket("auth-password"));
+                .middleware(throttle_by_network(10, "auth-password"));
         });
 
     route.get("/invitations/{token}", invitations::show);
@@ -226,7 +228,8 @@ pub fn routes(route: &mut Router) {
             route.delete("/members/{member_id}", workspaces::members_destroy);
             route
                 .post("/invitations", invitations::store)
-                .middleware(require_verified_email);
+                .middleware(require_verified_email)
+                .middleware(Throttle::per_hour(20).and(Limit::per_day(100)).bucket("invitations"));
             route.delete("/invitations/{invitation_id}", invitations::destroy);
 
             route.get("/review", proposals::approval_center_page);
@@ -247,7 +250,9 @@ pub fn routes(route: &mut Router) {
             route.post("/proposals/{id}/reject", rule_feedback::reject_proposal);
             route
                 .post("/ingestion/uploads", ingestion::store_upload)
-                .middleware(laravel::http::middleware::LimitBody::megabytes(25));
+                .middleware(Throttle::per_minute(20).bucket("ingestion-upload"))
+                .middleware(laravel::http::middleware::LimitBody::megabytes(25))
+                .middleware(Timeout::after(2.minutes()));
             route.get("/migration", migration_batches::page);
             route.get("/migration/batches", migration_batches::index);
             route.get(
@@ -430,6 +435,11 @@ pub fn routes(route: &mut Router) {
             );
             route.get("/ingestion/envelopes", ingestion::envelopes_index);
             route.get("/ingestion/envelopes/{id}", ingestion::envelopes_show);
+            route.delete("/ingestion/envelopes/{id}", ingestion::envelopes_destroy);
+            route.post(
+                "/ingestion/envelopes/{id}/financial-account",
+                ingestion::envelopes_update_financial_account,
+            );
             route.get("/ingestion/items", ingestion::items_index);
             route.get("/ingestion/items/{id}", ingestion::items_show);
             route.get("/ingestion/items/{id}/feedback", rule_feedback::item_feedback);
@@ -454,20 +464,28 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/transactions/import/bank/commit", ledger_transfer::bank_import_commit)
                 .middleware(Timeout::after(2.minutes()));
-            route.post(
-                "/transactions/import/journals/validate",
-                ledger_transfer::journal_import_validate,
-            );
-            route.post(
-                "/transactions/import/journals/commit",
-                ledger_transfer::journal_import_commit,
-            );
+            route
+                .post(
+                    "/transactions/import/journals/validate",
+                    ledger_transfer::journal_import_validate,
+                )
+                .middleware(Timeout::after(2.minutes()));
+            route
+                .post(
+                    "/transactions/import/journals/commit",
+                    ledger_transfer::journal_import_commit,
+                )
+                .middleware(Timeout::after(2.minutes()));
             route.get("/transactions/grouped/{account_id}", transactions::grouped_page);
             route.get("/transactions/create", transactions::create);
             route.get("/transactions/new", transactions::create);
             route.post("/transactions/batch", transactions::batch);
-            route.patch("/transactions/batch", ledger_batch::batch_update);
-            route.delete("/transactions/batch", ledger_batch::batch_delete);
+            route
+                .patch("/transactions/batch", ledger_batch::batch_update)
+                .middleware(Timeout::after(2.minutes()));
+            route
+                .delete("/transactions/batch", ledger_batch::batch_delete)
+                .middleware(Timeout::after(2.minutes()));
             route.post("/transactions/match/preview", ledger_batch::match_preview);
             route.post("/transactions/match", ledger_batch::match_confirm);
             route.post("/transactions", transactions::store);
@@ -492,6 +510,7 @@ pub fn routes(route: &mut Router) {
             );
             route.post("/accounts", accounts::store);
             route.put("/accounts/{id}", accounts::update);
+            route.put("/accounts/{id}/active", accounts::active_update);
             route.delete("/accounts/{id}", accounts::destroy);
 
             route.get("/category-mappings", accounts::mappings_index);
@@ -518,7 +537,9 @@ pub fn routes(route: &mut Router) {
             route.post("/reconciliations", reconciliations::store);
             route
                 .post("/reconciliations/smart-upload", reconciliations::smart_upload)
-                .middleware(laravel::http::middleware::LimitBody::megabytes(22));
+                .middleware(Throttle::per_minute(20).bucket("smart-upload"))
+                .middleware(laravel::http::middleware::LimitBody::megabytes(22))
+                .middleware(Timeout::after(2.minutes()));
             route.get("/reconciliations/extractions/{id}", statement_extractions::show);
             route.get("/reconciliations/{id}", reconciliations::show);
             route.patch("/reconciliations/{id}", reconciliations::update);
@@ -587,4 +608,19 @@ pub fn routes(route: &mut Router) {
             route.post("/api-tokens", webhooks::tokens_store);
             route.delete("/api-tokens/{id}", webhooks::tokens_revoke);
         });
+}
+
+/// Counts everyone on a network together, signed in or not, because one person can open many accounts.
+#[middleware]
+async fn throttle_by_network(
+    request: Request,
+    next: Next,
+    per_minute: u32,
+    bucket: &'static str,
+) -> laravel::Result<Response> {
+    Throttle::per_minute(per_minute)
+        .bucket(bucket)
+        .by(request.ip_network().to_string())
+        .handle(request, next)
+        .await
 }

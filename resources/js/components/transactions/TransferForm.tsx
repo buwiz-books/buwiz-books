@@ -3,8 +3,9 @@ import React, { useMemo } from 'react';
 import { Combobox } from '@/components/ui/Combobox';
 import { formatMoney } from '@/lib/money';
 import type { AccountItem } from '@/types/books';
-import { inputClass, labelClass } from './constants';
-import { buildBankCashOptions, sanitizeDecimalInput } from './helpers';
+import { AmountInput } from './AmountInput';
+import { labelClass } from './constants';
+import { buildBankCashOptions } from './helpers';
 
 interface TransferFormProps {
     accounts: AccountItem[];
@@ -80,15 +81,13 @@ export const TransferForm: React.FC<TransferFormProps> = ({
                         {formatMoney(amount || '0', currency)}
                     </div>
                 ) : (
-                    <input
+                    <AmountInput
                         id="transfer-amount"
                         data-assistant="transfer-amount"
-                        type="text"
-                        inputMode="decimal"
                         value={amount}
-                        onChange={(e) => onAmountChange(sanitizeDecimalInput(e.target.value))}
+                        onChange={onAmountChange}
                         placeholder="0.00"
-                        className={`${inputClass} tabular-figures text-right font-mono text-base font-semibold`}
+                        className="text-right text-base font-semibold"
                     />
                 )}
             </div>

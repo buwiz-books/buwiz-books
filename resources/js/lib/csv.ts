@@ -3,6 +3,16 @@ export interface ParsedCsv {
     rows: Record<string, string>[];
 }
 
+/** Reads a CSV file as text. Bytes that are not valid UTF-8 are Windows-1252, the encoding of a plain CSV from Excel. */
+export async function readCsvText(file: Blob): Promise<string> {
+    const bytes = await file.arrayBuffer();
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return new TextDecoder('windows-1252').decode(bytes);
+    }
+}
+
 /**
  * Lightweight RFC-4180 CSV parser for client-side column mapping & preview.
  * Strips UTF-8 BOM, supports quoted fields, escaped quotes (""), and CRLF/LF.
