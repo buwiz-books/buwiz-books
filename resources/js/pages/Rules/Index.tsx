@@ -19,6 +19,7 @@ import { ErrorPanel, Field, JsonDetails, shortHash, stateLabel } from '@/compone
 import { diffJson, formatDiffValue, parseAstDraft } from '@/components/rules/ast';
 import type { JsonObject } from '@/components/rules/ast';
 import { RuleFeedbackProvenancePanel } from '@/components/rules/RuleFeedbackProvenancePanel';
+import { DiscardRevisionControl } from '@/components/rules/DiscardRevisionControl';
 import { RulesNotActiveNotice } from '@/components/rules/RulesNotActiveNotice';
 import type {
     BusinessRule,
@@ -39,6 +40,7 @@ import { workspacePath } from '@/types/books';
 import {
     astOf as parseCanonicalAst,
     nameOf as ruleName,
+    revisionName,
     targetVersion,
     testForVersion,
     conditionText,
@@ -429,7 +431,7 @@ export default function RulesIndex() {
 
     useEffect(() => {
         if (!slug || !selectedRuleId || !canDraft) return;
-        fetchWorkspaceJson<IngestionItemsResponse>(slug, '/ingestion/items?limit=20')
+        fetchWorkspaceJson<IngestionItemsResponse>(slug, '/ingestion/items?limit=20&for_rule_test=true')
             .then((response) => {
                 const normalized = response.items.filter((item) => item.ingestion_state === 'normalized');
                 setItems(normalized);
@@ -595,8 +597,8 @@ export default function RulesIndex() {
         return diffJson(before, after).slice(0, 80);
     }, [previousVersion, subjectVersion]);
 
-    const transition = async (targetStatus: string) => {
-        if (!slug || !selectedRule) return;
+    const transition = async (targetStatus: string, versionId = subjectVersion?.id) => {
+        if (!slug || !selectedRule || !versionId) return;
         const requestId = detailRequestRef.current;
         setTransitioning(targetStatus);
         setDetailError(null);
@@ -606,6 +608,8 @@ export default function RulesIndex() {
                 slug,
                 `/rules/${encodeURIComponent(selectedRule.id)}/transitions`,
                 {
+                    version_id: versionId,
+                    lifecycle_version: selectedRule.lifecycle_version,
                     target_status: targetStatus,
                     reason: null,
                     idempotency_key: `rule-transition-${targetStatus}-${crypto.randomUUID()}`,
@@ -941,11 +945,25 @@ export default function RulesIndex() {
                                                                     Enable rule
                                                                 </button>
                                                             )}
-                                                            {canPost && effectiveLifecycleStatus === 'enabled' && (
+                                                            {canPost && selectedRule.revision_status === 'approved' && (
+                                                                <DiscardRevisionControl
+                                                                    key={selectedRule.revision_version_id}
+                                                                    disabled={transitioning !== null}
+                                                                    buttonClass={secondaryButton()}
+                                                                    onDiscard={() => void transition('rejected')}
+                                                                />
+                                                            )}
+                                                            {canPost && selectedRule.current_enabled_version_id && (
                                                                 <button
                                                                     type="button"
                                                                     disabled={transitioning !== null}
-                                                                    onClick={() => void transition('disabled')}
+                                                                    onClick={() =>
+                                                                        void transition(
+                                                                            'disabled',
+                                                                            selectedRule.current_enabled_version_id ??
+                                                                                undefined,
+                                                                        )
+                                                                    }
                                                                     className={secondaryButton()}
                                                                 >
                                                                     Disable rule
@@ -974,7 +992,15 @@ export default function RulesIndex() {
                                                         <Field label="Lifecycle version">
                                                             {selectedRule.lifecycle_version}
                                                         </Field>
-                                                        <Field label="Priority">{selectedRule.priority}</Field>
+                                                        <Field label="Priority">
+                                                            {subjectVersion?.priority ?? selectedRule.priority}
+                                                        </Field>
+                                                        {revisionName(selectedRule, subjectVersion) !==
+                                                            ruleName(selectedRule) && (
+                                                            <Field label="Name once enabled">
+                                                                {revisionName(selectedRule, subjectVersion)}
+                                                            </Field>
+                                                        )}
                                                         <Field label="Updated">
                                                             {formatDateTime(selectedRule.updated_at)}
                                                         </Field>
@@ -1364,8 +1390,8 @@ export default function RulesIndex() {
                                                             <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
                                                                 {items.length === 0 ? (
                                                                     <p className="rounded-md bg-slate-50 px-2 py-3 text-sm text-slate-500 dark:bg-slate-950/50 dark:text-slate-400">
-                                                                        No normalized review rows are available. Upload
-                                                                        a manual CSV in Review first.
+                                                                        There are no transactions to test with. Upload a
+                                                                        statement under Reconciliations first.
                                                                     </p>
                                                                 ) : (
                                                                     items.map((item) => (

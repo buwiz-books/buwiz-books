@@ -927,9 +927,11 @@ describe('Books activity', () => {
         account_filter_count: 2,
         dimension_filter_count: 0,
     };
+    const named = { ...filters, account_names: ['Cash in Bank', 'Office Rent'], dimension_names: [] };
     it.each([
         ['without the filters', {}],
         ['with the filters', filters],
+        ['with the names of the filters', named],
     ])('accepts free-form codemode.query query_result responses %s in readQuestion', async (_, applied) => {
         const t = enqueue(
             { ...newThread(1), draft: 'Show total debits by account type for December 2026' },

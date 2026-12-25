@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
+import { refusal } from './api';
 import type { Thread } from './threads';
 
 const savedThreadSummarySchema = z.object({
@@ -69,11 +70,11 @@ async function requestJson(url: string, init?: RequestInit): Promise<unknown> {
     });
     if (!response.ok) {
         const body = await response.json().catch(() => null);
-        const msg =
+        const reason =
             body && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
                 ? body.message
                 : `Request failed (${response.status})`;
-        throw Object.assign(new Error(msg), { status: response.status });
+        throw Object.assign(new Error(refusal(response) ?? reason), { status: response.status });
     }
     return response.json();
 }

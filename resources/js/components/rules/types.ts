@@ -47,6 +47,7 @@ export interface BusinessRuleVersion {
     normalizer_version: number;
     rule_origin: string;
     priority: number;
+    provenance_summary: JsonValue;
     approval_metadata: JsonValue;
     actor_type: string;
     actor_user_id: number | null;

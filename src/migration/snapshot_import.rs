@@ -413,7 +413,8 @@ async fn revalidate_actor_role(workspace_id: Uuid, actor_user_id: i64) -> larave
 
 // Q9: v1 targets blank/empty workspaces only. Operational writes and seeded or custom
 // reference data (accounts, tax codes, dimensions, category mappings, parties, financial
-// accounts) are all rejected at admission without deleting anything.
+// accounts) are all rejected at admission without deleting anything. Business rules are allowed:
+// they hold no ledger data and cannot be deleted.
 async fn enforce_empty_workspace(workspace_id: Uuid) -> laravel::Result<()> {
     let existing_writes: i64 = db::query!(
         "SELECT
@@ -426,7 +427,6 @@ async fn enforce_empty_workspace(workspace_id: Uuid) -> laravel::Result<()> {
              (SELECT COUNT(*) FROM ingestion_envelopes WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM statement_extractions WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM proposals WHERE workspace_id = {workspace_id}) +
-             (SELECT COUNT(*) FROM business_rules WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM statement_lines WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM reconciliations WHERE workspace_id = {workspace_id}) +
              (SELECT COUNT(*) FROM parties WHERE workspace_id = {workspace_id}) +

@@ -13,7 +13,16 @@ import {
 import { ConditionBuilder } from '@/components/rules/ConditionBuilder';
 import { ValueList } from '@/components/rules/ValueList';
 import { LivePreview } from '@/components/rules/Scan';
-import { astOf, button, field, muted, nameOf, primary, surface, targetVersion } from '@/components/rules/presentation';
+import {
+    astOf,
+    button,
+    field,
+    muted,
+    primary,
+    revisionName,
+    surface,
+    targetVersion,
+} from '@/components/rules/presentation';
 import type { RuleIndexResponse, RuleDetailResponse, RuleMutationOutcome } from '@/components/rules/types';
 import { AppLayout } from '@/layouts/AppLayout';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -109,6 +118,7 @@ export default function Editor() {
     const [saving, setSaving] = useState(false);
     const [key, setKey] = useState(() => crypto.randomUUID());
     const [draft, setDraft] = useState<RuleEditorDraft>(() => blankRuleDraft(currency));
+    const [baseVersionId, setBaseVersionId] = useState<string | null>(null);
     const title = id ? 'Edit rule' : 'New rule';
     useEffect(() => {
         let active = true;
@@ -121,7 +131,14 @@ export default function Editor() {
                 if (!parsed || !version) throw new Error('This version cannot be edited here.');
                 if (!('join' in parsed.condition))
                     parsed.condition = { id: crypto.randomUUID(), join: 'all', children: [parsed.condition] };
-                if (active) setDraft({ ...parsed, name: nameOf(detail.rule), priority: String(version.priority) });
+                if (active) {
+                    setBaseVersionId(version.id);
+                    setDraft({
+                        ...parsed,
+                        name: revisionName(detail.rule, version),
+                        priority: String(version.priority),
+                    });
+                }
             }
             if (active) setData(index);
         }
@@ -157,6 +174,7 @@ export default function Editor() {
                     ast: built.ast,
                     priority,
                     name: draft.name.trim(),
+                    ...(id && { base_version_id: baseVersionId }),
                     idempotency_key: `rule-editor-${key}`,
                 },
                 'You cannot draft rules.',

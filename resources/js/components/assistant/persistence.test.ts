@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { deleteSavedThread, fetchExceptionsOverview, hydrateSavedThread, listBackgroundRuns } from './persistence';
+import {
+    deleteSavedThread,
+    fetchExceptionsOverview,
+    hydrateSavedThread,
+    listBackgroundRuns,
+    listSavedThreads,
+} from './persistence';
 import { ExceptionsStripView, selectTopExceptions } from './ExceptionsStrip';
 import { BooksCard, RememberCard } from './Cards';
 
@@ -54,6 +60,25 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
             await expect(remove(401, { message: 'Authentication required' })).rejects.toThrow(failed);
             reply.mockRejectedValueOnce(new TypeError('Failed to fetch'));
             await expect(deleteSavedThread('demo', '11111111-1111-4111-8111-111111111111')).rejects.toThrow(failed);
+        } finally {
+            reply.mockRestore();
+        }
+    });
+
+    it('says to sign in again or to wait, and keeps the reason of the server for any other refusal', async () => {
+        const reply = vi.spyOn(globalThis, 'fetch');
+        const load = (status: number, message: string, headers = {}) => {
+            reply.mockResolvedValueOnce(Response.json({ message }, { status, headers }));
+            return listSavedThreads('demo');
+        };
+        try {
+            const signedOut = { message: 'You are signed out. Sign in again.', status: 401 };
+            await expect(load(401, 'Authentication required')).rejects.toMatchObject(signedOut);
+            await expect(load(403, 'CSRF token mismatch', { 'X-CSRF-Error': 'token-mismatch' })).rejects.toThrow(
+                signedOut.message,
+            );
+            await expect(load(429, 'Too Many Attempts')).rejects.toThrow('Too many requests. Try again in a minute.');
+            await expect(load(422, 'The title is too long.')).rejects.toThrow('The title is too long.');
         } finally {
             reply.mockRestore();
         }

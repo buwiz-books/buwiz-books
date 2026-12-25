@@ -218,12 +218,7 @@ export function RuleFeedbackPanel({
     const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
     const [groupRefreshNonce, setGroupRefreshNonce] = useState(0);
     const initializedRef = useRef<string | null>(null);
-    const correctionKeysRef = useRef<Record<RuleFeedbackActionFamily, string>>({
-        assign_category: crypto.randomUUID(),
-        assign_party: crypto.randomUUID(),
-        add_tag: crypto.randomUUID(),
-    });
-    const negativeKeysRef = useRef(new Map<string, string>());
+    const requestKeysRef = useRef(new Map<string, { request: string; key: string }>());
 
     const loadFeedback = useCallback(async () => {
         if (!slug || !item.id) return;
@@ -273,12 +268,7 @@ export function RuleFeedbackPanel({
         setReason('');
         setSelectedGroupKey(null);
         setGroupRefreshNonce(0);
-        correctionKeysRef.current = {
-            assign_category: crypto.randomUUID(),
-            assign_party: crypto.randomUUID(),
-            add_tag: crypto.randomUUID(),
-        };
-        negativeKeysRef.current.clear();
+        requestKeysRef.current.clear();
     }, [item.id]);
 
     const accountById = useMemo(() => new Map((accounts ?? []).map((account) => [account.id, account])), [accounts]);
@@ -358,6 +348,15 @@ export function RuleFeedbackPanel({
         onQueueChanged();
     }, [loadFeedback, onDetailReload, onQueueChanged]);
 
+    // A retry after a lost answer repeats its key. The server refuses that key for any other request.
+    const withRequestKey = (scope: string, body: Record<string, unknown>) => {
+        const request = JSON.stringify(body);
+        const last = requestKeysRef.current.get(scope);
+        const key = last?.request === request ? last.key : crypto.randomUUID();
+        requestKeysRef.current.set(scope, { request, key });
+        return { ...body, idempotency_key: key };
+    };
+
     const submitCorrection = async (family: RuleFeedbackActionFamily) => {
         if (!eligibility.correctable || pending) return;
         const value: RuleFeedbackValue =
@@ -370,7 +369,8 @@ export function RuleFeedbackPanel({
                       ? { kind: 'party', id: partyId }
                       : { kind: 'none' }
                   : { kind: 'tags', tags: tags.map((tag) => tag.trim()).filter(Boolean) };
-        setPending(`correct-${family}`);
+        const scope = `correct-${family}`;
+        setPending(scope);
         setActionError(null);
         setOutcome(null);
         setNegativeOutcome(null);
@@ -378,15 +378,14 @@ export function RuleFeedbackPanel({
             const response = await postWorkspaceJson<ManualCorrectionResponse>(
                 slug,
                 `/ingestion/items/${encodeURIComponent(item.id)}/manual-correction`,
-                {
+                withRequestKey(scope, {
                     action_family: family,
                     ...payloadForValue(family, value),
                     reason: reason.trim() || null,
-                    idempotency_key: correctionKeysRef.current[family],
-                },
+                }),
                 'Your current workspace role cannot draft corrections.',
             );
-            correctionKeysRef.current[family] = crypto.randomUUID();
+            requestKeysRef.current.delete(scope);
             setOutcome(response.outcome);
             setSelectedGroupKey(response.outcome.aggregation.feedback_group_key);
             await reloadAfterMutation();
@@ -395,14 +394,6 @@ export function RuleFeedbackPanel({
         } finally {
             setPending(null);
         }
-    };
-
-    const negativeKey = (scope: string) => {
-        const existing = negativeKeysRef.current.get(scope);
-        if (existing) return existing;
-        const created = crypto.randomUUID();
-        negativeKeysRef.current.set(scope, created);
-        return created;
     };
 
     const submitNotThis = async (
@@ -420,16 +411,15 @@ export function RuleFeedbackPanel({
             const response = await postWorkspaceJson<NegativeFeedbackResponse>(
                 slug,
                 `/ingestion/items/${encodeURIComponent(item.id)}/not-this`,
-                {
+                withRequestKey(scope, {
                     action_family: family,
                     ...payloadForValue(family, value),
                     proposal_item_id: proposalItemId,
                     reason: reason.trim() || null,
-                    idempotency_key: negativeKey(scope),
-                },
+                }),
                 'Your current workspace role cannot record correction feedback.',
             );
-            negativeKeysRef.current.delete(scope);
+            requestKeysRef.current.delete(scope);
             setNegativeOutcome(response.outcome);
             setSelectedGroupKey(response.outcome.feedback.feedback_group_key);
             await reloadAfterMutation();
@@ -527,7 +517,13 @@ export function RuleFeedbackPanel({
                                         </p>
                                     ))}
                                     {aggregationCopy && (
-                                        <p className="mt-1">
+                                        <p
+                                            className={
+                                                aggregationCopy.tone === 'warning'
+                                                    ? 'mt-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-100'
+                                                    : 'mt-1'
+                                            }
+                                        >
                                             <strong>{aggregationCopy.title}:</strong> {aggregationCopy.body}
                                         </p>
                                     )}

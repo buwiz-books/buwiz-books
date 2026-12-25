@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use crate::http::handlers::workspaces::current_workspace;
-use crate::http::json::parse_json;
+use crate::http::json::{parse_json, refused};
 use crate::ingestion::IngestionActor;
 use crate::models::{User, WorkspacePolicy};
 use crate::rule_feedback::{
@@ -445,7 +445,7 @@ fn feedback_error_response(err: laravel::Error) -> laravel::Result<Response> {
     };
 
     let Some((status, code)) = mapped else {
-        return Err(err);
+        return Err(refused(err));
     };
     Ok((status, Json(json!({ "code": code, "message": message }))).into_response())
 }

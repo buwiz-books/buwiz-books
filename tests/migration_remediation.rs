@@ -519,6 +519,56 @@ async fn reject_terminal_remediation(
     .await
 }
 
+async fn batch_status(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<String> {
+    Ok(
+        db::query!("SELECT status FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {batch_id}")
+            .scalar()
+            .await?
+            .expect("batch status"),
+    )
+}
+
+async fn first_bank_object(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<Uuid> {
+    Ok(db::query!(
+        "SELECT object_identity_id FROM migration_objects
+         WHERE workspace_id = {workspace_id} AND batch_id = {batch_id} AND source_object_type = 'bank_transaction'
+         ORDER BY object_identity_id LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .expect("bank object identity"))
+}
+
+async fn staged_item(workspace_id: Uuid, object_identity_id: Uuid) -> laravel::Result<Uuid> {
+    Ok(db::query!(
+        "SELECT ingestion_item_id FROM migration_target_links
+         WHERE workspace_id = {workspace_id} AND object_identity_id = {object_identity_id}
+           AND target_type = 'ingestion_item' AND assertion_state = 'linked'
+         ORDER BY link_version DESC LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .flatten()
+    .expect("staged item"))
+}
+
+async fn commit_statement_line(workspace_id: Uuid, item_id: Uuid) -> laravel::Result<()> {
+    let statement_line_id = str::uuid();
+    let reconciliation_id = str::uuid();
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!(
+        "UPDATE ingestion_items
+         SET commit_state = 'statement_line_committed',
+             committed_statement_line_id = {statement_line_id},
+             committed_reconciliation_id = {reconciliation_id}
+         WHERE workspace_id = {workspace_id} AND id = {item_id}"
+    )
+    .statement()
+    .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+    Ok(())
+}
+
 async fn prepare_committed_journal_batch(app: &Application, slug: &str) -> laravel::Result<(Uuid, User, Uuid)> {
     let (workspace_id, user) = workspace(app, slug).await;
     let batch_id = import_bytes(
@@ -1212,13 +1262,9 @@ async fn corrective_bank_remediation_committed_statement_effect_fails_closed_wit
     .await?
     .expect("original committed item before corruption");
     db::query!("SET session_replication_role = replica").statement().await?;
-    let committed_statement_line_id = str::uuid();
-    let committed_reconciliation_id = str::uuid();
     db::query!(
         "UPDATE ingestion_items
-         SET amount = amount + 1, commit_state = 'statement_line_committed',
-             committed_statement_line_id = {committed_statement_line_id},
-             committed_reconciliation_id = {committed_reconciliation_id}
+         SET amount = amount + 1
          WHERE workspace_id = {workspace_id} AND id = {original_item_id}"
     )
     .statement()
@@ -1236,6 +1282,7 @@ async fn corrective_bank_remediation_committed_statement_effect_fails_closed_wit
         Vec::new(),
     )
     .await?;
+    commit_statement_line(workspace_id, original_item_id).await?;
     let precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
     assert_eq!(precommit.overall_result, "passed");
     let err = commit_corrective(workspace_id, created.corrective_batch_id, &user)
@@ -1275,6 +1322,180 @@ async fn corrective_bank_remediation_committed_statement_effect_fails_closed_wit
     .await?
     .expect("parent status");
     assert_eq!(parent_status, "remediating");
+
+    let batch_ids = [created.corrective_batch_id, parent_batch_id];
+    let statuses = async move || -> laravel::Result<Vec<String>> {
+        let mut statuses = Vec::new();
+        for batch_id in batch_ids {
+            statuses.push(batch_status(workspace_id, batch_id).await?);
+        }
+        Ok(statuses)
+    };
+    let path = format!(
+        "/w/remediate-bank-committed/migration/batches/{}/corrective-remediation-cancellation",
+        created.corrective_batch_id
+    );
+    let bookkeeper = create_user("remediate-bank-committed-bookkeeper@example.com").await;
+    let bookkeeper_id = bookkeeper.id as i64;
+    let member_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({member_id}, {workspace_id}, {bookkeeper_id}, 'bookkeeper')"
+    )
+    .insert()
+    .await?;
+    app.post(&path)
+        .acting_as(&bookkeeper)
+        .json(json!({ "reason": "The bank item is in the books already." }))
+        .await
+        .assert_status(403);
+    assert_eq!(statuses().await?, ["ready_for_commit", "remediating"]);
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({ "reason": " " }))
+        .await
+        .assert_status(422);
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({ "reason": "The bank item is in the books already." }))
+        .await
+        .assert_status(201);
+    assert_eq!(statuses().await?, ["cancelled", "remediation_required"]);
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({ "reason": "The bank item is in the books already." }))
+        .await
+        .assert_status(409);
+
+    let refused = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        failed.verification_report_id,
+        &user,
+        Vec::new(),
+        vec![bank_object_identity_id],
+        Vec::new(),
+    )
+    .await
+    .expect_err("a committed bank item cannot be corrected");
+    assert!(
+        refused
+            .to_string()
+            .contains("outside the supported uncommitted remediation path")
+    );
+    assert_eq!(statuses().await?, ["cancelled", "remediation_required"]);
+    let rejected = reject_terminal_remediation(
+        workspace_id,
+        parent_batch_id,
+        failed.verification_report_id,
+        &user,
+        WorkspaceRole::Owner,
+        "failed",
+        "The bank item is in the books already.",
+    )
+    .await?;
+    assert_eq!(rejected.previous_status, "remediation_required");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_ended_correction_can_be_created_again_and_completed(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, parent_batch_id) = prepare_committed_bank_batch(&app, "remediate-ended").await?;
+    let object_id = first_bank_object(workspace_id, parent_batch_id).await?;
+    let item_id = staged_item(workspace_id, object_id).await?;
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!("UPDATE ingestion_items SET amount = amount + 1 WHERE workspace_id = {workspace_id} AND id = {item_id}")
+        .statement()
+        .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+    let failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
+    let create = async || {
+        create_corrective(
+            workspace_id,
+            parent_batch_id,
+            failed.verification_report_id,
+            &user,
+            Vec::new(),
+            vec![object_id],
+            Vec::new(),
+        )
+        .await
+    };
+    let ended = create().await?;
+    app.post(format!(
+        "/w/remediate-ended/migration/batches/{}/corrective-remediation-cancellation",
+        ended.corrective_batch_id
+    ))
+    .acting_as(&user)
+    .json(json!({ "reason": "The correction starts again." }))
+    .await
+    .assert_status(201);
+
+    let created = create().await?;
+    assert!(!created.idempotent_replay);
+    assert_ne!(created.corrective_batch_id, ended.corrective_batch_id);
+    assert_eq!(batch_status(workspace_id, parent_batch_id).await?, "remediating");
+    let precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
+    assert_eq!(precommit.overall_result, "passed");
+    commit_corrective(workspace_id, created.corrective_batch_id, &user).await?;
+    let child = verify_postcommit(workspace_id, created.corrective_batch_id, &user).await?;
+    assert_eq!(child.overall_result, "passed");
+    let parent = verify_remediated(
+        workspace_id,
+        parent_batch_id,
+        created.corrective_batch_id,
+        failed.verification_report_id,
+        &user,
+    )
+    .await?;
+    assert_eq!(parent.batch_status, "verified");
+    let blocking: Option<i64> = db::query!(
+        "SELECT COUNT(*) FROM migration_batches
+         WHERE workspace_id = {workspace_id} AND status = 'cancelled'
+           AND COALESCE(terminal_chain_effect, 'blocking_unresolved') = 'blocking_unresolved'"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(blocking, Some(0));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_correction_of_a_voided_journal_is_refused_when_it_is_created(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, parent_batch_id) =
+        prepare_committed_journal_batch(&app, "remediate-voided-journal").await?;
+    db::query!("SET session_replication_role = replica").statement().await?;
+    db::query!("UPDATE journal_headers SET status = 'void' WHERE workspace_id = {workspace_id}")
+        .statement()
+        .await?;
+    db::query!("SET session_replication_role = origin").statement().await?;
+    let failed = verify_postcommit(workspace_id, parent_batch_id, &user).await?;
+    assert_eq!(
+        batch_status(workspace_id, parent_batch_id).await?,
+        "remediation_required"
+    );
+
+    let refused = create_corrective(
+        workspace_id,
+        parent_batch_id,
+        failed.verification_report_id,
+        &user,
+        vec!["T-1".to_string()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .await
+    .expect_err("a voided journal cannot be corrected");
+    assert!(
+        refused
+            .to_string()
+            .contains("does not resolve to one unreversed posted migration import journal"),
+        "{refused}"
+    );
+    assert_eq!(
+        batch_status(workspace_id, parent_batch_id).await?,
+        "remediation_required"
+    );
     Ok(())
 }
 
@@ -2303,20 +2524,16 @@ async fn reviewer_opening_balance_effect_exception_carries_corrective_group_scop
                 && group_key.as_deref() == Some("opening-balances")
         });
     assert!(
-        corrective.is_ok() && valid_scope_rows,
-        "opening-balances must be a valid corrective journal scope with exact machine-bound exception evidence; corrective={corrective:?} effect_rows={effect_rows:?}"
+        valid_scope_rows,
+        "opening-balances must be a valid corrective journal scope with exact machine-bound exception evidence; effect_rows={effect_rows:?}"
     );
-    let created = corrective?;
-    assert_eq!(created.copied_object_count, 2);
-    let corrective_precommit = validate_precommit(workspace_id, created.corrective_batch_id, &user).await?;
-    assert_eq!(corrective_precommit.overall_result, "passed");
-    let commit_error = commit_corrective(workspace_id, created.corrective_batch_id, &user)
-        .await
-        .expect_err("an exact reversal of a directly corrupted unbalanced journal must fail closed");
+    let refused =
+        corrective.expect_err("an exact reversal of a directly corrupted unbalanced journal must fail closed");
     assert!(
-        commit_error.to_string().contains("unbalanced posted journal"),
-        "unexpected commit error: {commit_error}"
+        refused.to_string().contains("unbalanced posted journal"),
+        "unexpected error: {refused}"
     );
+    assert_eq!(batch_status(workspace_id, batch_id).await?, "remediation_required");
     Ok(())
 }
 

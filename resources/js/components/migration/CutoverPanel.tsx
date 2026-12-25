@@ -1370,7 +1370,9 @@ export function CutoverPanel({
                             <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
                                 Freezing is the point of no convenient return: Books remains hard read-only while
                                 terminal archive evidence and signoffs are produced. The backend rejects missing Q4
-                                proof or unsafe exceptions.
+                                proof or unsafe exceptions. It also rejects the start while rows of the later QuickBooks
+                                files are not in Books. Books cannot yet take over rows that are entered in QuickBooks
+                                after the import, so QuickBooks stays the official record until then.
                             </p>
                             <button
                                 type="button"

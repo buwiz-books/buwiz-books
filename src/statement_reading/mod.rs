@@ -29,6 +29,7 @@ use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
 use crate::jobs::{ExtractStatementJob, NormalizeStatementExtractionJob};
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{AiCapability, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
@@ -351,6 +352,7 @@ impl StatementReading {
                 .collect(),
         ));
         let reused = with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            assert_operational_write_allowed(workspace_id).await?;
             // Uploads of the same file take turns, so the second one finds the read that the first one starts.
             let lock_key = format!("statement-upload:{workspace_id}:{file_sha256}");
             db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")

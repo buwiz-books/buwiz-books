@@ -13,6 +13,7 @@ use crate::accounting::journal::{
 };
 use crate::accounting::money::{MONEY_SCALE, normalize_currency, parse_strict_decimal};
 use crate::accounting::period_close::PeriodCloseService;
+use crate::batch_item::refusal_message;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::parse_migration_date;
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot};
@@ -253,7 +254,7 @@ struct RemediationOriginalLinkRow {
 }
 
 #[derive(db::FromRow)]
-struct RemediationHeaderRow {
+pub(crate) struct RemediationHeaderRow {
     id: Uuid,
     entry_date: Date,
     status: String,
@@ -314,24 +315,7 @@ pub(crate) async fn remediate_groups(
         })?;
         let object_identity_ids = group_rows.iter().map(|row| row.object_identity_id).collect::<Vec<_>>();
         let migration_object_ids = group_rows.iter().map(|row| row.migration_object_id).collect::<Vec<_>>();
-        let original = find_remediation_original(workspace_id, batch.root_batch_id, &object_identity_ids).await?;
-        if original.status != "posted" || original.reversed_by_journal_id.is_some() || original.source != "import" {
-            return Err(conflict(format!(
-                "journal group {group_key} does not resolve to one unreversed posted migration import journal and requires manual remediation review"
-            )));
-        }
-        let original_totals: Option<(Decimal, Decimal)> = db::query!(
-            "SELECT COALESCE(SUM(debit), 0) AS debit, COALESCE(SUM(credit), 0) AS credit
-             FROM journal_lines
-             WHERE workspace_id = {workspace_id} AND journal_header_id = {original.id}"
-        )
-        .select_one_as()
-        .await?;
-        if original_totals.is_some_and(|(debit, credit)| debit != credit) {
-            return Err(conflict(format!(
-                "journal group {group_key} resolves to an unbalanced posted journal; automatic exact reversal would violate ledger balance invariants and requires terminal/manual remediation review"
-            )));
-        }
+        let original = remediable_original(workspace_id, batch.root_batch_id, group_key, &object_identity_ids).await?;
 
         let opening_balance = group_rows.iter().any(|row| row.source_object_type == "opening_balance");
         if opening_balance && group_rows.iter().any(|row| row.source_object_type != "opening_balance") {
@@ -343,6 +327,7 @@ pub(crate) async fn remediate_groups(
             .into_iter()
             .map(|row| {
                 let line = SourceLine {
+                    source_object_type: row.source_object_type,
                     object_identity_id: row.object_identity_id,
                     migration_object_id: row.migration_object_id,
                     payload: row.canonical_payload_json,
@@ -494,6 +479,34 @@ pub(crate) async fn remediate_groups(
         });
     }
     Ok(outcomes)
+}
+
+/// The journal that a correction of this group reverses. A correction is refused when that journal cannot be reversed.
+pub(crate) async fn remediable_original(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    group_key: &str,
+    object_identity_ids: &[Uuid],
+) -> laravel::Result<RemediationHeaderRow> {
+    let original = find_remediation_original(workspace_id, root_batch_id, object_identity_ids).await?;
+    if original.status != "posted" || original.reversed_by_journal_id.is_some() || original.source != "import" {
+        return Err(conflict(format!(
+            "journal group {group_key} does not resolve to one unreversed posted migration import journal and requires manual remediation review"
+        )));
+    }
+    let original_totals: Option<(Decimal, Decimal)> = db::query!(
+        "SELECT COALESCE(SUM(debit), 0) AS debit, COALESCE(SUM(credit), 0) AS credit
+         FROM journal_lines
+         WHERE workspace_id = {workspace_id} AND journal_header_id = {original.id}"
+    )
+    .select_one_as()
+    .await?;
+    if original_totals.is_some_and(|(debit, credit)| debit != credit) {
+        return Err(conflict(format!(
+            "journal group {group_key} resolves to an unbalanced posted journal; automatic exact reversal would violate ledger balance invariants and requires terminal/manual remediation review"
+        )));
+    }
+    Ok(original)
 }
 
 async fn find_remediation_original(
@@ -700,9 +713,12 @@ fn unprocessable(message: impl Into<String>) -> laravel::Error {
 }
 
 fn journal_domain_error(err: laravel::Error) -> laravel::Error {
-    unprocessable(format!(
-        "migration journal cannot be posted through the existing journal service: {err}"
-    ))
+    match refusal_message(err) {
+        Ok(reason) => unprocessable(format!(
+            "migration journal cannot be posted through the existing journal service: {reason}"
+        )),
+        Err(failure) => failure,
+    }
 }
 
 async fn revalidate_commit_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Result<()> {
@@ -1172,6 +1188,7 @@ pub(crate) fn canonical_journal_group_key(
 
 #[derive(Clone)]
 pub(crate) struct SourceLine {
+    pub(crate) source_object_type: String,
     pub(crate) object_identity_id: Uuid,
     pub(crate) migration_object_id: Uuid,
     pub(crate) payload: Value,
@@ -1253,6 +1270,7 @@ pub(crate) struct ReferenceResolver {
     account_numbers: BTreeMap<String, BTreeSet<Uuid>>,
     account_number_values: BTreeMap<Uuid, BTreeSet<String>>,
     account_names: BTreeMap<String, BTreeSet<Uuid>>,
+    account_paths: Vec<(String, Uuid)>,
     party_names: BTreeMap<(String, String), BTreeSet<Uuid>>,
     party_tax_ids: BTreeMap<String, BTreeSet<Uuid>>,
     tax_codes: BTreeMap<String, BTreeSet<Uuid>>,
@@ -1353,6 +1371,7 @@ impl ReferenceResolver {
             account_numbers: BTreeMap::new(),
             account_number_values: BTreeMap::new(),
             account_names: BTreeMap::new(),
+            account_paths: Vec::new(),
             party_names: BTreeMap::new(),
             party_tax_ids: BTreeMap::new(),
             tax_codes: BTreeMap::new(),
@@ -1428,7 +1447,37 @@ impl ReferenceResolver {
                 _ => {}
             }
         }
+        resolver.account_paths = resolver.numberless_account_paths();
         Ok(resolver)
+    }
+
+    /// The names of the chart without the numbers that belong to the account or to its parents. Any other number is
+    /// a part of the name, such as the year in "Vehicles:2010 Ford Truck".
+    fn numberless_account_paths(&self) -> Vec<(String, Uuid)> {
+        let mut last_parts = BTreeSet::new();
+        for (name, ids) in &self.account_names {
+            let last = name.rsplit(':').next().unwrap_or(name).trim();
+            last_parts.extend(ids.iter().map(|id| (*id, last)));
+        }
+        let mut paths = Vec::new();
+        for (name, ids) in &self.account_names {
+            let parts = name.split(':').map(str::trim).collect::<Vec<_>>();
+            for id in ids {
+                let path = parts.iter().enumerate().map(|(index, part)| {
+                    let (numbered, rest) = self.without_account_number(part);
+                    let belongs = if index + 1 == parts.len() {
+                        numbered.contains(id)
+                    } else {
+                        numbered.iter().any(|parent| {
+                            last_parts.contains(&(*parent, *part)) || last_parts.contains(&(*parent, rest))
+                        })
+                    };
+                    if belongs { rest } else { part }
+                });
+                paths.push((path.collect::<Vec<_>>().join(":"), *id));
+            }
+        }
+        paths
     }
 
     fn target(
@@ -1467,35 +1516,132 @@ impl ReferenceResolver {
         Ok(values.iter().next().cloned())
     }
 
-    pub(crate) fn resolve_account(&self, payload: &Value) -> laravel::Result<Option<LineReference>> {
+    pub(crate) fn resolve_account(&self, line: &SourceLine) -> laravel::Result<Option<LineReference>> {
+        let payload = &line.payload;
         let mut candidates = BTreeSet::new();
-        collect_candidates(
-            &mut candidates,
-            &self.account_numbers,
-            text_values(payload, &["account_number", "account_no", "number", "num", "acctnum"])
-                .into_iter()
-                .map(|value| canonical_mapping_text(&value)),
-        );
-        collect_candidates(
-            &mut candidates,
-            &self.account_names,
-            text_values(payload, &["account_name"])
-                .into_iter()
-                .map(|value| canonical_mapping_text(&value)),
-        );
-        let generic = text_values(payload, &["account", "split_account"]);
-        let mut generic_candidates = BTreeSet::new();
-        for value in generic {
+        for value in text_values(payload, &["account_number", "account_no", "acctnum"]) {
+            let ids = self
+                .account_numbers
+                .get(&canonical_mapping_text(&value))
+                .ok_or_else(|| unmatched_account(&value))?;
+            candidates.extend(ids.iter().copied());
+        }
+        // On a journal row, these columns are the number of the journal.
+        if line.source_object_type != "journal_entry" {
+            collect_candidates(
+                &mut candidates,
+                &self.account_numbers,
+                text_values(payload, &["number", "num"])
+                    .into_iter()
+                    .map(|value| canonical_mapping_text(&value)),
+            );
+        }
+        for value in text_values(payload, &["account"]) {
             let key = canonical_mapping_text(&value);
-            if let Some(ids) = self.account_numbers.get(&key) {
-                generic_candidates.extend(ids.iter().copied());
-            }
-            if let Some(ids) = self.account_names.get(&key) {
-                generic_candidates.extend(ids.iter().copied());
+            if !self.account_names.contains_key(&key) {
+                collect_candidates(&mut candidates, &self.account_numbers, [key].into_iter());
             }
         }
-        candidates.extend(generic_candidates);
+        let numbered = match candidates.len() {
+            1 => candidates.first().copied(),
+            _ => None,
+        };
+        for (alias, may_be_number) in [("account_name", false), ("account", true)] {
+            for value in text_values(payload, &[alias]) {
+                let key = canonical_mapping_text(&value);
+                let mut exact = BTreeSet::new();
+                collect_candidates(&mut exact, &self.account_names, [key.clone()].into_iter());
+                if may_be_number {
+                    collect_candidates(&mut exact, &self.account_numbers, [key.clone()].into_iter());
+                }
+                let (numbers, path, similar) = if exact.is_empty() {
+                    self.quickbooks_account_name(&key)
+                } else {
+                    (Vec::new(), exact, BTreeSet::new())
+                };
+                // "6110 Insurance" can be the last part of 6110, also when another account is called "Insurance".
+                let last_part_only = !numbers.is_empty() && !key.contains(':');
+                let name = if path.is_empty() || last_part_only {
+                    similar
+                } else {
+                    path.clone()
+                };
+                if let Some(account) = numbered {
+                    for ids in numbers.into_iter().chain([name]) {
+                        if !ids.contains(&account) {
+                            candidates.extend(ids);
+                        }
+                    }
+                } else if numbers.is_empty() {
+                    // Another parent can have a sub-account of the same name, so a part of the path names no account.
+                    if path.is_empty() {
+                        return Err(unmatched_account(&value));
+                    }
+                    candidates.extend(path);
+                } else if name.is_empty() {
+                    return Err(unmatched_account(&value));
+                } else {
+                    let fitting = name
+                        .iter()
+                        .copied()
+                        .filter(|account| numbers.iter().all(|ids| ids.contains(account)))
+                        .collect::<BTreeSet<_>>();
+                    if fitting.is_empty() {
+                        candidates.extend(numbers.into_iter().flatten().chain(name));
+                    } else {
+                        candidates.extend(fitting);
+                    }
+                }
+            }
+        }
+        for value in text_values(payload, &["split_account"]) {
+            let key = canonical_mapping_text(&value);
+            for map in [&self.account_numbers, &self.account_names] {
+                collect_candidates(&mut candidates, map, [key.clone()].into_iter());
+            }
+        }
         self.unique_target("account", "account", candidates)
+    }
+
+    /// QuickBooks writes a sub-account as "Parent:Child" and can put an account number in front of each part. Returns the
+    /// accounts of each number that is not the number of a parent, the accounts of the full path, and the accounts whose
+    /// name is the end of the path or ends with it.
+    fn quickbooks_account_name(&self, key: &str) -> (Vec<BTreeSet<Uuid>>, BTreeSet<Uuid>, BTreeSet<Uuid>) {
+        let mut numbers = Vec::new();
+        let mut path = String::new();
+        let mut parts = key.split(':').peekable();
+        while let Some(part) = parts.next() {
+            let (ids, name) = self.without_account_number(part.trim());
+            if !path.is_empty() {
+                path.push(':');
+            }
+            path.push_str(name);
+            let of_parent = parts.peek().is_some()
+                && !ids.is_disjoint(&self.accounts_named(|account| ends_with_path(&path, account)));
+            if !ids.is_empty() && !of_parent {
+                numbers.push(ids);
+            }
+        }
+        let full_path = self.accounts_named(|account| account == path);
+        let similar = self.accounts_named(|account| ends_with_path(&path, account) || ends_with_path(account, &path));
+        (numbers, full_path, similar)
+    }
+
+    fn accounts_named(&self, matches: impl Fn(&str) -> bool) -> BTreeSet<Uuid> {
+        self.account_paths
+            .iter()
+            .filter(|(path, _)| matches(path))
+            .map(|(_, id)| *id)
+            .collect()
+    }
+
+    fn without_account_number<'a>(&self, key: &'a str) -> (BTreeSet<Uuid>, &'a str) {
+        key.split_once(' ')
+            .and_then(|(number, name)| {
+                let ids = self.account_numbers.get(number)?;
+                Some((ids.clone(), name.trim_start_matches([' ', '·', '-', '–'])))
+            })
+            .unwrap_or((BTreeSet::new(), key))
     }
 
     pub(crate) fn resolve_party(&self, payload: &Value) -> laravel::Result<Option<LineReference>> {
@@ -1664,6 +1810,17 @@ impl EmptyKey for (String, String) {
     }
 }
 
+fn ends_with_path(path: &str, end: &str) -> bool {
+    path.strip_suffix(end)
+        .is_some_and(|parent| parent.is_empty() || parent.ends_with(':'))
+}
+
+fn unmatched_account(value: &str) -> laravel::Error {
+    unprocessable(format!(
+        "A journal line names the account \"{value}\", which matches no mapped account."
+    ))
+}
+
 fn collect_candidates(
     candidates: &mut BTreeSet<Uuid>,
     map: &BTreeMap<String, BTreeSet<Uuid>>,
@@ -1687,6 +1844,7 @@ fn materialize_journals(
     let mut malformed = Vec::new();
     for row in rows {
         let line = SourceLine {
+            source_object_type: row.source_object_type.clone(),
             object_identity_id: row.object_identity_id,
             migration_object_id: row.migration_object_id,
             payload: row.canonical_payload_json,
@@ -1829,6 +1987,25 @@ fn materialize_grouped_journals(
         .collect()
 }
 
+/// The import refuses a journal that is not balanced within its file. Lines of a second file are therefore a copy of the
+/// journal, or another journal with the same number.
+pub(crate) fn validate_group_file(lines: &[SourceLine], group_key: &str) -> laravel::Result<()> {
+    let files = lines
+        .iter()
+        .map(|line| match (line.order.0.as_str(), line.order.1.as_str()) {
+            (member, "") => member.to_string(),
+            (member, sheet) => format!("{member} (sheet {sheet})"),
+        })
+        .collect::<BTreeSet<_>>();
+    if files.len() > 1 {
+        let files = files.into_iter().collect::<Vec<_>>().join(" and ");
+        return Err(unprocessable(format!(
+            "Journal {group_key} is in more than one file: {files}. Its amounts would be added together. Keep each journal in one file, then upload the export again."
+        )));
+    }
+    Ok(())
+}
+
 fn materialize_group(
     group_key: String,
     lines: Vec<SourceLine>,
@@ -1836,6 +2013,7 @@ fn materialize_group(
     opening_balance: bool,
     batch: &BatchRow,
 ) -> laravel::Result<PlannedJournal> {
+    validate_group_file(&lines, &group_key)?;
     let strong_evidence = lines
         .iter()
         .map(|line| strong_grouping_key_evidence(&line.payload))
@@ -2008,7 +2186,7 @@ fn plan_line(line: &SourceLine, resolver: &ReferenceResolver) -> laravel::Result
         )));
     }
 
-    let account = resolver.resolve_account(&line.payload)?.ok_or_else(|| {
+    let account = resolver.resolve_account(line)?.ok_or_else(|| {
         unprocessable(format!(
             "journal source object {} has no uniquely mapped account target",
             line.object_identity_id
@@ -2105,6 +2283,14 @@ fn assert_canonical_positional_line_pairing(
         }
     }
     Ok(())
+}
+
+/// The latest date of a journal row, when its columns have more than one.
+pub(crate) fn journal_date(payload: &Value) -> Option<Date> {
+    payload_text_values(payload, &["date", "transaction_date", "txn_date", "as_of_date"])
+        .iter()
+        .filter_map(|value| parse_migration_date(value).ok())
+        .max()
 }
 
 pub(crate) fn group_date(lines: &[SourceLine], group_key: &str) -> laravel::Result<Date> {
@@ -2631,7 +2817,12 @@ async fn validate_materialized_batch(
     for journal in planned {
         PeriodCloseService::assert_date_open(workspace_id, journal.entry_date)
             .await
-            .map_err(|err| conflict(format!("migration journal posting violates period-lock policy: {err}")))?;
+            .map_err(|err| match refusal_message(err) {
+                Ok(reason) => conflict(format!(
+                    "migration journal posting violates period-lock policy: {reason}"
+                )),
+                Err(failure) => failure,
+            })?;
         validate_currency_approval(workspace_id, root_batch_id, &journal.currency_code).await?;
     }
     validate_reference_targets_active(workspace_id, planned).await?;
@@ -3757,7 +3948,228 @@ fn required_metadata_uuid(metadata: &Value, key: &str) -> laravel::Result<Uuid> 
 
 #[cfg(test)]
 mod tests {
-    use super::exact_scale8_decimal;
+    use laravel::str::{self, Uuid};
+    use serde_json::{Value, json};
+
+    use super::{ReferenceResolver, ReferenceResolverSeed, SourceLine, exact_scale8_decimal};
+
+    fn resolver(accounts: &[(Uuid, &str, &str)]) -> ReferenceResolver {
+        let seeds = accounts
+            .iter()
+            .map(|(target_id, number, name)| ReferenceResolverSeed {
+                target_type: "account",
+                target_id: *target_id,
+                target_hash_sha256: target_id.to_string(),
+                source_object_type: "account".to_string(),
+                canonical_payload_json: json!({"fields": {"account_number": number, "name": name}}),
+            })
+            .collect();
+        ReferenceResolver::from_seeds(seeds).expect("resolver")
+    }
+
+    fn account_of(resolver: &ReferenceResolver, fields: Value) -> Result<Option<Uuid>, String> {
+        let line = SourceLine {
+            source_object_type: "journal_entry".to_string(),
+            object_identity_id: str::uuid(),
+            migration_object_id: str::uuid(),
+            payload: json!({"fields": fields}),
+            object_dedupe_sha256: String::new(),
+            order: (String::new(), String::new(), 0, 0),
+        };
+        resolver
+            .resolve_account(&line)
+            .map(|account| account.map(|account| account.target_id))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn an_account_is_found_by_its_quickbooks_path_or_numbered_name() {
+        let [electric, water, office, rent] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (electric, "6110", "Electric"),
+            (water, "6120", "Water"),
+            (office, "6130", "Office:Water"),
+            (rent, "100", "Rent"),
+        ]);
+        for (fields, account) in [
+            (
+                json!({"account_number": "6110", "account": "Utilities:Electric"}),
+                electric,
+            ),
+            (json!({"account_number": "6110", "account": "6110 Electric"}), electric),
+            (
+                json!({"account_number": "6110", "account_name": "6110 · Power"}),
+                electric,
+            ),
+            (
+                json!({"account_number": "6110", "account": "Utilities:Power"}),
+                electric,
+            ),
+            (json!({"account": "6110 Utilities:Electric"}), electric),
+            (json!({"account": "6100 Utilities:6110 Electric"}), electric),
+            (json!({"account": "Office:Water"}), office),
+        ] {
+            assert_eq!(account_of(&resolver, fields.clone()), Ok(Some(account)), "{fields}");
+        }
+        for fields in [
+            json!({"account_number": "6110", "account": "Utilities:Water"}),
+            json!({"account_number": "6110", "account": "Water"}),
+            json!({"account_number": "6110", "account": "6120 Electric"}),
+            json!({"account_number": "9999", "account": "Electric"}),
+            json!({"account": "Utilities:Power"}),
+            json!({"account": "Utilities:Electric"}),
+            json!({"account": "Utilities:Water"}),
+            json!({"account": "100 Main Street"}),
+            json!({"account": "6120 Electric"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_name_is_found_in_a_chart_of_full_paths() {
+        let [utilities, home, shop, shop_utilities, rent] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (utilities, "6100", "Utilities"),
+            (home, "6110", "Utilities:Electric"),
+            (shop, "6210", "Shop:Electric"),
+            (shop_utilities, "6200", "Shop:Utilities"),
+            (rent, "100", "Expenses:Rent"),
+        ]);
+        for (fields, target) in [
+            (json!({"account": "6110 · Electric"}), home),
+            (json!({"account": "6210 Electric"}), shop),
+            (json!({"account": "6100 Utilities:6110 Electric"}), home),
+            (json!({"account": "6100 Utilities:Electric"}), home),
+            (json!({"account": "6110 Utilities:Electric"}), home),
+            (json!({"account": "Shop:Electric"}), shop),
+            (json!({"account": "Shop : Electric"}), shop),
+            (json!({"account": "6110", "account_name": "Electric"}), home),
+            (json!({"account": "6110", "account_name": "Utilities:Electric"}), home),
+        ] {
+            assert_eq!(account_of(&resolver, fields.clone()), Ok(Some(target)), "{fields}");
+        }
+        for fields in [
+            json!({"account": "Electric"}),
+            json!({"account": "Home:Electric"}),
+            json!({"account": "6110 Water"}),
+            json!({"account": "6100 Utilities:Gas"}),
+            json!({"account": "6210 Utilities:Electric"}),
+            json!({"account": "6210 Home:Electric"}),
+            json!({"account": "6200 Utilities:Electric"}),
+            json!({"account": "6210 Utilities:6110 Electric"}),
+            json!({"account": "100 Main Street:Rent"}),
+            json!({"account": "6110", "account_name": "Shop:Electric"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_chart_can_write_the_numbers_in_its_names() {
+        let [utilities, electric, water] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (utilities, "6100", "6100 · Utilities"),
+            (electric, "6110", "6100 · Utilities:6110 · Electric"),
+            (water, "6120", "6100 · Utilities:6120 · Water"),
+        ]);
+        for (fields, target) in [
+            (json!({"account": "6100 · Utilities:6110 · Electric"}), electric),
+            (json!({"account": "6110 · Electric"}), electric),
+            (json!({"account": "Utilities:Water"}), water),
+            (json!({"account": "Utilities"}), utilities),
+            (json!({"account_number": "6110", "account": "Electric"}), electric),
+        ] {
+            assert_eq!(account_of(&resolver, fields.clone()), Ok(Some(target)), "{fields}");
+        }
+        for fields in [
+            json!({"account_number": "6110", "account": "Utilities:Water"}),
+            json!({"account_number": "6110", "account": "Water"}),
+            json!({"account": "6110 · Water"}),
+            json!({"account": "Electric"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_part_of_a_name_stays_in_the_name() {
+        let [vehicles, loans, ford] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (vehicles, "1500", "Vehicles"),
+            (loans, "2010", "Loans Payable"),
+            (ford, "1510", "Vehicles:2010 Ford Truck"),
+        ]);
+        for account in [
+            "Vehicles:2010 Ford Truck",
+            "1500 · Vehicles:1510 · 2010 Ford Truck",
+            "1510 · 2010 Ford Truck",
+        ] {
+            assert_eq!(
+                account_of(&resolver, json!({"account": account})),
+                Ok(Some(ford)),
+                "{account}"
+            );
+        }
+        for account in ["Vehicles:Ford Truck", "2010 Ford Truck"] {
+            assert!(account_of(&resolver, json!({"account": account})).is_err(), "{account}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_last_part_is_not_the_account_with_that_full_name() {
+        let [insurance, auto] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[(insurance, "6300", "Insurance"), (auto, "6110", "Auto:Insurance")]);
+        for (account, target) in [
+            ("6110 · Insurance", auto),
+            ("6300 · Insurance", insurance),
+            ("Insurance", insurance),
+            ("Auto:Insurance", auto),
+        ] {
+            assert_eq!(
+                account_of(&resolver, json!({"account": account})),
+                Ok(Some(target)),
+                "{account}"
+            );
+        }
+        for fields in [
+            json!({"account": "6300 Auto:Insurance"}),
+            json!({"account_number": "6300", "account": "Auto:Insurance"}),
+            json!({"account_number": "6110", "account": "Insurance"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_number_in_the_account_column_decides_beside_a_quickbooks_path() {
+        let [electric, water] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[(electric, "6110", "Electric"), (water, "6120", "Water")]);
+        assert_eq!(
+            account_of(
+                &resolver,
+                json!({"account": "6110", "account_name": "Utilities:Electric"})
+            ),
+            Ok(Some(electric))
+        );
+        for fields in [
+            json!({"account": "6110", "account_name": "Utilities:Water"}),
+            json!({"account": "6110", "account_number": "6120"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_path_whose_last_part_names_two_accounts_needs_the_number() {
+        let [home, shop] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[(home, "6110", "Electric"), (shop, "6210", "Electric")]);
+        assert!(account_of(&resolver, json!({"account": "Shop:Electric"})).is_err());
+        assert_eq!(
+            account_of(&resolver, json!({"account_number": "6210", "account": "Shop:Electric"})),
+            Ok(Some(shop))
+        );
+    }
 
     #[test]
     fn exact_scale8_decimal_accepts_exact_precision_and_rejects_excess_precision() {

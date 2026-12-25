@@ -40,6 +40,11 @@ export function inQueue(rule: Pick<BusinessRule, 'status' | 'revision_status'>, 
     return (rule.revision_status ?? rule.status) === status;
 }
 
+/** The name that an open revision gives to its rule once it is enabled. A version from before it kept one has none. */
+export function revisionName(rule: BusinessRule, version?: BusinessRuleVersion) {
+    return nameOf({ ...rule, provenance_summary: version?.provenance_summary ?? rule.provenance_summary });
+}
+
 export function nameOf(rule?: BusinessRule) {
     const summary = rule?.provenance_summary;
     return summary && typeof summary === 'object' && !Array.isArray(summary) && typeof summary.name === 'string'

@@ -2399,3 +2399,81 @@ async fn pr_b_regression_early_validation_does_not_strand_and_failed_no_effect_r
     assert_eq!(recovered_status, "mapping_review");
     Ok(())
 }
+
+#[laravel::test]
+async fn a_rule_neither_changes_in_a_trial_nor_blocks_the_next_import(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = workspace(&app, "rule-in-trial").await;
+    let send = async |path: String, body: serde_json::Value| {
+        app.post(format!("/w/rule-in-trial/{path}"))
+            .acting_as(&owner)
+            .json(body)
+            .await
+    };
+    let rule = |key: &str| {
+        json!({
+            "name": "Fuel",
+            "priority": 10,
+            "ast": {
+                "schema_version": 1,
+                "evaluator_version": 1,
+                "normalizer_version": 1,
+                "condition": {"all": [{"field": "direction", "op": "eq", "value": "outflow"}]},
+                "actions": [{"family": "add_tag", "tags": ["fuel"]}],
+            },
+            "idempotency_key": key,
+        })
+    };
+    let export = |key: &str| {
+        json!({
+            "filename": "Bank.csv",
+            "content_type": "text/csv",
+            "content_base64": base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                b"Description,Date,Amount\nCoffee,2026-11-01,10.00\n",
+            ),
+            "idempotency_key": key,
+            "migration_mode": "full_history",
+            "cutoff_date": "2026-11-30",
+        })
+    };
+    let created = send("rules".to_string(), rule("before-the-trial")).await;
+    created.assert_status(201);
+    let rule_id = created.json()["rule_id"].as_str().expect("rule id").to_string();
+
+    send("migration/imports".to_string(), export("wrong-export"))
+        .await
+        .assert_status(201);
+
+    send("rules".to_string(), rule("in-the-trial")).await.assert_status(409);
+    let mut edit = rule("edit-in-the-trial");
+    edit["base_version_id"] = created.json()["version_id"].clone();
+    send(format!("rules/{rule_id}/revisions"), edit)
+        .await
+        .assert_status(409);
+    send(
+        format!("rules/{rule_id}/transitions"),
+        json!({
+            "version_id": created.json()["version_id"],
+            "lifecycle_version": 1,
+            "target_status": "pending_approval",
+            "idempotency_key": "submit-in-the-trial",
+        }),
+    )
+    .await
+    .assert_status(409);
+
+    let version: Option<i64> =
+        db::query!("SELECT version FROM workspace_migration_states WHERE workspace_id = {ws_id}")
+            .scalar()
+            .await?;
+    send(
+        "migration/trial/abandon".to_string(),
+        json!({ "expected_version": version }),
+    )
+    .await
+    .assert_status(200);
+    send("migration/imports".to_string(), export("right-export"))
+        .await
+        .assert_status(201);
+    Ok(())
+}

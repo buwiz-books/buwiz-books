@@ -1173,6 +1173,14 @@ export function ParallelRunPanel({
                                     </div>
                                 </>
                             )}
+                            {!postFlip && (
+                                <div className="mt-2 text-xs leading-5">
+                                    Books cannot yet take over rows that are entered in QuickBooks after the import. The
+                                    cutover starts only when the later QuickBooks files have no such rows. QuickBooks
+                                    stays the official record until then, and Books stays read-only during the
+                                    comparison period.
+                                </div>
+                            )}
                         </div>
                     </div>
                 </div>

@@ -212,6 +212,7 @@ export function MigrationVerificationPanel({
     const [creatingRemediation, setCreatingRemediation] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [terminalOpen, setTerminalOpen] = useState(false);
+    const [cancellationOpen, setCancellationOpen] = useState(false);
     const [resolutionRequest, setResolutionRequest] = useState<{
         exceptionId: string;
         action: ExceptionResolutionAction;
@@ -481,6 +482,16 @@ export function MigrationVerificationPanel({
             {},
             'Corrective remediation committed through reversal-only or staging remediation operations.',
         );
+
+    const cancelCorrective = async (reason: string) => {
+        const payload = await runPost(
+            'cancel-remediation',
+            `/migration/batches/${batchId}/corrective-remediation-cancellation`,
+            { reason },
+            'Correction ended. You can create a new correction from the batch that it belongs to.',
+        );
+        if (payload) setCancellationOpen(false);
+    };
 
     const runRemediatedVerification = async () => {
         if (!parentBatchId || !remediatesReportId) return;
@@ -982,7 +993,9 @@ export function MigrationVerificationPanel({
                             batchEventPreviewLimit={batchEventPreviewLimit}
                             running={running}
                             canManage={canManage}
+                            canCancel={canManage && (role === 'owner' || role === 'accountant')}
                             onCommit={commitCorrective}
+                            onCancel={() => setCancellationOpen(true)}
                             onRunRemediated={runRemediatedVerification}
                         />
                     </div>
@@ -1017,6 +1030,13 @@ export function MigrationVerificationPanel({
                         setResolutionRequest(null);
                         await refreshReportEvidence();
                     }}
+                />
+            )}
+            {cancellationOpen && (
+                <EndCorrectionModal
+                    running={running === 'cancel-remediation'}
+                    onClose={() => setCancellationOpen(false)}
+                    onSubmit={cancelCorrective}
                 />
             )}
             {terminalOpen && report && (
@@ -1966,7 +1986,9 @@ function RemediationStatus({
     batchEventPreviewLimit,
     running,
     canManage,
+    canCancel,
     onCommit,
+    onCancel,
     onRunRemediated,
 }: {
     batchKind: string;
@@ -1983,7 +2005,9 @@ function RemediationStatus({
     batchEventPreviewLimit: number;
     running: string | null;
     canManage: boolean;
+    canCancel: boolean;
     onCommit: () => void;
+    onCancel: () => void;
     onRunRemediated: () => Promise<unknown> | undefined;
 }) {
     const remediation = batchConfig?.corrective_remediation === true;
@@ -2004,6 +2028,17 @@ function RemediationStatus({
                         corrective remediation
                     </button>
                 )}
+                {batchKind === 'corrective_remediation' &&
+                    ['mapping_review', 'validating', 'ready_for_commit'].includes(batchStatus) && (
+                        <button
+                            type="button"
+                            className={dangerButton}
+                            disabled={!canCancel || running !== null}
+                            onClick={onCancel}
+                        >
+                            End this correction
+                        </button>
+                    )}
                 {batchKind === 'corrective_remediation' &&
                     batchStatus === 'verified' &&
                     parentBatchId &&
@@ -2352,6 +2387,57 @@ function AcceptanceModal({
                         {error}
                     </p>
                 )}
+            </div>
+        </Modal>
+    );
+}
+
+function EndCorrectionModal({
+    running,
+    onClose,
+    onSubmit,
+}: {
+    running: boolean;
+    onClose: () => void;
+    onSubmit: (reason: string) => Promise<void>;
+}) {
+    const [reason, setReason] = useState('');
+    return (
+        <Modal
+            open
+            onClose={onClose}
+            title="End this correction"
+            description="The books do not change. The batch that this correction belongs to waits for a correction again."
+            size="lg"
+            mobile="fullscreen"
+            footer={
+                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                    <button type="button" className={buttonSecondary} onClick={onClose}>
+                        Keep it
+                    </button>
+                    <button
+                        type="button"
+                        className={dangerButton}
+                        disabled={running || reason.trim().length === 0}
+                        onClick={() => void onSubmit(reason.trim())}
+                    >
+                        {running && <Loader2 className="h-4 w-4 animate-spin" />}End this correction
+                    </button>
+                </div>
+            }
+        >
+            <div className="p-4">
+                <label htmlFor="cancellation-reason" className={labelClass}>
+                    Reason <span className="text-red-500">required</span>
+                </label>
+                <textarea
+                    id="cancellation-reason"
+                    rows={4}
+                    maxLength={1800}
+                    className={inputClass}
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                />
             </div>
         </Modal>
     );

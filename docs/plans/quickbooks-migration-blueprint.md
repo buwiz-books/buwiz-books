@@ -450,8 +450,11 @@ Each comparison period reports QuickBooks-authoritative versus Books-shadow bala
 
 ### 7.4 Cutover criteria
 
+Books cannot yet take over rows that are entered in QuickBooks after the initial import. A business that keeps recording in QuickBooks during the parallel run therefore cannot cut over, and QuickBooks stays the official record. The start of the cutover, the readiness list, and the comparison panel say so.
+
 Cutover is blocked until:
 
+- every journal line and bank transaction of the later QuickBooks files is in Books: posted, staged, or contained in the opening balance;
 - zero unresolved critical exceptions;
 - all required control totals are exact matches or explicitly accepted documented differences;
 - final QuickBooks archive/export inventory is complete and hash-verified;

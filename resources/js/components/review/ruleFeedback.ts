@@ -209,10 +209,13 @@ export function aggregationStatusCopy(summary: {
     threshold: number;
     positive_item_count: number;
     negative_item_count: number;
+    consensus_value: RuleFeedbackValue | null;
+    conflict_values: RuleFeedbackValue[];
     disposition: string;
     disposition_reason?: string | null;
 }): { title: string; body: string; tone: 'success' | 'warning' | 'neutral' } {
-    const progress = `${summary.positive_item_count}/${summary.threshold} distinct items have latest positive agreement`;
+    const agrees = summary.consensus_value !== null && summary.conflict_values.length === 0;
+    const progress = `${summary.positive_item_count}/${summary.threshold} distinct items have ${agrees ? 'latest positive agreement' : 'a latest positive correction'}`;
     const negatives =
         summary.negative_item_count > 0
             ? ` ${summary.negative_item_count} latest ${summary.negative_item_count === 1 ? 'item is' : 'items are'} negative audit evidence and contribute no positive support.`
@@ -222,6 +225,13 @@ export function aggregationStatusCopy(summary: {
             title: 'Inert learned candidate created',
             body: `${progress}. The candidate is learned-only and cannot affect production until explicit human approval and enablement.${negatives}`,
             tone: 'success',
+        };
+    }
+    if (summary.disposition === 'already_exists' && summary.conflict_values.length > 0) {
+        return {
+            title: 'Corrections disagree',
+            body: `The latest corrections of similar rows disagree with each other. The learned rule was not changed.${negatives}`,
+            tone: 'warning',
         };
     }
     if (summary.disposition === 'already_exists') {

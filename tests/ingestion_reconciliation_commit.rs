@@ -1398,9 +1398,7 @@ async fn concurrent_identical_bridge_commits_replay_without_duplicate_lines(app:
 }
 
 #[laravel::test]
-async fn rows_of_a_finished_statement_are_listed_only_while_they_can_be_committed(
-    app: Application,
-) -> laravel::Result<()> {
+async fn rows_of_a_statement_read_are_listed_only_while_they_can_be_committed(app: Application) -> laravel::Result<()> {
     let slug = "review-finished-statement";
     let (ws, user) = workspace(&app, slug).await;
     let user_id = user.id as i64;
@@ -1419,15 +1417,78 @@ async fn rows_of_a_finished_statement_are_listed_only_while_they_can_be_committe
         }
         counts
     };
+    assert_eq!(listed().await, [0, 0]);
+    assert_eq!(staged_missing_count(&app, &user, slug).await, 0);
+
+    enable_staging(ws, user_id).await?;
     assert_eq!(listed().await, [1, 1]);
+    assert_eq!(staged_missing_count(&app, &user, slug).await, 1);
+
+    stop_staged_commits(ws, user_id).await?;
+    assert_eq!(listed().await, [0, 0]);
+    assert_eq!(staged_missing_count(&app, &user, slug).await, 0);
 
     let direct = commit_from_reconciliations_page(&app, &user, slug, fa, extraction, "2025-11-30").await;
     direct.assert_status(200);
     assert_eq!(line_count(ws, first).await?, 1);
     assert_eq!(listed().await, [0, 0]);
 
-    enable_staging(ws, user_id).await?;
+    permit_staged_commits(ws, user_id).await?;
     assert_eq!(listed().await, [1, 1]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rule_is_tested_on_the_rows_of_a_statement_read_in_the_default_mode(app: Application) -> laravel::Result<()> {
+    let slug = "rule-test-statement";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    let fa = financial_account(ws, user_id).await?;
+    let (_, _, item_ids) = stage_ready_rows(ws, user_id, fa, vec![line(0, "10.00")]).await?;
+
+    let review = app
+        .get(format!("/w/{slug}/ingestion/items?limit=20"))
+        .acting_as(&user)
+        .await;
+    assert_eq!(review.json()["items"], json!([]));
+    let listed = app
+        .get(format!("/w/{slug}/ingestion/items?limit=20&for_rule_test=true"))
+        .acting_as(&user)
+        .await;
+    listed.assert_status(200);
+    let listed = listed.json()["items"].as_array().expect("items").clone();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], json!(item_ids[0]));
+
+    let rule = app
+        .post(format!("/w/{slug}/rules"))
+        .acting_as(&user)
+        .json(json!({
+            "name": "Tag it",
+            "priority": 1,
+            "ast": {
+                "schema_version": 1,
+                "evaluator_version": 1,
+                "normalizer_version": 1,
+                "condition": {"all": [{"field": "currency_code", "op": "eq", "value": "PHP"}]},
+                "actions": [{"family": "add_tag", "tags": ["statement"]}],
+            },
+            "idempotency_key": "rule-test-create",
+        }))
+        .await;
+    rule.assert_status(201);
+    let simulation = app
+        .post(format!("/w/{slug}/rules/simulations"))
+        .acting_as(&user)
+        .json(json!({
+            "rule_version_ids": [rule.json()["version_id"]],
+            "ingestion_item_ids": [listed[0]["id"]],
+            "expires_in_seconds": 3600,
+            "idempotency_key": "rule-test-simulate",
+        }))
+        .await;
+    simulation.assert_status(201);
+    assert_eq!(simulation.json()["evaluation_count"], 1);
     Ok(())
 }
 
@@ -2016,8 +2077,15 @@ async fn a_matched_line_that_stayed_when_its_statement_was_removed_is_recognized
 }
 
 async fn stop_staged_commits(workspace_id: Uuid, user_id: i64) -> laravel::Result<()> {
+    set_mode(workspace_id, user_id, CompatibilityMode::ShadowStaging).await
+}
+
+async fn permit_staged_commits(workspace_id: Uuid, user_id: i64) -> laravel::Result<()> {
+    set_mode(workspace_id, user_id, CompatibilityMode::StagingOptional).await
+}
+
+async fn set_mode(workspace_id: Uuid, user_id: i64, mode: CompatibilityMode) -> laravel::Result<()> {
     with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
-        let mode = CompatibilityMode::ShadowStaging;
         CompatibilityService::set_mode(workspace_id, WorkspaceRole::Owner, mode, actor(user_id), None).await?;
         Ok(())
     })
@@ -2050,7 +2118,9 @@ async fn staged_missing_count(app: &Application, user: &User, slug: &str) -> i64
 }
 
 #[laravel::test]
-async fn a_row_that_is_not_in_the_reconciliation_stays_visible(app: Application) -> laravel::Result<()> {
+async fn a_row_that_is_not_in_the_reconciliation_is_listed_while_it_can_be_committed(
+    app: Application,
+) -> laravel::Result<()> {
     let slug = "recon-commit-row-left";
     let (ws, user) = workspace(&app, slug).await;
     let user_id = user.id as i64;
@@ -2070,11 +2140,12 @@ async fn a_row_that_is_not_in_the_reconciliation_stays_visible(app: Application)
         }
         found
     };
+    assert!(listed().await.iter().all(|rows| rows.contains(&json!(item_ids[1]))));
     assert_eq!(staged_missing_count(&app, &user, slug).await, 1);
 
     stop_staged_commits(ws, user_id).await?;
-    assert_eq!(listed().await, [[json!(item_ids[1])], [json!(item_ids[1])]]);
-    assert_eq!(staged_missing_count(&app, &user, slug).await, 1);
+    assert_eq!(listed().await, [Vec::<Value>::new(), Vec::new()]);
+    assert_eq!(staged_missing_count(&app, &user, slug).await, 0);
 
     let direct = commit_from_reconciliations_page(&app, &user, slug, fa, extraction_id, "2025-11-30").await;
     direct.assert_status(200);
@@ -2083,12 +2154,7 @@ async fn a_row_that_is_not_in_the_reconciliation_stays_visible(app: Application)
     assert_eq!(listed().await, [Vec::<Value>::new(), Vec::new()]);
     assert_eq!(staged_missing_count(&app, &user, slug).await, 0);
 
-    let mode = CompatibilityMode::StagingOptional;
-    with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
-        CompatibilityService::set_mode(ws, WorkspaceRole::Owner, mode, actor(user_id), None).await?;
-        Ok(())
-    })
-    .await?;
+    permit_staged_commits(ws, user_id).await?;
     assert_eq!(staged_missing_count(&app, &user, slug).await, 1);
     Ok(())
 }

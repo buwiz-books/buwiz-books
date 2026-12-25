@@ -344,6 +344,27 @@ async fn generate(
     .await
 }
 
+async fn shown_version_id(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<Uuid> {
+    db::query!(
+        "SELECT COALESCE(br.revision_version_id, br.approved_version_id, (
+             SELECT id FROM business_rule_versions
+             WHERE workspace_id = br.workspace_id AND rule_id = br.id
+             ORDER BY version_number DESC LIMIT 1
+         ))
+         FROM business_rules br WHERE br.workspace_id = {workspace_id} AND br.id = {rule_id}"
+    )
+    .scalar()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("missing business rule version"))
+}
+
+async fn lifecycle_version(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<i32> {
+    db::query!("SELECT lifecycle_version FROM business_rules WHERE workspace_id = {workspace_id} AND id = {rule_id}")
+        .scalar()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("missing business rule"))
+}
+
 async fn transition_rule(
     workspace_id: Uuid,
     user_id: i64,
@@ -354,6 +375,8 @@ async fn transition_rule(
     let input = TransitionBusinessRuleInput {
         workspace_id,
         rule_id,
+        version_id: shown_version_id(workspace_id, rule_id).await?,
+        lifecycle_version: lifecycle_version(workspace_id, rule_id).await?,
         target_status: target,
         reason: None,
         idempotency_key: key.into(),
@@ -1275,6 +1298,7 @@ async fn edited_candidate_versions_inherit_immutable_feedback_provenance(app: Ap
     let edit_input = EditBusinessRuleInput {
         workspace_id: ws,
         rule_id: learned.rule_id,
+        base_version_id: shown_version_id(ws, learned.rule_id).await?,
         priority: 0,
         ast,
         provenance_summary: json!({"source": "human edit of learned candidate"}),
@@ -1307,6 +1331,7 @@ async fn edited_candidate_versions_inherit_immutable_feedback_provenance(app: Ap
     let second_edit_input = EditBusinessRuleInput {
         workspace_id: ws,
         rule_id: learned.rule_id,
+        base_version_id: shown_version_id(ws, learned.rule_id).await?,
         priority: 0,
         ast: second_ast,
         provenance_summary: json!({"source": "second human edit of learned candidate"}),
@@ -2927,5 +2952,31 @@ async fn two_connection_not_this_and_real_proposal_application_serialize_without
         "real application and not-this must serialize rather than deadlock"
     );
     cleanup_external_feedback_database(external_database).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_correction_with_too_many_tags_is_refused_with_the_reason(app: Application) -> laravel::Result<()> {
+    let slug = "feedback-many-tags";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    let item_id = create_item(ws, user_id, "many-tags-item").await?;
+    transition_review_ready(ws, user_id, item_id).await?;
+    normalize_envelope_for_item(ws, user_id, item_id).await?;
+
+    let response = app
+        .post(format!("/w/{slug}/ingestion/items/{item_id}/manual-correction"))
+        .acting_as(&user)
+        .json(json!({
+            "action_family": "add_tag",
+            "tags": (0..33).map(|i| format!("tag-{i}")).collect::<Vec<_>>(),
+            "idempotency_key": "many-tags",
+        }))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["message"],
+        "manual tag correction exceeds the rule tag bound"
+    );
     Ok(())
 }

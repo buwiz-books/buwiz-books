@@ -136,6 +136,8 @@ describe('outcome and aggregation copy', () => {
                 threshold: 2,
                 positive_item_count: 1,
                 negative_item_count: 1,
+                consensus_value: null,
+                conflict_values: [],
                 disposition: 'insufficient_consensus',
             }).body,
         ).toContain('1/2');
@@ -144,6 +146,11 @@ describe('outcome and aggregation copy', () => {
                 threshold: 2,
                 positive_item_count: 2,
                 negative_item_count: 0,
+                consensus_value: null,
+                conflict_values: [
+                    { kind: 'account', id: 'a' },
+                    { kind: 'account', id: 'b' },
+                ],
                 disposition: 'conflicting_latest_values',
             }).tone,
         ).toBe('warning');
@@ -152,9 +159,28 @@ describe('outcome and aggregation copy', () => {
                 threshold: 2,
                 positive_item_count: 2,
                 negative_item_count: 0,
+                consensus_value: { kind: 'account', id: 'a' },
+                conflict_values: [],
                 disposition: 'already_exists',
             }).title,
         ).toContain('already exists');
+    });
+
+    it('says that corrections disagree with each other when a learned rule exists', () => {
+        const copy = aggregationStatusCopy({
+            threshold: 2,
+            positive_item_count: 3,
+            negative_item_count: 0,
+            consensus_value: null,
+            conflict_values: [
+                { kind: 'account', id: 'a' },
+                { kind: 'account', id: 'b' },
+            ],
+            disposition: 'already_exists',
+        });
+        expect(copy.body).not.toContain('agreement');
+        expect(copy.body).toContain('disagree');
+        expect(copy.tone).toBe('warning');
     });
 });
 

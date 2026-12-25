@@ -488,6 +488,60 @@ async fn codemode_query_result_names_the_applied_filters(app: Application) -> la
 }
 
 #[laravel::test]
+async fn codemode_query_result_names_the_chosen_accounts_and_dimensions_of_the_workspace(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let books = books(&user, &workspace).await?;
+    let ws_id = workspace.id;
+    let (accounts, elsewhere): (Vec<(Uuid, String)>, Uuid) = with_admin_context(async move || {
+        let accounts = db::query!(
+            "SELECT id, name FROM accounts WHERE workspace_id = {ws_id} ORDER BY account_number DESC LIMIT 7"
+        )
+        .select_as()
+        .await?;
+        let elsewhere = db::query!("SELECT id FROM accounts WHERE workspace_id <> {ws_id} LIMIT 1")
+            .scalar()
+            .await?
+            .expect("account of another workspace");
+        Ok((accounts, elsewhere))
+    })
+    .await?;
+    let ids: Vec<Uuid> = [elsewhere, accounts[0].0]
+        .into_iter()
+        .chain(accounts.iter().map(|(id, _)| *id))
+        .collect();
+    let names: Vec<&String> = accounts.iter().take(5).map(|(_, name)| name).collect();
+
+    let chosen = ask(
+        &app,
+        &user,
+        json!({
+            "dataset": "posted_ledger_lines",
+            "measure": "total_debit",
+            "filters": {
+                "account_ids": ids,
+                "dimension_ids": [books.location, books.department],
+            }
+        }),
+    )
+    .await;
+    assert_eq!(chosen["account_filter_count"], 8);
+    assert_eq!(chosen["account_names"], json!(names));
+    assert_eq!(chosen["dimension_names"], json!(["Baguio Branch", "Field Operations"]));
+
+    let unfiltered = ask(
+        &app,
+        &user,
+        json!({"dataset": "posted_ledger_lines", "measure": "total_debit"}),
+    )
+    .await;
+    assert_eq!(unfiltered["account_names"], json!([]));
+    assert_eq!(unfiltered["dimension_names"], json!([]));
+    Ok(())
+}
+
+#[laravel::test]
 async fn codemode_query_groups_a_location_the_same_from_either_dimension_column(
     app: Application,
 ) -> laravel::Result<()> {

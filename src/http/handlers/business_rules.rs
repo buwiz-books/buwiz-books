@@ -11,12 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::business_rules::{
-    BusinessRuleService, BusinessRuleStatus, EditBusinessRuleInput, NewBusinessRuleInput, NewRuleSimulationInput,
-    SimulationFreshness, TransitionBusinessRuleInput,
+    APPROVED_REVISION_OPEN, BusinessRuleService, BusinessRuleStatus, EditBusinessRuleInput, NewBusinessRuleInput,
+    NewRuleSimulationInput, RULE_CHANGED, SimulationFreshness, TransitionBusinessRuleInput, WAITS_FOR_APPROVAL,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
-use crate::http::json::parse_json;
-use crate::http::json::wants_inertia_or_html;
+use crate::http::json::{parse_json, refused, wants_inertia_or_html};
 use crate::ingestion::IngestionActor;
 use crate::models::{
     Account, BusinessRule, BusinessRuleEvent, BusinessRuleVersion, BusinessRuleVersionApproval, FinancialAccount,
@@ -49,6 +48,7 @@ pub struct CreateBusinessRulePayload {
 
 #[derive(Deserialize)]
 pub struct EditBusinessRulePayload {
+    pub base_version_id: Uuid,
     pub name: String,
     pub priority: i64,
     pub ast: Value,
@@ -57,6 +57,8 @@ pub struct EditBusinessRulePayload {
 
 #[derive(Deserialize)]
 pub struct TransitionBusinessRulePayload {
+    pub version_id: Uuid,
+    pub lifecycle_version: i32,
     pub target_status: String,
     pub reason: Option<String>,
     pub idempotency_key: String,
@@ -316,6 +318,7 @@ pub async fn store_revision(
     let input = EditBusinessRuleInput {
         workspace_id: current.workspace.id,
         rule_id: id,
+        base_version_id: payload.base_version_id,
         priority: payload.priority,
         ast: payload.ast,
         provenance_summary: editor_provenance(&payload.name, "revised"),
@@ -362,6 +365,8 @@ pub async fn store_transition(
     let input = TransitionBusinessRuleInput {
         workspace_id: current.workspace.id,
         rule_id: id,
+        version_id: payload.version_id,
+        lifecycle_version: payload.lifecycle_version,
         target_status,
         reason: payload.reason,
         idempotency_key: payload.idempotency_key,
@@ -731,6 +736,10 @@ pub(super) fn business_rule_error_response(err: laravel::Error) -> laravel::Resu
         ))
     } else if message.contains("idempotency_conflict") {
         Some((StatusCode::CONFLICT, "business_rule_idempotency_conflict"))
+    } else if message == RULE_CHANGED {
+        Some((StatusCode::CONFLICT, "business_rule_changed"))
+    } else if message == WAITS_FOR_APPROVAL || message == APPROVED_REVISION_OPEN || message.contains("not_editable") {
+        Some((StatusCode::CONFLICT, "business_rule_not_editable"))
     } else if message.contains("not found") {
         Some((StatusCode::NOT_FOUND, "business_rule_not_found"))
     } else if message.contains("invalid lifecycle transition")
@@ -756,7 +765,7 @@ pub(super) fn business_rule_error_response(err: laravel::Error) -> laravel::Resu
     };
 
     let Some((status, code)) = mapped else {
-        return Err(err);
+        return Err(refused(err));
     };
     Ok((status, Json(json!({ "code": code, "message": message }))).into_response())
 }

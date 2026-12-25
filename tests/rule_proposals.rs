@@ -204,6 +204,27 @@ fn create_input(workspace_id: Uuid, user_id: i64, key: &str, ast: Value) -> NewB
     }
 }
 
+async fn shown_version_id(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<Uuid> {
+    db::query!(
+        "SELECT COALESCE(br.revision_version_id, br.approved_version_id, (
+             SELECT id FROM business_rule_versions
+             WHERE workspace_id = br.workspace_id AND rule_id = br.id
+             ORDER BY version_number DESC LIMIT 1
+         ))
+         FROM business_rules br WHERE br.workspace_id = {workspace_id} AND br.id = {rule_id}"
+    )
+    .scalar()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("missing business rule version"))
+}
+
+async fn lifecycle_version(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<i32> {
+    db::query!("SELECT lifecycle_version FROM business_rules WHERE workspace_id = {workspace_id} AND id = {rule_id}")
+        .scalar()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("missing business rule"))
+}
+
 async fn transition_rule(
     workspace_id: Uuid,
     user_id: i64,
@@ -214,6 +235,8 @@ async fn transition_rule(
     let input = TransitionBusinessRuleInput {
         workspace_id,
         rule_id,
+        version_id: shown_version_id(workspace_id, rule_id).await?,
+        lifecycle_version: lifecycle_version(workspace_id, rule_id).await?,
         target_status: target,
         reason: None,
         idempotency_key: key.into(),
@@ -1651,6 +1674,7 @@ async fn disabling_rule_cancels_pending_work_generated_by_superseded_prior_versi
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id,
+        base_version_id: shown_version_id(ws_id, rule_id).await?,
         priority: 0,
         ast: category_ast(account_v2),
         provenance_summary: json!({"revision": "v2"}),
@@ -1735,6 +1759,7 @@ async fn disabling_unactivated_revision_does_not_cancel_enabled_base_rule_work(
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id,
+        base_version_id: shown_version_id(ws_id, rule_id).await?,
         priority: 0,
         ast: category_ast(account_v2),
         provenance_summary: json!({"revision": "unactivated-disable"}),
