@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::business_rules::{
-    BusinessRuleService, BusinessRuleStatus, EditBusinessRuleInput, NewBusinessRuleInput, NewRuleSimulationInput,
-    RULE_CHANGED, SimulationFreshness, TransitionBusinessRuleInput, WAITS_FOR_APPROVAL,
+    APPROVED_REVISION_OPEN, BusinessRuleService, BusinessRuleStatus, EditBusinessRuleInput, NewBusinessRuleInput,
+    NewRuleSimulationInput, RULE_CHANGED, SimulationFreshness, TransitionBusinessRuleInput, WAITS_FOR_APPROVAL,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::{parse_json, refused, wants_inertia_or_html};
@@ -58,6 +58,7 @@ pub struct EditBusinessRulePayload {
 #[derive(Deserialize)]
 pub struct TransitionBusinessRulePayload {
     pub version_id: Uuid,
+    pub lifecycle_version: i32,
     pub target_status: String,
     pub reason: Option<String>,
     pub idempotency_key: String,
@@ -365,6 +366,7 @@ pub async fn store_transition(
         workspace_id: current.workspace.id,
         rule_id: id,
         version_id: payload.version_id,
+        lifecycle_version: payload.lifecycle_version,
         target_status,
         reason: payload.reason,
         idempotency_key: payload.idempotency_key,
@@ -736,7 +738,7 @@ pub(super) fn business_rule_error_response(err: laravel::Error) -> laravel::Resu
         Some((StatusCode::CONFLICT, "business_rule_idempotency_conflict"))
     } else if message == RULE_CHANGED {
         Some((StatusCode::CONFLICT, "business_rule_changed"))
-    } else if message == WAITS_FOR_APPROVAL || message.contains("not_editable") {
+    } else if message == WAITS_FOR_APPROVAL || message == APPROVED_REVISION_OPEN || message.contains("not_editable") {
         Some((StatusCode::CONFLICT, "business_rule_not_editable"))
     } else if message.contains("not found") {
         Some((StatusCode::NOT_FOUND, "business_rule_not_found"))

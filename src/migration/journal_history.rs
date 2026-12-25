@@ -1487,26 +1487,12 @@ impl ReferenceResolver {
     pub(crate) fn resolve_account(&self, line: &SourceLine) -> laravel::Result<Option<LineReference>> {
         let payload = &line.payload;
         let mut candidates = BTreeSet::new();
-        for (aliases, maps) in [
-            (
-                ["account_number", "account_no", "acctnum"].as_slice(),
-                [&self.account_numbers].as_slice(),
-            ),
-            (&["account_name"], &[&self.account_names]),
-            (&["account"], &[&self.account_numbers, &self.account_names]),
-        ] {
-            for value in text_values(payload, aliases) {
-                let mut matches = BTreeSet::new();
-                for map in maps {
-                    collect_candidates(&mut matches, map, [canonical_mapping_text(&value)].into_iter());
-                }
-                if matches.is_empty() {
-                    return Err(unprocessable(format!(
-                        "A journal line names the account \"{value}\", which matches no mapped account."
-                    )));
-                }
-                candidates.extend(matches);
-            }
+        for value in text_values(payload, &["account_number", "account_no", "acctnum"]) {
+            let ids = self
+                .account_numbers
+                .get(&canonical_mapping_text(&value))
+                .ok_or_else(|| unmatched_account(&value))?;
+            candidates.extend(ids.iter().copied());
         }
         // On a journal row, these columns are the number of the journal.
         if line.source_object_type != "journal_entry" {
@@ -1518,6 +1504,39 @@ impl ReferenceResolver {
                     .map(|value| canonical_mapping_text(&value)),
             );
         }
+        let numbered = match candidates.len() {
+            1 => candidates.first().copied(),
+            _ => None,
+        };
+        for (alias, may_be_number) in [("account_name", false), ("account", true)] {
+            for value in text_values(payload, &[alias]) {
+                let key = canonical_mapping_text(&value);
+                let mut exact = BTreeSet::new();
+                collect_candidates(&mut exact, &self.account_names, [key.clone()].into_iter());
+                if may_be_number {
+                    collect_candidates(&mut exact, &self.account_numbers, [key.clone()].into_iter());
+                }
+                let (number, name) = if exact.is_empty() {
+                    self.quickbooks_account_name(&key)
+                } else {
+                    (BTreeSet::new(), exact)
+                };
+                if let Some(account) = numbered {
+                    for ids in [number, name] {
+                        if !ids.contains(&account) {
+                            candidates.extend(ids);
+                        }
+                    }
+                } else if name.is_empty() {
+                    return Err(unmatched_account(&value));
+                } else if number.is_empty() {
+                    candidates.extend(name);
+                } else {
+                    let both = number.intersection(&name).copied().collect::<BTreeSet<_>>();
+                    candidates.extend(if both.is_empty() { &number | &name } else { both });
+                }
+            }
+        }
         for value in text_values(payload, &["split_account"]) {
             let key = canonical_mapping_text(&value);
             for map in [&self.account_numbers, &self.account_names] {
@@ -1525,6 +1544,36 @@ impl ReferenceResolver {
             }
         }
         self.unique_target("account", "account", candidates)
+    }
+
+    /// QuickBooks writes a sub-account as "Parent:Child" and can put the account number in front. Returns the accounts
+    /// of that number and the accounts of the name.
+    fn quickbooks_account_name(&self, key: &str) -> (BTreeSet<Uuid>, BTreeSet<Uuid>) {
+        let (mut numbers, path) = self.without_account_number(key);
+        if let Some(ids) = self.account_names.get(path) {
+            return (numbers, ids.clone());
+        }
+        let Some((_, child)) = path.rsplit_once(':') else {
+            return (numbers, BTreeSet::new());
+        };
+        let child = child.trim();
+        if let Some(ids) = self.account_names.get(child) {
+            return (numbers, ids.clone());
+        }
+        let (child_numbers, child) = self.without_account_number(child);
+        if !child_numbers.is_empty() {
+            numbers = child_numbers;
+        }
+        (numbers, self.account_names.get(child).cloned().unwrap_or_default())
+    }
+
+    fn without_account_number<'a>(&self, key: &'a str) -> (BTreeSet<Uuid>, &'a str) {
+        key.split_once(' ')
+            .and_then(|(number, name)| {
+                let ids = self.account_numbers.get(number)?;
+                Some((ids.clone(), name.trim_start_matches([' ', '·', '-', '–'])))
+            })
+            .unwrap_or((BTreeSet::new(), key))
     }
 
     pub(crate) fn resolve_party(&self, payload: &Value) -> laravel::Result<Option<LineReference>> {
@@ -1691,6 +1740,12 @@ impl EmptyKey for (String, String) {
     fn is_empty_key(&self) -> bool {
         self.1.is_empty()
     }
+}
+
+fn unmatched_account(value: &str) -> laravel::Error {
+    unprocessable(format!(
+        "A journal line names the account \"{value}\", which matches no mapped account."
+    ))
 }
 
 fn collect_candidates(
@@ -2155,6 +2210,14 @@ fn assert_canonical_positional_line_pairing(
         }
     }
     Ok(())
+}
+
+/// The latest date of a journal row, when its columns have more than one.
+pub(crate) fn journal_date(payload: &Value) -> Option<Date> {
+    payload_text_values(payload, &["date", "transaction_date", "txn_date", "as_of_date"])
+        .iter()
+        .filter_map(|value| parse_migration_date(value).ok())
+        .max()
 }
 
 pub(crate) fn group_date(lines: &[SourceLine], group_key: &str) -> laravel::Result<Date> {
@@ -3812,7 +3875,94 @@ fn required_metadata_uuid(metadata: &Value, key: &str) -> laravel::Result<Uuid> 
 
 #[cfg(test)]
 mod tests {
-    use super::exact_scale8_decimal;
+    use laravel::str::{self, Uuid};
+    use serde_json::{Value, json};
+
+    use super::{ReferenceResolver, ReferenceResolverSeed, SourceLine, exact_scale8_decimal};
+
+    fn resolver(accounts: &[(Uuid, &str, &str)]) -> ReferenceResolver {
+        let seeds = accounts
+            .iter()
+            .map(|(target_id, number, name)| ReferenceResolverSeed {
+                target_type: "account",
+                target_id: *target_id,
+                target_hash_sha256: target_id.to_string(),
+                source_object_type: "account".to_string(),
+                canonical_payload_json: json!({"fields": {"account_number": number, "name": name}}),
+            })
+            .collect();
+        ReferenceResolver::from_seeds(seeds).expect("resolver")
+    }
+
+    fn account_of(resolver: &ReferenceResolver, fields: Value) -> Result<Option<Uuid>, String> {
+        let line = SourceLine {
+            source_object_type: "journal_entry".to_string(),
+            object_identity_id: str::uuid(),
+            migration_object_id: str::uuid(),
+            payload: json!({"fields": fields}),
+            object_dedupe_sha256: String::new(),
+            order: (String::new(), String::new(), 0, 0),
+        };
+        resolver
+            .resolve_account(&line)
+            .map(|account| account.map(|account| account.target_id))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn an_account_is_found_by_its_quickbooks_path_or_numbered_name() {
+        let [electric, water, office, rent] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (electric, "6110", "Electric"),
+            (water, "6120", "Water"),
+            (office, "6130", "Office:Water"),
+            (rent, "100", "Rent"),
+        ]);
+        for (fields, account) in [
+            (
+                json!({"account_number": "6110", "account": "Utilities:Electric"}),
+                electric,
+            ),
+            (json!({"account_number": "6110", "account": "6110 Electric"}), electric),
+            (
+                json!({"account_number": "6110", "account_name": "6110 · Power"}),
+                electric,
+            ),
+            (
+                json!({"account_number": "6110", "account": "Utilities:Power"}),
+                electric,
+            ),
+            (json!({"account": "Utilities:Electric"}), electric),
+            (json!({"account": "6110 Utilities:Electric"}), electric),
+            (json!({"account": "6100 Utilities:6110 Electric"}), electric),
+            (json!({"account": "Office:Water"}), office),
+            (json!({"account": "Utilities:Water"}), water),
+        ] {
+            assert_eq!(account_of(&resolver, fields.clone()), Ok(Some(account)), "{fields}");
+        }
+        for fields in [
+            json!({"account_number": "6110", "account": "Utilities:Water"}),
+            json!({"account_number": "6110", "account": "Water"}),
+            json!({"account_number": "6110", "account": "6120 Electric"}),
+            json!({"account_number": "9999", "account": "Electric"}),
+            json!({"account": "Utilities:Power"}),
+            json!({"account": "100 Main Street"}),
+            json!({"account": "6120 Electric"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_path_whose_last_part_names_two_accounts_needs_the_number() {
+        let [home, shop] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[(home, "6110", "Electric"), (shop, "6210", "Electric")]);
+        assert!(account_of(&resolver, json!({"account": "Shop:Electric"})).is_err());
+        assert_eq!(
+            account_of(&resolver, json!({"account_number": "6210", "account": "Shop:Electric"})),
+            Ok(Some(shop))
+        );
+    }
 
     #[test]
     fn exact_scale8_decimal_accepts_exact_precision_and_rejects_excess_precision() {

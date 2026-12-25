@@ -8,10 +8,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::migration::bank_staging::in_opening_balance;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::{
     MAX_QBO_UPLOAD_BYTES, QBO_FILE_NORMALIZER_VERSION, QBO_FILE_PARSER_VERSION, parse_qbo_export,
 };
+use crate::migration::journal_history::journal_date;
 use crate::migration::verification::VerificationRunResult;
 
 const FINAL_CUTOVER_VERIFIER_VERSION: &str = "migration-cutover-verification-v2";
@@ -3049,6 +3051,12 @@ struct ShadowEpochClockRow {
 /// transactions in them that the initial files do not have. Later files repeat each other, so a row counts once. The
 /// last file of a period replaces the earlier ones.
 async fn count_later_rows_not_in_books(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<i64> {
+    let archived_only = archived_rows_after_cutoff(workspace_id, root_batch_id)
+        .await?
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     let count: Option<i64> = db::query!(
         "WITH later_files AS (
              SELECT DISTINCT ON (batches.operation_window_start, batches.operation_window_end) batches.id
@@ -3078,10 +3086,15 @@ async fn count_later_rows_not_in_books(workspace_id: Uuid, root_batch_id: Uuid) 
              GROUP BY source_object_type, object_dedupe_sha256
          ),
          initial_rows AS (
-             SELECT source_object_type, object_dedupe_sha256, COUNT(*) AS row_count
-             FROM migration_objects
-             WHERE workspace_id = {workspace_id} AND batch_id = {root_batch_id}
-             GROUP BY source_object_type, object_dedupe_sha256
+             SELECT objects.source_object_type, objects.object_dedupe_sha256, COUNT(*) AS row_count
+             FROM migration_objects objects
+             JOIN migration_object_states states
+               ON states.workspace_id = objects.workspace_id
+              AND states.object_identity_id = objects.object_identity_id
+             WHERE objects.workspace_id = {workspace_id} AND objects.batch_id = {root_batch_id}
+               AND states.disposition IN ('committed', 'lossy_journal_only')
+               AND NOT objects.id = ANY(string_to_array({archived_only}, ',')::uuid[])
+             GROUP BY objects.source_object_type, objects.object_dedupe_sha256
          )
          SELECT SUM(GREATEST(later_rows.row_count - COALESCE(initial_rows.row_count, 0), 0))::bigint
          FROM later_rows
@@ -3093,6 +3106,41 @@ async fn count_later_rows_not_in_books(workspace_id: Uuid, root_batch_id: Uuid) 
     Ok(count.unwrap_or(0))
 }
 
+/// The opening balance contains the archived rows up to the cutoff date. The later ones are not in Books at all.
+async fn archived_rows_after_cutoff(workspace_id: Uuid, root_batch_id: Uuid) -> laravel::Result<Vec<Uuid>> {
+    #[derive(db::FromRow)]
+    struct Row {
+        id: Uuid,
+        source_object_type: String,
+        canonical_payload_json: Value,
+    }
+    let root = load_cutover_batch(workspace_id, root_batch_id).await?;
+    let rows: Vec<Row> = db::query!(
+        "SELECT objects.id, objects.source_object_type, objects.canonical_payload_json
+         FROM migration_objects objects
+         JOIN migration_object_states states
+           ON states.workspace_id = objects.workspace_id
+          AND states.object_identity_id = objects.object_identity_id
+         WHERE objects.workspace_id = {workspace_id} AND objects.batch_id = {root_batch_id}
+           AND objects.source_object_type IN ('journal_entry', 'bank_transaction')
+           AND states.disposition = 'lossy_journal_only'"
+    )
+    .select_as()
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            let contained = if row.source_object_type == "journal_entry" {
+                journal_date(&row.canonical_payload_json).is_some_and(|date| date <= root.cutoff_date)
+            } else {
+                in_opening_balance(&root.migration_mode, root.cutoff_date, &row.canonical_payload_json).unwrap_or(false)
+            };
+            !contained
+        })
+        .map(|row| row.id)
+        .collect())
+}
+
 fn later_rows_explanation(count: i64) -> String {
     let rows = if count == 1 {
         "1 row of the later QuickBooks files is".to_string()
@@ -3100,7 +3148,7 @@ fn later_rows_explanation(count: i64) -> String {
         format!("{count} rows of the later QuickBooks files are")
     };
     format!(
-        "{rows} not in Books. Books compares later files, but does not enter their rows. To have these rows in Books, create a new workspace and migrate it with a newer QuickBooks export that contains them."
+        "{rows} not in Books. Books cannot yet take over rows that were entered in QuickBooks after the import. Until it can, QuickBooks stays the official record."
     )
 }
 

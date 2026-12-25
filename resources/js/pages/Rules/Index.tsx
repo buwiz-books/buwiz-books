@@ -431,7 +431,7 @@ export default function RulesIndex() {
 
     useEffect(() => {
         if (!slug || !selectedRuleId || !canDraft) return;
-        fetchWorkspaceJson<IngestionItemsResponse>(slug, '/ingestion/items?limit=20')
+        fetchWorkspaceJson<IngestionItemsResponse>(slug, '/ingestion/items?limit=20&for_rule_test=true')
             .then((response) => {
                 const normalized = response.items.filter((item) => item.ingestion_state === 'normalized');
                 setItems(normalized);
@@ -609,6 +609,7 @@ export default function RulesIndex() {
                 `/rules/${encodeURIComponent(selectedRule.id)}/transitions`,
                 {
                     version_id: versionId,
+                    lifecycle_version: selectedRule.lifecycle_version,
                     target_status: targetStatus,
                     reason: null,
                     idempotency_key: `rule-transition-${targetStatus}-${crypto.randomUUID()}`,
@@ -1389,8 +1390,8 @@ export default function RulesIndex() {
                                                             <div className="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1">
                                                                 {items.length === 0 ? (
                                                                     <p className="rounded-md bg-slate-50 px-2 py-3 text-sm text-slate-500 dark:bg-slate-950/50 dark:text-slate-400">
-                                                                        No normalized review rows are available. Upload
-                                                                        a manual CSV in Review first.
+                                                                        There are no transactions to test with. Upload a
+                                                                        statement under Reconciliations first.
                                                                     </p>
                                                                 ) : (
                                                                     items.map((item) => (

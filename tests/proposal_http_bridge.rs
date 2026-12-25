@@ -223,6 +223,13 @@ async fn shown_version_id(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<
     .ok_or_else(|| laravel::Error::msg("missing business rule version"))
 }
 
+async fn lifecycle_version(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<i32> {
+    db::query!("SELECT lifecycle_version FROM business_rules WHERE workspace_id = {workspace_id} AND id = {rule_id}")
+        .scalar()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("missing business rule"))
+}
+
 async fn transition_rule(
     workspace_id: Uuid,
     user_id: i64,
@@ -234,6 +241,7 @@ async fn transition_rule(
         workspace_id,
         rule_id,
         version_id: shown_version_id(workspace_id, rule_id).await?,
+        lifecycle_version: lifecycle_version(workspace_id, rule_id).await?,
         target_status: target,
         reason: None,
         idempotency_key: key.into(),

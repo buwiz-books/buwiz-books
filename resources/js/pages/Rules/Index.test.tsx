@@ -32,6 +32,7 @@ const version = (number: number) => ({
 const rule = {
     id: 'rule-1',
     status: 'enabled',
+    lifecycle_version: 7,
     rule_origin: 'workspace',
     priority: 10,
     provenance_summary: { name: 'Name 1' },
@@ -48,8 +49,8 @@ async function open() {
         'fetch',
         vi.fn(async (url: string, init?: RequestInit) => {
             if (init?.method === 'POST') {
-                const { target_status, version_id } = JSON.parse(init.body as string);
-                sent.push({ target_status, version_id });
+                const { target_status, version_id, lifecycle_version } = JSON.parse(init.body as string);
+                sent.push({ target_status, version_id, lifecycle_version });
                 return Response.json({ status: target_status, version_number: 1 });
             }
             if (url.includes('/ingestion/')) return Response.json({ items: [] });
@@ -85,13 +86,27 @@ it('discards an approved revision after a confirmation', async () => {
 
     page.click('Discard revision');
     page.click('Discard revision');
-    await vi.waitFor(() => expect(sent).toEqual([{ target_status: 'rejected', version_id: 'version-2' }]));
+    await vi.waitFor(() =>
+        expect(sent).toEqual([{ target_status: 'rejected', version_id: 'version-2', lifecycle_version: 7 }]),
+    );
 });
 
 it('disables the live version while a revision is open', async () => {
     const { page, sent } = await open();
     page.click('Disable rule');
-    await vi.waitFor(() => expect(sent).toEqual([{ target_status: 'disabled', version_id: 'version-1' }]));
+    await vi.waitFor(() =>
+        expect(sent).toEqual([{ target_status: 'disabled', version_id: 'version-1', lifecycle_version: 7 }]),
+    );
+});
+
+it('asks for the transactions of a rule test, and says where they come from', async () => {
+    const { page } = await open();
+    page.click('Test');
+    expect(fetch).toHaveBeenCalledWith(
+        '/w/demo/ingestion/items?limit=20&for_rule_test=true',
+        expect.objectContaining({ credentials: 'same-origin' }),
+    );
+    expect(page.text()).toContain('Upload a statement under Reconciliations first.');
 });
 
 it('shows the live name with the priority and the name of the revision', async () => {

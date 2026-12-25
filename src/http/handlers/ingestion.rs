@@ -81,6 +81,9 @@ pub struct IngestionListQuery {
     pub envelope_id: Option<Uuid>,
     #[serde(default)]
     pub limit: Option<i64>,
+    /// Also lists the rows of a statement read, on which a rule can be tested in every mode.
+    #[serde(default)]
+    pub for_rule_test: bool,
 }
 
 #[derive(Deserialize)]
@@ -614,7 +617,8 @@ pub async fn items_index(
     let items = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         // Without the staged commit, a statement read is imported under Reconciliations, and its rows have no step here.
         let mode = CompatibilityService::current_mode(ws_id).await?;
-        let with_statement_reads = CompatibilityService::capabilities(mode).staging_commit_bridge_permitted;
+        let with_statement_reads =
+            query.for_rule_test || CompatibilityService::capabilities(mode).staging_commit_bridge_permitted;
         let items: Vec<IngestionItem> = if let Some(envelope_id) = query.envelope_id {
             db::query!(
                 "SELECT * FROM ingestion_items

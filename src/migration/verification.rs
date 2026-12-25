@@ -2917,6 +2917,38 @@ fn journal_source_groups(batch: &BatchRow, rows: &[SourceObjectRow]) -> laravel:
     }
 }
 
+/// With an opening balance, journals are archived and not posted, so one after the cutoff date would be in no balance.
+fn journals_after_cutoff(batch: &BatchRow, rows: &[SourceObjectRow]) -> Option<String> {
+    if batch.migration_mode == "full_history" {
+        return None;
+    }
+    let journals = rows
+        .iter()
+        .filter(|row| row.source_object_type == "journal_entry" && row.usable())
+        .filter_map(|row| {
+            let date = journal_history::journal_date(&row.canonical_payload_json)?;
+            let name = journal_history::grouping_key(&row.canonical_payload_json)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "without a number".to_string());
+            (date > batch.cutoff_date).then_some((date, name))
+        })
+        .collect::<BTreeSet<_>>();
+    let (date, name) = journals.last()?;
+    let cutoff = batch.cutoff_date;
+    let found = if journals.len() == 1 {
+        format!("Journal {name} is dated {date}, after the cutoff date {cutoff}.")
+    } else {
+        format!(
+            "{} journals are dated after the cutoff date {cutoff}. The last one is journal {name}, dated {date}.",
+            journals.len()
+        )
+    };
+    Some(format!(
+        "{found} Books posts only the opening balance, so it would not have this entry. Import the files again with a cutoff date of {date} or later and the opening balance of that date."
+    ))
+}
+
 fn validate_source_group_balance(lines: &[SourceLine], group_key: &str) -> laravel::Result<()> {
     let zero = Decimal::from(0_i64);
     let mut debit_total = zero.clone();
@@ -3021,6 +3053,15 @@ async fn compute_pre_commit(workspace_id: Uuid, batch_id: Uuid, batch: &BatchRow
         )),
     }
 
+    if let Some(explanation) = journals_after_cutoff(batch, &rows) {
+        exception_specs.push(ExceptionSpec::critical(
+            "journal_after_cutoff",
+            explanation,
+            None,
+            None,
+            None,
+        ));
+    }
     validate_precommit_mappings(workspace_id, batch, &rows, &mut exception_specs).await;
     validate_bank_source_shape(&rows, &mut exception_specs);
     reconcile_source_artifact_inventory(

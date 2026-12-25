@@ -235,6 +235,13 @@ async fn shown_version_id(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<
     .ok_or_else(|| laravel::Error::msg("missing business rule version"))
 }
 
+async fn lifecycle_version(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<i32> {
+    db::query!("SELECT lifecycle_version FROM business_rules WHERE workspace_id = {workspace_id} AND id = {rule_id}")
+        .scalar()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("missing business rule"))
+}
+
 async fn transition_rule(
     workspace_id: Uuid,
     user_id: i64,
@@ -246,6 +253,7 @@ async fn transition_rule(
         workspace_id,
         rule_id,
         version_id: shown_version_id(workspace_id, rule_id).await?,
+        lifecycle_version: lifecycle_version(workspace_id, rule_id).await?,
         target_status: target,
         reason: None,
         idempotency_key: key.into(),
@@ -600,24 +608,26 @@ async fn concurrent_enable_has_one_winner(_app: Application) -> laravel::Result<
     )
     .await?;
 
-    let left = transition_rule(
-        ws_id,
-        user_id,
-        created.rule_id,
-        BusinessRuleStatus::Enabled,
-        "race-enable-a",
-    );
-    let right = transition_rule(
-        ws_id,
-        user_id,
-        created.rule_id,
-        BusinessRuleStatus::Enabled,
-        "race-enable-b",
-    );
-    let (left, right) = tokio::join!(left, right);
+    let shown = lifecycle_version(ws_id, created.rule_id).await?;
+    let enable = async |key: &str| {
+        let input = TransitionBusinessRuleInput {
+            workspace_id: ws_id,
+            rule_id: created.rule_id,
+            version_id: created.version_id,
+            lifecycle_version: shown,
+            target_status: BusinessRuleStatus::Enabled,
+            reason: None,
+            idempotency_key: key.into(),
+        };
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            BusinessRuleService::transition(input, actor(user_id), WorkspaceRole::Owner).await
+        })
+        .await
+    };
+    let (left, right) = tokio::join!(enable("race-enable-a"), enable("race-enable-b"));
     assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
     if let Err(error) = left.and(right) {
-        assert!(error.to_string().contains("invalid_transition"));
+        assert_eq!(error.to_string(), "This rule was changed. Look at it again.");
     }
     Ok(())
 }
@@ -659,6 +669,7 @@ async fn agent_rules_are_inert_until_explicit_human_lifecycle_action(_app: Appli
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Suggested,
         reason: None,
         idempotency_key: "agent-transition".into(),
@@ -723,6 +734,7 @@ async fn rejected_rules_return_to_draft_only_through_explicit_user_action(_app: 
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Draft,
         reason: None,
         idempotency_key: "rejected-draft-viewer".into(),
@@ -1269,6 +1281,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::PendingApproval,
         reason: None,
         idempotency_key: "authz-submit-bookkeeper".into(),
@@ -1296,6 +1309,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Approved,
         reason: None,
         idempotency_key: "authz-approve-bookkeeper".into(),
@@ -1323,6 +1337,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Enabled,
         reason: None,
         idempotency_key: "authz-enable-bookkeeper".into(),
@@ -1600,6 +1615,7 @@ async fn lifecycle_exact_replay_precedes_capability_and_actor_revalidation(_app:
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::PendingApproval,
         reason: None,
         idempotency_key: "replay-submit".into(),
@@ -2178,6 +2194,7 @@ async fn superseded_disabled_revision_closes_without_displacing_enabled_base(_ap
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: shown_version_id(ws_id, created.rule_id).await?,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Enabled,
         reason: Some("base-reenable-after-superseded-revision".into()),
         idempotency_key: "superseded-revision-reenable-base".into(),
@@ -2264,6 +2281,7 @@ async fn an_approved_revision_can_be_discarded_and_its_live_rule_disabled(_app: 
         workspace_id: ws_id,
         rule_id: created.rule_id,
         version_id: created.version_id,
+        lifecycle_version: lifecycle_version(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Disabled,
         reason: None,
         idempotency_key: "discard-disable-live".into(),

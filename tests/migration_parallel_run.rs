@@ -8723,7 +8723,12 @@ async fn a_cutover_does_not_start_while_rows_of_later_files_are_not_in_books(app
         message.starts_with("1 row of the later QuickBooks files is not in Books."),
         "{message}"
     );
-    assert!(message.contains("create a new workspace"), "{message}");
+    assert!(
+        message.contains("cannot yet take over rows that were entered in QuickBooks after the import"),
+        "{message}"
+    );
+    assert!(message.contains("QuickBooks stays the official record"), "{message}");
+    assert!(!message.contains("new workspace"), "{message}");
     let mode: Option<String> = db::query!(
         "SELECT migration_interaction_mode FROM workspace_migration_states WHERE workspace_id = {workspace_id}"
     )
@@ -8758,5 +8763,200 @@ async fn a_cutover_does_not_start_while_rows_of_later_files_are_not_in_books(app
     let point = point.expect("readiness point");
     assert_eq!(point["passed"], json!(true));
     assert_eq!(point["detail"]["rows_not_in_books"], json!(0));
+    Ok(())
+}
+
+async fn insert_passed_precommit_report(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<()> {
+    let input_snapshot = str::uuid();
+    let report = str::uuid();
+    let correlation_id = str::uuid();
+    let snapshot_hash = dependency_input_sha256(&json!({"test": "parallel-run-input"}));
+    let report_hash = dependency_input_sha256(&json!({"test": "parallel-run-report"}));
+    db::transaction(async move |tx| {
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_input_snapshots (
+                 id, workspace_id, batch_id, canonical_inputs_json, object_chain_heads_json,
+                 mapping_decisions_json, effective_target_links_json, target_references_json,
+                 verifier_version, rule_version, schema_version, canonical_snapshot_sha256,
+                 actor_type, correlation_id
+             ) VALUES (
+                 {input_snapshot}, {workspace_id}, {batch_id}, '{{}}'::jsonb, '[]'::jsonb,
+                 '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+                 'test', 'test', 'test', {snapshot_hash}, 'system', {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_reports (
+                 id, workspace_id, batch_id, verification_type, verifier_version, rules_version,
+                 started_at, finished_at, overall_result, critical_count, blocking_count,
+                 summary_json, report_sha256, actor_type, correlation_id
+             ) VALUES (
+                 {report}, {workspace_id}, {batch_id}, 'pre_commit_validation', 'test', 'test',
+                 now(), now(), 'passed', 0, 0,
+                 '{{}}'::jsonb, {report_hash}, 'system', {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO migration_verification_report_inputs (
+                 id, workspace_id, verification_report_id, input_snapshot_id, position
+             ) VALUES (gen_random_uuid(), {workspace_id}, {report}, {input_snapshot}, 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// The opening balance is of 30 November. JE-9 is dated later, so it is in neither the opening balance nor the ledger.
+fn opening_fixture_with_later_journal() -> Vec<u8> {
+    let journal = format!(
+        "{}{}",
+        journal_csv(),
+        concat!(
+            "2026-12-05,Journal,JE-9,Later,Cash on Hand,40,,,,,,posted,\n",
+            "2026-12-05,Journal,JE-9,Later,Sales Revenue - Vatable,,40,,,,,posted,\n"
+        )
+    );
+    zip_files(vec![
+        ("Accounts.csv", accounts_csv().as_bytes().to_vec()),
+        ("Journal.csv", journal.into_bytes()),
+        (
+            "Opening Balance.csv",
+            b"account,debit,credit\nCash on Hand,50,\nSales Revenue - Vatable,,50\n".to_vec(),
+        ),
+        ("Bank.csv", bank_csv("100.12345678", "Customer deposit").into_bytes()),
+    ])
+}
+
+async fn prepare_opening_root_with_later_journal(app: &Application, slug: &str) -> laravel::Result<(Uuid, User, Uuid)> {
+    let (workspace_id, user) = workspace(app, slug).await;
+    let actor = user.id as i64;
+    let mode = "opening_balance_plus_archive";
+    let input = MigrationSnapshotImportInput {
+        workspace_id,
+        actor_user_id: actor,
+        filename: "initial.zip".to_string(),
+        content_type: Some("application/zip".to_string()),
+        bytes: opening_fixture_with_later_journal(),
+        idempotency_key: format!("{slug}-initial"),
+        migration_mode: mode.to_string(),
+        cutoff_date: nov(30),
+        source_product_region: None,
+    };
+    let batch_id = with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+        MigrationSnapshotImportService::import(input).await
+    })
+    .await?
+    .batch_id;
+    generate(workspace_id, batch_id, &user).await?;
+    approve_fixture_mappings(workspace_id, &user).await?;
+    let policy_key = format!("opening_balance_policy:{mode}:2026-11-30");
+    for mapping in mapping_ids_for_subject_key(workspace_id, "opening_balance_policy", &policy_key).await? {
+        let (version, hash, _) = mapping_details(workspace_id, mapping).await?;
+        let input = MappingSignoffInput {
+            workspace_id,
+            actor_user_id: actor,
+            mapping_id: mapping,
+            expected_mapping_version: version,
+            expected_dependency_input_sha256: hash,
+            decision_type: "create_new".to_string(),
+            decision_target_type: None,
+            decision_target_id: None,
+            resolution_reason: Some("parallel-run test approval".to_string()),
+            accountant_note: None,
+            decision_evidence_json: Some(json!({
+                "opening_balance_date_basis": "adjudicated migration cutoff",
+                "opening_balance_equity_treatment": "source export supplies the complete balancing equity side",
+                "period_lock_policy": "never bypass existing Books period locks",
+            })),
+            idempotency_key: format!("parallel-signoff-{mapping}-{version}"),
+        };
+        with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+            MigrationMappingReviewService::signoff(input).await
+        })
+        .await?;
+    }
+    // The validation refuses such a file, so the report comes from the fixture.
+    transition_batch(workspace_id, batch_id, "validating").await?;
+    insert_passed_precommit_report(workspace_id, batch_id).await?;
+    let request_hash = "c".repeat(64);
+    db::query!(
+        "INSERT INTO migration_operations (
+             id, workspace_id, batch_id, operation_key, operation_type, status, ordering_index,
+             attempt_count, request_sha256, actor_type, correlation_id
+         ) VALUES (
+             gen_random_uuid(), {workspace_id}, {batch_id}, 'validate-pre-commit', 'validate_pre_commit', 'succeeded', 5,
+             1, {request_hash}, 'system', gen_random_uuid()
+         )"
+    )
+    .insert()
+    .await?;
+    transition_batch(workspace_id, batch_id, "ready_for_commit").await?;
+    transition_batch(workspace_id, batch_id, "committing").await?;
+    with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+        ReferenceDataApplicationService::apply(workspace_id, batch_id, actor).await?;
+        MigrationJournalHistoryService::commit(workspace_id, batch_id, actor).await?;
+        BankTransactionStagingService::stage(workspace_id, batch_id, actor).await
+    })
+    .await?;
+    transition_batch(workspace_id, batch_id, "committed").await?;
+    let verification = with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_ctx| {
+        MigrationVerificationService::verify_post_commit(workspace_id, batch_id, actor).await
+    })
+    .await?;
+    assert_eq!(verification.batch_status, "verified");
+    Ok((workspace_id, user, batch_id))
+}
+
+#[laravel::test]
+async fn an_archived_journal_after_the_cutoff_date_is_not_in_books(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) =
+        prepare_opening_root_with_later_journal(&app, "archived-later-journal").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, &user).await?;
+    for (key, start, end, scope) in [
+        ("days-1", 1, 7, "weekly"),
+        ("days-2", 8, 14, "weekly"),
+        ("days-3", 15, 21, "weekly"),
+        ("days-4", 22, 28, "weekly"),
+        ("month", 1, 30, "monthly"),
+    ] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            key,
+            opening_fixture_with_later_journal(),
+            nov(start),
+            nov(end),
+            Some(scope),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        assert_eq!(
+            comparison.drift_classification, "none",
+            "{}",
+            comparison.canonical_deltas_json
+        );
+    }
+
+    let refused = start_cutover(workspace_id, root_batch_id, &user, "later-journal-start")
+        .await
+        .expect_err("the books do not have the journal after the cutoff date");
+    assert_eq!(refused.status(), laravel::http::StatusCode::CONFLICT);
+    assert!(
+        refused
+            .to_string()
+            .starts_with("2 rows of the later QuickBooks files are not in Books."),
+        "{refused}"
+    );
     Ok(())
 }

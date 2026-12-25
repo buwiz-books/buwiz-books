@@ -4227,3 +4227,75 @@ async fn a_journal_line_with_an_unknown_account_is_refused_before_the_commit(app
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn a_journal_after_the_cutoff_date_is_refused_before_an_opening_balance_commit(
+    app: Application,
+) -> laravel::Result<()> {
+    let journals = format!(
+        "{}{}",
+        balanced_journal_csv(),
+        concat!(
+            "2026-12-05,Journal,JE-9,Later,Cash on Hand,40,,,,,,posted,\n",
+            "2026-12-05,Journal,JE-9,Later,Sales Revenue - Vatable,,40,,,,,posted,\n"
+        )
+    );
+    let (workspace_id, user) = workspace(&app, "journal-after-cutoff").await;
+    let batch_id = import_bytes(
+        workspace_id,
+        &user,
+        "journal-after-cutoff-import",
+        fixture_zip(Some(&journals), Some(opening_csv())),
+        "opening_balance_plus_archive",
+    )
+    .await?;
+    generate(workspace_id, batch_id, user.id as i64).await?;
+    approve_common_mappings(workspace_id, &user).await?;
+    approve_opening_policy(workspace_id, &user, "opening_balance_plus_archive").await?;
+
+    let verification = validate_precommit(workspace_id, batch_id, &user).await?;
+
+    assert_ne!(verification.overall_result, "passed");
+    let explanations = critical_explanations(workspace_id, verification.verification_report_id).await?;
+    assert_eq!(explanations.len(), 1, "{explanations:?}");
+    for part in [
+        "Journal JE-9 is dated 2026-12-05",
+        "2026-11-30",
+        "cutoff date of 2026-12-05 or later",
+    ] {
+        assert!(explanations[0].contains(part), "{explanations:?}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_journal_line_names_an_account_by_its_number_and_its_quickbooks_path(
+    app: Application,
+) -> laravel::Result<()> {
+    let csv = concat!(
+        "date,transaction_type,transaction_id,memo,account_number,account,debit,credit\n",
+        "2026-11-01,Journal,T-1,Path,10100,Current Assets:Cash on Hand,75,\n",
+        "2026-11-01,Journal,T-1,Path,40100,40100 Sales Revenue - Vatable,,75\n"
+    );
+    let (workspace_id, user, batch_id) = import_generate_and_approve(&app, "journal-account-path", csv).await?;
+
+    let verification = validate_precommit(workspace_id, batch_id, &user).await?;
+    let explanations = critical_explanations(workspace_id, verification.verification_report_id).await?;
+    assert_eq!(verification.overall_result, "passed", "{explanations:?}");
+    transition_batch(workspace_id, batch_id, "committing").await?;
+    apply_reference_data(workspace_id, batch_id, &user).await?;
+    commit(workspace_id, batch_id, &user).await?;
+
+    assert_eq!(
+        posted_amounts_by_account(workspace_id).await?,
+        [
+            ("Cash on Hand".to_string(), Decimal::from(75), Decimal::from(0)),
+            (
+                "Sales Revenue - Vatable".to_string(),
+                Decimal::from(0),
+                Decimal::from(75)
+            ),
+        ]
+    );
+    Ok(())
+}

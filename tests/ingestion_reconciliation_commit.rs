@@ -1439,6 +1439,60 @@ async fn rows_of_a_statement_read_are_listed_only_while_they_can_be_committed(ap
 }
 
 #[laravel::test]
+async fn a_rule_is_tested_on_the_rows_of_a_statement_read_in_the_default_mode(app: Application) -> laravel::Result<()> {
+    let slug = "rule-test-statement";
+    let (ws, user) = workspace(&app, slug).await;
+    let user_id = user.id as i64;
+    let fa = financial_account(ws, user_id).await?;
+    let (_, _, item_ids) = stage_ready_rows(ws, user_id, fa, vec![line(0, "10.00")]).await?;
+
+    let review = app
+        .get(format!("/w/{slug}/ingestion/items?limit=20"))
+        .acting_as(&user)
+        .await;
+    assert_eq!(review.json()["items"], json!([]));
+    let listed = app
+        .get(format!("/w/{slug}/ingestion/items?limit=20&for_rule_test=true"))
+        .acting_as(&user)
+        .await;
+    listed.assert_status(200);
+    let listed = listed.json()["items"].as_array().expect("items").clone();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], json!(item_ids[0]));
+
+    let rule = app
+        .post(format!("/w/{slug}/rules"))
+        .acting_as(&user)
+        .json(json!({
+            "name": "Tag it",
+            "priority": 1,
+            "ast": {
+                "schema_version": 1,
+                "evaluator_version": 1,
+                "normalizer_version": 1,
+                "condition": {"all": [{"field": "currency_code", "op": "eq", "value": "PHP"}]},
+                "actions": [{"family": "add_tag", "tags": ["statement"]}],
+            },
+            "idempotency_key": "rule-test-create",
+        }))
+        .await;
+    rule.assert_status(201);
+    let simulation = app
+        .post(format!("/w/{slug}/rules/simulations"))
+        .acting_as(&user)
+        .json(json!({
+            "rule_version_ids": [rule.json()["version_id"]],
+            "ingestion_item_ids": [listed[0]["id"]],
+            "expires_in_seconds": 3600,
+            "idempotency_key": "rule-test-simulate",
+        }))
+        .await;
+    simulation.assert_status(201);
+    assert_eq!(simulation.json()["evaluation_count"], 1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn completed_reconciliation_fails_closed_and_reopening_allows_retry(app: Application) -> laravel::Result<()> {
     let slug = "recon-commit-finalized-retry";
     let (ws, user) = workspace(&app, slug).await;

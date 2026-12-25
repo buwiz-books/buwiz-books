@@ -25,6 +25,7 @@ pub const LEARNED_FEEDBACK_IDEMPOTENCY_PREFIX: &str = "learned-feedback:";
 
 pub(crate) const RULE_CHANGED: &str = "This rule was changed. Look at it again.";
 pub(crate) const WAITS_FOR_APPROVAL: &str = "This rule waits for approval. Reject it before you edit it.";
+pub(crate) const APPROVED_REVISION_OPEN: &str = "Enable or discard the approved revision before you edit the rule.";
 
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAX_AGENT_TEXT_BYTES: usize = 256;
@@ -120,6 +121,8 @@ pub struct TransitionBusinessRuleInput {
     /// The version that the user looked at. The transition is refused when another one would move.
     /// The enabled version can be disabled while a revision is open.
     pub version_id: Uuid,
+    /// The state of the rule that the user looked at. The transition is refused when the rule has moved on.
+    pub lifecycle_version: i32,
     pub target_status: BusinessRuleStatus,
     pub reason: Option<String>,
     pub idempotency_key: String,
@@ -329,10 +332,14 @@ impl BusinessRuleService {
                 revision_status,
                 BusinessRuleStatus::Draft | BusinessRuleStatus::Rejected
             ) {
-                return Err(laravel::Error::msg(format!(
-                    "business_rule_revision_in_flight: {} revision must be rejected, disabled, or enabled before another edit",
-                    revision_status.as_str()
-                )));
+                return Err(match revision_status {
+                    BusinessRuleStatus::PendingApproval => laravel::Error::msg(WAITS_FOR_APPROVAL),
+                    BusinessRuleStatus::Approved => laravel::Error::msg(APPROVED_REVISION_OPEN),
+                    _ => laravel::Error::msg(format!(
+                        "business_rule_revision_in_flight: {} revision must be enabled or superseded before another edit",
+                        revision_status.as_str()
+                    )),
+                });
             }
         } else if !matches!(
             status,
@@ -472,6 +479,9 @@ impl BusinessRuleService {
 
         lock_workspace_for_rule_write(workspace_id).await?;
         let rule = lock_rule(workspace_id, input.rule_id).await?;
+        if rule.lifecycle_version != input.lifecycle_version {
+            return Err(laravel::Error::msg(RULE_CHANGED));
+        }
         let disables_live_version = input.target_status == BusinessRuleStatus::Disabled
             && rule.current_enabled_version_id == Some(input.version_id);
         let revision_version_id = rule.revision_version_id.filter(|_| !disables_live_version);

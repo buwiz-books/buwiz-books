@@ -2445,12 +2445,19 @@ async fn a_rule_neither_changes_in_a_trial_nor_blocks_the_next_import(app: Appli
         .assert_status(201);
 
     send("rules".to_string(), rule("in-the-trial")).await.assert_status(409);
-    send(format!("rules/{rule_id}/revisions"), rule("edit-in-the-trial"))
+    let mut edit = rule("edit-in-the-trial");
+    edit["base_version_id"] = created.json()["version_id"].clone();
+    send(format!("rules/{rule_id}/revisions"), edit)
         .await
         .assert_status(409);
     send(
         format!("rules/{rule_id}/transitions"),
-        json!({ "target_status": "pending_approval", "idempotency_key": "submit-in-the-trial" }),
+        json!({
+            "version_id": created.json()["version_id"],
+            "lifecycle_version": 1,
+            "target_status": "pending_approval",
+            "idempotency_key": "submit-in-the-trial",
+        }),
     )
     .await
     .assert_status(409);

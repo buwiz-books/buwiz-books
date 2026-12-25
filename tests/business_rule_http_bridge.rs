@@ -152,12 +152,19 @@ async fn shown_version_id(app: &Application, user: &User, slug: &str, rule_id: &
     .clone()
 }
 
+async fn lifecycle_version(app: &Application, user: &User, slug: &str, rule_id: &str) -> Value {
+    let detail = app.get(format!("/w/{slug}/rules/{rule_id}")).acting_as(user).await;
+    detail.assert_status(200);
+    detail.json()["rule"]["lifecycle_version"].clone()
+}
+
 async fn transition_rule(app: &Application, owner: &User, slug: &str, rule_id: &str, target: &str, key: &str) -> Value {
     let response = app
         .post(format!("/w/{slug}/rules/{rule_id}/transitions"))
         .acting_as(owner)
         .json(json!({
             "version_id": shown_version_id(app, owner, slug, rule_id).await,
+            "lifecycle_version": lifecycle_version(app, owner, slug, rule_id).await,
             "target_status": target,
             "reason": null,
             "idempotency_key": key,
@@ -165,6 +172,29 @@ async fn transition_rule(app: &Application, owner: &User, slug: &str, rule_id: &
         .await;
     response.assert_status(200);
     response.json().clone()
+}
+
+async fn live_rule_with_submitted_revision(app: &Application, owner: &User, slug: &str) -> (String, Value) {
+    let account_id = expense_account_id(app, owner, slug).await;
+    let created = create_rule(app, owner, slug, &account_id, "live-create").await;
+    let rule_id = created["rule_id"].as_str().expect("rule id").to_string();
+    for target in ["pending_approval", "approved", "enabled"] {
+        transition_rule(app, owner, slug, &rule_id, target, &format!("live-{target}")).await;
+    }
+    let revised = app
+        .post(format!("/w/{slug}/rules/{rule_id}/revisions"))
+        .acting_as(owner)
+        .json(json!({
+            "name": "Fuel tags",
+            "priority": 20,
+            "ast": tag_ast("fuel"),
+            "base_version_id": created["version_id"],
+            "idempotency_key": "live-revise",
+        }))
+        .await;
+    revised.assert_status(201);
+    transition_rule(app, owner, slug, &rule_id, "pending_approval", "live-submit-revision").await;
+    (rule_id, revised.json()["version_id"].clone())
 }
 
 #[laravel::test]
@@ -303,11 +333,14 @@ async fn rule_revision_and_lifecycle_transitions_are_exact_and_authorized(app: A
     assert_eq!(revision.json()["version_number"], 2);
     assert_ne!(revision.json()["canonical_sha256"], first_hash);
 
+    let shown = lifecycle_version(&app, &owner, "rules-lifecycle", &rule_id).await;
+
     let unknown_target = app
         .post(format!("/w/rules-lifecycle/rules/{rule_id}/transitions"))
         .acting_as(&owner)
         .json(json!({
             "version_id": revision.json()["version_id"],
+            "lifecycle_version": shown,
             "target_status": "archived",
             "reason": null,
             "idempotency_key": "unknown-target",
@@ -320,6 +353,7 @@ async fn rule_revision_and_lifecycle_transitions_are_exact_and_authorized(app: A
         .acting_as(&owner)
         .json(json!({
             "version_id": revision.json()["version_id"],
+            "lifecycle_version": shown,
             "target_status": "enabled",
             "reason": null,
             "idempotency_key": "invalid-enable",
@@ -332,6 +366,7 @@ async fn rule_revision_and_lifecycle_transitions_are_exact_and_authorized(app: A
         .acting_as(&viewer)
         .json(json!({
             "version_id": revision.json()["version_id"],
+            "lifecycle_version": shown,
             "target_status": "pending_approval",
             "reason": null,
             "idempotency_key": "viewer-submit",
@@ -760,12 +795,14 @@ async fn an_approval_applies_only_to_the_version_that_the_page_showed(app: Appli
     revised.assert_status(201);
     transition_rule(&app, &owner, slug, &rule_id, "pending_approval", "shown-submit-v2").await;
 
+    let shown = lifecycle_version(&app, &owner, slug, &rule_id).await;
     let approve = async |version_id: &Value, key: &str| {
         app.post(format!("/w/{slug}/rules/{rule_id}/transitions"))
             .acting_as(&owner)
             .json(json!({
                 "target_status": "approved",
                 "version_id": version_id,
+                "lifecycle_version": shown,
                 "reason": null,
                 "idempotency_key": key,
             }))
@@ -785,6 +822,79 @@ async fn an_approval_applies_only_to_the_version_that_the_page_showed(app: Appli
         .await
         .assert_status(200);
     Ok(())
+}
+
+#[laravel::test]
+async fn a_rejection_applies_only_to_the_state_that_the_page_showed(app: Application) {
+    let owner = create_user("rules-shown-state@example.com", "Shown State Owner").await;
+    let slug = "rules-shown-state";
+    create_workspace(&app, &owner, "Shown State Co", slug).await;
+    let (rule_id, revision_id) = live_rule_with_submitted_revision(&app, &owner, slug).await;
+    let shown = lifecycle_version(&app, &owner, slug, &rule_id).await;
+    let send = async |target: &str, lifecycle_version: &Value, key: &str| {
+        app.post(format!("/w/{slug}/rules/{rule_id}/transitions"))
+            .acting_as(&owner)
+            .json(json!({
+                "target_status": target,
+                "version_id": revision_id,
+                "lifecycle_version": lifecycle_version,
+                "reason": null,
+                "idempotency_key": key,
+            }))
+            .await
+    };
+    send("approved", &shown, "shown-state-approve").await.assert_status(200);
+
+    let stale = send("rejected", &shown, "shown-state-reject").await;
+    stale.assert_status(409);
+    assert_eq!(stale.json()["code"], "business_rule_changed");
+    assert_eq!(stale.json()["message"], "This rule was changed. Look at it again.");
+    let detail = app.get(format!("/w/{slug}/rules/{rule_id}")).acting_as(&owner).await;
+    assert_eq!(detail.json()["rule"]["revision_version_id"], revision_id);
+    assert_eq!(detail.json()["rule"]["revision_status"], "approved");
+
+    let replay = send("approved", &shown, "shown-state-approve").await;
+    replay.assert_status(200);
+    assert_eq!(replay.json()["idempotent_replay"], true);
+    assert_eq!(replay.json()["status"], "approved");
+
+    let current = lifecycle_version(&app, &owner, slug, &rule_id).await;
+    send("rejected", &current, "shown-state-discard")
+        .await
+        .assert_status(200);
+}
+
+#[laravel::test]
+async fn an_edit_beside_an_open_revision_is_refused_with_the_next_step(app: Application) {
+    let owner = create_user("rules-open-revision@example.com", "Open Revision Owner").await;
+    let slug = "rules-open-revision";
+    create_workspace(&app, &owner, "Open Revision Co", slug).await;
+    let (rule_id, revision_id) = live_rule_with_submitted_revision(&app, &owner, slug).await;
+    let refusal = async |key: &str| {
+        let edit = app
+            .post(format!("/w/{slug}/rules/{rule_id}/revisions"))
+            .acting_as(&owner)
+            .json(json!({
+                "name": "Diesel tags",
+                "priority": 20,
+                "ast": tag_ast("diesel"),
+                "base_version_id": revision_id,
+                "idempotency_key": key,
+            }))
+            .await;
+        edit.assert_status(409);
+        assert_eq!(edit.json()["code"], "business_rule_not_editable");
+        edit.json()["message"].clone()
+    };
+    assert_eq!(
+        refusal("open-revision-edit-submitted").await,
+        "This rule waits for approval. Reject it before you edit it."
+    );
+    transition_rule(&app, &owner, slug, &rule_id, "approved", "open-revision-approve").await;
+    assert_eq!(
+        refusal("open-revision-edit-approved").await,
+        "Enable or discard the approved revision before you edit the rule."
+    );
 }
 
 #[laravel::test]
