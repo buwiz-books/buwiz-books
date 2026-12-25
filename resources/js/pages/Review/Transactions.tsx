@@ -538,7 +538,7 @@ export default function ReviewTransactions({ can_upload: canUpload = false }: Re
                                         ? 'This upload was quarantined before rows were materialized. Inspect upload provenance for validation errors.'
                                         : stagedCommitPermitted
                                           ? 'Upload a manual CSV to stage rows for review. Rows stay staged here until explicit review and commit workflows complete.'
-                                          : 'Rows of a statement are listed here until the statement has its reconciliation.'}
+                                          : 'Statements are imported under Reconciliations, so their rows are not listed here.'}
                                 </p>
                                 {selectedEnvelope && (
                                     <button

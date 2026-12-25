@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { defaultYear, periodChoices } from './PeriodPicker';
-import { countInfo, pickerField, rank, rangeError } from './tokens';
+import { candidates, countInfo, pickerField, rank, rangeError } from './tokens';
 import type { Control, Field } from './operations';
 
 describe('TMP input controls', () => {
@@ -50,6 +50,32 @@ describe('TMP input controls', () => {
         expect(pickerField(fields, 'cat', period)).toBe(period);
         expect(pickerField([], '', period)).toBe(period);
         expect(pickerField(fields, '')).toBeUndefined();
+    });
+    it('says why a lookup was refused', async () => {
+        const field: Field = {
+            name: 'account',
+            kind: 'account',
+            description: 'Account',
+            required: true,
+            resolver: 'books:accounts',
+        };
+        const reply = vi.spyOn(globalThis, 'fetch');
+        const lookup = (status: number, headers = {}) => {
+            reply.mockResolvedValueOnce(Response.json({}, { status, headers }));
+            const target = { slug: 'demo', operation: 'ledger.account_activity', field };
+            return candidates(target, 'cash', new AbortController().signal);
+        };
+        try {
+            const signedOut = 'You are signed out. Sign in again.';
+            await expect(lookup(401)).rejects.toThrow(signedOut);
+            await expect(lookup(403, { 'X-CSRF-Error': 'token-mismatch' })).rejects.toThrow(signedOut);
+            await expect(lookup(429)).rejects.toThrow('Too many requests. Try again in a minute.');
+            await expect(lookup(403)).rejects.toThrow('Access denied');
+            await expect(lookup(422)).rejects.toThrow('Invalid selection. Check the filters.');
+            await expect(lookup(500)).rejects.toThrow('Lookup unavailable. Try again.');
+        } finally {
+            reply.mockRestore();
+        }
     });
     it('hides filled single fields and distinguishes minimums, caps and unlimited lists', () => {
         const c: Control = { control: 'search', min: 2, max: 4, repeatable: true };

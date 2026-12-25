@@ -175,12 +175,12 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
         ingestion_state: String,
     }
 
-    let with_reconciled = lists_reconciled_rows(workspace).await?;
+    let with_statement_reads = lists_statement_reads(workspace).await?;
     let rows: Vec<Row> = db::query!(
         "WITH active AS (
             SELECT id, envelope_id, description, transaction_date, amount,
                    dedupe_hash, duplicate_metadata, ingestion_state, review_state, commit_state,
-                   extraction_id, external_line_id
+                   extraction_id
             FROM ingestion_items
             WHERE workspace_id = {workspace}
               AND ingestion_state IN ('normalized', 'quarantined')
@@ -206,11 +206,7 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
                   COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
                   OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
               )
-              AND ({with_reconciled} OR NOT EXISTS (
-                  SELECT 1 FROM statement_lines line
-                  WHERE line.workspace_id = {workspace} AND line.extraction_id = a.extraction_id
-                    AND line.external_id = a.external_line_id
-              ))
+              AND ({with_statement_reads} OR a.extraction_id IS NULL)
         ),
         ranked AS (
             SELECT m.*,
@@ -252,8 +248,8 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
     ))
 }
 
-/// As on the Review page, a staged row whose line is in its reconciliation is open work only for the staged commit.
-async fn lists_reconciled_rows(workspace: Uuid) -> laravel::Result<bool> {
+/// As on the Review page, the staged rows of a statement read are open work only for the staged commit.
+async fn lists_statement_reads(workspace: Uuid) -> laravel::Result<bool> {
     let mode = CompatibilityService::current_mode(workspace).await?;
     Ok(CompatibilityService::capabilities(mode).staging_commit_bridge_permitted)
 }
@@ -274,7 +270,7 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
         missing_account: bool,
     }
 
-    let with_reconciled = lists_reconciled_rows(workspace).await?;
+    let with_statement_reads = lists_statement_reads(workspace).await?;
     let rows: Vec<Row> = db::query!(
         "WITH matched_rows AS (
             SELECT ii.id,
@@ -292,11 +288,7 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
               AND ii.ingestion_state = 'normalized'
               AND ii.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
               AND (a.assigned_account_id IS NULL OR ii.review_state IN ('unreviewed', 'needs_review'))
-              AND ({with_reconciled} OR NOT EXISTS (
-                  SELECT 1 FROM statement_lines line
-                  WHERE line.workspace_id = ii.workspace_id AND line.extraction_id = ii.extraction_id
-                    AND line.external_id = ii.external_line_id
-              ))
+              AND ({with_statement_reads} OR ii.extraction_id IS NULL)
         ),
         ranked AS (
             SELECT m.*,
@@ -415,10 +407,10 @@ async fn stale_proposals_in_context(workspace: Uuid) -> laravel::Result<Exceptio
 /// Counts the staged items in `exceptions.duplicates` or `exceptions.staged_missing`; an item in both counts once.
 /// Must be called inside an active `with_workspace_context`.
 async fn staged_item_count_in_context(workspace: Uuid) -> laravel::Result<i64> {
-    let with_reconciled = lists_reconciled_rows(workspace).await?;
+    let with_statement_reads = lists_statement_reads(workspace).await?;
     let count = db::query!(
         "WITH active AS (
-            SELECT id, dedupe_hash, duplicate_metadata, review_state, commit_state, extraction_id, external_line_id
+            SELECT id, dedupe_hash, duplicate_metadata, review_state, commit_state, extraction_id
             FROM ingestion_items
             WHERE workspace_id = {workspace}
               AND ingestion_state IN ('normalized', 'quarantined')
@@ -439,11 +431,7 @@ async fn staged_item_count_in_context(workspace: Uuid) -> laravel::Result<i64> {
                   COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
                   OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
               )
-              AND ({with_reconciled} OR NOT EXISTS (
-                  SELECT 1 FROM statement_lines line
-                  WHERE line.workspace_id = {workspace} AND line.extraction_id = a.extraction_id
-                    AND line.external_id = a.external_line_id
-              ))
+              AND ({with_statement_reads} OR a.extraction_id IS NULL)
             UNION
             SELECT ii.id
             FROM ingestion_items ii
@@ -454,11 +442,7 @@ async fn staged_item_count_in_context(workspace: Uuid) -> laravel::Result<i64> {
               AND ii.ingestion_state = 'normalized'
               AND ii.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
               AND (a.assigned_account_id IS NULL OR ii.review_state IN ('unreviewed', 'needs_review'))
-              AND ({with_reconciled} OR NOT EXISTS (
-                  SELECT 1 FROM statement_lines line
-                  WHERE line.workspace_id = ii.workspace_id AND line.extraction_id = ii.extraction_id
-                    AND line.external_id = ii.external_line_id
-              ))
+              AND ({with_statement_reads} OR ii.extraction_id IS NULL)
         )
         SELECT COUNT(*) FROM staged_items"
     )

@@ -1169,6 +1169,33 @@ async fn an_upload_starts_no_read_while_a_migration_freezes_the_books(app: Appli
     Ok(())
 }
 
+/// The trial can begin after the upload passed its first check.
+#[laravel::test]
+async fn a_read_is_not_saved_while_a_migration_freezes_the_books(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (ws_id, owner) = configured_reader(&app, "statement-late-trial").await?;
+    set_migration_state(ws_id, "migration_trial", None).await?;
+
+    let refused = StatementReading::start(
+        ws_id,
+        owner,
+        "bpi-november.png",
+        "image/png",
+        vec![normalize_image(&png(400, 500))?],
+    )
+    .await
+    .expect_err("the books are frozen");
+
+    assert_eq!(refused.status(), 409);
+    let reads: Option<i64> =
+        db::query!("SELECT COUNT(*)::bigint FROM statement_extractions WHERE workspace_id = {ws_id}")
+            .scalar()
+            .await?;
+    assert_eq!(reads, Some(0));
+    queue.assert_not_pushed::<ExtractStatementJob>();
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_spent_budget_fails_without_reading(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "statement-budget").await?;
@@ -3069,6 +3096,7 @@ async fn the_review_list_shows_each_line_of_a_file_once_after_a_new_read(app: Ap
     let second = upload(ws_id, owner, &original, true).await?;
     StatementReading::run(ws_id, second).await?;
     stage(ws_id, second).await?;
+    permit_staged_commits(ws_id, owner).await?;
 
     let listed = async |query: String| {
         let response = app
@@ -3102,7 +3130,9 @@ async fn the_review_list_shows_each_line_of_a_file_once_after_a_new_read(app: Ap
 }
 
 #[laravel::test]
-async fn equal_lines_that_are_in_the_reconciliation_are_no_open_duplicates(app: Application) -> laravel::Result<()> {
+async fn the_rows_of_a_statement_are_open_work_only_while_they_can_be_committed(
+    app: Application,
+) -> laravel::Result<()> {
     let slug = "statement-equal-lines";
     let (ws_id, owner) = configured_reader(&app, slug).await?;
     create_financial_account(ws_id, owner).await?;
@@ -3134,7 +3164,17 @@ async fn equal_lines_that_are_in_the_reconciliation_are_no_open_duplicates(app: 
         let reports = &overview["reports"];
         [&overview, &reports[0], &reports[1], &reports[2]].map(|counted| counted["total_count"].as_i64())
     };
+    assert_eq!(open().await, [0, 0, 0, 0].map(Some));
+    permit_staged_commits(ws_id, owner).await?;
     assert_eq!(open().await, [3, 0, 2, 3].map(Some));
+    with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+        let (mode, actor) = (
+            CompatibilityMode::ShadowStaging,
+            IngestionActor::user(owner, str::uuid()),
+        );
+        CompatibilityService::set_mode(ws_id, WorkspaceRole::Owner, mode, actor, None).await
+    })
+    .await?;
 
     let commit = app
         .post(format!("/w/{slug}/reconciliations/smart-upload"))

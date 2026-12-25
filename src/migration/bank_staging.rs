@@ -4,6 +4,7 @@ use laravel::db;
 use laravel::http::StatusCode;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -134,13 +135,29 @@ impl BankTransactionStagingService {
 
         let source_rows = load_bank_objects(workspace_id, batch_id).await?;
         let candidates = load_financial_account_candidates(workspace_id, batch.root_batch_id).await?;
-        if !source_rows.is_empty() && candidates.is_empty() {
+        let mut staged_rows = Vec::new();
+        for row in source_rows {
+            if in_opening_balance(&batch.migration_mode, batch.cutoff_date, &row.canonical_payload_json)? {
+                archive_row(
+                    workspace_id,
+                    batch_id,
+                    operation_id,
+                    &row,
+                    actor_user_id,
+                    operation_correlation_id,
+                )
+                .await?;
+            } else {
+                staged_rows.push(row);
+            }
+        }
+        if !staged_rows.is_empty() && candidates.is_empty() {
             return Err(unprocessable(
                 "bank-transaction staging requires at least one applied financial-account ownership link",
             ));
         }
         let mut plans = Vec::new();
-        for row in &source_rows {
+        for row in &staged_rows {
             plans.push(materialize_row(workspace_id, batch_id, row, &candidates)?);
         }
         let financial_account_ids = plans
@@ -253,7 +270,7 @@ struct BankOriginalLinkRow {
 }
 
 #[derive(db::FromRow)]
-struct BankOriginalEffectRow {
+pub(crate) struct BankOriginalEffectRow {
     id: Uuid,
     envelope_id: Uuid,
     commit_state: String,
@@ -269,7 +286,7 @@ struct BankOriginalEffectRow {
     reference: Option<String>,
     row_index: i32,
     strong_reference: Option<String>,
-    transaction_date: laravel::time::civil::Date,
+    transaction_date: Date,
 }
 
 #[derive(db::FromRow)]
@@ -321,24 +338,9 @@ pub(crate) async fn remediate_objects(
                 "corrective remediation batch does not contain copied source evidence for bank object {object_identity_id}"
             ))
         })?;
-        let (original_item_id, original_envelope_id) =
-            find_original_bank_effect(workspace_id, batch.root_batch_id, *object_identity_id).await?;
-        let original_item = load_original_bank_item(workspace_id, original_item_id).await?;
-        if original_item.envelope_id != original_envelope_id {
-            return Err(conflict(
-                "corrective bank remediation original item is not owned by its original generated envelope",
-            ));
-        }
-        if !matches!(original_item.commit_state.as_str(), "not_ready" | "ready_to_commit") {
-            return Err(conflict(format!(
-                "bank ingestion item {original_item_id} is already committed or otherwise outside the supported uncommitted remediation path"
-            )));
-        }
-        if original_item.ingestion_state != "normalized" {
-            return Err(conflict(format!(
-                "bank ingestion item {original_item_id} is not a normalized staging row and requires manual remediation review"
-            )));
-        }
+        let original_item = remediable_original(workspace_id, batch.root_batch_id, *object_identity_id).await?;
+        let original_item_id = original_item.id;
+        let original_envelope_id = original_item.envelope_id;
 
         let mut plan = materialize_row(workspace_id, batch_id, source, &candidates)?;
         plan.remediation_supersession = true;
@@ -456,6 +458,34 @@ pub(crate) async fn remediate_objects(
         });
     }
     Ok(outcomes)
+}
+
+/// The staged item that a correction of this bank object replaces. A correction is refused when the item is
+/// committed or not normalized.
+pub(crate) async fn remediable_original(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    object_identity_id: Uuid,
+) -> laravel::Result<BankOriginalEffectRow> {
+    let (original_item_id, original_envelope_id) =
+        find_original_bank_effect(workspace_id, root_batch_id, object_identity_id).await?;
+    let original_item = load_original_bank_item(workspace_id, original_item_id).await?;
+    if original_item.envelope_id != original_envelope_id {
+        return Err(conflict(
+            "corrective bank remediation original item is not owned by its original generated envelope",
+        ));
+    }
+    if !matches!(original_item.commit_state.as_str(), "not_ready" | "ready_to_commit") {
+        return Err(conflict(format!(
+            "bank ingestion item {original_item_id} is already committed or otherwise outside the supported uncommitted remediation path"
+        )));
+    }
+    if original_item.ingestion_state != "normalized" {
+        return Err(conflict(format!(
+            "bank ingestion item {original_item_id} is not a normalized staging row and requires manual remediation review"
+        )));
+    }
+    Ok(original_item)
 }
 
 async fn find_original_bank_effect(
@@ -708,6 +738,8 @@ struct BatchRow {
     status: String,
     root_batch_id: Uuid,
     batch_kind: String,
+    migration_mode: String,
+    cutoff_date: Date,
 }
 
 async fn validate_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Result<()> {
@@ -727,7 +759,7 @@ async fn validate_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Resu
 
 async fn load_batch_for_update(workspace_id: Uuid, batch_id: Uuid) -> laravel::Result<BatchRow> {
     db::query!(
-        "SELECT status, root_batch_id, batch_kind, functional_currency
+        "SELECT status, root_batch_id, batch_kind, migration_mode, cutoff_date
          FROM migration_batches
          WHERE workspace_id = {workspace_id} AND id = {batch_id}
          FOR UPDATE"
@@ -1123,7 +1155,7 @@ pub(crate) struct StagedRowPlan {
     pub(crate) raw_artifact_id: Option<Uuid>,
     pub(crate) financial_account_id: Uuid,
     pub(crate) ledger_account_id: Uuid,
-    pub(crate) transaction_date: laravel::time::civil::Date,
+    pub(crate) transaction_date: Date,
     pub(crate) description: String,
     pub(crate) description_normalized: String,
     pub(crate) reference: Option<String>,
@@ -1142,15 +1174,9 @@ pub(crate) struct StagedRowPlan {
     pub(crate) remediation_supersession: bool,
 }
 
-pub(crate) fn materialize_row(
-    workspace_id: Uuid,
-    batch_id: Uuid,
-    row: &BankObjectRow,
-    candidates: &[FinancialAccountCandidate],
-) -> laravel::Result<StagedRowPlan> {
-    let candidate = resolve_financial_account(row, candidates)?;
-    let transaction_date = single_date_evidence(
-        &row.canonical_payload_json,
+pub(crate) fn transaction_date(payload: &Value) -> laravel::Result<Date> {
+    single_date_evidence(
+        payload,
         &[
             "date",
             "transaction_date",
@@ -1160,7 +1186,58 @@ pub(crate) fn materialize_row(
             "value_date",
         ],
         "transaction date",
-    )?;
+    )
+}
+
+/// The opening balance at the cutoff already contains the bank transactions up to that day.
+pub(crate) fn in_opening_balance(migration_mode: &str, cutoff_date: Date, payload: &Value) -> laravel::Result<bool> {
+    Ok(migration_mode != "full_history" && transaction_date(payload)? <= cutoff_date)
+}
+
+/// Keeps a bank row as evidence only, with no staged item that could be committed.
+async fn archive_row(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    operation_id: Uuid,
+    row: &BankObjectRow,
+    actor_user_id: i64,
+    correlation_id: Uuid,
+) -> laravel::Result<()> {
+    let event_id = str::uuid();
+    let object_identity_id = row.object_identity_id;
+    let migration_object_id = row.migration_object_id;
+    let previous_disposition = &row.disposition;
+    let metadata = json!({ "archived_detail": true, "operation_id": operation_id });
+    db::query!(
+        "INSERT INTO migration_object_events (
+             id, workspace_id, object_identity_id, migration_object_id, batch_id, event_type,
+             previous_disposition, next_disposition, reason, metadata, actor_type, actor_user_id, correlation_id
+         ) VALUES (
+             {event_id}, {workspace_id}, {object_identity_id}, {migration_object_id}, {batch_id}, 'disposition_change',
+             {previous_disposition}, 'lossy_journal_only', 'the opening balance contains this bank transaction', {metadata},
+             'user', {actor_user_id}, {correlation_id}
+         )"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "UPDATE migration_object_states
+         SET disposition = 'lossy_journal_only', version = version + 1, updated_at = now(), correlation_id = {correlation_id}
+         WHERE workspace_id = {workspace_id} AND object_identity_id = {object_identity_id}"
+    )
+    .statement()
+    .await?;
+    Ok(())
+}
+
+pub(crate) fn materialize_row(
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    row: &BankObjectRow,
+    candidates: &[FinancialAccountCandidate],
+) -> laravel::Result<StagedRowPlan> {
+    let candidate = resolve_financial_account(row, candidates)?;
+    let transaction_date = transaction_date(&row.canonical_payload_json)?;
     let description = first_text_evidence(
         &row.canonical_payload_json,
         &[
@@ -1833,7 +1910,7 @@ pub(crate) struct IngestionItemTargetEvidence {
     pub(crate) reference: Option<String>,
     pub(crate) row_index: i32,
     pub(crate) strong_reference: Option<String>,
-    pub(crate) transaction_date: laravel::time::civil::Date,
+    pub(crate) transaction_date: Date,
 }
 
 pub(crate) fn item_target_hash_evidence(evidence: &IngestionItemTargetEvidence) -> String {
@@ -2378,7 +2455,7 @@ fn first_text_evidence(payload: &Value, aliases: &[&str]) -> Option<String> {
     None
 }
 
-fn single_date_evidence(payload: &Value, aliases: &[&str], field: &str) -> laravel::Result<laravel::time::civil::Date> {
+fn single_date_evidence(payload: &Value, aliases: &[&str], field: &str) -> laravel::Result<Date> {
     let values = typed_text_values(payload, aliases);
     if values.len() != 1 {
         return Err(unprocessable(format!(

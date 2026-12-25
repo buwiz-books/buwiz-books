@@ -8,8 +8,8 @@ use serde_json::json;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::http::json::parse_json;
 use crate::migration::remediation::{
-    CorrectiveRemediationCommitInput, CorrectiveRemediationCreateInput, MigrationRemediationService,
-    TerminalRemediationInput,
+    CorrectiveRemediationCancelInput, CorrectiveRemediationCommitInput, CorrectiveRemediationCreateInput,
+    MigrationRemediationService, TerminalRemediationInput,
 };
 use crate::migration::verification::MigrationVerificationService;
 use crate::models::{User, WorkspacePolicy, WorkspaceRole};
@@ -43,6 +43,11 @@ pub struct RemediatedVerificationPayload {
 pub struct TerminalRemediationRejectionPayload {
     pub remediates_verification_report_id: Uuid,
     pub terminal_status: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+pub struct CorrectiveRemediationCancellationPayload {
     pub reason: String,
 }
 
@@ -174,6 +179,47 @@ pub async fn store_remediated_verification(
             };
             Ok((status, Json(json!({ "verification": verification }))).into_response())
         }
+        Err(err) => migration_error_response(err),
+    }
+}
+
+pub async fn store_cancellation(
+    auth: Auth<User>,
+    Params(params): Params<WorkspaceMigrationBatchParam>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user) = auth.user().await? else {
+        laravel::abort!(401, "Authentication required");
+    };
+    let current = current_workspace(&request)?;
+    user.authorize(WorkspacePolicy::manage_migration, &current.workspace)
+        .await?;
+    if !matches!(current.role, WorkspaceRole::Owner | WorkspaceRole::Accountant) {
+        laravel::abort!(
+            403,
+            "Corrective remediation cancellation requires owner or accountant capability"
+        );
+    }
+    let payload: CorrectiveRemediationCancellationPayload = parse_json(&request)?;
+    let workspace_id = current.workspace.id;
+    let actor_user_id = user.id as i64;
+    let role = current.role;
+    let input = CorrectiveRemediationCancelInput {
+        workspace_id,
+        corrective_batch_id: params.batch_id,
+        reason: payload.reason,
+        actor_user_id,
+    };
+    let result = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_ctx| {
+        MigrationRemediationService::cancel_corrective_batch(input).await
+    })
+    .await;
+    match result {
+        Ok(cancellation) => Ok((
+            StatusCode::CREATED,
+            Json(json!({ "corrective_remediation_cancellation": cancellation })),
+        )
+            .into_response()),
         Err(err) => migration_error_response(err),
     }
 }

@@ -10,13 +10,14 @@ use serde_json::{Value, json};
 use super::periods::Range;
 use crate::accounting::normal_balance_for_type;
 use crate::models::WorkspaceRole;
-use crate::tenancy::with_assistant_readonly_context;
+use crate::tenancy::{with_assistant_readonly_context, with_workspace_context};
 
 pub const CODEMODE_QUERY_OP: &str = "codemode.query";
 pub const MAX_QUERY_ROWS: u16 = 200;
 pub const DEFAULT_QUERY_ROWS: u16 = 50;
 pub const MAX_GROUP_DIMENSIONS: usize = 2;
 pub const MAX_FILTER_IDS: usize = 25;
+pub const MAX_FILTER_NAMES: i64 = 5;
 pub const MAX_SOURCE_REFS: i64 = 10;
 pub const MAX_RESPONSE_BYTES: usize = 32_768;
 const ENVELOPE_HEADROOM_BYTES: usize = 512;
@@ -311,7 +312,9 @@ pub struct QueryResultDto {
     pub account_types: Vec<&'static str>,
     pub transaction_types: Vec<&'static str>,
     pub account_filter_count: usize,
+    pub account_names: Vec<String>,
     pub dimension_filter_count: usize,
+    pub dimension_names: Vec<String>,
     pub exclude_reversals: bool,
     pub as_of: String,
     pub duration_ms: u64,
@@ -403,6 +406,41 @@ fn join_uuids(ids: &[Uuid]) -> Option<String> {
     } else {
         Some(ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(","))
     }
+}
+
+/// The names of the first chosen accounts and dimensions that the workspace has, in the order they were chosen.
+/// The read-only role of the query sees only posted lines, so the names are read as the workspace member.
+async fn filter_names(
+    workspace_id: Uuid,
+    actor_id: i64,
+    role: WorkspaceRole,
+    filters: &QueryFilters,
+) -> laravel::Result<(Vec<String>, Vec<String>)> {
+    if filters.account_ids.is_empty() && filters.dimension_ids.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let account_ids = join_uuids(&filters.account_ids);
+    let dimension_ids = join_uuids(&filters.dimension_ids);
+    with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+        let accounts = db::query!(
+            "SELECT left(name, 160) FROM accounts
+             WHERE workspace_id = {workspace_id} AND id = ANY(string_to_array({account_ids}, ',')::uuid[])
+             ORDER BY array_position(string_to_array({account_ids}, ',')::uuid[], id)
+             LIMIT {MAX_FILTER_NAMES}"
+        )
+        .select_as()
+        .await?;
+        let dimensions = db::query!(
+            "SELECT left(name, 160) FROM dimensions
+             WHERE workspace_id = {workspace_id} AND id = ANY(string_to_array({dimension_ids}, ',')::uuid[])
+             ORDER BY array_position(string_to_array({dimension_ids}, ',')::uuid[], id)
+             LIMIT {MAX_FILTER_NAMES}"
+        )
+        .select_as()
+        .await?;
+        Ok((accounts, dimensions))
+    })
+    .await
 }
 
 /// Fail-closed recursive key check ensuring no sensitive field names ever enter serialized output.
@@ -626,6 +664,7 @@ pub async fn execute_query_plan(
         })
         .await?;
     let (raw_rows, raw_totals, raw_refs) = (snapshot.rows, snapshot.totals, snapshot.refs);
+    let (account_names, dimension_names) = filter_names(workspace_id, actor_id, role, &plan.filters).await?;
 
     let rows_truncated = raw_rows.len() > usize::from(plan.limit);
     let rows: Vec<QueryRowDto> = raw_rows
@@ -695,7 +734,9 @@ pub async fn execute_query_plan(
         account_types: account_type_strs,
         transaction_types: tx_type_strs,
         account_filter_count: distinct(&plan.filters.account_ids).len(),
+        account_names,
         dimension_filter_count: distinct(&plan.filters.dimension_ids).len(),
+        dimension_names,
         exclude_reversals: plan.filters.exclude_reversals,
         as_of,
         duration_ms,

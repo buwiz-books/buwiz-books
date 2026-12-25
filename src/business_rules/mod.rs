@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 use crate::ingestion::{ActorType, IngestionActor};
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{
     Account, BusinessRule, BusinessRuleVersion, FinancialAccount, Party, RuleSimulation, Workspace, WorkspaceRole,
 };
@@ -21,6 +22,9 @@ pub const MAX_SIMULATION_INPUT_ROWS: usize = 1_000;
 pub const MAX_SIMULATION_RULE_VERSIONS: usize = 500;
 pub const MAX_SIMULATION_TTL_SECONDS: i64 = 86_400;
 pub const LEARNED_FEEDBACK_IDEMPOTENCY_PREFIX: &str = "learned-feedback:";
+
+pub(crate) const RULE_CHANGED: &str = "This rule was changed. Look at it again.";
+pub(crate) const WAITS_FOR_APPROVAL: &str = "This rule waits for approval. Reject it before you edit it.";
 
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAX_AGENT_TEXT_BYTES: usize = 256;
@@ -101,6 +105,8 @@ pub struct NewBusinessRuleInput {
 pub struct EditBusinessRuleInput {
     pub workspace_id: Uuid,
     pub rule_id: Uuid,
+    /// The version that the edit started from. The edit is refused when the rule has moved on.
+    pub base_version_id: Uuid,
     pub priority: i64,
     pub ast: Value,
     pub provenance_summary: Value,
@@ -111,6 +117,9 @@ pub struct EditBusinessRuleInput {
 pub struct TransitionBusinessRuleInput {
     pub workspace_id: Uuid,
     pub rule_id: Uuid,
+    /// The version that the user looked at. The transition is refused when another one would move.
+    /// The enabled version can be disabled while a revision is open.
+    pub version_id: Uuid,
     pub target_status: BusinessRuleStatus,
     pub reason: Option<String>,
     pub idempotency_key: String,
@@ -160,6 +169,9 @@ impl BusinessRuleService {
         actor: IngestionActor,
         role: WorkspaceRole,
     ) -> laravel::Result<BusinessRuleOutcome> {
+        if actor.actor_type == ActorType::User {
+            assert_operational_write_allowed(input.workspace_id).await?;
+        }
         validate_idempotency_key(&input.idempotency_key)?;
         if input.idempotency_key.starts_with(LEARNED_FEEDBACK_IDEMPOTENCY_PREFIX)
             && actor.actor_type != ActorType::System
@@ -241,6 +253,7 @@ impl BusinessRuleService {
             &canonical_hash,
             input.origin,
             priority,
+            &input.provenance_summary,
             approval_metadata,
             input.agent_provenance.as_ref(),
             actor,
@@ -285,6 +298,7 @@ impl BusinessRuleService {
         actor: IngestionActor,
         role: WorkspaceRole,
     ) -> laravel::Result<BusinessRuleOutcome> {
+        assert_operational_write_allowed(input.workspace_id).await?;
         validate_idempotency_key(&input.idempotency_key)?;
         validate_provenance_summary(&input.provenance_summary)?;
         let workspace_id = input.workspace_id;
@@ -303,6 +317,9 @@ impl BusinessRuleService {
             WorkspaceRole::can_draft_journals,
             "edit business rule drafts",
         )?;
+        if shown_version(&rule).await?.id != input.base_version_id {
+            return Err(laravel::Error::msg(RULE_CHANGED));
+        }
 
         scans::validate_dependencies(workspace_id, &parsed, Some(input.rule_id)).await?;
         let status = BusinessRuleStatus::parse(&rule.status)?;
@@ -326,10 +343,14 @@ impl BusinessRuleService {
                 | BusinessRuleStatus::Enabled
                 | BusinessRuleStatus::Disabled
         ) {
-            return Err(laravel::Error::msg(format!(
-                "business_rule_not_editable: {} rules cannot be edited in place or forked directly",
-                rule.status
-            )));
+            return Err(if status == BusinessRuleStatus::PendingApproval {
+                laravel::Error::msg(WAITS_FOR_APPROVAL)
+            } else {
+                laravel::Error::msg(format!(
+                    "business_rule_not_editable: {} rules cannot be edited in place or forked directly",
+                    rule.status
+                ))
+            });
         }
 
         let version_number: i32 = db::query!(
@@ -352,6 +373,7 @@ impl BusinessRuleService {
             &canonical_hash,
             origin,
             input.priority,
+            &input.provenance_summary,
             json!({
                 "approval_capability": "can_post_journals",
                 "created_in_status": "draft",
@@ -363,13 +385,16 @@ impl BusinessRuleService {
         )
         .await?;
 
-        let priority = input.priority;
-        let provenance = input.provenance_summary.clone();
         let parallel_revision = rule.revision_version_id.is_some()
             || matches!(
                 status,
                 BusinessRuleStatus::Approved | BusinessRuleStatus::Enabled | BusinessRuleStatus::Disabled
             );
+        let (priority, provenance) = if parallel_revision {
+            (rule.priority, rule.provenance_summary)
+        } else {
+            (input.priority, input.provenance_summary)
+        };
         let revision_version_value = parallel_revision.then_some(version_id);
         let revision_status_value = parallel_revision.then_some(BusinessRuleStatus::Draft.as_str());
         let revision_status = BusinessRuleStatus::Draft.as_str();
@@ -430,6 +455,7 @@ impl BusinessRuleService {
         actor: IngestionActor,
         role: WorkspaceRole,
     ) -> laravel::Result<BusinessRuleOutcome> {
+        assert_operational_write_allowed(input.workspace_id).await?;
         validate_idempotency_key(&input.idempotency_key)?;
         validate_transition_reason(input.reason.as_deref())?;
         let canonical_request = canonical_transition_request(&input)?;
@@ -446,14 +472,26 @@ impl BusinessRuleService {
 
         lock_workspace_for_rule_write(workspace_id).await?;
         let rule = lock_rule(workspace_id, input.rule_id).await?;
-        let revision_version_id = rule.revision_version_id;
-        let current = if let Some(revision_status) = rule.revision_status.as_deref() {
-            BusinessRuleStatus::parse(revision_status)?
-        } else {
-            BusinessRuleStatus::parse(&rule.status)?
+        let disables_live_version = input.target_status == BusinessRuleStatus::Disabled
+            && rule.current_enabled_version_id == Some(input.version_id);
+        let revision_version_id = rule.revision_version_id.filter(|_| !disables_live_version);
+        let current = match rule.revision_status.as_deref() {
+            Some(revision_status) if !disables_live_version => BusinessRuleStatus::parse(revision_status)?,
+            _ => BusinessRuleStatus::parse(&rule.status)?,
         };
+        let transition_version = if disables_live_version {
+            version_by_id(workspace_id, input.rule_id, input.version_id).await?
+        } else {
+            shown_version(&rule).await?
+        };
+        if transition_version.id != input.version_id {
+            return Err(laravel::Error::msg(RULE_CHANGED));
+        }
         let target = input.target_status;
-        if !current.can_transition_to(target) {
+        let discards_approved_revision = revision_version_id.is_some()
+            && current == BusinessRuleStatus::Approved
+            && target == BusinessRuleStatus::Rejected;
+        if !current.can_transition_to(target) && !discards_approved_revision {
             return Err(laravel::Error::msg(format!(
                 "business_rule_invalid_transition: {} cannot transition to {}",
                 current.as_str(),
@@ -476,19 +514,6 @@ impl BusinessRuleService {
             )?;
         }
 
-        let latest = latest_version(workspace_id, input.rule_id).await?;
-        let authoritative_base_version_id = if rule.status == BusinessRuleStatus::Enabled.as_str() {
-            rule.current_enabled_version_id.or(rule.approved_version_id)
-        } else {
-            rule.approved_version_id
-        };
-        let transition_version = if let Some(version_id) = revision_version_id {
-            version_by_id(workspace_id, input.rule_id, version_id).await?
-        } else if let Some(version_id) = authoritative_base_version_id {
-            version_by_id(workspace_id, input.rule_id, version_id).await?
-        } else {
-            latest.clone()
-        };
         let mut approved_version_id = rule.approved_version_id;
         let mut approved_by = rule.approved_by;
         let mut approved_now = false;
@@ -530,9 +555,12 @@ impl BusinessRuleService {
         if revision_version_id.is_some() {
             if target == BusinessRuleStatus::Enabled {
                 let enabled_id = enabled_version.expect("enabled target computed");
+                let priority = transition_version.priority;
+                let provenance = transition_version.provenance_summary.unwrap_or(rule.provenance_summary);
                 db::query!(
                     "UPDATE business_rules
                      SET status = 'enabled', current_enabled_version_id = {enabled_id},
+                         priority = {priority}, provenance_summary = {provenance},
                          approved_version_id = {enabled_id},
                          approved_by = (
                              SELECT approved_by FROM business_rule_version_approvals
@@ -1656,11 +1684,12 @@ fn canonical_create_request(input: &NewBusinessRuleInput, parsed: &RuleVersion) 
 fn canonical_edit_request(input: &EditBusinessRuleInput, parsed: &RuleVersion) -> laravel::Result<String> {
     canonical_json(&json!({
         "ast": parsed.canonical_ast_json(),
+        "base_version_id": input.base_version_id,
         "operation": "edit",
         "priority": input.priority,
         "provenance_summary": input.provenance_summary,
         "rule_id": input.rule_id,
-        "schema_version": "books.business_rule.edit.v1",
+        "schema_version": "books.business_rule.edit.v2",
     }))
 }
 
@@ -1669,8 +1698,9 @@ fn canonical_transition_request(input: &TransitionBusinessRuleInput) -> laravel:
         "operation": "transition",
         "reason": input.reason,
         "rule_id": input.rule_id,
-        "schema_version": "books.business_rule.transition.v1",
+        "schema_version": "books.business_rule.transition.v2",
         "target_status": input.target_status.as_str(),
+        "version_id": input.version_id,
     }))
 }
 
@@ -1749,6 +1779,14 @@ async fn version_by_id(workspace_id: Uuid, rule_id: Uuid, version_id: Uuid) -> l
     .ok_or_else(|| laravel::Error::msg("business rule version not found"))
 }
 
+/// The version that the pages show for a rule: its open revision, else the approved version, else the latest one.
+async fn shown_version(rule: &BusinessRule) -> laravel::Result<BusinessRuleVersion> {
+    match rule.revision_version_id.or(rule.approved_version_id) {
+        Some(version_id) => version_by_id(rule.workspace_id, rule.id, version_id).await,
+        None => latest_version(rule.workspace_id, rule.id).await,
+    }
+}
+
 async fn latest_version(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<BusinessRuleVersion> {
     db::query!(
         "SELECT * FROM business_rule_versions
@@ -1771,6 +1809,7 @@ async fn insert_version(
     canonical_hash: &str,
     origin: RuleOrigin,
     priority: i64,
+    provenance_summary: &Value,
     approval_metadata: Value,
     agent_provenance: Option<&AgentProvenance>,
     actor: IngestionActor,
@@ -1784,11 +1823,11 @@ async fn insert_version(
         "INSERT INTO business_rule_versions (
              id, workspace_id, rule_id, version_number, canonical_ast_json, canonical_sha256,
              schema_version, evaluator_version, normalizer_version, rule_origin, priority,
-             approval_metadata, actor_type, actor_user_id, agent_provenance, correlation_id
+             provenance_summary, approval_metadata, actor_type, actor_user_id, agent_provenance, correlation_id
          ) VALUES (
              {version_id}, {workspace_id}, {rule_id}, {version_number}, {canonical_ast}, {canonical_hash},
              1, 1, 1, {origin}, {priority},
-             {approval_metadata}, {actor_type}, {actor_user_id}, {agent}, {correlation_id}
+             {provenance_summary}, {approval_metadata}, {actor_type}, {actor_user_id}, {agent}, {correlation_id}
          )"
     )
     .insert()

@@ -612,19 +612,15 @@ pub async fn items_index(
     let role = current.role;
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
     let items = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
-        // Without the staged commit, nothing is left to do for a row whose line is in its reconciliation.
+        // Without the staged commit, a statement read is imported under Reconciliations, and its rows have no step here.
         let mode = CompatibilityService::current_mode(ws_id).await?;
-        let with_reconciled = CompatibilityService::capabilities(mode).staging_commit_bridge_permitted;
+        let with_statement_reads = CompatibilityService::capabilities(mode).staging_commit_bridge_permitted;
         let items: Vec<IngestionItem> = if let Some(envelope_id) = query.envelope_id {
             db::query!(
-                "SELECT * FROM ingestion_items item
+                "SELECT * FROM ingestion_items
                  WHERE workspace_id = {ws_id} AND envelope_id = {envelope_id}
                    AND ingestion_state NOT IN ('superseded', 'removed')
-                   AND ({with_reconciled} OR NOT EXISTS (
-                       SELECT 1 FROM statement_lines line
-                       WHERE line.workspace_id = item.workspace_id AND line.extraction_id = item.extraction_id
-                         AND line.external_id = item.external_line_id
-                   ))
+                   AND ({with_statement_reads} OR extraction_id IS NULL)
                  ORDER BY row_index ASC, id ASC
                  LIMIT {limit}"
             )
@@ -632,13 +628,9 @@ pub async fn items_index(
             .await?
         } else {
             db::query!(
-                "SELECT * FROM ingestion_items item
+                "SELECT * FROM ingestion_items
                  WHERE workspace_id = {ws_id} AND ingestion_state NOT IN ('superseded', 'removed')
-                   AND ({with_reconciled} OR NOT EXISTS (
-                       SELECT 1 FROM statement_lines line
-                       WHERE line.workspace_id = item.workspace_id AND line.extraction_id = item.extraction_id
-                         AND line.external_id = item.external_line_id
-                   ))
+                   AND ({with_statement_reads} OR extraction_id IS NULL)
                  ORDER BY created_at DESC, id DESC
                  LIMIT {limit}"
             )

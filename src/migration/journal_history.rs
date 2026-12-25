@@ -13,6 +13,7 @@ use crate::accounting::journal::{
 };
 use crate::accounting::money::{MONEY_SCALE, normalize_currency, parse_strict_decimal};
 use crate::accounting::period_close::PeriodCloseService;
+use crate::batch_item::refusal_message;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::parse_migration_date;
 use crate::migration::mapping_review::{canonical_mapping_text, load_reference_target_snapshot};
@@ -253,7 +254,7 @@ struct RemediationOriginalLinkRow {
 }
 
 #[derive(db::FromRow)]
-struct RemediationHeaderRow {
+pub(crate) struct RemediationHeaderRow {
     id: Uuid,
     entry_date: Date,
     status: String,
@@ -314,24 +315,7 @@ pub(crate) async fn remediate_groups(
         })?;
         let object_identity_ids = group_rows.iter().map(|row| row.object_identity_id).collect::<Vec<_>>();
         let migration_object_ids = group_rows.iter().map(|row| row.migration_object_id).collect::<Vec<_>>();
-        let original = find_remediation_original(workspace_id, batch.root_batch_id, &object_identity_ids).await?;
-        if original.status != "posted" || original.reversed_by_journal_id.is_some() || original.source != "import" {
-            return Err(conflict(format!(
-                "journal group {group_key} does not resolve to one unreversed posted migration import journal and requires manual remediation review"
-            )));
-        }
-        let original_totals: Option<(Decimal, Decimal)> = db::query!(
-            "SELECT COALESCE(SUM(debit), 0) AS debit, COALESCE(SUM(credit), 0) AS credit
-             FROM journal_lines
-             WHERE workspace_id = {workspace_id} AND journal_header_id = {original.id}"
-        )
-        .select_one_as()
-        .await?;
-        if original_totals.is_some_and(|(debit, credit)| debit != credit) {
-            return Err(conflict(format!(
-                "journal group {group_key} resolves to an unbalanced posted journal; automatic exact reversal would violate ledger balance invariants and requires terminal/manual remediation review"
-            )));
-        }
+        let original = remediable_original(workspace_id, batch.root_batch_id, group_key, &object_identity_ids).await?;
 
         let opening_balance = group_rows.iter().any(|row| row.source_object_type == "opening_balance");
         if opening_balance && group_rows.iter().any(|row| row.source_object_type != "opening_balance") {
@@ -343,6 +327,7 @@ pub(crate) async fn remediate_groups(
             .into_iter()
             .map(|row| {
                 let line = SourceLine {
+                    source_object_type: row.source_object_type,
                     object_identity_id: row.object_identity_id,
                     migration_object_id: row.migration_object_id,
                     payload: row.canonical_payload_json,
@@ -494,6 +479,34 @@ pub(crate) async fn remediate_groups(
         });
     }
     Ok(outcomes)
+}
+
+/// The journal that a correction of this group reverses. A correction is refused when that journal cannot be reversed.
+pub(crate) async fn remediable_original(
+    workspace_id: Uuid,
+    root_batch_id: Uuid,
+    group_key: &str,
+    object_identity_ids: &[Uuid],
+) -> laravel::Result<RemediationHeaderRow> {
+    let original = find_remediation_original(workspace_id, root_batch_id, object_identity_ids).await?;
+    if original.status != "posted" || original.reversed_by_journal_id.is_some() || original.source != "import" {
+        return Err(conflict(format!(
+            "journal group {group_key} does not resolve to one unreversed posted migration import journal and requires manual remediation review"
+        )));
+    }
+    let original_totals: Option<(Decimal, Decimal)> = db::query!(
+        "SELECT COALESCE(SUM(debit), 0) AS debit, COALESCE(SUM(credit), 0) AS credit
+         FROM journal_lines
+         WHERE workspace_id = {workspace_id} AND journal_header_id = {original.id}"
+    )
+    .select_one_as()
+    .await?;
+    if original_totals.is_some_and(|(debit, credit)| debit != credit) {
+        return Err(conflict(format!(
+            "journal group {group_key} resolves to an unbalanced posted journal; automatic exact reversal would violate ledger balance invariants and requires terminal/manual remediation review"
+        )));
+    }
+    Ok(original)
 }
 
 async fn find_remediation_original(
@@ -700,9 +713,12 @@ fn unprocessable(message: impl Into<String>) -> laravel::Error {
 }
 
 fn journal_domain_error(err: laravel::Error) -> laravel::Error {
-    unprocessable(format!(
-        "migration journal cannot be posted through the existing journal service: {err}"
-    ))
+    match refusal_message(err) {
+        Ok(reason) => unprocessable(format!(
+            "migration journal cannot be posted through the existing journal service: {reason}"
+        )),
+        Err(failure) => failure,
+    }
 }
 
 async fn revalidate_commit_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Result<()> {
@@ -1172,6 +1188,7 @@ pub(crate) fn canonical_journal_group_key(
 
 #[derive(Clone)]
 pub(crate) struct SourceLine {
+    pub(crate) source_object_type: String,
     pub(crate) object_identity_id: Uuid,
     pub(crate) migration_object_id: Uuid,
     pub(crate) payload: Value,
@@ -1467,34 +1484,46 @@ impl ReferenceResolver {
         Ok(values.iter().next().cloned())
     }
 
-    pub(crate) fn resolve_account(&self, payload: &Value) -> laravel::Result<Option<LineReference>> {
+    pub(crate) fn resolve_account(&self, line: &SourceLine) -> laravel::Result<Option<LineReference>> {
+        let payload = &line.payload;
         let mut candidates = BTreeSet::new();
-        collect_candidates(
-            &mut candidates,
-            &self.account_numbers,
-            text_values(payload, &["account_number", "account_no", "number", "num", "acctnum"])
-                .into_iter()
-                .map(|value| canonical_mapping_text(&value)),
-        );
-        collect_candidates(
-            &mut candidates,
-            &self.account_names,
-            text_values(payload, &["account_name"])
-                .into_iter()
-                .map(|value| canonical_mapping_text(&value)),
-        );
-        let generic = text_values(payload, &["account", "split_account"]);
-        let mut generic_candidates = BTreeSet::new();
-        for value in generic {
-            let key = canonical_mapping_text(&value);
-            if let Some(ids) = self.account_numbers.get(&key) {
-                generic_candidates.extend(ids.iter().copied());
-            }
-            if let Some(ids) = self.account_names.get(&key) {
-                generic_candidates.extend(ids.iter().copied());
+        for (aliases, maps) in [
+            (
+                ["account_number", "account_no", "acctnum"].as_slice(),
+                [&self.account_numbers].as_slice(),
+            ),
+            (&["account_name"], &[&self.account_names]),
+            (&["account"], &[&self.account_numbers, &self.account_names]),
+        ] {
+            for value in text_values(payload, aliases) {
+                let mut matches = BTreeSet::new();
+                for map in maps {
+                    collect_candidates(&mut matches, map, [canonical_mapping_text(&value)].into_iter());
+                }
+                if matches.is_empty() {
+                    return Err(unprocessable(format!(
+                        "A journal line names the account \"{value}\", which matches no mapped account."
+                    )));
+                }
+                candidates.extend(matches);
             }
         }
-        candidates.extend(generic_candidates);
+        // On a journal row, these columns are the number of the journal.
+        if line.source_object_type != "journal_entry" {
+            collect_candidates(
+                &mut candidates,
+                &self.account_numbers,
+                text_values(payload, &["number", "num"])
+                    .into_iter()
+                    .map(|value| canonical_mapping_text(&value)),
+            );
+        }
+        for value in text_values(payload, &["split_account"]) {
+            let key = canonical_mapping_text(&value);
+            for map in [&self.account_numbers, &self.account_names] {
+                collect_candidates(&mut candidates, map, [key.clone()].into_iter());
+            }
+        }
         self.unique_target("account", "account", candidates)
     }
 
@@ -1687,6 +1716,7 @@ fn materialize_journals(
     let mut malformed = Vec::new();
     for row in rows {
         let line = SourceLine {
+            source_object_type: row.source_object_type.clone(),
             object_identity_id: row.object_identity_id,
             migration_object_id: row.migration_object_id,
             payload: row.canonical_payload_json,
@@ -1829,6 +1859,25 @@ fn materialize_grouped_journals(
         .collect()
 }
 
+/// The import refuses a journal that is not balanced within its file. Lines of a second file are therefore a copy of the
+/// journal, or another journal with the same number.
+pub(crate) fn validate_group_file(lines: &[SourceLine], group_key: &str) -> laravel::Result<()> {
+    let files = lines
+        .iter()
+        .map(|line| match (line.order.0.as_str(), line.order.1.as_str()) {
+            (member, "") => member.to_string(),
+            (member, sheet) => format!("{member} (sheet {sheet})"),
+        })
+        .collect::<BTreeSet<_>>();
+    if files.len() > 1 {
+        let files = files.into_iter().collect::<Vec<_>>().join(" and ");
+        return Err(unprocessable(format!(
+            "Journal {group_key} is in more than one file: {files}. Its amounts would be added together. Keep each journal in one file, then upload the export again."
+        )));
+    }
+    Ok(())
+}
+
 fn materialize_group(
     group_key: String,
     lines: Vec<SourceLine>,
@@ -1836,6 +1885,7 @@ fn materialize_group(
     opening_balance: bool,
     batch: &BatchRow,
 ) -> laravel::Result<PlannedJournal> {
+    validate_group_file(&lines, &group_key)?;
     let strong_evidence = lines
         .iter()
         .map(|line| strong_grouping_key_evidence(&line.payload))
@@ -2008,7 +2058,7 @@ fn plan_line(line: &SourceLine, resolver: &ReferenceResolver) -> laravel::Result
         )));
     }
 
-    let account = resolver.resolve_account(&line.payload)?.ok_or_else(|| {
+    let account = resolver.resolve_account(line)?.ok_or_else(|| {
         unprocessable(format!(
             "journal source object {} has no uniquely mapped account target",
             line.object_identity_id
@@ -2631,7 +2681,12 @@ async fn validate_materialized_batch(
     for journal in planned {
         PeriodCloseService::assert_date_open(workspace_id, journal.entry_date)
             .await
-            .map_err(|err| conflict(format!("migration journal posting violates period-lock policy: {err}")))?;
+            .map_err(|err| match refusal_message(err) {
+                Ok(reason) => conflict(format!(
+                    "migration journal posting violates period-lock policy: {reason}"
+                )),
+                Err(failure) => failure,
+            })?;
         validate_currency_approval(workspace_id, root_batch_id, &journal.currency_code).await?;
     }
     validate_reference_targets_active(workspace_id, planned).await?;

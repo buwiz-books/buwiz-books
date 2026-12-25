@@ -40,6 +40,7 @@ pub struct BusinessRuleVersion {
     pub normalizer_version: i64,
     pub rule_origin: String,
     pub priority: i64,
+    pub provenance_summary: Option<Value>,
     pub approval_metadata: Value,
     pub actor_type: String,
     pub actor_user_id: Option<i64>,

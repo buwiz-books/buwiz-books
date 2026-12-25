@@ -945,3 +945,232 @@ async fn pr_d_reconciliation_summary_report_only_match_and_mismatch_without_fabr
     );
     Ok(())
 }
+
+struct ReadyMigration {
+    workspace_id: Uuid,
+    batch_id: Uuid,
+    approval: serde_json::Value,
+}
+
+/// Imports the files, accepts every proposed mapping and passes the validation before the commit.
+async fn ready_for_initial_commit(
+    app: &Application,
+    owner: &User,
+    slug: &str,
+    migration_mode: &str,
+    files: &[(&str, &[u8])],
+) -> laravel::Result<ReadyMigration> {
+    app.post("/workspaces")
+        .acting_as(owner)
+        .json(json!({
+            "name": slug,
+            "slug": slug,
+            "country": "PH",
+            "currency": "PHP",
+            "blank_for_migration": true,
+        }))
+        .await
+        .assert_status(201);
+    let workspace_id: Uuid = db::query!("SELECT id FROM workspaces WHERE slug = {slug}")
+        .scalar()
+        .await?
+        .expect("workspace");
+    let import = app
+        .post(format!("/w/{slug}/migration/imports"))
+        .acting_as(owner)
+        .json(json!({
+            "filename": "qbo.zip",
+            "content_type": "application/zip",
+            "content_base64": base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                build_qbo_zip(files),
+            ),
+            "idempotency_key": format!("{slug}-import"),
+            "migration_mode": migration_mode,
+            "cutoff_date": "2026-11-30",
+        }))
+        .await;
+    import.assert_status(201);
+    let batch_id: Uuid = import.json()["import"]["batch_id"].as_str().unwrap().parse().unwrap();
+    let batch = format!("/w/{slug}/migration/batches/{batch_id}");
+    app.post(format!("{batch}/mapping-proposals"))
+        .acting_as(owner)
+        .json(json!({}))
+        .await
+        .assert_status(201);
+    let mappings = app.get(format!("{batch}/mappings")).acting_as(owner).await.json()["mappings"].clone();
+    for mapping in mappings.as_array().unwrap() {
+        let mapping_id = mapping["mapping_id"].as_str().unwrap();
+        let review_evidence = (mapping["subject_type"] == "opening_balance_policy").then(|| {
+            json!({
+                "opening_balance_date_basis": "adjudicated migration cutoff",
+                "opening_balance_equity_treatment": "source export supplies the complete balancing equity side",
+                "period_lock_policy": "never bypass existing Books period locks",
+            })
+        });
+        app.post(format!("/w/{slug}/migration/mappings/{mapping_id}/signoff"))
+            .acting_as(owner)
+            .json(json!({
+                "expected_mapping_version": mapping["mapping_version"],
+                "expected_dependency_input_sha256": mapping["dependency_input_sha256"],
+                "decision_type": "create_new",
+                "idempotency_key": format!("signoff-{mapping_id}"),
+                "decision_evidence_json": review_evidence,
+            }))
+            .await
+            .assert_status(201);
+    }
+    let validation = app
+        .post(format!("{batch}/pre-commit-validation"))
+        .acting_as(owner)
+        .json(json!({}))
+        .await;
+    assert_eq!(validation.json()["verification"]["overall_result"], "passed");
+    let preview = app
+        .get(format!("{batch}/initial-commit-preview"))
+        .acting_as(owner)
+        .await
+        .json()["preview"]
+        .clone();
+    Ok(ReadyMigration {
+        workspace_id,
+        batch_id,
+        approval: json!({
+            "pre_commit_verification_report_id": preview["pre_commit_verification_report_id"],
+            "approval_hash": preview["approval_hash"],
+            "explicit_approval": true,
+        }),
+    })
+}
+
+const CHART_FILE: (&str, &[u8]) = (
+    "ChartOfAccounts.csv",
+    b"Account Number,Account Name,Account Type,Detail Type,Currency\n1010,Operating Bank,asset,bank,PHP\n4000,Sales Revenue,revenue,Sales of Product Income,PHP\n",
+);
+
+#[laravel::test]
+async fn a_database_failure_during_the_initial_commit_is_a_server_error(app: Application) -> laravel::Result<()> {
+    let owner = create_user("commit-failure@example.com").await;
+    for (slug, table) in [("journal-failure", "journal_headers"), ("account-failure", "accounts")] {
+        let migration = ready_for_initial_commit(
+            &app,
+            &owner,
+            slug,
+            "full_history",
+            &[
+                CHART_FILE,
+                (
+                    "Journal.csv",
+                    b"Date,Transaction Type,Num,Account,Debit,Credit\n2026-11-05,Journal Entry,JE-1,Operating Bank,500,\n2026-11-05,Journal Entry,JE-1,Sales Revenue,,500\n",
+                ),
+            ],
+        )
+        .await?;
+        db::query!(
+            "CREATE OR REPLACE FUNCTION refuse_insert() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE foreign_key_violation; END $$"
+        )
+        .statement()
+        .await?;
+        if table == "accounts" {
+            db::query!(
+                "CREATE TRIGGER refuse_insert BEFORE INSERT ON accounts FOR EACH ROW EXECUTE FUNCTION refuse_insert()"
+            )
+            .statement()
+            .await?;
+        } else {
+            db::query!(
+                "CREATE TRIGGER refuse_insert BEFORE INSERT ON journal_headers
+                 FOR EACH ROW EXECUTE FUNCTION refuse_insert()"
+            )
+            .statement()
+            .await?;
+        }
+
+        let batch_id = migration.batch_id;
+        let response = app
+            .post(format!("/w/{slug}/migration/batches/{batch_id}/initial-commit"))
+            .acting_as(&owner)
+            .json(migration.approval)
+            .await;
+
+        response.assert_status(500);
+        let status: Option<String> = db::query!(
+            "SELECT status FROM migration_batches WHERE workspace_id = {migration.workspace_id} AND id = {batch_id}"
+        )
+        .scalar()
+        .await?;
+        assert_eq!(status.as_deref(), Some("ready_for_commit"));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn bank_rows_up_to_the_cutoff_stay_in_the_opening_balance(app: Application) -> laravel::Result<()> {
+    let owner = create_user("opening-bank@example.com").await;
+    let slug = "opening-bank";
+    let migration = ready_for_initial_commit(
+        &app,
+        &owner,
+        slug,
+        "opening_balance_only",
+        &[
+            CHART_FILE,
+            (
+                "Opening Balance.csv",
+                b"account,debit,credit\nOperating Bank,100000,\nSales Revenue,,100000\n",
+            ),
+            (
+                "BankTransactions.csv",
+                b"Date,Description,Amount,Account Name,Currency\n2026-11-20,Deposit before,5000,Operating Bank,PHP\n2026-11-30,Deposit on the cutoff,700,Operating Bank,PHP\n2026-12-05,Deposit after,300,Operating Bank,PHP\n",
+            ),
+            (
+                "ReconciliationSummary.csv",
+                b"Account Number,Account Name,Statement Ending Date,Ending Balance,Cleared Count,Currency\n1010,Operating Bank,2026-11-30,100000,2,PHP\n",
+            ),
+        ],
+    )
+    .await?;
+    let ReadyMigration {
+        workspace_id, batch_id, ..
+    } = migration;
+    let batch = format!("/w/{slug}/migration/batches/{batch_id}");
+
+    for status in [201, 200] {
+        let commit = app
+            .post(format!("{batch}/initial-commit"))
+            .acting_as(&owner)
+            .json(migration.approval.clone())
+            .await;
+        commit.assert_status(status);
+    }
+
+    let staged: Vec<String> = db::query!("SELECT description FROM ingestion_items WHERE workspace_id = {workspace_id}")
+        .select_as()
+        .await?;
+    assert_eq!(staged, ["Deposit after"]);
+    let verification = app
+        .post(format!("{batch}/post-commit-verification"))
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    assert_eq!(
+        verification.json()["verification"]["overall_result"],
+        "passed",
+        "{}",
+        verification.text()
+    );
+    let archived: Option<i64> = db::query!(
+        "SELECT (controls.tolerance_policy_json -> 'comparison' -> 'detail' ->> 'source_count')::bigint
+         FROM migration_control_totals controls
+         JOIN migration_verification_reports reports
+           ON reports.workspace_id = controls.workspace_id AND reports.id = controls.verification_report_id
+         WHERE controls.workspace_id = {workspace_id}
+           AND reports.verification_type = 'post_commit_verification'
+           AND controls.tolerance_policy_json -> 'comparison' -> 'detail' ->> 'reason' = 'lossy_journal_only'"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(archived, Some(2));
+    Ok(())
+}

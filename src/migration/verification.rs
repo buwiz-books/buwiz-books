@@ -12,7 +12,8 @@ use crate::accounting::money::MONEY_SCALE;
 use crate::accounting::period_close::PeriodCloseService;
 use crate::migration::bank_staging::{
     BankObjectRow, FinancialAccountCandidate, IngestionEnvelopeTargetEvidence, IngestionItemTargetEvidence,
-    envelope_target_hash_evidence, item_target_hash_evidence, materialize_row, resolve_financial_account_id_from_keys,
+    envelope_target_hash_evidence, in_opening_balance, item_target_hash_evidence, materialize_row,
+    resolve_financial_account_id_from_keys, transaction_date,
 };
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::{parse_qbo_export, validate_bank_amount_and_direction};
@@ -1170,6 +1171,17 @@ pub(crate) struct BatchRow {
 }
 
 impl BatchRow {
+    /// A row with an unreadable date counts as staged, so that its absence is reported.
+    fn archives_bank_row(&self, row: &SourceObjectRow) -> bool {
+        row.source_object_type == "bank_transaction"
+            && row.usable()
+            && in_opening_balance(&self.migration_mode, self.cutoff_date, &row.canonical_payload_json).unwrap_or(false)
+    }
+
+    fn stages_bank_row(&self, row: &SourceObjectRow) -> bool {
+        row.source_object_type == "bank_transaction" && row.usable() && !self.archives_bank_row(row)
+    }
+
     fn journal_batch_row(&self) -> JournalBatchRow {
         JournalBatchRow {
             status: self.status.clone(),
@@ -2697,6 +2709,7 @@ impl SourceObjectRow {
 
     fn source_line(&self) -> SourceLine {
         SourceLine {
+            source_object_type: self.source_object_type.clone(),
             object_identity_id: self.object_identity_id,
             migration_object_id: self.migration_object_id,
             payload: self.canonical_payload_json.clone(),
@@ -2834,6 +2847,7 @@ fn journal_source_groups(batch: &BatchRow, rows: &[SourceObjectRow]) -> laravel:
             grouped
                 .into_iter()
                 .map(|(group_key, lines)| {
+                    journal_history::validate_group_file(&lines, &group_key)?;
                     let entry_date = journal_history::group_date(&lines, &group_key)?;
                     let currency_code = journal_history::group_currency(&lines, &journal_batch, &group_key)?;
                     let exchange_rate = journal_history::group_exchange_rate(
@@ -4505,7 +4519,7 @@ fn expected_line(source: &SourceLine, resolver: &ReferenceResolver) -> laravel::
         .map(|value| exact_scale8_decimal(value, "credit"))
         .transpose()?
         .unwrap_or_else(|| zero.clone());
-    let account = resolver.resolve_account(&source.payload)?.ok_or_else(|| {
+    let account = resolver.resolve_account(source)?.ok_or_else(|| {
         unprocessable(format!(
             "journal source object {} has no uniquely mapped account target",
             source.object_identity_id
@@ -7165,10 +7179,11 @@ fn compare_bank_generated_envelope(
 
 pub(crate) async fn validate_bank_object_item_lineage(
     workspace_id: Uuid,
-    root_batch_id: Uuid,
+    batch: &BatchRow,
     rows: &[SourceObjectRow],
     oracle: &VerificationOracle,
 ) -> laravel::Result<Vec<EvidenceProblem>> {
+    let root_batch_id = batch.root_batch_id;
     let mut problems = EvidenceProblems::default();
     let source_versions = rows
         .iter()
@@ -7177,7 +7192,7 @@ pub(crate) async fn validate_bank_object_item_lineage(
         .collect::<BTreeMap<_, _>>();
     let expected_object_ids = rows
         .iter()
-        .filter(|row| row.source_object_type == "bank_transaction" && row.usable())
+        .filter(|row| batch.stages_bank_row(row))
         .map(|row| row.object_identity_id)
         .collect::<BTreeSet<_>>();
     if expected_object_ids.is_empty() {
@@ -7907,6 +7922,7 @@ pub(crate) type ExpectedBankEvidence = (
 );
 
 pub(crate) fn expected_bank_amounts(
+    batch: &BatchRow,
     rows: &[SourceObjectRow],
     oracle: &VerificationOracle,
 ) -> laravel::Result<ExpectedBankEvidence> {
@@ -7918,10 +7934,7 @@ pub(crate) fn expected_bank_amounts(
     let mut problems = EvidenceProblems::default();
     let mut expected = BTreeMap::<Uuid, BankAmounts>::new();
     let mut expected_usage = BTreeMap::<Uuid, ExpectedBankUsage>::new();
-    for row in rows
-        .iter()
-        .filter(|row| row.source_object_type == "bank_transaction" && row.usable())
-    {
+    for row in rows.iter().filter(|row| batch.stages_bank_row(row)) {
         let financial_account_id = match resolve_financial_account_id_from_keys(
             &row.canonical_payload_json,
             &keyed_candidates,
@@ -8046,7 +8059,7 @@ pub(crate) async fn actual_bank_amounts(
 
 async fn load_bank_evidence(
     workspace_id: Uuid,
-    root_batch_id: Uuid,
+    batch: &BatchRow,
     rows: &[SourceObjectRow],
     oracle: &VerificationOracle,
 ) -> laravel::Result<(
@@ -8055,9 +8068,10 @@ async fn load_bank_evidence(
     Vec<EvidenceProblem>,
     BTreeMap<Uuid, ExpectedBankUsage>,
 )> {
+    let root_batch_id = batch.root_batch_id;
     let mut problems = EvidenceProblems::default();
     problems.extend(inspect_remediation_bank_artifacts(workspace_id, root_batch_id).await?);
-    let (expected, expected_usage, expected_problems) = expected_bank_amounts(rows, oracle)?;
+    let (expected, expected_usage, expected_problems) = expected_bank_amounts(batch, rows, oracle)?;
     problems.extend(expected_problems);
 
     let unlinked_bank_item_count: i64 = db::query!(
@@ -8116,7 +8130,7 @@ async fn load_bank_evidence(
 
     let (actual, _actual_rows, actual_problems) = actual_bank_amounts(workspace_id, root_batch_id).await?;
     problems.extend(actual_problems);
-    problems.extend(validate_bank_object_item_lineage(workspace_id, root_batch_id, rows, oracle).await?);
+    problems.extend(validate_bank_object_item_lineage(workspace_id, batch, rows, oracle).await?);
     Ok((expected, actual, problems.into_vec(), expected_usage))
 }
 
@@ -8544,7 +8558,7 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
     }
 
     if let Some(oracle) = oracle.as_ref() {
-        match load_bank_evidence(workspace_id, batch.root_batch_id, &rows, oracle).await {
+        match load_bank_evidence(workspace_id, batch, &rows, oracle).await {
             Ok((expected_bank, actual_bank, problems, expected_usage)) => {
                 for problem in problems {
                     push_problem_exception(&mut exception_specs, "bank_lineage_unresolved", problem);
@@ -8677,10 +8691,15 @@ async fn compute_post_commit(workspace_id: Uuid, batch: &BatchRow, kind: Verific
         }
     }
 
+    let archived_bank_dates = oracle
+        .as_ref()
+        .map(|oracle| archived_bank_dates(batch, &rows, oracle))
+        .unwrap_or_default();
     if let Err(error) = compare_reconciliation_summary_controls(
         workspace_id,
         batch,
         &rows,
+        &archived_bank_dates,
         period,
         &mut control_specs,
         &mut exception_specs,
@@ -8778,10 +8797,34 @@ fn reconciliation_payload_str<'a>(payload: &'a Value, keys: &[&str]) -> Option<&
     None
 }
 
+/// The dates of the archived bank rows of each financial account.
+fn archived_bank_dates(
+    batch: &BatchRow,
+    rows: &[SourceObjectRow],
+    oracle: &VerificationOracle,
+) -> BTreeMap<Uuid, Vec<Date>> {
+    let candidates = oracle
+        .financial_candidates
+        .iter()
+        .map(|candidate| (candidate.financial_account_id, &candidate.keys))
+        .collect::<Vec<_>>();
+    let mut dates = BTreeMap::<Uuid, Vec<Date>>::new();
+    for row in rows.iter().filter(|row| batch.archives_bank_row(row)) {
+        if let Ok(financial_account_id) =
+            resolve_financial_account_id_from_keys(&row.canonical_payload_json, &candidates)
+            && let Ok(date) = transaction_date(&row.canonical_payload_json)
+        {
+            dates.entry(financial_account_id).or_default().push(date);
+        }
+    }
+    dates
+}
+
 async fn compare_reconciliation_summary_controls(
     workspace_id: Uuid,
     batch: &BatchRow,
     rows: &[SourceObjectRow],
+    archived_bank_dates: &BTreeMap<Uuid, Vec<Date>>,
     period: (Option<Date>, Option<Date>),
     control_specs: &mut Vec<ControlSpec>,
     exception_specs: &mut Vec<ExceptionSpec>,
@@ -9212,14 +9255,18 @@ async fn compare_reconciliation_summary_controls(
                 total
             };
 
-            // Books stages all bank items (cleared, uncleared, and prior-period) without fabricating
-            // reconciliation matches. Staged count through statement close must satisfy the cleared-count
-            // lower bound; excess staged items are recorded transparently rather than blocking verification.
-            let compared_actual_count = if actual_staged_count >= expected_count {
-                expected_count
-            } else {
-                actual_staged_count
-            };
+            let archived_count = fin_acct_ids
+                .iter()
+                .filter_map(|fin_acct_id| archived_bank_dates.get(fin_acct_id))
+                .flatten()
+                .filter(|date| **date <= as_of_date)
+                .count() as i64;
+            let actual_count = actual_staged_count + archived_count;
+
+            // Books keeps all bank items (cleared, uncleared, and prior-period) without fabricating
+            // reconciliation matches: staged, or archived when the opening balance contains them. Their count through statement close must satisfy the cleared-count
+            // lower bound; excess items are recorded transparently rather than blocking verification.
+            let compared_actual_count = actual_count.min(expected_count);
             let count_control = ControlSpec::compared(
                 "reconciliation_summary",
                 "account",
@@ -9241,7 +9288,8 @@ async fn compare_reconciliation_summary_controls(
                     "as_of_date": as_of_date.to_string(),
                     "expected_cleared_count": expected_count,
                     "actual_staged_bank_item_count": actual_staged_count,
-                    "uncleared_or_prior_period_items": (actual_staged_count - expected_count).max(0),
+                    "archived_bank_item_count": archived_count,
+                    "uncleared_or_prior_period_items": (actual_count - expected_count).max(0),
                     "comparison_mode": "cleared_count_lower_bound",
                     "financial_account_count": fin_acct_ids.len(),
                     "migration_object_id": row.migration_object_id,
@@ -9253,7 +9301,7 @@ async fn compare_reconciliation_summary_controls(
                 count_control,
                 "reconciliation_summary_count_mismatch",
                 format!(
-                    "report-only reconciliation cleared/matched count ({expected_count}) for account {} ({}) exceeds Books staged bank item count ({actual_staged_count})",
+                    "report-only reconciliation cleared/matched count ({expected_count}) for account {} ({}) exceeds the bank items that Books keeps ({actual_count})",
                     account.account_number, account.name
                 ),
             );

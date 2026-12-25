@@ -221,6 +221,20 @@ async fn create_rule(
     .await
 }
 
+async fn shown_version_id(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<Uuid> {
+    db::query!(
+        "SELECT COALESCE(br.revision_version_id, br.approved_version_id, (
+             SELECT id FROM business_rule_versions
+             WHERE workspace_id = br.workspace_id AND rule_id = br.id
+             ORDER BY version_number DESC LIMIT 1
+         ))
+         FROM business_rules br WHERE br.workspace_id = {workspace_id} AND br.id = {rule_id}"
+    )
+    .scalar()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("missing business rule version"))
+}
+
 async fn transition_rule(
     workspace_id: Uuid,
     user_id: i64,
@@ -231,6 +245,7 @@ async fn transition_rule(
     let input = TransitionBusinessRuleInput {
         workspace_id,
         rule_id,
+        version_id: shown_version_id(workspace_id, rule_id).await?,
         target_status: target,
         reason: None,
         idempotency_key: key.into(),
@@ -261,6 +276,13 @@ async fn simulation_freshness(
         BusinessRuleService::simulation_freshness(workspace_id, simulation_id).await
     })
     .await
+}
+
+async fn stored_rule(workspace_id: Uuid, rule_id: Uuid) -> laravel::Result<app::models::BusinessRule> {
+    db::query!("SELECT * FROM business_rules WHERE workspace_id = {workspace_id} AND id = {rule_id}")
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("missing business rule"))
 }
 
 async fn approve_and_enable(workspace_id: Uuid, user_id: i64, rule_id: Uuid, key: &str) -> laravel::Result<()> {
@@ -380,6 +402,7 @@ async fn lifecycle_versions_replay_edit_and_enablement_are_exact(_app: Applicati
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 3,
         ast: category_ast(account_id),
         provenance_summary: json!({"source": "edited"}),
@@ -456,6 +479,7 @@ async fn lifecycle_versions_replay_edit_and_enablement_are_exact(_app: Applicati
     let edit_enabled = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 4,
         ast: category_ast(account_id),
         provenance_summary: json!({}),
@@ -634,6 +658,7 @@ async fn agent_rules_are_inert_until_explicit_human_lifecycle_action(_app: Appli
     let agent_transition = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Suggested,
         reason: None,
         idempotency_key: "agent-transition".into(),
@@ -697,6 +722,7 @@ async fn rejected_rules_return_to_draft_only_through_explicit_user_action(_app: 
     let input = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Draft,
         reason: None,
         idempotency_key: "rejected-draft-viewer".into(),
@@ -710,6 +736,7 @@ async fn rejected_rules_return_to_draft_only_through_explicit_user_action(_app: 
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 2,
         ast: category_ast(account_id),
         provenance_summary: json!({"source": "rejected-edit"}),
@@ -1223,6 +1250,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 1,
         ast: category_ast(account_id),
         provenance_summary: json!({"source": "bookkeeper-edit"}),
@@ -1240,6 +1268,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
     let submit_input = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::PendingApproval,
         reason: None,
         idempotency_key: "authz-submit-bookkeeper".into(),
@@ -1266,6 +1295,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
     let approve_input = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Approved,
         reason: None,
         idempotency_key: "authz-approve-bookkeeper".into(),
@@ -1292,6 +1322,7 @@ async fn lifecycle_authorization_matrix_is_enforced(_app: Application) -> larave
     let enable_input = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Enabled,
         reason: None,
         idempotency_key: "authz-enable-bookkeeper".into(),
@@ -1356,6 +1387,7 @@ async fn enabled_and_disabled_rules_can_be_revised_reapproved_and_activated(_app
     let edit_enabled = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 7,
         ast: category_ast(account_id),
         provenance_summary: json!({"revision": "enabled"}),
@@ -1407,6 +1439,8 @@ async fn enabled_and_disabled_rules_can_be_revised_reapproved_and_activated(_app
             .await?
             .expect("activated revision row");
     assert_eq!(rule.current_enabled_version_id, Some(revision_v2.version_id));
+    assert_eq!(rule.priority, 7);
+    assert_eq!(rule.provenance_summary, json!({"revision": "enabled"}));
     assert_eq!(rule.approved_version_id, Some(revision_v2.version_id));
     assert_eq!(rule.revision_version_id, None);
     let matching_activation_approval_metadata: i64 = db::query!(
@@ -1435,6 +1469,7 @@ async fn enabled_and_disabled_rules_can_be_revised_reapproved_and_activated(_app
     let edit_disabled = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 8,
         ast: category_ast(account_id),
         provenance_summary: json!({"revision": "disabled"}),
@@ -1543,6 +1578,7 @@ async fn lifecycle_exact_replay_precedes_capability_and_actor_revalidation(_app:
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 2,
         ast: category_ast(account_id),
         provenance_summary: json!({"source": "replay-edit"}),
@@ -1563,6 +1599,7 @@ async fn lifecycle_exact_replay_precedes_capability_and_actor_revalidation(_app:
     let submit = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::PendingApproval,
         reason: None,
         idempotency_key: "replay-submit".into(),
@@ -1877,6 +1914,7 @@ async fn rejected_revision_closes_without_displacing_enabled_base(_app: Applicat
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 4,
         ast: category_ast(account_id),
         provenance_summary: json!({"source": "rejected-revision"}),
@@ -1886,6 +1924,9 @@ async fn rejected_revision_closes_without_displacing_enabled_base(_app: Applicat
         BusinessRuleService::edit(edit, actor(user_id), WorkspaceRole::Owner).await
     })
     .await?;
+    let rule = stored_rule(ws_id, created.rule_id).await?;
+    assert_eq!(rule.priority, 0);
+    assert_eq!(rule.provenance_summary, json!({"source": "rejected-revision-create"}));
     transition_rule(
         ws_id,
         user_id,
@@ -1912,6 +1953,8 @@ async fn rejected_revision_closes_without_displacing_enabled_base(_app: Applicat
     assert_eq!(rule.current_enabled_version_id, Some(enabled.version_id));
     assert_eq!(rule.revision_version_id, None);
     assert_eq!(rule.revision_status, None);
+    assert_eq!(rule.priority, 0);
+    assert_eq!(rule.provenance_summary, json!({"source": "rejected-revision-create"}));
 
     let disabled = transition_rule(
         ws_id,
@@ -1987,6 +2030,7 @@ async fn superseded_disabled_revision_closes_without_displacing_enabled_base(_ap
     let edit = EditBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        base_version_id: shown_version_id(ws_id, created.rule_id).await?,
         priority: 5,
         ast: category_ast(account_id),
         provenance_summary: json!({"source": "superseded-revision"}),
@@ -2133,6 +2177,7 @@ async fn superseded_disabled_revision_closes_without_displacing_enabled_base(_ap
     let reenable_input = TransitionBusinessRuleInput {
         workspace_id: ws_id,
         rule_id: created.rule_id,
+        version_id: shown_version_id(ws_id, created.rule_id).await?,
         target_status: BusinessRuleStatus::Enabled,
         reason: Some("base-reenable-after-superseded-revision".into()),
         idempotency_key: "superseded-revision-reenable-base".into(),
@@ -2156,5 +2201,121 @@ async fn superseded_disabled_revision_closes_without_displacing_enabled_base(_ap
     .await?
     .unwrap_or(0);
     assert_eq!(base_reenable_events, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_approved_revision_can_be_discarded_and_its_live_rule_disabled(_app: Application) -> laravel::Result<()> {
+    let (ws_id, user_id) = setup_workspace("rules-discard-revision").await?;
+    let account_id = expense_account_id(ws_id).await?;
+    let target = custom_account_id(ws_id, "6998", "Revision target").await?;
+    let created = create_rule(
+        ws_id,
+        user_id,
+        create_input(ws_id, user_id, "discard-create", category_ast(account_id)),
+    )
+    .await?;
+    approve_and_enable(ws_id, user_id, created.rule_id, "discard-v1").await?;
+    let revise = async |key: &str| {
+        let edit = EditBusinessRuleInput {
+            workspace_id: ws_id,
+            rule_id: created.rule_id,
+            base_version_id: shown_version_id(ws_id, created.rule_id).await?,
+            priority: 4,
+            ast: category_ast(target),
+            provenance_summary: json!({"name": "Revision"}),
+            idempotency_key: format!("{key}-edit"),
+        };
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+            BusinessRuleService::edit(edit, actor(user_id), WorkspaceRole::Owner).await
+        })
+        .await?;
+        for (target_status, step) in [
+            (BusinessRuleStatus::PendingApproval, "submit"),
+            (BusinessRuleStatus::Approved, "approve"),
+        ] {
+            transition_rule(ws_id, user_id, created.rule_id, target_status, &format!("{key}-{step}")).await?;
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    revise("discard-v2").await?;
+    db::query!("UPDATE accounts SET is_active = false WHERE workspace_id = {ws_id} AND id = {target}")
+        .update()
+        .await?;
+    transition_rule(
+        ws_id,
+        user_id,
+        created.rule_id,
+        BusinessRuleStatus::Rejected,
+        "discard-v2-discard",
+    )
+    .await?;
+    let rule = stored_rule(ws_id, created.rule_id).await?;
+    assert_eq!(rule.status, "enabled");
+    assert_eq!(rule.current_enabled_version_id, Some(created.version_id));
+    assert_eq!(rule.revision_version_id, None);
+
+    db::query!("UPDATE accounts SET is_active = true WHERE workspace_id = {ws_id} AND id = {target}")
+        .update()
+        .await?;
+    revise("discard-v3").await?;
+    let revision_id = stored_rule(ws_id, created.rule_id).await?.revision_version_id;
+    let disable = TransitionBusinessRuleInput {
+        workspace_id: ws_id,
+        rule_id: created.rule_id,
+        version_id: created.version_id,
+        target_status: BusinessRuleStatus::Disabled,
+        reason: None,
+        idempotency_key: "discard-disable-live".into(),
+    };
+    let disabled = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+        BusinessRuleService::transition(disable, actor(user_id), WorkspaceRole::Owner).await
+    })
+    .await?;
+    assert_eq!(disabled.version_id, created.version_id);
+    let rule = stored_rule(ws_id, created.rule_id).await?;
+    assert_eq!(rule.status, "disabled");
+    assert_eq!(rule.revision_version_id, revision_id);
+    assert_eq!(rule.revision_status.as_deref(), Some("approved"));
+
+    transition_rule(
+        ws_id,
+        user_id,
+        created.rule_id,
+        BusinessRuleStatus::Rejected,
+        "discard-v3-discard",
+    )
+    .await?;
+    let rule = stored_rule(ws_id, created.rule_id).await?;
+    assert_eq!(rule.status, "disabled");
+    assert_eq!(rule.revision_status, None);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_approved_rule_without_a_revision_cannot_be_rejected(_app: Application) -> laravel::Result<()> {
+    let (ws_id, user_id) = setup_workspace("rules-approved-reject").await?;
+    let account_id = expense_account_id(ws_id).await?;
+    let created = create_rule(
+        ws_id,
+        user_id,
+        create_input(ws_id, user_id, "approved-reject", category_ast(account_id)),
+    )
+    .await?;
+    for (target_status, key) in [
+        (BusinessRuleStatus::PendingApproval, "approved-reject-submit"),
+        (BusinessRuleStatus::Approved, "approved-reject-approve"),
+    ] {
+        transition_rule(ws_id, user_id, created.rule_id, target_status, key).await?;
+    }
+    let rejected = transition_rule(
+        ws_id,
+        user_id,
+        created.rule_id,
+        BusinessRuleStatus::Rejected,
+        "approved-reject-reject",
+    )
+    .await;
+    assert!(rejected.unwrap_err().to_string().contains("invalid_transition"));
     Ok(())
 }

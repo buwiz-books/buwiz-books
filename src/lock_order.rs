@@ -74,7 +74,7 @@
 //! transaction, and the lock table has no room for a token for each.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
-//! first in its transaction, before it looks for a read to reuse and inserts a new one. Three
+//! right after the level-0 guard, before it looks for a read to reuse and inserts a new one. Three
 //! writers take `statement-bridge:{workspace}:{file hash}` right after the level-1 extraction row and before the level-2
 //! financial-account token: the staging of a read, its import from the upload card, and the staged reconciliation commit.
 //! So each of them sees what the others did with another read of the file. No transaction takes both tokens.

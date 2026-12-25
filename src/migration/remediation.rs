@@ -91,6 +91,24 @@ pub struct TerminalRemediationResult {
     pub idempotent_replay: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub struct CorrectiveRemediationCancelInput {
+    pub workspace_id: Uuid,
+    pub corrective_batch_id: Uuid,
+    pub reason: String,
+    pub actor_user_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub struct CorrectiveRemediationCancelResult {
+    pub corrective_batch_id: Uuid,
+    pub corrective_status: String,
+    pub parent_batch_id: Uuid,
+    pub parent_status: String,
+}
+
 pub struct MigrationRemediationService;
 
 #[derive(db::FromRow)]
@@ -252,14 +270,29 @@ impl MigrationRemediationService {
             "mapping_decision_ids": mapping_decision_ids,
         });
         let spec_sha256 = dependency_input_sha256(&spec_json);
-        let idempotency_key = format!(
+        let parent = load_batch_for_update(input.workspace_id, input.parent_batch_id).await?;
+        let ended_count: i64 = db::query!(
+            "SELECT COUNT(*)::bigint
+             FROM migration_batches
+             WHERE workspace_id = {input.workspace_id}
+               AND parent_batch_id = {input.parent_batch_id}
+               AND batch_kind = 'corrective_remediation'
+               AND status = 'cancelled'
+               AND terminal_chain_effect = 'non_authoritative'"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        let mut idempotency_key = format!(
             "corrective-remediation-{}-{}-{}",
             input.parent_batch_id,
             input.remediates_verification_report_id,
             &spec_sha256[..24]
         );
-
-        let parent = load_batch_for_update(input.workspace_id, input.parent_batch_id).await?;
+        // The same correction can be created again after its batch was ended.
+        if ended_count > 0 {
+            idempotency_key.push_str(&format!("-{ended_count}"));
+        }
         let report: Option<ParentVerificationRow> = db::query!(
             "SELECT batch_id, verification_type, overall_result
              FROM migration_verification_reports
@@ -411,6 +444,14 @@ impl MigrationRemediationService {
                     "journal group {group_key} requested for remediation is not present in the parent batch"
                 )));
             }
+            let object_identity_ids = versions.iter().map(|(identity, _)| *identity).collect::<Vec<_>>();
+            journal_history::remediable_original(
+                input.workspace_id,
+                parent.root_batch_id,
+                group_key,
+                &object_identity_ids,
+            )
+            .await?;
             selected_versions.extend(versions);
         }
         if !bank_object_identity_ids.is_empty() {
@@ -434,6 +475,9 @@ impl MigrationRemediationService {
             return Err(unprocessable(
                 "one or more bank objects requested for remediation are not committed normalized objects in the parent batch",
             ));
+        }
+        for object_identity_id in &bank_object_identity_ids {
+            bank_staging::remediable_original(input.workspace_id, parent.root_batch_id, *object_identity_id).await?;
         }
         if !mapping_decision_ids.is_empty() {
             validate_corrective_mapping_decisions(
@@ -795,13 +839,111 @@ impl MigrationRemediationService {
         })
     }
 
+    /// Must run inside `with_workspace_context`. Ends a corrective batch that has no effect in the books yet, and
+    /// returns its parent to remediation_required. The batch does not block the cutover.
+    pub async fn cancel_corrective_batch(
+        input: CorrectiveRemediationCancelInput,
+    ) -> laravel::Result<CorrectiveRemediationCancelResult> {
+        validate_terminal_actor(
+            input.workspace_id,
+            input.actor_user_id,
+            "corrective remediation cancellation",
+        )
+        .await?;
+        let reason = input.reason.trim();
+        if reason.is_empty() || reason.len() > 1800 {
+            return Err(unprocessable(
+                "corrective remediation cancellation requires a bounded non-empty reason",
+            ));
+        }
+        for lock in [
+            "migration-corrective-remediation",
+            "migration-corrective-remediation-commit",
+        ] {
+            let lock_key = format!("{lock}:{}", input.workspace_id);
+            db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+                .statement()
+                .await?;
+        }
+        let batch = load_batch_for_update(input.workspace_id, input.corrective_batch_id).await?;
+        let (Some(parent_batch_id), "corrective_remediation") = (batch.parent_batch_id, batch.batch_kind.as_str())
+        else {
+            return Err(conflict(
+                "corrective remediation cancellation requires a corrective remediation batch",
+            ));
+        };
+        if !matches!(
+            batch.status.as_str(),
+            "mapping_review" | "validating" | "ready_for_commit"
+        ) {
+            return Err(conflict(
+                "corrective remediation cancellation requires a corrective batch that is not committed",
+            ));
+        }
+        let status_event_id = str::uuid();
+        let effect_event_id = str::uuid();
+        let correlation_id = str::uuid();
+        db::query!(
+            "INSERT INTO migration_batch_events (
+                 id, workspace_id, batch_id, event_type, previous_status, next_status,
+                 batch_version, reason, actor_type, actor_user_id, correlation_id
+             ) VALUES (
+                 {status_event_id}, {input.workspace_id}, {input.corrective_batch_id}, 'status_transition', {batch.status}, 'cancelled',
+                 (SELECT version + 1 FROM migration_batches WHERE workspace_id = {input.workspace_id} AND id = {input.corrective_batch_id}),
+                 {reason}, 'user', {input.actor_user_id}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO migration_batch_events (
+                 id, workspace_id, batch_id, event_type, previous_terminal_chain_effect, next_terminal_chain_effect,
+                 batch_version, reason, actor_type, actor_user_id, correlation_id
+             ) VALUES (
+                 {effect_event_id}, {input.workspace_id}, {input.corrective_batch_id}, 'terminal_chain_effect_classified', NULL, 'non_authoritative',
+                 (SELECT version + 1 FROM migration_batches WHERE workspace_id = {input.workspace_id} AND id = {input.corrective_batch_id}),
+                 {reason}, 'user', {input.actor_user_id}, {correlation_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "UPDATE migration_batches
+             SET status = 'cancelled', terminal_chain_effect = 'non_authoritative', version = version + 1, updated_at = now()
+             WHERE workspace_id = {input.workspace_id} AND id = {input.corrective_batch_id}"
+        )
+        .statement()
+        .await?;
+        return_parent_to_remediation(
+            input.workspace_id,
+            parent_batch_id,
+            None,
+            reason,
+            json!({ "ended_corrective_batch_id": input.corrective_batch_id }),
+            input.actor_user_id,
+            correlation_id,
+        )
+        .await?;
+        Ok(CorrectiveRemediationCancelResult {
+            corrective_batch_id: input.corrective_batch_id,
+            corrective_status: "cancelled".to_string(),
+            parent_batch_id,
+            parent_status: "remediation_required".to_string(),
+        })
+    }
+
     /// Must run inside `with_workspace_context`. Terminal rejection is intentionally limited to a
     /// remediation-required parent, or a remediating parent once every corrective child is terminal.
     /// Terminal parents are immutable and barred from cutover candidacy.
     pub async fn reject_terminal_remediation(
         input: TerminalRemediationInput,
     ) -> laravel::Result<TerminalRemediationResult> {
-        let actor_capability = validate_terminal_actor(input.workspace_id, input.actor_user_id).await?;
+        let actor_capability = validate_terminal_actor(
+            input.workspace_id,
+            input.actor_user_id,
+            "terminal remediation rejection",
+        )
+        .await?;
         let terminal_status = input.terminal_status.trim().to_string();
         if !matches!(terminal_status.as_str(), "failed" | "quarantined" | "cancelled") {
             return Err(unprocessable(
@@ -1062,7 +1204,7 @@ async fn validate_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Resu
     Ok(())
 }
 
-async fn validate_terminal_actor(workspace_id: Uuid, actor_user_id: i64) -> laravel::Result<String> {
+async fn validate_terminal_actor(workspace_id: Uuid, actor_user_id: i64, action: &str) -> laravel::Result<String> {
     let role: Option<String> = db::query!(
         "SELECT role FROM workspace_members
          WHERE workspace_id = {workspace_id} AND user_id = {actor_user_id}"
@@ -1070,14 +1212,12 @@ async fn validate_terminal_actor(workspace_id: Uuid, actor_user_id: i64) -> lara
     .scalar()
     .await?;
     let Some(role) = role else {
-        return Err(unprocessable(
-            "terminal remediation rejection actor is not a workspace member",
-        ));
+        return Err(unprocessable(format!("{action} actor is not a workspace member")));
     };
     if !matches!(role.as_str(), "owner" | "accountant") {
-        return Err(unprocessable(
-            "terminal remediation rejection requires owner or accountant capability",
-        ));
+        return Err(unprocessable(format!(
+            "{action} requires owner or accountant capability"
+        )));
     }
     Ok(role)
 }
@@ -1143,15 +1283,34 @@ async fn transition_parent_for_stale_corrective_recovery(
     stale_corrective_batch_ids: &[Uuid],
     actor_user_id: i64,
 ) -> laravel::Result<()> {
-    let event_id = str::uuid();
-    let correlation_id = str::uuid();
     let metadata = json!({
         "stale_corrective_binding_recovery": {
             "latest_remediable_verification_report_id": latest_report_id,
             "stale_corrective_batch_ids": stale_corrective_batch_ids,
         }
     });
-    let reason = "stale corrective binding superseded by newer post-commit report";
+    return_parent_to_remediation(
+        workspace_id,
+        parent_batch_id,
+        Some(latest_report_id),
+        "stale corrective binding superseded by newer post-commit report",
+        metadata,
+        actor_user_id,
+        str::uuid(),
+    )
+    .await
+}
+
+async fn return_parent_to_remediation(
+    workspace_id: Uuid,
+    parent_batch_id: Uuid,
+    report_id: Option<Uuid>,
+    reason: &str,
+    metadata: Value,
+    actor_user_id: i64,
+    correlation_id: Uuid,
+) -> laravel::Result<()> {
+    let event_id = str::uuid();
     db::query!(
         "INSERT INTO migration_batch_events (
              id, workspace_id, batch_id, event_type, previous_status, next_status,
@@ -1159,7 +1318,7 @@ async fn transition_parent_for_stale_corrective_recovery(
          ) VALUES (
              {event_id}, {workspace_id}, {parent_batch_id}, 'status_transition', 'remediating', 'remediation_required',
              (SELECT version + 1 FROM migration_batches WHERE workspace_id = {workspace_id} AND id = {parent_batch_id}),
-             {latest_report_id}, {reason}, {metadata}, 'user', {actor_user_id}, {correlation_id}
+             {report_id}, {reason}, {metadata}, 'user', {actor_user_id}, {correlation_id}
          )"
     )
     .insert()

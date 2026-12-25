@@ -688,7 +688,14 @@ describe('Human review', () => {
             expect(queryResultSchema.shape.measure.parse(measure)).toBe(measure);
         }
 
-        const none = { account_types: [], transaction_types: [], account_filter_count: 0, dimension_filter_count: 0 };
+        const none = {
+            account_types: [],
+            transaction_types: [],
+            account_filter_count: 0,
+            account_names: [],
+            dimension_filter_count: 0,
+            dimension_names: [],
+        };
         expect(html).not.toContain('Filters');
         expect(render(none)).toBe(html);
         const types = { account_types: ['expense', 'cost_of_revenue'], transaction_types: ['pay_out', 'refund_in'] };
@@ -698,6 +705,22 @@ describe('Human review', () => {
         expect(render({ ...none, account_filter_count: 2, dimension_filter_count: 1 })).toContain(
             '>Filters: 2 chosen accounts · 1 chosen dimension</p>',
         );
+        const five = ['Cash', 'Rent', 'Fuel', 'Water', 'Wages'];
+        expect(
+            render({
+                ...none,
+                account_filter_count: 7,
+                account_names: five,
+                dimension_filter_count: 1,
+                dimension_names: ['Baguio Branch'],
+            }),
+        ).toContain('>Filters: accounts Cash, Rent, Fuel, Water, Wages and 2 more · dimension Baguio Branch</p>');
+
+        const ungrouped = { ...none, group_by: [], rows: [{ ...row, group_keys: [], group_labels: [] }] };
+        expect(render(ungrouped)).toContain('>All posted</td>');
+        const filtered = render({ ...ungrouped, ...types });
+        expect(filtered).toContain('>Total</td>');
+        expect(filtered).not.toContain('All posted');
     });
 
     it('renders M4 ApprovalPreview card with zero posted impact, balanced totals, and disabled write button', () => {

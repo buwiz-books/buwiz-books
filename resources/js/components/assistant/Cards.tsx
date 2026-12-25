@@ -924,17 +924,23 @@ function ExceptionsCard({ report }: { report: ExceptionReport }) {
     );
 }
 
+/** The records that a query is limited to: the names that the server sent, and how many more there are. */
+function chosen(kind: string, count = 0, names: string[] = []) {
+    if (!names.length) return count && `${count} chosen ${kind}${count === 1 ? '' : 's'}`;
+    const more = count - names.length;
+    return `${kind}${count === 1 ? '' : 's'} ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
 function appliedFilters(result: QueryResult) {
     const named = (labels: Record<string, string>, types: string[] = []) =>
         types.map((type) => labels[type] ?? type.replaceAll('_', ' ')).join(', ');
     const accountTypes = named(ACCOUNT_TYPE_LABELS, result.account_types);
     const transactionTypes = named(TYPE_LABELS, result.transaction_types);
-    const { account_filter_count: accounts, dimension_filter_count: dimensions } = result;
     return [
         accountTypes && `account type ${accountTypes}`,
         transactionTypes && `transaction type ${transactionTypes}`,
-        accounts && `${accounts} chosen account${accounts === 1 ? '' : 's'}`,
-        dimensions && `${dimensions} chosen dimension${dimensions === 1 ? '' : 's'}`,
+        chosen('account', result.account_filter_count, result.account_names),
+        chosen('dimension', result.dimension_filter_count, result.dimension_names),
     ]
         .filter(Boolean)
         .join(' · ');
@@ -1022,7 +1028,9 @@ function QueryResultCard({ result }: { result: QueryResult }) {
                                             </td>
                                         ))
                                     ) : (
-                                        <td className="py-1 pr-2 text-slate-800 dark:text-slate-200">All posted</td>
+                                        <td className="py-1 pr-2 text-slate-800 dark:text-slate-200">
+                                            {filters ? 'Total' : 'All posted'}
+                                        </td>
                                     )}
                                     <td className="py-1 pr-2 text-right font-mono font-semibold text-slate-900 dark:text-slate-100">
                                         {formatValue(row.measure_value)}

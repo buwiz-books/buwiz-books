@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::accounting::accounts_service::{AccountService, CreateAccountInput};
 use crate::accounting::reconciliation::{CreateFinancialAccountInput, FinancialAccountService};
+use crate::batch_item::refusal_message;
 use crate::lock_order::lock_party_reference_creation;
 use crate::migration::dependency_input_sha256;
 use crate::migration::file_import::parse_migration_date;
@@ -674,10 +675,13 @@ async fn create_target(
 }
 
 fn application_error(target_type: &str, err: laravel::Error) -> laravel::Error {
-    laravel::abort_with(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!("migration {target_type} target cannot be created from approved immutable evidence: {err}"),
-    )
+    match refusal_message(err) {
+        Ok(reason) => laravel::abort_with(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("migration {target_type} target cannot be created from approved immutable evidence: {reason}"),
+        ),
+        Err(failure) => failure,
+    }
 }
 
 fn required_attr(attrs: &Value, key: &str) -> laravel::Result<String> {

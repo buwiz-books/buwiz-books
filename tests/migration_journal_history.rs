@@ -4065,3 +4065,165 @@ async fn postcommit_verification_snapshot_carries_forward_links_across_nonmateri
     assert_ne!(asserting_object_id, current_object_id);
     Ok(())
 }
+
+async fn critical_explanations(workspace_id: Uuid, report_id: Uuid) -> laravel::Result<Vec<String>> {
+    db::query!(
+        "SELECT owner_explanation FROM migration_exceptions
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {report_id} AND severity = 'critical'
+         ORDER BY owner_explanation"
+    )
+    .select_as()
+    .await
+}
+
+async fn posted_amounts_by_account(workspace_id: Uuid) -> laravel::Result<Vec<(String, Decimal, Decimal)>> {
+    db::query!(
+        "SELECT accounts.name, SUM(lines.debit), SUM(lines.credit)
+         FROM journal_lines lines
+         JOIN accounts ON accounts.workspace_id = lines.workspace_id AND accounts.id = lines.account_id
+         WHERE lines.workspace_id = {workspace_id}
+         GROUP BY accounts.name
+         ORDER BY accounts.name"
+    )
+    .select_as()
+    .await
+}
+
+async fn import_two_journal_files(
+    app: &Application,
+    slug: &str,
+    first: &str,
+    second: &str,
+) -> laravel::Result<(Uuid, User, Uuid)> {
+    let (workspace_id, user) = workspace(app, slug).await;
+    let mut files = reference_files();
+    files.push(("Journal.csv", first.as_bytes().to_vec()));
+    files.push(("Journal (1).csv", second.as_bytes().to_vec()));
+    let batch_id = import_bytes(
+        workspace_id,
+        &user,
+        &format!("{slug}-import"),
+        zip_files(files),
+        "full_history",
+    )
+    .await?;
+    generate(workspace_id, batch_id, user.id as i64).await?;
+    approve_common_mappings(workspace_id, &user).await?;
+    Ok((workspace_id, user, batch_id))
+}
+
+#[laravel::test]
+async fn a_journal_in_two_files_is_refused_before_the_commit(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, batch_id) = import_two_journal_files(
+        &app,
+        "journal-two-files",
+        balanced_journal_csv(),
+        &balanced_journal_csv().replace("Opening", "Opening again"),
+    )
+    .await?;
+
+    let verification = validate_precommit(workspace_id, batch_id, &user).await?;
+
+    assert_ne!(verification.overall_result, "passed");
+    let explanations = critical_explanations(workspace_id, verification.verification_report_id).await?;
+    assert!(
+        explanations.iter().any(|explanation| {
+            explanation.contains("Journal T-1 ")
+                && explanation.contains("Journal.csv")
+                && explanation.contains("Journal (1).csv")
+        }),
+        "{explanations:?}"
+    );
+    assert!(posted_amounts_by_account(workspace_id).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_files_with_different_journals_are_both_posted(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, batch_id) = import_two_journal_files(
+        &app,
+        "journal-other-file",
+        balanced_journal_csv(),
+        &balanced_journal_csv().replace("T-1", "T-2"),
+    )
+    .await?;
+
+    let verification = validate_precommit(workspace_id, batch_id, &user).await?;
+    assert_eq!(verification.overall_result, "passed");
+    transition_batch(workspace_id, batch_id, "committing").await?;
+    apply_reference_data(workspace_id, batch_id, &user).await?;
+
+    assert_eq!(commit(workspace_id, batch_id, &user).await?.journal_count, 2);
+    Ok(())
+}
+
+/// A journal numbered like the account "Cash on Hand".
+fn journal_numbered_like_an_account(account: &str) -> String {
+    format!(
+        "Date,Transaction Type,Num,Memo,Account,Debit,Credit\n\
+         2026-11-01,Journal,10100,Repair,{account},75,\n\
+         2026-11-01,Journal,10100,Repair,Sales Revenue - Vatable,,75\n"
+    )
+}
+
+#[laravel::test]
+async fn the_number_of_a_journal_does_not_name_an_account(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user) = workspace(&app, "journal-num").await;
+    let mut files = reference_files();
+    files[0].1.extend_from_slice(b"Repairs,60100,expense,repairs,php,,\n");
+    files.push(("Journal.csv", journal_numbered_like_an_account("Repairs").into_bytes()));
+    let batch_id = import_bytes(
+        workspace_id,
+        &user,
+        "journal-num-import",
+        zip_files(files),
+        "full_history",
+    )
+    .await?;
+    generate(workspace_id, batch_id, user.id as i64).await?;
+    approve_common_mappings(workspace_id, &user).await?;
+    for mapping in mapping_ids_for_dependency(workspace_id, "account", "account_number", "60100").await? {
+        signoff(workspace_id, &user, mapping, "create_new", None, None, None).await?;
+    }
+
+    let verification = validate_precommit(workspace_id, batch_id, &user).await?;
+    assert_eq!(verification.overall_result, "passed");
+    transition_batch(workspace_id, batch_id, "committing").await?;
+    apply_reference_data(workspace_id, batch_id, &user).await?;
+    commit(workspace_id, batch_id, &user).await?;
+
+    assert_eq!(
+        posted_amounts_by_account(workspace_id).await?,
+        [
+            ("Repairs".to_string(), Decimal::from(75), Decimal::from(0)),
+            (
+                "Sales Revenue - Vatable".to_string(),
+                Decimal::from(0),
+                Decimal::from(75)
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_journal_line_with_an_unknown_account_is_refused_before_the_commit(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, batch_id) = import_generate_and_approve(
+        &app,
+        "journal-unknown-account",
+        &journal_numbered_like_an_account("Repairs"),
+    )
+    .await?;
+
+    let verification = validate_precommit(workspace_id, batch_id, &user).await?;
+
+    assert_ne!(verification.overall_result, "passed");
+    let explanations = critical_explanations(workspace_id, verification.verification_report_id).await?;
+    assert!(
+        explanations
+            .iter()
+            .any(|explanation| explanation.contains("\"Repairs\"")),
+        "{explanations:?}"
+    );
+    Ok(())
+}

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
+import { refusal } from './api';
 import type { Control, Field, TmpOperation } from './operations';
 
 export type Pair = { from: string; to: string };
@@ -151,11 +152,12 @@ async function tokenRequest(
     });
     if (!response.ok)
         throw new Error(
-            response.status === 403
-                ? 'Access denied'
-                : response.status === 422
-                  ? 'Invalid selection. Check the filters.'
-                  : 'Lookup unavailable. Try again.',
+            refusal(response) ??
+                (response.status === 403
+                    ? 'Access denied'
+                    : response.status === 422
+                      ? 'Invalid selection. Check the filters.'
+                      : 'Lookup unavailable. Try again.'),
         );
     const payload = z
         .strictObject({

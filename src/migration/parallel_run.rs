@@ -1609,7 +1609,7 @@ async fn compute_parallel_comparison(
             json!("not_scoped_in_v1_whole_period_values; the nullable financial-account scope is applied only to bank-transaction controls because hash-only file evidence cannot truthfully partition journal object counts by financial account"),
         );
     }
-    let (mut expected_bank, _usage, bank_expected_problems) = expected_bank_amounts(&period_delta_rows, &oracle)?;
+    let (mut expected_bank, _usage, bank_expected_problems) = expected_bank_amounts(root, &period_delta_rows, &oracle)?;
     evidence_problems.extend(
         bank_expected_problems
             .into_iter()
@@ -1621,7 +1621,7 @@ async fn compute_parallel_comparison(
             .into_iter()
             .map(|problem| problem.owner_explanation),
     );
-    match validate_bank_object_item_lineage(workspace_id, root.id, &baseline_rows, &oracle).await {
+    match validate_bank_object_item_lineage(workspace_id, root, &baseline_rows, &oracle).await {
         Ok(problems) => target_effect_problems.extend(problems),
         Err(error) => target_effect_problems.push(
             format!(

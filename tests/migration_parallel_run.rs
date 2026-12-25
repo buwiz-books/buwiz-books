@@ -148,6 +148,10 @@ fn full_fixture_zip_with_bank(bank_contents: String) -> Vec<u8> {
     ])
 }
 
+fn empty_bank_csv() -> String {
+    "transaction_id,date,description,amount,reference,payee,account,currency\n".to_string()
+}
+
 fn two_inflow_bank_csv() -> String {
     concat!(
         "transaction_id,date,description,amount,reference,payee,account,currency\n",
@@ -5087,7 +5091,7 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
         root_batch_id,
         &user,
         "drift-ack-monthly",
-        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        parallel_fixture_zip_with_bank(empty_bank_csv()),
         nov(1),
         nov(30),
         Some("drift-ack-monthly"),
@@ -5782,7 +5786,7 @@ async fn pr31_stale_clean_comparison_cannot_resolve_later_drift_or_satisfy_q4(ap
         root_batch_id,
         &user,
         "stale-resolution-drifted-monthly-later",
-        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        parallel_fixture_zip_with_bank(empty_bank_csv()),
         nov(1),
         nov(30),
         Some("stale-resolution-drifted-monthly-later"),
@@ -6380,7 +6384,7 @@ async fn pr31_superseded_unresolved_month_with_evaluable_exact_drift_can_close_d
         root_batch_id,
         &user,
         "superseded-drifted-month",
-        parallel_fixture_zip("125.00000000", "Customer deposit edited"),
+        parallel_fixture_zip_with_bank(empty_bank_csv()),
         nov(1),
         nov(30),
         Some("superseded-drifted-month"),
@@ -8664,5 +8668,95 @@ async fn pr_d_elapsed_parallel_run_blocks_backfilled_and_incomplete_windows(app:
     seed_elapsed_shadow_activation_for_nov_2026(workspace_id, root_batch_id, &user).await?;
     let cutover = start_cutover(workspace_id, root_batch_id, &user, "pr-d-elapsed-start").await?;
     assert_eq!(cutover.migration_interaction_mode, "cutover_frozen");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cutover_does_not_start_while_rows_of_later_files_are_not_in_books(app: Application) -> laravel::Result<()> {
+    let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "later-rows").await?;
+    activate(workspace_id, root_batch_id, &user).await?;
+    import_q4_proof(workspace_id, root_batch_id, &user).await?;
+    for (key, start, bank) in [
+        ("later-rows-month", 1, two_row_bank_csv(false)),
+        ("later-rows-days", 29, two_row_bank_csv(true)),
+    ] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            key,
+            parallel_fixture_zip_with_bank(bank),
+            nov(start),
+            nov(30),
+            Some(key),
+        )
+        .await?;
+        let comparison = compare(workspace_id, import.batch_id, &user).await?;
+        let exceptions: Vec<(Uuid, i64)> = db::query!(
+            "SELECT exceptions.id, exceptions.version
+             FROM migration_parallel_comparison_exceptions links
+             JOIN migration_exceptions exceptions
+               ON exceptions.workspace_id = links.workspace_id AND exceptions.id = links.migration_exception_id
+             WHERE links.workspace_id = {workspace_id} AND links.comparison_id = {comparison.comparison_id}"
+        )
+        .select_as()
+        .await?;
+        for (exception_id, version) in exceptions {
+            resolve_exception(
+                workspace_id,
+                exception_id,
+                &user,
+                "accepted",
+                version,
+                &format!("accept-{exception_id}"),
+            )
+            .await?;
+        }
+    }
+
+    let refused = start_cutover(workspace_id, root_batch_id, &user, "later-rows-start")
+        .await
+        .expect_err("the books do not have the row of the later files");
+    assert_eq!(refused.status(), laravel::http::StatusCode::CONFLICT);
+    let message = refused.to_string();
+    assert!(
+        message.starts_with("1 row of the later QuickBooks files is not in Books."),
+        "{message}"
+    );
+    assert!(message.contains("create a new workspace"), "{message}");
+    let mode: Option<String> = db::query!(
+        "SELECT migration_interaction_mode FROM workspace_migration_states WHERE workspace_id = {workspace_id}"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(mode.as_deref(), Some("quickbooks_authoritative_shadow"));
+
+    // A corrected file of the same period replaces the earlier file.
+    for (key, start) in [("later-rows-month-again", 1), ("later-rows-days-again", 29)] {
+        let import = import_delta(
+            workspace_id,
+            root_batch_id,
+            &user,
+            key,
+            parallel_fixture_zip("100.12345678", "Customer deposit"),
+            nov(start),
+            nov(30),
+            Some(key),
+        )
+        .await?;
+        compare(workspace_id, import.batch_id, &user).await?;
+    }
+    let started = start_cutover(workspace_id, root_batch_id, &user, "later-rows-start").await?;
+    let readiness = verify_final(workspace_id, started.cutover_batch_id, &user, "later-rows-readiness").await?;
+    let point: Option<serde_json::Value> = db::query!(
+        "SELECT tolerance_policy_json FROM migration_control_totals
+         WHERE workspace_id = {workspace_id} AND verification_report_id = {readiness.verification_report_id}
+           AND subject_key = 'later_rows_in_books'"
+    )
+    .scalar()
+    .await?;
+    let point = point.expect("readiness point");
+    assert_eq!(point["passed"], json!(true));
+    assert_eq!(point["detail"]["rows_not_in_books"], json!(0));
     Ok(())
 }

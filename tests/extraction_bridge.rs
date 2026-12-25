@@ -1,7 +1,7 @@
 use app::accounting::reconciliation::{
     ExtractedStatementLineDisposition, ExtractedStatementLineInput, ReconciliationService, StatementDocumentInput,
 };
-use app::ingestion::compatibility::CompatibilityService;
+use app::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
 use app::ingestion::{
     CommitState, IngestionActor, IngestionService, IngestionTargetKind, ItemDedupeHashInput, SourceChannel,
     item_dedupe_hash,
@@ -1797,6 +1797,15 @@ async fn extraction_provenance_http_detail_is_scoped_redacted_and_readonly(app: 
     })
     .await?;
     bridge(ws, extraction).await?;
+    let user_id = user.id as i64;
+    with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+        let actor = IngestionActor::user(user_id, str::uuid());
+        for mode in [CompatibilityMode::ShadowStaging, CompatibilityMode::StagingOptional] {
+            CompatibilityService::set_mode(ws, WorkspaceRole::Owner, mode, actor, None).await?;
+        }
+        Ok(())
+    })
+    .await?;
     let before = counts(ws).await;
 
     let items = app
