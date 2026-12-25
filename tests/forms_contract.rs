@@ -162,6 +162,29 @@ async fn the_export_is_the_sample_that_buwiz_forms_reads(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_branch_code_of_three_to_five_digits_is_the_same_branch(app: Application) -> laravel::Result<()> {
+    let books = books().await?;
+    assert_eq!(save_tin(&app, &books, "123-456-789-000012").await, 422);
+
+    for saved in ["123-456-789-012", "123-456-789-0012", "123-456-789-00012"] {
+        assert_eq!(save_tin(&app, &books, saved).await, 200, "{saved}");
+        let settings = app.get(format!("/w/{SLUG}/settings")).acting_as(&books.user).await;
+        assert_eq!(settings.json()["taxId"], saved);
+
+        for asked in ["123456789012", "1234567890012", "12345678900012"] {
+            let request = REQUEST.replace("tin=123456789000", &format!("tin={asked}"));
+            let (status, body) = export(&app, &books, &request).await;
+            assert_eq!(status, 200, "{saved}, asked for {asked}: {body}");
+            assert_eq!(body["tin"], "12345678900012");
+        }
+        let another_branch = REQUEST.replace("tin=123456789000", "tin=12345678900013");
+        let (status, body) = export(&app, &books, &another_branch).await;
+        assert_eq!((status, codes(&body)), (422, vec!["tin_mismatch"]), "{saved}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn figures_that_buwiz_forms_cannot_use_are_refused_with_the_reason(app: Application) -> laravel::Result<()> {
     let books = books().await?;
     assert_eq!(save_tin(&app, &books, "123-456-789-000").await, 200);

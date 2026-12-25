@@ -27,8 +27,12 @@ VAT-exempt sales do not say whether the seller is registered for VAT, so Books d
 them. `atc_code_override` is the default ATC of the income account.
 
 Forms needs a 2551Q code there to fill Form 2551Q. PT010 is the 3% tax of a seller who is not registered for VAT. Put it
-only on Non-VAT sales. A workspace that starts as "No, it pays the 3% tax" has it on its sales accounts. Never put it on interest, exchange gains or exempt sales, or if the business uses the 8% income tax
-rate.
+only on Non-VAT sales. A workspace that starts as "No, it pays the 3% tax" has it on its sales accounts. Never put it on
+interest, exchange gains or exempt sales, or if the business uses the 8% income tax rate.
+
+Goods that a Non-VAT seller exports are exempt (Tax Code, section 109(1)(O); RR 16-2005, section 4.109-1(B)(1)(o)): use an
+account with the category Exempt Sales and the label VAT-Exempt. No BIR ruling was found that says if this also covers
+services to clients abroad. Books keeps the 3% on them unless the user changes the labels.
 
 Without a code, Forms leaves out `BusinessVat`, `PassiveIncome`, `CapitalGains` and any `Other` income marked VAT-exempt, and
 names them in a warning. It refuses the file if other income has no code.
@@ -38,7 +42,8 @@ names them in a warning. It refuses the file if other income has no code.
 Books keeps the two kinds of withheld tax in two accounts:
 
 - **Percentage Tax Withheld** (subtype `percentage_tax_withheld`): creditable percentage tax (WB codes on Form 2307). It is
-  `creditable_withholdings`, which Forms takes from the percentage tax on Form 2551Q. Do not put final tax there.
+  `creditable_withholdings`, which Forms takes from the percentage tax on Form 2551Q. For PT010 sales the codes are WB080 and
+  WB082 (listed on Form 2307). WB084 is final tax (listed on Form 2306): do not put it there.
 - **Creditable Withholding Tax** (subtype `cwt_asset`): income tax, with WI and WC codes. Only an income tax return can use
   it, so it is in `metadata` as `creditable_income_tax_withheld`.
 
@@ -50,7 +55,8 @@ For the reasons below, the API answers 422 with `message`, `problems` and `unlab
 reasons. A missing or wrong date in the request also gets 422, with only `message`.
 
 - The country of the workspace is not the Philippines. The BIR Tax Export page is hidden there too.
-- The workspace has no TIN with its branch code (12 or 13 digits), or Forms asked for a different TIN.
+- The workspace has no TIN with its branch code (12 to 14 digits; the export always has 14), or Forms asked for a
+  different TIN.
 - An income account in the period has no tax labels.
 - The books are not in PHP, or the period is longer than 12 months.
 - One kind of income, or the percentage tax withheld, is below zero.
