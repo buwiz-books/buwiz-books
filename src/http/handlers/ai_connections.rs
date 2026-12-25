@@ -89,6 +89,13 @@ fn clean_base_url(kind: AiProviderKind, raw: Option<&str>) -> laravel::Result<Op
     Ok(Some(url.to_string()))
 }
 
+/// The scheme, host and port of a base URL: a saved key goes only where it was entered for.
+fn origin(base_url: Option<&str>) -> Option<(String, String, u16)> {
+    let url = validate_outbound_url(base_url?, laravel::config().app.env.is_local()).ok()?;
+    let (scheme, _) = url.normalized.split_once("://")?;
+    Some((scheme.to_ascii_lowercase(), url.host, url.port))
+}
+
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(StatusCode, Json<Value>)> {
     let admin = AiAdmin::from_request(&auth, &request).await?;
     let payload: StoreConnectionPayload = parse_json(&request)?;
@@ -147,14 +154,17 @@ pub async fn update(
                 Some(raw) => clean_base_url(kind, Some(raw))?,
                 None => connection.base_url.clone(),
             };
+            let endpoint_changed = base_url != connection.base_url;
             let (encrypted, mask, reset_status) = match payload.api_key.as_deref() {
                 Some(raw) if !raw.trim().is_empty() => {
                     let key = clean_api_key(raw)?;
                     (encrypt_api_key(&key)?, mask_api_key(&key), true)
                 }
+                _ if endpoint_changed && origin(base_url.as_deref()) != origin(connection.base_url.as_deref()) => {
+                    laravel::abort!(422, "Enter the API key again for the new address.");
+                }
                 _ => (connection.api_key_encrypted.clone(), connection.key_mask.clone(), false),
             };
-            let endpoint_changed = base_url != connection.base_url;
             let reset_status = reset_status || endpoint_changed;
             let supports_json_schema = payload.supports_json_schema.unwrap_or(connection.supports_json_schema);
 

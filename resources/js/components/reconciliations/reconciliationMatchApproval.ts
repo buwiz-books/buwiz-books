@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { getJsonHeaders } from '@/lib/csrf';
+import { extractErrorMessage } from '@/lib/errorMessage';
 import { workspacePath } from '@/types/books';
 
 const reviewSchema = z.object({
@@ -99,20 +100,6 @@ export interface ReconciliationMatchPreviewPayload {
     reconciliation_id: string;
     statement_line_id: string;
     journal_line_ids: string[];
-}
-
-export function extractErrorMessage(raw: string, fallback: string): string {
-    const trimmed = raw.trim();
-    if (!trimmed) return fallback;
-    try {
-        const parsed = JSON.parse(trimmed) as { message?: unknown; error?: unknown };
-        if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim();
-        if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
-    } catch {
-        // Plain-text response body
-    }
-    if (trimmed.startsWith('<')) return fallback;
-    return trimmed;
 }
 
 export async function previewReconciliationMatch(

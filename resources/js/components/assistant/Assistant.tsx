@@ -29,7 +29,6 @@ import {
     Pencil,
     Plus,
     ReceiptText,
-    Search,
     Sparkles,
     Square,
     Table2,
@@ -73,6 +72,7 @@ import {
     formatOperationHint,
     operationDraft,
     parseOperations,
+    startsFromPicker,
     type Calendar,
     type TmpOperation,
 } from './operations';
@@ -83,8 +83,6 @@ import {
     cardForMetric,
     expiredReview,
     metricTitle,
-    previewDraftJournal,
-    runExploratoryQuery,
     runnableOperations,
     type QueryPlanDimension,
     type QueryPlanMeasure,
@@ -92,30 +90,49 @@ import {
 import { candidates } from './tokens';
 import { QuestionPicker } from './QuestionPicker';
 import {
+    addReply,
     decide,
     ask,
     assistantBadgeSummary,
+    canPutBack,
+    canRename,
     canSend,
     cancelWorkflowTurn,
     chooseRead,
     chooseSource,
+    dropThread,
     enqueue,
     answerChoice,
     enqueueActivity,
     enqueueCardAction,
     finish,
+    formDefaults,
     isCommand,
     newThread,
+    openThread,
+    pickThread,
+    previewReply,
+    putBack,
+    queryReply,
     questionLimit,
     readControl,
+    readStatus,
+    removeSaved,
     reopenRead,
+    replyToRead,
     respond,
+    sourceNote,
+    spokenProblem,
+    spokenProblems,
+    spokenReply,
     startWorkflow,
     stop,
+    updateThread,
     waitingForSource,
+    type FormValues,
     type Thread,
 } from './threads';
-import { prepareImage, ReadAloud, Voice } from './Media';
+import { prepareImages, ReadAloud, Voice } from './Media';
 import {
     loadVoicePreferences,
     saveVoicePreferences,
@@ -125,6 +142,7 @@ import {
 } from './speech';
 import { HoverAttach } from './HoverAttach';
 import { Markdown } from './Markdown';
+import { PanelOptions } from './PanelOptions';
 import './assistant.css';
 
 type Panel =
@@ -173,14 +191,77 @@ function Worker({ thread, slug, update }: { thread: Thread; slug: string; update
     return null;
 }
 
-function Elapsed() {
+export function Elapsed() {
     const [seconds, setSeconds] = useState(0);
     useEffect(() => {
         const start = Date.now();
         const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
         return () => clearInterval(timer);
     }, []);
-    return <span className="tabular-nums">{seconds}s</span>;
+    return (
+        <span aria-hidden className="tabular-nums">
+            {seconds}s
+        </span>
+    );
+}
+
+const monthEndReads = ['reports.profit_and_loss', 'ledger.largest_expense', 'ledger.largest_journal'];
+
+export function MonthEndCheck({
+    runnable,
+    busy,
+    form,
+    enter,
+    start,
+}: {
+    runnable: string[];
+    busy: boolean;
+    form: Pick<FormValues, 'runYear' | 'runMonth'>;
+    enter: (values: Partial<FormValues>) => void;
+    start: () => void;
+}) {
+    if (!monthEndReads.every((id) => runnable.includes(id))) return null;
+    return (
+        <form
+            className="ba-memory-form"
+            onSubmit={(e) => {
+                e.preventDefault();
+                start();
+            }}
+        >
+            <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                    type="number"
+                    className="ba-inline-input w-20"
+                    aria-label="Month-end year"
+                    min={2000}
+                    max={2100}
+                    required
+                    value={form.runYear}
+                    onChange={(e) => enter({ runYear: Number(e.target.value) || '' })}
+                />
+                <select
+                    className="ba-inline-input"
+                    aria-label="Month-end month"
+                    required
+                    value={form.runMonth}
+                    onChange={(e) => enter({ runMonth: Number(e.target.value) || '' })}
+                >
+                    {!form.runMonth && <option value="">Month</option>}
+                    {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map(
+                        (label, idx) => (
+                            <option key={label} value={idx + 1}>
+                                {label}
+                            </option>
+                        ),
+                    )}
+                </select>
+                <button type="submit" className="ba-card-btn ba-primary" disabled={busy}>
+                    {busy ? 'Starting…' : 'Run month-end check'}
+                </button>
+            </div>
+        </form>
+    );
 }
 
 function Tool({
@@ -244,6 +325,7 @@ function Conversation({
         if (review) log.scrollTop += review.getBoundingClientRect().top - log.getBoundingClientRect().top - 8;
         else log.scrollTop = log.scrollHeight;
     }, [thread.id, thread.messages, thread.queue]);
+    const reads = catalog.operations.filter((op) => catalog.runnable.includes(op.id) && startsFromPicker(op));
     return (
         <div ref={scroll} className="ba-history" role="log" aria-label="Conversation">
             {!thread.messages.length && !thread.queue.length && (
@@ -255,6 +337,7 @@ function Conversation({
             )}
             {thread.messages.map((message, index) => {
                 const control = !composing && readControl(thread, message, catalog.runnable);
+                const note = sourceNote(message);
                 return (
                     <div key={index}>
                         <div className="ba-question">
@@ -266,20 +349,11 @@ function Conversation({
                                 ].join(' · ')}
                             </small>
                         </div>
-                        {message.source?.kind === 'attachment' && (
-                            <small className="ba-note">Attachment only · Not verified by Books</small>
-                        )}
+                        {note && <small className="ba-note">{note}</small>}
                         {(message.activity || message.request) && (
                             <details className="ba-note">
                                 <summary className="cursor-pointer">
-                                    Books ·{' '}
-                                    {message.error
-                                        ? 'Not completed'
-                                        : message.decision && !message.readings
-                                          ? 'Denied'
-                                          : message.decision
-                                            ? 'Approved · Verified'
-                                            : 'Verified'}
+                                    Books · {readStatus(message)}
                                     {message.elapsed !== undefined ? ` · ${message.elapsed} ms` : ''}
                                 </summary>
                                 {message.activity?.draft.actions.map((action, i) => (
@@ -296,7 +370,15 @@ function Conversation({
                                             {metricTitle(r)} · {r.metrics.map((m) => `${m.from} – ${m.to}`).join(', ')}
                                         </div>
                                     ))}
-                                {message.request && !message.readings && <span>No verified result.</span>}
+                                {message.request && message.queryResult && (
+                                    <div>
+                                        {message.queryResult.measure_label} · {message.queryResult.from} –{' '}
+                                        {message.queryResult.to}
+                                    </div>
+                                )}
+                                {message.request && !message.readings && !message.queryResult && (
+                                    <span>No verified result.</span>
+                                )}
                             </details>
                         )}
                         {message.workflow && <WorkflowChecklist workflow={message.workflow} />}
@@ -354,6 +436,9 @@ function Conversation({
                                         />
                                     )
                                 )}
+                                {message.truncated && (
+                                    <p className="ba-note">This answer was cut off. Ask again for the rest.</p>
+                                )}
                                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                                     {message.model}
                                     {message.text && <ReadAloud text={message.text} voicePrefs={voicePrefs} />}
@@ -371,6 +456,23 @@ function Conversation({
                             >
                                 {control}
                             </button>
+                        )}
+                        {canPutBack(thread, message) ? (
+                            <button
+                                className="ba-expand"
+                                onClick={() => {
+                                    update(thread.id, (t) => putBack(t, message));
+                                    focus();
+                                }}
+                            >
+                                Put question and attachments back
+                            </button>
+                        ) : (
+                            message.kept && (
+                                <small className="ba-note">
+                                    Attachments kept. Send or clear your draft to put them back.
+                                </small>
+                            )
                         )}
                     </div>
                 );
@@ -466,7 +568,7 @@ function Conversation({
                             )}
                             {catalog.loading ? (
                                 <small role="status">Loading activities…</small>
-                            ) : !catalog.runnable.length ? (
+                            ) : !reads.length ? (
                                 <small>Books activity isn’t available here.</small>
                             ) : turn.source?.kind === 'choose' ? (
                                 <button
@@ -480,18 +582,16 @@ function Conversation({
                                     </span>
                                 </button>
                             ) : (
-                                catalog.operations
-                                    .filter((op) => catalog.runnable.includes(op.id) && op.id !== 'codemode.query')
-                                    .map((op) => (
-                                        <button
-                                            key={op.id}
-                                            onClick={() =>
-                                                update(thread.id, (t) => chooseRead(t, turn, op.id, catalog.runnable))
-                                            }
-                                        >
-                                            {op.label}
-                                        </button>
-                                    ))
+                                reads.map((op) => (
+                                    <button
+                                        key={op.id}
+                                        onClick={() =>
+                                            update(thread.id, (t) => chooseRead(t, turn, op, catalog.runnable))
+                                        }
+                                    >
+                                        {op.label}
+                                    </button>
+                                ))
                             )}
                         </section>
                     )}
@@ -545,12 +645,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }, [sources]);
     const [threads, setThreads] = useState(() => [newThread(1)]);
     const next = useRef(2);
-    const [selected, select] = useState(1);
-    const thread = threads.find((t) => t.id === selected)!;
-    const update = useCallback<Update>(
-        (id, change) => setThreads((all) => all.map((t) => (t.id === id ? change(t) : t))),
-        [],
-    );
+    const [wanted, select] = useState<number | string>(1);
+    const thread = pickThread(threads, wanted);
+    const selected = thread.id;
+    const update = useCallback<Update>((id, change) => setThreads((all) => updateThread(all, id, change)), []);
     const editor = sources.find((s) => s.editor)?.editor;
     const [pending, setPending] = useState<AssistantCommand>();
     const [operations, setOperations] = useState<TmpOperation[]>([]);
@@ -585,8 +683,6 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [editingMemoryValue, setEditingMemoryValue] = useState('');
     const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([]);
     const [seenRuns, setSeenRuns] = useState<Record<string, boolean>>({});
-    const [runYear, setRunYear] = useState(2026);
-    const [runMonth, setRunMonth] = useState(12);
     const [runBusy, setRunBusy] = useState(false);
     const lastSlug = useRef(slug);
     const input = useRef<HTMLTextAreaElement>(null);
@@ -604,17 +700,13 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const bgReady = backgroundRuns.filter(
         (r) => r.status === 'completed' && !!r.child_thread_id && !seenRuns[r.id],
     ).length;
-    const monthEndAvailable =
-        !loadingOperations &&
-        ['reports.profit_and_loss', 'ledger.largest_expense', 'ledger.largest_journal'].every((op) =>
-            runnable.includes(op),
-        );
     const codemodeQueryAvailable = !loadingOperations && runnable.includes('codemode.query');
     const draftJournalAvailable = canDraftJournals(role);
+    const [entered, setEntered] = useState<Partial<FormValues>>({});
+    const form = { ...formDefaults(calendar), ...entered };
+    const enter = (values: Partial<FormValues>) => setEntered((all) => ({ ...all, ...values }));
     const [queryMeasure, setQueryMeasure] = useState<QueryPlanMeasure>('net_activity');
     const [queryGroupBy, setQueryGroupBy] = useState<QueryPlanDimension>('account_type');
-    const [queryFrom, setQueryFrom] = useState('2026-12-01');
-    const [queryTo, setQueryTo] = useState('2026-12-31');
     const [queryExcludeReversals, setQueryExcludeReversals] = useState(false);
     const [queryBusy, setQueryBusy] = useState(false);
 
@@ -624,11 +716,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const [draftKnownAccounts, setDraftKnownAccounts] = useState<
         Record<string, { value: string; label: string; detail: string }>
     >({});
-    const [draftDate, setDraftDate] = useState('2026-12-20');
-    const [draftDescription, setDraftDescription] = useState('Accrue December office utilities');
     const [draftDebitAccount, setDraftDebitAccount] = useState('');
     const [draftCreditAccount, setDraftCreditAccount] = useState('');
-    const [draftAmount, setDraftAmount] = useState('1250.50');
     const [draftBusy, setDraftBusy] = useState(false);
 
     useEffect(() => {
@@ -663,11 +752,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     return next;
                 });
                 if (slugChanged) {
-                    setDraftDebitAccount(active[0]?.value ?? '');
-                    setDraftCreditAccount(active[1]?.value ?? '');
-                } else {
-                    setDraftDebitAccount((prev) => prev || (active[0]?.value ?? ''));
-                    setDraftCreditAccount((prev) => prev || (active[1]?.value ?? ''));
+                    setDraftDebitAccount('');
+                    setDraftCreditAccount('');
                 }
             })
             .catch(() => {});
@@ -696,37 +782,22 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     async function submitDraftJournalPreview() {
         if (draftBusy || thread.queue.length > 0 || !draftDebitAccount || !draftCreditAccount) return;
         setDraftBusy(true);
-        const threadRef = thread.reference ?? crypto.randomUUID();
-        const label = `Draft journal preview · ${draftDescription.trim() || 'Untitled'} (${draftDate}, ${draftAmount})`;
+        const label = `Draft journal preview · ${form.draftDescription.trim() || 'Untitled'} (${form.draftDate}, ${form.draftAmount})`;
         const controller = new AbortController();
         try {
-            const outcome = await previewDraftJournal(
+            const reply = await previewReply(
                 slug,
                 {
-                    entry_date: draftDate,
-                    description: draftDescription.trim(),
+                    entry_date: form.draftDate,
+                    description: form.draftDescription.trim(),
                     lines: [
-                        { account_id: draftDebitAccount, debit: draftAmount.trim(), credit: '0.00' },
-                        { account_id: draftCreditAccount, debit: '0.00', credit: draftAmount.trim() },
+                        { account_id: draftDebitAccount, debit: form.draftAmount.trim(), credit: '0.00' },
+                        { account_id: draftCreditAccount, debit: '0.00', credit: form.draftAmount.trim() },
                     ],
                 },
                 controller.signal,
             );
-            update(selected, (t) => ({
-                ...t,
-                reference: threadRef,
-                messages: [
-                    ...t.messages,
-                    {
-                        question: label,
-                        context: [],
-                        imageCount: 0,
-                        draftPreview: outcome.preview,
-                        error: outcome.error,
-                    },
-                ],
-                unread: false,
-            }));
+            update(selected, (t) => addReply(t, label, reply));
             open(null);
             if (!expanded) setReading('expanded');
         } finally {
@@ -739,38 +810,23 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         setQueryBusy(true);
         const threadRef = thread.reference ?? crypto.randomUUID();
         const turnId = crypto.randomUUID();
-        const label = `Exploratory query · ${queryMeasure.replace('_', ' ')} by ${queryGroupBy.replace('_', ' ')} (${queryFrom} to ${queryTo})`;
+        const label = `Exploratory query · ${queryMeasure.replace('_', ' ')} by ${queryGroupBy.replace('_', ' ')} (${form.queryFrom} to ${form.queryTo})`;
         const controller = new AbortController();
         try {
-            const outcome = await runExploratoryQuery(
+            const reply = await queryReply(
                 slug,
                 {
                     thread: threadRef,
                     turn: turnId,
-                    from: queryFrom,
-                    to: queryTo,
+                    from: form.queryFrom,
+                    to: form.queryTo,
                     measure: queryMeasure,
                     groupBy: [queryGroupBy],
                     excludeReversals: queryExcludeReversals,
                 },
                 controller.signal,
             );
-            update(selected, (t) => ({
-                ...t,
-                reference: threadRef,
-                messages: [
-                    ...t.messages,
-                    {
-                        question: label,
-                        context: [],
-                        imageCount: 0,
-                        queryResult: outcome.queryResult,
-                        elapsed: outcome.elapsed,
-                        error: outcome.error,
-                    },
-                ],
-                unread: false,
-            }));
+            update(selected, (t) => addReply(t, label, reply, threadRef));
             open(null);
             if (!expanded) setReading('expanded');
         } finally {
@@ -856,6 +912,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     function open(value: Panel) {
         if (value !== 'approval') setPending(undefined);
+        if (value === 'live') lastSpokenRef.current = spokenReply(thread)?.key ?? '';
         setPanel(value);
         setFilter('');
         setCursor(0);
@@ -901,7 +958,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         requestAnimationFrame(() => input.current?.focus());
     }
 
-    function activate(id: number) {
+    function activate(id: number | string) {
         select(id);
         open(null);
         focus();
@@ -916,11 +973,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     function stopThread(t: Thread) {
         stopAllSpeech();
         const active = t.queue[0];
-        if (active?.workflow) {
-            if (active.workflow.started) cancelWorkflow(slug, active.workflow);
-            update(t.id, (curr) => ({ ...cancelWorkflowTurn(curr, active), queue: [] }));
-            return;
-        }
+        if (active?.workflow?.started) cancelWorkflow(slug, active.workflow);
         const request = active?.request ?? active?.activity;
         if (request) cancelQuestion(slug, request, active.pending);
         update(t.id, stop);
@@ -932,16 +985,18 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             const refId = removed.reference;
             void deleteSavedThread(slug, refId)
                 .then(() => setSavedThreads((all) => all.filter((s) => s.id !== refId)))
-                .catch(() => {});
+                .catch((err) => setError(err instanceof Error ? err.message : 'Could not delete thread.'));
         }
-        const others = threads.filter((t) => t.id !== id);
-        if (!others.length) others.push(newThread(next.current++));
-        setThreads(others);
-        if (id === selected) activate(others[0].id);
+        const spare = next.current++;
+        setThreads((all) => dropThread(all, id, spare));
+        if (id === selected) {
+            open(null);
+            focus();
+        }
     }
 
     async function launchMonthEndRun() {
-        if (runBusy || !monthEndAvailable) return;
+        if (runBusy || !form.runYear || !form.runMonth) return;
         setRunBusy(true);
         setError('');
         try {
@@ -957,8 +1012,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             const parentSaved = latestSaved.some((st) => st.id === thread.reference) ? thread.reference : null;
             const created = await startBackgroundRun(slug, {
                 kind: 'month_end_check',
-                year: runYear,
-                month: runMonth,
+                year: form.runYear,
+                month: form.runMonth,
                 parent_thread_id: parentSaved,
             });
             setBackgroundRuns((all) => [created, ...all.filter((r) => r.id !== created.id)]);
@@ -993,11 +1048,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         }
         try {
             const detail = await showSavedThread(slug, serverId);
-            const id = next.current++;
-            const hydrated = hydrateSavedThread(id, detail);
-            setThreads((all) => [...all, hydrated]);
+            const hydrated = hydrateSavedThread(next.current++, detail);
+            setThreads((all) => openThread(all, hydrated));
             setReading('expanded');
-            activate(id);
+            activate(serverId);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not load saved thread.');
         }
@@ -1018,16 +1072,11 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     }
 
     async function removeSavedThread(serverId: string) {
+        const spare = next.current++;
         try {
             await deleteSavedThread(slug, serverId);
             setSavedThreads((all) => all.filter((s) => s.id !== serverId));
-            const local = threads.find((t) => t.reference === serverId);
-            if (local) {
-                const others = threads.filter((t) => t.id !== local.id);
-                if (!others.length) others.push(newThread(next.current++));
-                setThreads(others);
-                if (local.id === selected) select(others[0].id);
-            }
+            setThreads((all) => removeSaved(all, serverId, spare));
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not delete thread.');
         }
@@ -1137,24 +1186,24 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         saveVoicePreferences(nextPrefs);
     }
 
-    function sendSpoken(words: string): boolean {
+    /** Returns why the words were not sent, or an empty text. */
+    function sendSpoken(words: string): string {
         stopAllSpeech();
         const cleaned = words.trim();
-        if (!cleaned || isCommand(cleaned) || uploading || queryBusy) return false;
-        if (stale) {
+        const problem = spokenProblem(cleaned, { uploading, querying: queryBusy, stale: !!stale });
+        if (stale && problem === 'stale') {
             update(selected, (t) => ({ ...t, draft: t.draft.trim() ? t.draft : cleaned }));
             inspect(stale.id);
             open('inspect');
-            return false;
         }
-        if (!canSend(cleaned)) return false;
+        if (problem) return spokenProblems[problem];
         const ids = { thread: crypto.randomUUID(), turn: crypto.randomUUID() };
         update(selected, (t) => {
             const next = enqueue({ ...t, draft: cleaned }, available, view, ids);
             return { ...next, draft: t.draft };
         });
         if (!expanded) setReading('expanded');
-        return true;
+        return '';
     }
 
     function send() {
@@ -1178,8 +1227,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
         open(null);
         if (files.length + thread.images.length > 4) return setError('Attach up to four images.');
         setUploading(true);
+        update(selected, (t) => ({ ...t, preparing: true }));
         try {
-            const images = await Promise.all(files.map(prepareImage));
+            const images = await prepareImages(files);
             if ([...thread.images, ...images].join('').length > 1_500_000)
                 return setError('Images too large. Try fewer or smaller images.');
             update(selected, (t) => ({ ...t, images: [...t.images, ...images] }));
@@ -1187,6 +1237,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
             setError('Choose a readable PNG or JPEG up to 12 MB.');
         } finally {
             setUploading(false);
+            update(selected, (t) => ({ ...t, preparing: false }));
         }
     }
 
@@ -1196,40 +1247,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
 
     useEffect(() => {
         if (!visible || (!voicePrefs.autoReadAloud && panel !== 'live')) return;
-        const last = thread.messages[thread.messages.length - 1];
-        if (!last || last.error || thread.queue.length > 0) return;
-        const reading = last.readings?.[0];
-        const firstMetric = reading?.metrics[0];
-        let readingSummary = '';
-        if (reading) {
-            const title = metricTitle(reading);
-            if (firstMetric && 'net' in firstMetric && firstMetric.net) {
-                readingSummary = `${title}: ${reading.currency} ${firstMetric.net}`;
-            } else if (firstMetric && 'delta' in firstMetric && firstMetric.delta) {
-                readingSummary = `${title}: ${reading.currency} ${firstMetric.delta}`;
-            } else if (firstMetric && 'total' in firstMetric && firstMetric.total) {
-                readingSummary = `${title}: ${reading.currency} ${firstMetric.total}`;
-            } else if (firstMetric && 'amount' in firstMetric && firstMetric.amount) {
-                readingSummary = `${title}: ${reading.currency} ${firstMetric.amount}`;
-            } else if (
-                firstMetric &&
-                'items' in firstMetric &&
-                Array.isArray(firstMetric.items) &&
-                firstMetric.items[0]
-            ) {
-                const top = firstMetric.items[0] as { label?: string; amount?: string };
-                readingSummary =
-                    top.label && top.amount ? `${title}: ${top.label} (${reading.currency} ${top.amount})` : title;
-            } else {
-                readingSummary = title;
-            }
-        }
-        const spokenSource = last.text?.trim() || readingSummary;
-        if (!spokenSource) return;
-        const key = `${thread.id}:${thread.messages.length}:${spokenSource}`;
-        if (lastSpokenRef.current === key) return;
-        lastSpokenRef.current = key;
-        const handle = speakFirstLine(spokenSource, voicePrefs);
+        const reply = replyToRead(thread, lastSpokenRef.current);
+        if (!reply) return;
+        lastSpokenRef.current = reply.key;
+        const handle = speakFirstLine(reply.text, voicePrefs);
         return () => handle.stop();
     }, [visible, voicePrefs, panel, thread.id, thread.messages, thread.queue.length]);
 
@@ -1420,14 +1441,14 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                 <Tool
                     name="Memory"
                     onClick={() => open(panel === 'memory' ? null : 'memory')}
-                    className={panel === 'memory' ? 'ba-on' : ''}
+                    className={panel === 'memory' ? 'ba-current' : ''}
                 >
                     <Bookmark />
                 </Tool>
                 <Tool
                     name="Tasks"
                     onClick={() => open(panel === 'tasks' ? null : 'tasks')}
-                    className={panel === 'tasks' ? 'ba-on' : ''}
+                    className={panel === 'tasks' ? 'ba-current' : ''}
                 >
                     <ListTodo />
                 </Tool>
@@ -1435,7 +1456,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     <Tool
                         name="Explore ledger"
                         onClick={() => open(panel === 'query' ? null : 'query')}
-                        className={panel === 'query' ? 'ba-on' : ''}
+                        className={panel === 'query' ? 'ba-current' : ''}
                     >
                         <Table2 />
                     </Tool>
@@ -1444,7 +1465,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     <Tool
                         name="Draft journal"
                         onClick={() => open(panel === 'draft' ? null : 'draft')}
-                        className={panel === 'draft' ? 'ba-on' : ''}
+                        className={panel === 'draft' ? 'ba-current' : ''}
                     >
                         <ReceiptText />
                     </Tool>
@@ -1513,34 +1534,21 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                             </button>
                         ))}
                     {(panel === 'commands' || panel === 'context') && (
-                        <>
-                            <div className="flex items-center gap-2 px-2">
-                                <Search size={16} />
-                                <input
-                                    ref={search}
-                                    className="min-w-0 flex-1 py-2 outline-none"
-                                    aria-label={panel === 'commands' ? 'Find a command' : 'Find context'}
-                                    placeholder={panel === 'commands' ? 'Find a command' : 'Find context to attach'}
-                                    value={filter}
-                                    onChange={(e) => {
-                                        setFilter(e.target.value);
-                                        setCursor(0);
-                                    }}
-                                    onKeyDown={(e) => {
-                                        if (e.nativeEvent.isComposing) return;
-                                        if (e.key === 'Enter') options[position]?.run();
-                                        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                                            e.preventDefault();
-                                            const next =
-                                                (position + (e.key === 'ArrowDown' ? 1 : -1) + options.length) %
-                                                (options.length || 1);
-                                            setCursor(next);
-                                            document
-                                                .getElementById(`ba-option-${next}`)
-                                                ?.scrollIntoView({ block: 'nearest' });
-                                        }
-                                    }}
-                                />
+                        <PanelOptions
+                            input={search}
+                            label={panel === 'commands' ? 'Find a command' : 'Find context'}
+                            list={panel === 'commands' ? 'Commands' : 'Context'}
+                            placeholder={panel === 'commands' ? 'Find a command' : 'Find context to attach'}
+                            filter={filter}
+                            options={options}
+                            position={position}
+                            truncateHints={panel === 'context'}
+                            setFilter={(value) => {
+                                setFilter(value);
+                                setCursor(0);
+                            }}
+                            setPosition={setCursor}
+                            close={
                                 <Tool
                                     name="Close list"
                                     onClick={() => {
@@ -1550,7 +1558,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                 >
                                     <X />
                                 </Tool>
-                            </div>
+                            }
+                        >
                             {panel === 'context' && sources.some((s) => s.scope === 'page' && s.items?.length) && (
                                 <button
                                     className="ba-row"
@@ -1564,25 +1573,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     Select context on page
                                 </button>
                             )}
-                            <div className="max-h-[29dvh] overflow-auto">
-                                {options.map((option, i) => (
-                                    <button
-                                        className={`ba-row ${position === i ? 'ba-current' : ''}`}
-                                        key={i}
-                                        id={`ba-option-${i}`}
-                                        onClick={option.run}
-                                    >
-                                        <span className="truncate">{option.label}</span>
-                                        <small
-                                            className={`ml-auto max-w-[50%] ${panel === 'context' ? 'truncate' : 'text-right'}`}
-                                        >
-                                            {option.hint}
-                                        </small>
-                                    </button>
-                                ))}
-                                {!options.length && <p className="p-2">No matches</p>}
-                            </div>
-                        </>
+                        </PanelOptions>
                     )}
                     {panel === 'threads' && (
                         <div className="ba-panel-stack">
@@ -1603,7 +1594,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                                       : `#${t.id}`}
                                         </small>
                                     </button>
-                                    {t.reference && (
+                                    {canRename(t, savedThreads) && (
                                         <Tool
                                             name={`Rename thread ${title(t)}`}
                                             onClick={() => {
@@ -1745,7 +1736,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     />
                                     <button
                                         type="submit"
-                                        className="ba-primary shrink-0"
+                                        className="ba-card-btn ba-primary shrink-0"
                                         disabled={memoryBusy || !memoryKey.trim() || !memoryValue.trim()}
                                     >
                                         Propose
@@ -1795,7 +1786,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                                             <code className="truncate text-xs font-medium">
                                                                 {mem.key}
                                                             </code>
-                                                            <span className="ba-pill">{mem.kind}</span>
+                                                            <span className="ba-task-badge">{mem.kind}</span>
                                                         </div>
                                                         <p className="truncate text-xs opacity-80">{mem.value}</p>
                                                     </div>
@@ -1830,62 +1821,13 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                     <X />
                                 </Tool>
                             </div>
-                            <form
-                                className="ba-memory-form"
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    void launchMonthEndRun();
-                                }}
-                            >
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                    <input
-                                        type="number"
-                                        className="ba-inline-input w-20"
-                                        aria-label="Month-end year"
-                                        min={2000}
-                                        max={2100}
-                                        value={runYear}
-                                        onChange={(e) => setRunYear(Number(e.target.value) || 2026)}
-                                    />
-                                    <select
-                                        className="ba-inline-input"
-                                        aria-label="Month-end month"
-                                        value={runMonth}
-                                        onChange={(e) => setRunMonth(Number(e.target.value) || 12)}
-                                    >
-                                        {[
-                                            'Jan',
-                                            'Feb',
-                                            'Mar',
-                                            'Apr',
-                                            'May',
-                                            'Jun',
-                                            'Jul',
-                                            'Aug',
-                                            'Sep',
-                                            'Oct',
-                                            'Nov',
-                                            'Dec',
-                                        ].map((label, idx) => (
-                                            <option key={label} value={idx + 1}>
-                                                {label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <button
-                                        type="submit"
-                                        className="ba-action ba-action-primary"
-                                        disabled={runBusy || !monthEndAvailable}
-                                    >
-                                        {runBusy ? 'Starting…' : 'Run month-end check'}
-                                    </button>
-                                </div>
-                                {!loadingOperations && !monthEndAvailable && (
-                                    <p className="mt-1 text-xs opacity-70">
-                                        Month-end background checks require the local activity pilot.
-                                    </p>
-                                )}
-                            </form>
+                            <MonthEndCheck
+                                runnable={runnable}
+                                busy={runBusy}
+                                form={form}
+                                enter={enter}
+                                start={() => void launchMonthEndRun()}
+                            />
                             {backgroundRuns.length === 0 ? (
                                 <p className="text-xs opacity-70">
                                     No background tasks yet. Long read-only workflows run on the queue and open their
@@ -1913,7 +1855,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                                     {active && (
                                                         <button
                                                             type="button"
-                                                            className="ba-action"
+                                                            className="ba-card-btn"
                                                             onClick={() => void stopBackgroundRun(run.id)}
                                                         >
                                                             Cancel
@@ -1922,7 +1864,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                                     {run.status === 'completed' && run.child_thread_id && (
                                                         <button
                                                             type="button"
-                                                            className="ba-action ba-action-primary"
+                                                            className="ba-card-btn ba-primary"
                                                             onClick={() => void openChildThreadFromRun(run)}
                                                         >
                                                             Open child thread
@@ -2033,8 +1975,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             type="date"
                                             className="ba-inline-input"
                                             aria-label="Query from date"
-                                            value={queryFrom}
-                                            onChange={(e) => setQueryFrom(e.target.value)}
+                                            required
+                                            value={form.queryFrom}
+                                            onChange={(e) => enter({ queryFrom: e.target.value })}
                                         />
                                     </label>
                                     <label className="flex flex-col gap-0.5">
@@ -2043,8 +1986,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             type="date"
                                             className="ba-inline-input"
                                             aria-label="Query to date"
-                                            value={queryTo}
-                                            onChange={(e) => setQueryTo(e.target.value)}
+                                            required
+                                            value={form.queryTo}
+                                            onChange={(e) => enter({ queryTo: e.target.value })}
                                         />
                                     </label>
                                 </div>
@@ -2058,7 +2002,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                 </label>
                                 <button
                                     type="submit"
-                                    className="ba-action ba-action-primary w-full"
+                                    className="ba-card-btn ba-primary w-full"
                                     disabled={queryBusy || busy}
                                 >
                                     {queryBusy ? 'Running query…' : 'Run exploratory query'}
@@ -2071,7 +2015,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                             <div className="flex items-center justify-between gap-2">
                                 <span className="font-semibold">Draft journal preview</span>
                                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
-                                    Approval gated · ₱0 posted
+                                    Approval gated · nothing posted
                                 </span>
                             </div>
                             <form
@@ -2088,8 +2032,9 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             type="date"
                                             className="ba-inline-input"
                                             aria-label="Draft entry date"
-                                            value={draftDate}
-                                            onChange={(e) => setDraftDate(e.target.value)}
+                                            required
+                                            value={form.draftDate}
+                                            onChange={(e) => enter({ draftDate: e.target.value })}
                                         />
                                     </label>
                                     <label className="flex flex-col gap-0.5">
@@ -2098,8 +2043,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             type="text"
                                             className="ba-inline-input"
                                             aria-label="Draft amount"
-                                            value={draftAmount}
-                                            onChange={(e) => setDraftAmount(e.target.value)}
+                                            placeholder="0.00"
+                                            required
+                                            value={form.draftAmount}
+                                            onChange={(e) => enter({ draftAmount: e.target.value })}
                                         />
                                     </label>
                                 </div>
@@ -2109,8 +2056,10 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                         type="text"
                                         className="ba-inline-input"
                                         aria-label="Draft description"
-                                        value={draftDescription}
-                                        onChange={(e) => setDraftDescription(e.target.value)}
+                                        placeholder="Describe this entry"
+                                        required
+                                        value={form.draftDescription}
+                                        onChange={(e) => enter({ draftDescription: e.target.value })}
                                     />
                                 </label>
                                 <label className="flex flex-col gap-0.5">
@@ -2136,6 +2085,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             value={draftDebitAccount}
                                             onChange={(e) => setDraftDebitAccount(e.target.value)}
                                         >
+                                            <option value="">Choose an account</option>
                                             {draftAccountOptions.map((a) => (
                                                 <option key={a.value} value={a.value}>
                                                     {a.label}
@@ -2151,6 +2101,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                             value={draftCreditAccount}
                                             onChange={(e) => setDraftCreditAccount(e.target.value)}
                                         >
+                                            <option value="">Choose an account</option>
                                             {draftAccountOptions.map((a) => (
                                                 <option key={a.value} value={a.value}>
                                                     {a.label}
@@ -2161,7 +2112,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                                 </div>
                                 <button
                                     type="submit"
-                                    className="ba-action ba-action-primary w-full"
+                                    className="ba-card-btn ba-primary w-full"
                                     disabled={draftBusy || busy || !draftDebitAccount || !draftCreditAccount}
                                 >
                                     {draftBusy ? 'Validating preview…' : 'Preview draft journal'}
@@ -2243,6 +2194,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                         attached={!!(thread.items.length || thread.images.length || uploading)}
                         run={(draft, label) => {
                             if (queryBusy) return;
+                            setError('');
                             const reference = thread.reference ?? crypto.randomUUID();
                             const turn = crypto.randomUUID();
                             update(selected, (t) => enqueueActivity(t, draft, label, reference, turn));
@@ -2357,6 +2309,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
                     </footer>
                 </>
             )}
+            {guided && error && <footer role="alert">{error}</footer>}
         </section>
     );
 

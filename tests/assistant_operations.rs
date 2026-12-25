@@ -169,7 +169,7 @@ async fn tokens_validate_scope_ranges_and_unverified_attachments(app: Applicatio
     let day = json!({"from":"2024-02-29","to":"2024-02-29"});
     let ranges =
         json!({"kind":"period","value":{"mode":"ranges","ranges":[day,{"from":"2024-03-01","to":"2024-03-31"}]}});
-    let field = json!({"operation":"reports.profit_and_loss","field":"period"});
+    let field = json!({"operation":"codemode.query","field":"period"});
     for bad in [
         json!({"binding":field,"token":ranges}),
         json!({"binding":field,"token":{"kind":"account","value":"X1"}}),

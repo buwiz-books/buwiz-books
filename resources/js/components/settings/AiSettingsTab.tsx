@@ -66,6 +66,37 @@ function errorText(error: unknown): string {
     return error instanceof Error ? error.message : 'Something went wrong';
 }
 
+export function aiErrorText(error: string | null | undefined, from: 'connection-test' | 'verification'): string {
+    if (from === 'verification' && error === 'unsupported') {
+        return 'The provider refused this check. Check the model ID and that this model can do it.';
+    }
+    return AI_ERROR_MESSAGES[error ?? 'provider'] ?? AI_ERROR_MESSAGES.provider;
+}
+
+/** Whether the provider of this model can do the work. The server refuses a chain with a model that can't. */
+function serves(model: AiModelItem | undefined, capability: AiCapability): boolean {
+    return model?.servable_capabilities?.includes(capability) ?? true;
+}
+
+function originOf(address: string): string | null {
+    try {
+        return new URL(address).origin;
+    } catch {
+        return null;
+    }
+}
+
+/** A saved key goes only to the scheme, host and port it was entered for. */
+export function needsKeyAgain(savedUrl: string | null, typedUrl: string): boolean {
+    const typed = originOf(typedUrl);
+    return savedUrl !== null && typed !== null && typed !== originOf(savedUrl);
+}
+
+/** Leaves the other fields out, so the model keeps what somebody else saved since this page loaded. */
+export function toggleModelEnabled(modelUrl: string, model: AiModelItem): Promise<AiSettingsPayload> {
+    return aiRequest<AiSettingsPayload>('PATCH', modelUrl, { enabled: !model.enabled });
+}
+
 function Card({
     title,
     description,
@@ -98,6 +129,19 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
             {children}
             {hint && <span className="block text-[11px] text-slate-500 dark:text-slate-400">{hint}</span>}
         </label>
+    );
+}
+
+function ChainModel({ label, served }: { label: string; served: boolean }) {
+    return (
+        <span className="min-w-0 flex-1">
+            <span className="block wrap-break-word text-slate-800 dark:text-slate-100">{label}</span>
+            {!served && (
+                <span className="block text-xs text-amber-700 dark:text-amber-300">
+                    Its provider can’t do this work, so Books skips it. Remove it from this list.
+                </span>
+            )}
+        </span>
     );
 }
 
@@ -264,7 +308,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
             setDiscoveryFilter('');
             setDiscovery({ connection, models: result.models });
         } else {
-            showToast(AI_ERROR_MESSAGES[result.error ?? 'provider'] ?? AI_ERROR_MESSAGES.provider, { icon: 'error' });
+            showToast(aiErrorText(result.error, 'connection-test'), { icon: 'error' });
         }
     };
 
@@ -299,10 +343,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
     };
 
     const toggleModel = async (model: AiModelItem) => {
-        const form = modelFormFrom(model);
-        const payload = await run(`toggle-${model.id}`, () =>
-            aiRequest<AiSettingsPayload>('PATCH', url(`/models/${model.id}`), { ...form, enabled: !model.enabled }),
-        );
+        const payload = await run(`toggle-${model.id}`, () => toggleModelEnabled(url(`/models/${model.id}`), model));
         if (payload) apply(payload);
     };
 
@@ -316,14 +357,15 @@ export function AiSettingsTab({ slug }: { slug: string }) {
         if (payload.verification?.passed) {
             showToast(`${label} verified`, { icon: 'success' });
         } else {
-            const reason = AI_ERROR_MESSAGES[payload.verification?.error ?? 'provider'] ?? AI_ERROR_MESSAGES.provider;
+            const reason = aiErrorText(payload.verification?.error, 'verification');
             showToast(`${label} check failed: ${reason}`, { icon: 'error' });
         }
     };
 
     const saveDefault = async (capability: AiCapability, modelIds: string[]) => {
+        const served = modelIds.filter((id) => serves(modelsById.get(id), capability));
         const payload = await run(`default-${capability}`, () =>
-            aiRequest<AiSettingsPayload>('PUT', url(`/defaults/${capability}`), { model_ids: modelIds }),
+            aiRequest<AiSettingsPayload>('PUT', url(`/defaults/${capability}`), { model_ids: served }),
         );
         if (payload) apply(payload);
     };
@@ -366,6 +408,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
     }
 
     const kindOption = settings.provider_kinds.find((option) => option.kind === connectionForm?.kind);
+    const keyNeededAgain = needsKeyAgain(editingConnection?.base_url ?? null, connectionForm?.base_url ?? '');
     const discovered = (discovery?.models ?? []).filter((model) =>
         model.id.toLowerCase().includes(discoveryFilter.trim().toLowerCase()),
     );
@@ -561,11 +604,17 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                         <CapabilityChip
                                             key={capability}
                                             capability={capability}
-                                            verified={model.verified_capabilities.includes(capability)}
+                                            verified={
+                                                serves(model, capability) &&
+                                                model.verified_capabilities.includes(capability)
+                                            }
                                         />
                                     ))}
                                     {model.capabilities
-                                        .filter((capability) => AI_CAPABILITY_META[capability].verifiable)
+                                        .filter(
+                                            (capability) =>
+                                                AI_CAPABILITY_META[capability].verifiable && serves(model, capability),
+                                        )
                                         .map((capability) => (
                                             <button
                                                 key={`verify-${capability}`}
@@ -580,6 +629,16 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                             </button>
                                         ))}
                                 </div>
+                                {model.capabilities.some((capability) => !serves(model, capability)) && (
+                                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                                        Its provider can’t do this work:{' '}
+                                        {model.capabilities
+                                            .filter((capability) => !serves(model, capability))
+                                            .map((capability) => AI_CAPABILITY_META[capability].label)
+                                            .join(', ')}
+                                        . Edit the model to remove it.
+                                    </p>
+                                )}
                             </li>
                         ))}
                     </ul>
@@ -595,7 +654,10 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                         const chain = settings.defaults[capability] ?? [];
                         const eligible = settings.models.filter(
                             (model) =>
-                                model.enabled && model.capabilities.includes(capability) && !chain.includes(model.id),
+                                model.enabled &&
+                                model.capabilities.includes(capability) &&
+                                serves(model, capability) &&
+                                !chain.includes(model.id),
                         );
                         const move = (index: number, delta: number) => {
                             const next = [...chain];
@@ -613,7 +675,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                         {AI_CAPABILITY_META[capability].hint}
                                     </p>
                                 </div>
-                                <div className="space-y-2">
+                                <div className="min-w-0 space-y-2">
                                     {chain.length === 0 && (
                                         <p className="text-xs text-slate-400">Off: no model chosen.</p>
                                     )}
@@ -626,9 +688,10 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                                 className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-sm dark:border-slate-700"
                                             >
                                                 <span className="w-5 text-xs text-slate-400">{index + 1}.</span>
-                                                <span className="flex-1 truncate text-slate-800 dark:text-slate-100">
-                                                    {modelLabel(model)}
-                                                </span>
+                                                <ChainModel
+                                                    label={modelLabel(model)}
+                                                    served={serves(model, capability)}
+                                                />
                                                 <button
                                                     type="button"
                                                     className={ICON_BUTTON}
@@ -676,7 +739,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                     >
                                         <option value="">
                                             {eligible.length === 0
-                                                ? 'No other enabled model declares this'
+                                                ? 'No other enabled model can do this'
                                                 : chain.length === 0
                                                   ? 'Choose a model…'
                                                   : 'Add a fallback…'}
@@ -787,13 +850,19 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                         )}
                         <Field
                             label="API key"
-                            hint={editingConnection ? `Leave blank to keep ${editingConnection.key_mask}.` : undefined}
+                            hint={
+                                keyNeededAgain
+                                    ? 'Enter the API key again for the new address.'
+                                    : editingConnection
+                                      ? `Leave blank to keep ${editingConnection.key_mask}.`
+                                      : undefined
+                            }
                         >
                             <input
                                 className={INPUT}
                                 type="password"
                                 autoComplete="off"
-                                required={editingConnection === null}
+                                required={editingConnection === null || keyNeededAgain}
                                 value={connectionForm.api_key}
                                 onChange={(event) =>
                                     setConnectionForm({ ...connectionForm, api_key: event.target.value })
@@ -918,33 +987,45 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                             <legend className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                                 What this model can do
                             </legend>
-                            {settings.capabilities.map((capability) => (
-                                <label
-                                    key={capability}
-                                    className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        className="mt-0.5"
-                                        checked={modelForm.capabilities.includes(capability)}
-                                        onChange={(event) =>
-                                            setModelForm({
-                                                ...modelForm,
-                                                capabilities: event.target.checked
-                                                    ? [...modelForm.capabilities, capability]
-                                                    : modelForm.capabilities.filter((c) => c !== capability),
-                                            })
-                                        }
-                                    />
-                                    <span>
-                                        <span className="font-semibold">{AI_CAPABILITY_META[capability].label}</span>
-                                        <span className="text-slate-500 dark:text-slate-400">
-                                            {' '}
-                                            · {AI_CAPABILITY_META[capability].hint}
+                            {settings.capabilities.map((capability) => {
+                                const served = serves(modelsById.get(modelForm.id ?? ''), capability);
+                                const ticked = modelForm.capabilities.includes(capability);
+                                return (
+                                    <label
+                                        key={capability}
+                                        className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            className="mt-0.5"
+                                            checked={ticked}
+                                            disabled={!served && !ticked}
+                                            onChange={(event) =>
+                                                setModelForm({
+                                                    ...modelForm,
+                                                    capabilities: event.target.checked
+                                                        ? [...modelForm.capabilities, capability]
+                                                        : modelForm.capabilities.filter((c) => c !== capability),
+                                                })
+                                            }
+                                        />
+                                        <span>
+                                            <span className="font-semibold">
+                                                {AI_CAPABILITY_META[capability].label}
+                                            </span>
+                                            <span className="text-slate-500 dark:text-slate-400">
+                                                {' '}
+                                                · {AI_CAPABILITY_META[capability].hint}
+                                            </span>
+                                            {!served && (
+                                                <span className="block text-amber-700 dark:text-amber-300">
+                                                    Its provider can’t do this work.{ticked && ' Untick it.'}
+                                                </span>
+                                            )}
                                         </span>
-                                    </span>
-                                </label>
-                            ))}
+                                    </label>
+                                );
+                            })}
                         </fieldset>
                         <div className="grid gap-3 sm:grid-cols-3">
                             <Field label="Input $ / 1M tokens">
@@ -1065,17 +1146,27 @@ export function TaskRoutingOverridesCard({
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {tasks.map((task) => {
                     const chain = taskOverrides[task.name] ?? [];
-                    const inheritedChain = defaults[task.capability] ?? [];
+                    const inheritedChain = (defaults[task.capability] ?? []).filter((id) =>
+                        serves(modelsById.get(id), task.capability),
+                    );
                     const inheritedPrimary = inheritedChain.length > 0 ? modelsById.get(inheritedChain[0]) : null;
                     const eligible = models.filter(
                         (model) =>
-                            model.enabled && model.capabilities.includes(task.capability) && !chain.includes(model.id),
+                            model.enabled &&
+                            model.capabilities.includes(task.capability) &&
+                            serves(model, task.capability) &&
+                            !chain.includes(model.id),
                     );
+                    const save = (modelIds: string[]) =>
+                        onSave(
+                            task.name,
+                            modelIds.filter((id) => serves(modelsById.get(id), task.capability)),
+                        );
                     const move = (index: number, delta: number) => {
                         const next = [...chain];
                         const [item] = next.splice(index, 1);
                         next.splice(index + delta, 0, item);
-                        onSave(task.name, next);
+                        save(next);
                     };
                     return (
                         <div key={task.name} className="grid gap-3 px-6 py-4 sm:grid-cols-[240px_1fr]">
@@ -1089,7 +1180,7 @@ export function TaskRoutingOverridesCard({
                                 <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">{task.name}</p>
                                 <p className="text-xs text-slate-500 dark:text-slate-400">{task.hint}</p>
                             </div>
-                            <div className="space-y-2">
+                            <div className="min-w-0 space-y-2">
                                 {chain.length === 0 ? (
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
                                         Using {AI_CAPABILITY_META[task.capability].label} default
@@ -1122,9 +1213,10 @@ export function TaskRoutingOverridesCard({
                                             className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-sm dark:border-slate-700"
                                         >
                                             <span className="w-5 text-xs text-slate-400">{index + 1}.</span>
-                                            <span className="flex-1 truncate text-slate-800 dark:text-slate-100">
-                                                {modelLabel(model)}
-                                            </span>
+                                            <ChainModel
+                                                label={modelLabel(model)}
+                                                served={serves(model, task.capability)}
+                                            />
                                             <button
                                                 type="button"
                                                 className={ICON_BUTTON}
@@ -1148,12 +1240,7 @@ export function TaskRoutingOverridesCard({
                                                 className={ICON_BUTTON}
                                                 aria-label={`Remove model from ${task.label}`}
                                                 disabled={busy !== null}
-                                                onClick={() =>
-                                                    onSave(
-                                                        task.name,
-                                                        chain.filter((other) => other !== id),
-                                                    )
-                                                }
+                                                onClick={() => save(chain.filter((other) => other !== id))}
                                             >
                                                 <X className="h-3.5 w-3.5" />
                                             </button>
@@ -1165,9 +1252,7 @@ export function TaskRoutingOverridesCard({
                                     value=""
                                     aria-label={`Override ${task.label} model`}
                                     disabled={eligible.length === 0 || busy !== null}
-                                    onChange={(event) =>
-                                        event.target.value && onSave(task.name, [...chain, event.target.value])
-                                    }
+                                    onChange={(event) => event.target.value && save([...chain, event.target.value])}
                                 >
                                     <option value="">
                                         {eligible.length === 0

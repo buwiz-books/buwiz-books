@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import type { AiModelItem, AiTaskSpec } from '@/types/ai';
-import { TaskRoutingOverridesCard } from './AiSettingsTab';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AI_ERROR_MESSAGES, type AiModelItem, type AiTaskSpec } from '@/types/ai';
+import { aiErrorText, needsKeyAgain, TaskRoutingOverridesCard, toggleModelEnabled } from './AiSettingsTab';
 
 const MODELS: AiModelItem[] = [
     {
@@ -111,5 +111,84 @@ describe('TaskRoutingOverridesCard', () => {
         expect(html).toContain('Reset to default');
         expect(html).toContain('Move Assistant routing &amp; planning model up');
         expect(html).toContain('Add a fallback…');
+    });
+});
+
+describe('needsKeyAgain', () => {
+    it('keeps the key for another path on the same host', () => {
+        expect(needsKeyAgain('https://router.example/api/v1', 'https://Router.example:443/api/v2')).toBe(false);
+    });
+
+    it.each(['https://elsewhere.example/api/v1', 'https://router.example:8443/api/v1', 'http://router.example/api/v1'])(
+        'asks for the key again for %s',
+        (typed) => {
+            expect(needsKeyAgain('https://router.example/api/v1', typed)).toBe(true);
+        },
+    );
+
+    it('asks for the key when the browser cannot read the saved address', () => {
+        expect(needsKeyAgain('https://256.1.1.1/v1', 'https://router.example/api/v1')).toBe(true);
+        expect(needsKeyAgain('https://256.1.1.1/v1', 'https://256.1.1.1/v1')).toBe(false);
+    });
+
+    it('waits until the address is complete', () => {
+        expect(needsKeyAgain('https://router.example/api/v1', 'https://')).toBe(false);
+        expect(needsKeyAgain(null, '')).toBe(false);
+    });
+});
+
+describe('toggleModelEnabled', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([
+        ['model-haiku', false],
+        ['model-disabled', true],
+    ])('sends nothing but the other state of %s', async (id, enabled) => {
+        const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await toggleModelEnabled(`/w/manila/ai/models/${id}`, MODELS_BY_ID.get(id)!);
+
+        expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+            `/w/manila/ai/models/${id}`,
+            expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ enabled }) }),
+        );
+    });
+});
+
+describe('aiErrorText', () => {
+    it('explains a refused check without speaking of the model list', () => {
+        expect(aiErrorText('unsupported', 'verification')).toBe(
+            'The provider refused this check. Check the model ID and that this model can do it.',
+        );
+        expect(aiErrorText('unsupported', 'connection-test')).toBe(AI_ERROR_MESSAGES.unsupported);
+    });
+
+    it('has a text for a check that hit the token limit', () => {
+        expect(aiErrorText('truncated', 'verification')).toBe('The model reached its answer limit before it finished.');
+    });
+
+    it.each([
+        'unconfigured',
+        'auth',
+        'key_unreadable',
+        'rate_limited',
+        'timeout',
+        'unreachable',
+        'blocked_url',
+        'schema_invalid',
+        'truncated',
+        'refused',
+        'unsupported',
+        'budget',
+        'provider',
+    ])('has its own text for %s', (reason) => {
+        expect(AI_ERROR_MESSAGES[reason]).toMatch(/\.$/);
+        if (reason !== 'provider') expect(aiErrorText(reason, 'connection-test')).not.toBe(AI_ERROR_MESSAGES.provider);
+    });
+
+    it('falls back to the general text for an unknown or missing reason', () => {
+        expect(aiErrorText('something-new', 'verification')).toBe(AI_ERROR_MESSAGES.provider);
+        expect(aiErrorText(null, 'connection-test')).toBe(AI_ERROR_MESSAGES.provider);
     });
 });

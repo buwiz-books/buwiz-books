@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 
 use typesafe_sdk::Question;
 
-use crate::ai::providers::{self, ProviderTarget};
+use crate::ai::providers::{self, ProviderTarget, REASONING_MIN_MAX_TOKENS};
 use crate::ai::{AiError, AiRequest, DecisionRequest, parse_json as parse_reply, usage};
 use crate::http::handlers::ai_connections::{AiResourceParam, find_connection};
 use crate::http::handlers::ai_models::find_model;
-use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload};
+use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload, wait_for_provider};
 use crate::models::{AiCapability, AiProviderKind, User};
 
 const VISION_IMAGE: &[u8] = include_bytes!("../../../resources/ai/vision-check.png");
@@ -37,12 +37,19 @@ struct Check {
     passes: Box<dyn Fn(&str) -> bool + Send>,
 }
 
+/// What the reply to a check shows about the model.
+enum Answer {
+    Right,
+    Wrong,
+}
+
 fn check_for(capability: AiCapability) -> Option<Check> {
     let system = "You are a capability check for an accounting app. Reply only with JSON matching the schema.";
+    let request = AiRequest::new(system).max_tokens(REASONING_MIN_MAX_TOKENS);
     match capability {
         AiCapability::Text => {
             let code = str::uuid().to_string()[..8].to_uppercase();
-            let request = AiRequest::new(system)
+            let request = request
                 .text(format!("Return this exact code in the `code` field: {code}"))
                 .schema(
                     "text_check",
@@ -63,7 +70,7 @@ fn check_for(capability: AiCapability) -> Option<Check> {
             })
         }
         AiCapability::Vision => {
-            let request = AiRequest::new(system)
+            let request = request
                 .text("Read the image. Return the check code and every table row's description and amount.")
                 .image("image/png", VISION_IMAGE.to_vec())
                 .schema(
@@ -117,7 +124,7 @@ fn check_for(capability: AiCapability) -> Option<Check> {
                 .enumerate()
                 .map(|(index, (description, _))| format!("{}. {description}", index + 1))
                 .collect();
-            let request = AiRequest::new(system)
+            let request = request
                 .text(format!(
                     "Classify each transaction as one of: utilities, transport, payroll, rent. \
                      Return the labels in order.\n{}",
@@ -231,8 +238,28 @@ pub async fn store(
     let Some(kind) = connection.provider_kind() else {
         laravel::abort!(422, "Unknown provider kind.");
     };
+    if !providers::serves(kind, &model.model_id, capability) {
+        let name = model.display_name.as_deref().unwrap_or(&model.model_id);
+        laravel::abort!(
+            422,
+            "{name} cannot be checked for {capability}: its provider cannot do that work."
+        );
+    }
 
-    let api_key = connection.api_key()?;
+    let verification = |passed: bool, error: Option<&str>| {
+        json!({
+            "model_id": id,
+            "capability": capability.as_str(),
+            "passed": passed,
+            "error": error,
+        })
+    };
+    let Ok(api_key) = connection.api_key() else {
+        tracing::warn!(connection_id = %connection.id, "the stored AI provider key cannot be decrypted, check APP_KEY");
+        let mut payload = admin.read(async move || settings_payload(ws_id).await).await?;
+        payload["verification"] = verification(false, Some(AiError::KeyUnreadable.class()));
+        return Ok(Json(payload));
+    };
     let base_url = connection
         .base_url
         .clone()
@@ -249,7 +276,7 @@ pub async fn store(
     };
 
     let task = format!("verify_{capability}");
-    let outcome: Result<bool, AiError> = match usage::reserve(usage::Reservation {
+    let outcome: Result<Answer, AiError> = match usage::reserve(usage::Reservation {
         workspace_id: ws_id,
         user_id: Some(admin.user_id),
         task: &task,
@@ -264,43 +291,73 @@ pub async fn store(
             let started = Instant::now();
             if capability == AiCapability::Decision && uses_native_decisions(kind, &model.model_id) {
                 let request = native_decision_check();
-                let reply = providers::decide(&target, &request).await;
+                let reply = wait_for_provider(providers::decide(&target, &request)).await;
                 let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let tokens_in = reply.as_ref().ok().and_then(|reply| reply.tokens_in);
                 let tokens_out = reply.as_ref().ok().and_then(|reply| reply.tokens_out);
+                let answer = reply.and_then(|reply| {
+                    if !providers::decision_answers_match(&request, &reply.response) {
+                        return Err(AiError::SchemaInvalid);
+                    }
+                    Ok(if native_decision_passes(&reply.response) {
+                        Answer::Right
+                    } else {
+                        Answer::Wrong
+                    })
+                });
                 usage::finalize(usage::Finalization {
                     invocation_id,
                     workspace_id: ws_id,
-                    error: reply.as_ref().err(),
+                    error: answer.as_ref().err(),
                     tokens_in,
                     tokens_out,
                     latency_ms: latency,
                 })
                 .await?;
-                reply.map(|reply| native_decision_passes(&reply.response))
+                answer
             } else {
-                let reply = providers::complete(&target, &check.request).await;
+                let reply = wait_for_provider(providers::complete(&target, &check.request)).await;
                 let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let tokens_in = reply.as_ref().ok().and_then(|reply| reply.tokens_in);
                 let tokens_out = reply.as_ref().ok().and_then(|reply| reply.tokens_out);
+                let answer = reply.and_then(|reply| {
+                    if reply.refused {
+                        Err(AiError::Refused)
+                    } else if (check.passes)(&reply.text) {
+                        Ok(Answer::Right)
+                    } else if reply.truncated {
+                        Err(AiError::Truncated)
+                    } else {
+                        Ok(Answer::Wrong)
+                    }
+                });
                 usage::finalize(usage::Finalization {
                     invocation_id,
                     workspace_id: ws_id,
-                    error: reply.as_ref().err(),
+                    error: answer.as_ref().err(),
                     tokens_in,
                     tokens_out,
                     latency_ms: latency,
                 })
                 .await?;
-                reply.map(|reply| (check.passes)(&reply.text))
+                answer
             }
         }
     };
 
-    let passed = matches!(outcome, Ok(true));
+    let passed = matches!(outcome, Ok(Answer::Right));
     // Only a check the model answered, or plainly could not handle, changes its badge; budget
-    // refusals and transient provider failures leave the earlier result standing.
-    let settled = matches!(outcome, Ok(_) | Err(AiError::SchemaInvalid | AiError::Unsupported));
+    // refusals, declined or cut-off replies and transient provider failures leave the earlier
+    // result standing.
+    let settled = matches!(
+        outcome,
+        Ok(Answer::Right | Answer::Wrong) | Err(AiError::SchemaInvalid | AiError::Unsupported)
+    );
+    let error = match &outcome {
+        Ok(Answer::Right) => None,
+        Ok(Answer::Wrong) => Some("wrong_answer"),
+        Err(error) => Some(error.class()),
+    };
     let checked_base_url = connection.base_url.clone();
     let name = capability.as_str().to_string();
     let mut payload = admin
@@ -326,11 +383,6 @@ pub async fn store(
             settings_payload(ws_id).await
         })
         .await?;
-    payload["verification"] = json!({
-        "model_id": id,
-        "capability": capability.as_str(),
-        "passed": passed,
-        "error": outcome.err().map(|error| error.class()).or((!passed).then_some("wrong_answer")),
-    });
+    payload["verification"] = verification(passed, error);
     Ok(Json(payload))
 }

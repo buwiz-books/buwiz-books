@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use super::{ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send, token_count};
+use super::{
+    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send,
+    token_count,
+};
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiMessage, AiRequest, Part};
 use crate::models::AiCapability;
@@ -17,11 +20,13 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
             .accept_json()
             .json(generate_body(request)),
         request.timeout,
+        MAX_REPLY_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;
-    // A blocked or truncated candidate has no parts but is still billed; repair sees it empty.
+    // A blocked or truncated candidate has no parts but is still billed.
     let parts = payload["candidates"][0]["content"]["parts"].as_array();
+    let finish_reason = payload["candidates"][0]["finishReason"].as_str();
     let text = parts
         .into_iter()
         .flatten()
@@ -42,8 +47,18 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
         tokens_in: token_count(&usage["promptTokenCount"]),
         tokens_out,
         tool_calls: Vec::new(),
-        truncated: payload["candidates"][0]["finishReason"].as_str() == Some("MAX_TOKENS"),
+        truncated: finish_reason == Some("MAX_TOKENS"),
+        refused: payload["promptFeedback"]["blockReason"].is_string()
+            || matches!(
+                finish_reason,
+                Some("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII")
+            ),
     })
+}
+
+pub(super) fn is_gemini_2_5_or_newer(model_id: &str) -> bool {
+    let id = model_id.trim_start_matches("models/");
+    id.starts_with("gemini-") && !id.starts_with("gemini-1.") && !id.starts_with("gemini-2.0")
 }
 
 fn validate(request: &AiRequest) -> Result<(), AiError> {
@@ -112,6 +127,7 @@ pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderMode
             .query([("pageSize", "1000")])
             .accept_json(),
         std::time::Duration::from_secs(20),
+        MAX_MODEL_LIST_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;

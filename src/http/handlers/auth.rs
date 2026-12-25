@@ -2,7 +2,7 @@ use laravel::auth::{Auth, Authenticated};
 use laravel::db;
 use laravel::hash::{self, Password};
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
-use laravel::inertia::{Inertia, props};
+use laravel::inertia::{self, Inertia, props};
 use laravel::model::create;
 use laravel::prelude::Query;
 use laravel::str;
@@ -259,6 +259,7 @@ pub(crate) async fn signed_in(user: &User, request: &Request, redirect: Option<&
 pub async fn logout(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let is_inertia = request.headers().contains_key("x-inertia");
     auth.logout().await?;
+    inertia::clear_history()?;
     if is_inertia {
         return Ok(see_other("/login"));
     }

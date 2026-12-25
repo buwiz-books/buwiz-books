@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::ai::AiError;
 use crate::ai::providers::{self, ProviderTarget};
 use crate::http::handlers::ai_connections::{AiResourceParam, find_connection};
-use crate::http::handlers::ai_settings::AiAdmin;
+use crate::http::handlers::ai_settings::{AiAdmin, wait_for_provider};
 use crate::models::User;
 
 /// Tests a connection by listing the provider's models, and records whether the key works.
@@ -23,7 +23,15 @@ pub async fn store(
     let Some(kind) = connection.provider_kind() else {
         laravel::abort!(422, "Unknown provider kind.");
     };
-    let api_key = connection.api_key()?;
+    let Ok(api_key) = connection.api_key() else {
+        tracing::warn!(connection_id = %connection.id, "the stored AI provider key cannot be decrypted, check APP_KEY");
+        return Ok(Json(json!({
+            "ok": false,
+            "status": connection.status,
+            "error": AiError::KeyUnreadable.class(),
+            "models": [],
+        })));
+    };
     let base_url = connection
         .base_url
         .clone()
@@ -38,7 +46,7 @@ pub async fn store(
         max_http_attempts: 3,
         budget: None,
     };
-    let result = providers::list_models(&target).await;
+    let result = wait_for_provider(providers::list_models(&target)).await;
 
     let status = match &result {
         Ok(_) => Some("ok"),

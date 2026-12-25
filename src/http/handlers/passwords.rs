@@ -63,6 +63,7 @@ pub async fn update(
     // Someone else's "keep me signed in" cookie would sign them in here again after this session.
     if auth.user().await?.is_some_and(|current| current.id != user.id) {
         auth.logout_current_device().await?;
+        inertia.clear_history();
     }
     auth.login(&user).await?;
     inertia.flash("success", "Your new password is saved.");

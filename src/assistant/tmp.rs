@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use super::periods::MAX_RANGES;
 use crate::models::WorkspaceRole;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +189,7 @@ pub struct Parameter {
 pub struct Limits {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_days: Option<u32>,
+    pub max_ranges: usize,
     pub max_refs: u32,
     pub max_bytes: usize,
 }
@@ -231,9 +233,6 @@ pub enum InvocationGate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryError {
-    NotMapped(String),
-    UnverifiedDraft(String),
-    Disabled(String),
     UnknownResolver(String),
     Validation(String),
 }
@@ -241,9 +240,6 @@ pub enum RegistryError {
 impl fmt::Display for RegistryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotMapped(id) => write!(f, "operation not mapped: {id}"),
-            Self::UnverifiedDraft(id) => write!(f, "draft operation cannot be invoked: {id}"),
-            Self::Disabled(id) => write!(f, "operation is disabled: {id}"),
             Self::UnknownResolver(name) => write!(f, "unknown resolver: {name}"),
             Self::Validation(msg) => write!(f, "invalid TMP registry: {msg}"),
         }
@@ -307,31 +303,11 @@ impl Registry {
         self.operations.iter().find(|op| op.id == id)
     }
 
-    pub fn invokable(&self, id: &str) -> Result<&Operation, RegistryError> {
-        let op = self.get(id).ok_or_else(|| RegistryError::NotMapped(id.to_string()))?;
-        if op.effect != Effect::ReadOnly {
-            return Err(RegistryError::Disabled(op.id.clone()));
-        }
-        if !op.verified {
-            return Err(RegistryError::UnverifiedDraft(op.id.clone()));
-        }
-        if !op.enabled {
-            return Err(RegistryError::Disabled(op.id.clone()));
-        }
-        Ok(op)
-    }
-
-    pub fn permitted_for_role(&self, role: WorkspaceRole) -> Vec<&Operation> {
+    /// Previews and released reads: the operations whose fields a role may fill in.
+    pub fn fillable_for_role(&self, role: WorkspaceRole) -> impl Iterator<Item = &Operation> {
         self.operations
             .iter()
-            .filter(|op| op.verified && op.enabled && op.policy.allows(role))
-            .collect()
-    }
-
-    pub fn previews_for_role(&self, role: WorkspaceRole) -> impl Iterator<Item = &Operation> {
-        self.operations
-            .iter()
-            .filter(move |op| op.preview_only && op.policy.allows(role))
+            .filter(move |op| (op.preview_only || (op.enabled && op.verified)) && op.policy.allows(role))
     }
 }
 
@@ -452,8 +428,15 @@ fn validate_operation(op: &Operation) -> Result<(), RegistryError> {
 
 const PILOT_LIMITS: Limits = Limits {
     max_days: Some(366),
+    max_ranges: 1,
     max_refs: 10,
     max_bytes: 32_768,
+};
+
+/// For reads that return one metric for each date range.
+const MULTI_RANGE_LIMITS: Limits = Limits {
+    max_ranges: MAX_RANGES,
+    ..PILOT_LIMITS
 };
 
 fn param(
@@ -510,6 +493,7 @@ fn disabled_write(
         approval: Approval::Required,
         limits: Limits {
             max_days: None,
+            max_ranges: 1,
             max_refs: 1,
             max_bytes: 4096,
         },
@@ -578,7 +562,7 @@ fn build_books_registry() -> Registry {
             effect: Effect::ReadOnly,
             risk: Risk::Low,
             approval: Approval::NotRequired,
-            limits: PILOT_LIMITS,
+            limits: MULTI_RANGE_LIMITS,
             output_policy: OutputPolicyConfig {
                 mode: OutputMode::MetricCard,
                 evidence: Some(OutputMode::JournalList),
@@ -630,7 +614,7 @@ fn build_books_registry() -> Registry {
             effect: Effect::ReadOnly,
             risk: Risk::Low,
             approval: Approval::NotRequired,
-            limits: PILOT_LIMITS,
+            limits: MULTI_RANGE_LIMITS,
             output_policy: OutputPolicyConfig {
                 mode: OutputMode::MetricCard,
                 evidence: Some(OutputMode::JournalList),
@@ -664,7 +648,7 @@ fn build_books_registry() -> Registry {
             effect: Effect::ReadOnly,
             risk: Risk::Low,
             approval: Approval::NotRequired,
-            limits: PILOT_LIMITS,
+            limits: MULTI_RANGE_LIMITS,
             output_policy: OutputPolicyConfig {
                 mode: OutputMode::MetricCard,
                 evidence: Some(OutputMode::JournalList),
@@ -698,7 +682,7 @@ fn build_books_registry() -> Registry {
             effect: Effect::ReadOnly,
             risk: Risk::Low,
             approval: Approval::NotRequired,
-            limits: PILOT_LIMITS,
+            limits: MULTI_RANGE_LIMITS,
             output_policy: OutputPolicyConfig {
                 mode: OutputMode::RankingCard,
                 evidence: Some(OutputMode::JournalList),
@@ -733,7 +717,7 @@ fn build_books_registry() -> Registry {
             effect: Effect::ReadOnly,
             risk: Risk::Low,
             approval: Approval::NotRequired,
-            limits: PILOT_LIMITS,
+            limits: MULTI_RANGE_LIMITS,
             output_policy: OutputPolicyConfig {
                 mode: OutputMode::RankingCard,
                 evidence: Some(OutputMode::JournalList),
@@ -930,7 +914,6 @@ fn build_books_registry() -> Registry {
             surface: Surface::Service,
             intent: vec![
                 "what needs review".to_string(),
-                "exceptions".to_string(),
                 "reconciliation gaps".to_string(),
             ],
             parameters: vec![param(
@@ -1112,12 +1095,10 @@ mod tests {
     #[test]
     fn static_previews_are_never_invokable_even_with_approval() {
         let registry = books_registry();
-        assert_eq!(registry.previews_for_role(WorkspaceRole::Owner).count(), 14);
-        assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
-        for op in registry.previews_for_role(WorkspaceRole::Owner) {
+        assert_eq!(registry.fillable_for_role(WorkspaceRole::Owner).count(), 14);
+        for op in registry.fillable_for_role(WorkspaceRole::Owner) {
             assert!(op.preview_only && !op.verified && !op.enabled && op.evidence.is_empty());
             assert_eq!(op.effect, Effect::ReadOnly);
-            assert!(registry.invokable(&op.id).is_err());
             assert_eq!(check_invocation_gate(op, WorkspaceRole::Owner), InvocationGate::Denied);
         }
     }
@@ -1148,7 +1129,7 @@ mod tests {
             assert_eq!((op.effect, op.policy), (effect, policy));
             assert_eq!((op.risk, op.approval), (Risk::High, Approval::Required));
             assert!(!op.enabled && !op.preview_only && !op.verified && op.evidence.is_empty());
-            assert_eq!(registry.invokable(id), Err(RegistryError::Disabled(id.into())));
+            assert_eq!(check_invocation_gate(op, WorkspaceRole::Owner), InvocationGate::Denied);
             for altered in [
                 Operation {
                     preview_only: true,
@@ -1196,6 +1177,29 @@ mod tests {
     }
 
     #[test]
+    fn a_role_fills_in_previews_and_released_reads_only() {
+        let named = |id: &str, slash: &str| Operation {
+            id: id.into(),
+            slash: slash.into(),
+            ..sample_op()
+        };
+        let mut draft = named("ledger.draft", "/draft");
+        draft.verified = false;
+        let mut disabled = named("ledger.disabled", "/disabled");
+        disabled.enabled = false;
+        let preview = books_registry().get("ledger.account_activity").unwrap().clone();
+        let released = named("ledger.released", "/released");
+        let registry = Registry::new(vec![draft, disabled, preview, released]).unwrap();
+
+        let ids: Vec<&str> = registry
+            .fillable_for_role(WorkspaceRole::Bookkeeper)
+            .map(|op| op.id.as_str())
+            .collect();
+        assert_eq!(ids, ["ledger.account_activity", "ledger.released"]);
+        assert!(registry.fillable_for_role(WorkspaceRole::Viewer).next().is_none());
+    }
+
+    #[test]
     fn previews_cannot_claim_readiness_or_evidence() {
         let mut preview = books_registry().all()[0].clone();
         preview.enabled = true;
@@ -1206,31 +1210,16 @@ mod tests {
     }
 
     #[test]
-    fn invariant_unknown_operation_fails_closed() {
-        let registry = books_registry();
-        assert_eq!(
-            registry.invokable("sql.drop_everything"),
-            Err(RegistryError::NotMapped("sql.drop_everything".to_string()))
-        );
-    }
-
-    #[test]
     fn invariant_draft_operation_is_never_invokable() {
         let mut draft = sample_op();
         draft.verified = false;
-        draft.evidence.clear();
 
         let registry = Registry::new(vec![draft.clone()]).expect("drafts can be stored");
-        assert!(registry.previews_for_role(WorkspaceRole::Owner).next().is_none());
-        assert_eq!(
-            registry.invokable(&draft.id),
-            Err(RegistryError::UnverifiedDraft(draft.id.clone()))
-        );
+        assert!(registry.fillable_for_role(WorkspaceRole::Owner).next().is_none());
         assert_eq!(
             check_invocation_gate(&draft, WorkspaceRole::Owner),
             InvocationGate::Denied
         );
-        assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
     }
 
     #[test]
@@ -1239,16 +1228,11 @@ mod tests {
         disabled.enabled = false;
 
         let registry = Registry::new(vec![disabled.clone()]).expect("disabled ops can be stored");
-        assert!(registry.previews_for_role(WorkspaceRole::Owner).next().is_none());
-        assert_eq!(
-            registry.invokable(&disabled.id),
-            Err(RegistryError::Disabled(disabled.id.clone()))
-        );
+        assert!(registry.fillable_for_role(WorkspaceRole::Owner).next().is_none());
         assert_eq!(
             check_invocation_gate(&disabled, WorkspaceRole::Owner),
             InvocationGate::Denied
         );
-        assert!(registry.permitted_for_role(WorkspaceRole::Owner).is_empty());
     }
 
     #[test]
@@ -1315,39 +1299,21 @@ mod tests {
     }
 
     #[test]
-    fn invariant_verified_flag_roundtrips_through_json_without_elevation() {
-        let mut draft = sample_op();
-        draft.verified = false;
-        draft.evidence.clear();
-
-        let json = serde_json::to_string(&draft).expect("serialize");
-        let parsed: Operation = serde_json::from_str(&json).expect("deserialize");
-        assert!(!parsed.verified);
-    }
-
-    #[test]
-    fn invariant_role_filtering_is_deterministic_and_excludes_viewer() {
+    fn invariant_role_filtering_follows_the_policy_and_excludes_viewer() {
         let registry = books_registry();
-        assert!(registry.previews_for_role(WorkspaceRole::Viewer).next().is_none());
+        assert!(registry.fillable_for_role(WorkspaceRole::Viewer).next().is_none());
 
         let bookkeeper_ops: Vec<&str> = registry
-            .previews_for_role(WorkspaceRole::Bookkeeper)
+            .fillable_for_role(WorkspaceRole::Bookkeeper)
             .map(|op| op.id.as_str())
             .collect();
         let accountant_ops: Vec<&str> = registry
-            .previews_for_role(WorkspaceRole::Accountant)
+            .fillable_for_role(WorkspaceRole::Accountant)
             .map(|op| op.id.as_str())
             .collect();
 
         assert!(bookkeeper_ops.contains(&"ledger.account_activity"));
         assert!(!bookkeeper_ops.contains(&"migration.blockers"));
         assert!(accountant_ops.contains(&"migration.blockers"));
-        assert_eq!(
-            accountant_ops,
-            registry
-                .previews_for_role(WorkspaceRole::Accountant)
-                .map(|op| op.id.as_str())
-                .collect::<Vec<_>>()
-        );
     }
 }

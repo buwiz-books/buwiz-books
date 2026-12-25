@@ -1,4 +1,5 @@
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::client::{Client, reqwest};
 use laravel::{Application, inertia, model};
 
 use crate::http::middleware::{HandleInertiaRequests, example_middleware, remember_known_browser};
@@ -11,6 +12,12 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
+        .with_services(|app| {
+            // A request's API key header and body go only to the address it was sent to.
+            app.instance(
+                Client::new().configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none())),
+            );
+        })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })

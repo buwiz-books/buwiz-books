@@ -8,20 +8,21 @@
 //! when unresolved ordinary questions require one structured intent proposal.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use laravel::str::Uuid;
+use laravel::time::ToSpan;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::activity::{Fields, IntentDraft, eligible_operation, eligible_operations};
+use super::activity::{Fields, IntentDraft, eligible_operation};
 use super::codemode_query::{
     AccountTypeFilter, CurrencyMode, Dataset, GroupDimension, Measure, OrderBy, QueryFilters, QueryPlan,
     TransactionTypeFilter,
 };
-use super::periods::{Calendar, Period, Range};
-use super::tmp::{Effect, Operation, Parameter, TokenKind, books_registry};
+use super::periods::{Calendar, MAX_DAYS, Period, Range};
+use super::tmp::{Effect, Operation, OutputMode, Parameter, TokenKind, books_registry};
 use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
 use crate::config::services::Assistant;
 use crate::models::{AiCapability, WorkspaceRole};
@@ -37,7 +38,11 @@ pub const ASSISTANT_QUERY_PLAN: AiTask = AiTask {
 pub const PLAN_MAX_HTTP_ATTEMPTS: u32 = 2;
 pub const PLAN_DEADLINE: Duration = Duration::from_secs(10);
 pub const PLAN_REASONING_DEADLINE: Duration = Duration::from_secs(20);
-pub const PLAN_MAX_TOKENS: u32 = 256;
+/// Shared by every model call of one turn, so Books answers before the framework's 30-second handler timeout.
+pub const TURN_TIME_LIMIT: Duration = Duration::from_secs(25);
+/// Holds the longest reply that each schema allows.
+pub const PLAN_MAX_TOKENS: u32 = 1280;
+pub const QUERY_PLAN_MAX_TOKENS: u32 = 256;
 pub const PLAN_SCHEMA_NAME: &str = "assistant_plan";
 pub const QUERY_PLAN_SCHEMA_NAME: &str = "assistant_query_plan";
 
@@ -132,6 +137,11 @@ impl PlannedOperation {
     }
 }
 
+/// An operation that a typed question may start. The chat can't draw an exceptions card yet.
+fn answerable_operation(op: &Operation, role: WorkspaceRole, local_pilot: bool) -> Option<Operation> {
+    eligible_operation(op, role, local_pilot).filter(|op| op.output_policy.mode != OutputMode::ExceptionsCard)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PlanningCatalog {
     operations: Vec<PlannedOperation>,
@@ -139,17 +149,13 @@ pub struct PlanningCatalog {
 
 impl PlanningCatalog {
     pub fn for_role(role: WorkspaceRole, local_pilot: bool) -> Self {
-        let operations = eligible_operations(role, local_pilot)
-            .iter()
-            .map(PlannedOperation::from_operation)
-            .collect();
-        Self { operations }
+        Self::from_operations(books_registry().all(), role, local_pilot)
     }
 
     pub fn from_operations(operations: &[Operation], role: WorkspaceRole, local_pilot: bool) -> Self {
         let operations = operations
             .iter()
-            .filter_map(|op| eligible_operation(op, role, local_pilot))
+            .filter_map(|op| answerable_operation(op, role, local_pilot))
             .map(|op| PlannedOperation::from_operation(&op))
             .collect();
         Self { operations }
@@ -207,7 +213,7 @@ impl PlanningCatalog {
         }
 
         let includes_codemode = inline_query_plan && self.operations.iter().any(|op| op.id == "codemode.query");
-        let mut required = vec![json!("kind"), json!("operation"), json!("hints")];
+        let mut required = vec![json!("kind"), json!("operation"), json!("hints"), json!("unused")];
         let mut properties = serde_json::Map::from_iter([
             (
                 "kind".to_string(),
@@ -247,6 +253,18 @@ impl PlanningCatalog {
                                 "maxLength": 200
                             }
                         }
+                    }
+                }),
+            ),
+            (
+                "unused".to_string(),
+                json!({
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
                     }
                 }),
             ),
@@ -295,6 +313,16 @@ pub enum UnavailableReason {
     UnknownOperation,
     EmptyQuestion,
     UnsupportedMutation,
+}
+
+impl UnavailableReason {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoEligibleOperations | Self::OperationNotEligible { .. } => "not_released",
+            Self::UnknownOperation | Self::EmptyQuestion => "not_understood",
+            Self::UnsupportedMutation => "not_supported",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,6 +378,8 @@ pub struct ModelPlan {
     pub kind: PlanKind,
     pub operation: Option<String>,
     pub hints: Vec<PlanHint>,
+    /// Words of the question that no field of the operation covers.
+    pub unused: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_plan: Option<ModelQueryPlan>,
 }
@@ -368,7 +398,20 @@ pub struct PlanCallOutcome {
 pub enum PlanCallError {
     Disabled,
     NoEligibleOperations,
+    /// The model answers that a query plan can't hold what the question asks.
+    Unsupported,
     Provider(AiError),
+}
+
+impl PlanCallError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Disabled => "planning_off",
+            Self::NoEligibleOperations => "not_released",
+            Self::Unsupported => "not_supported",
+            Self::Provider(error) => error.class(),
+        }
+    }
 }
 
 pub fn planning_enabled() -> bool {
@@ -408,8 +451,8 @@ fn build_plan_request_for_mode(
         "and its exact id from allowed_operations in operation. Omit hints for missing fields, ",
         "even required ones: Books asks for them later. Do not supply defaults. ",
         "Prefer official Books operations (reports.profit_and_loss, ledger.account_activity, ",
-        "ledger.largest_expense, ledger.largest_journal, analysis.compare, analysis.breakdown, ",
-        "exceptions.*) whenever they answer the question; choose codemode.query only for ad-hoc ",
+        "ledger.largest_expense, ledger.largest_journal, analysis.compare, analysis.breakdown) ",
+        "whenever they answer the question; choose codemode.query only for ad-hoc ",
         "posted-ledger groupings or measures not covered by an official operation. ",
         "If the operation itself is ambiguous use kind \"clarify\"; if unsupported use \"unsupported\". ",
         "In either case set operation to null and hints to []. ",
@@ -417,6 +460,15 @@ fn build_plan_request_for_mode(
         "Use each selected operation field at most once. Set source to \"question\" with text copied ",
         "literally from the question (just the value, not the surrounding instructions), ",
         "or to an id from scope_choices. ",
+        "Never silently drop a filter or a request: copy literally in unused each part of the question that ",
+        "limits or changes the answer and that no field of the chosen operation can hold, such as a branch, ",
+        "supplier, person, amount limit, memo text or second request. Set unused to [] when nothing is left over. ",
+        "Copy a status the user wants left out with its negation in unused, such as \"without drafts\". ",
+        "A period goes in hints when the chosen operation has a period field; a period that does not fit there ",
+        "(no period field, or a second period) is copied in unused. ",
+        "The measure, grouping and filters of codemode.query are planned separately, so do not list those in unused. ",
+        "If any part of the question asks to add, change, approve or delete something, use \"unsupported\" and ",
+        "copy that part in unused. ",
     ));
     if includes_codemode {
         system.push_str(concat!(
@@ -595,6 +647,8 @@ pub enum ValidatedPlan {
     Draft(IntentDraft),
     Clarify,
     Unsupported,
+    /// Words of the question that Books can't apply. A reading without them would be wider than asked.
+    NotCovered(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -614,7 +668,7 @@ pub enum PlanValidationError {
 }
 
 /// Strictly parses a raw planner response and validates it into either the shared
-/// F4 `IntentDraft` or a `Clarify` / `Unsupported` stop. Prose, Markdown fences,
+/// F4 `IntentDraft` or a `Clarify` / `Unsupported` / `NotCovered` stop. Prose, Markdown fences,
 /// multiple JSON objects, and malformed payloads always fail closed.
 pub fn validate_raw_plan_json(
     raw: &str,
@@ -637,26 +691,28 @@ pub fn validate_model_plan(
     scopes: &[ScopeBinding],
     calendar: Calendar,
 ) -> Result<ValidatedPlan, PlanValidationError> {
-    match plan.kind {
-        PlanKind::Clarify => {
-            if plan.operation.is_some() {
-                return Err(PlanValidationError::UnexpectedOperation);
-            }
-            if !plan.hints.is_empty() || plan.query_plan.is_some() {
-                return Err(PlanValidationError::UnexpectedHints);
-            }
-            return Ok(ValidatedPlan::Clarify);
+    if let Some(invented) = plan.unused.iter().find(|words| !contains_literal_span(question, words)) {
+        return Err(PlanValidationError::InventedQuestionText {
+            field: "unused".to_string(),
+            text: invented.clone(),
+        });
+    }
+    let mut not_covered = plan.unused.clone();
+
+    if plan.kind != PlanKind::Propose {
+        if plan.operation.is_some() {
+            return Err(PlanValidationError::UnexpectedOperation);
         }
-        PlanKind::Unsupported => {
-            if plan.operation.is_some() {
-                return Err(PlanValidationError::UnexpectedOperation);
-            }
-            if !plan.hints.is_empty() || plan.query_plan.is_some() {
-                return Err(PlanValidationError::UnexpectedHints);
-            }
-            return Ok(ValidatedPlan::Unsupported);
+        if !plan.hints.is_empty() || plan.query_plan.is_some() {
+            return Err(PlanValidationError::UnexpectedHints);
         }
-        PlanKind::Propose => {}
+        return Ok(if !not_covered.is_empty() {
+            ValidatedPlan::NotCovered(not_covered)
+        } else if plan.kind == PlanKind::Clarify {
+            ValidatedPlan::Clarify
+        } else {
+            ValidatedPlan::Unsupported
+        });
     }
 
     let Some(op_id) = plan.operation.as_deref() else {
@@ -672,6 +728,10 @@ pub fn validate_model_plan(
 
     for hint in &plan.hints {
         let Some(param) = op.fields.iter().find(|f| f.name == hint.field) else {
+            if hint.field == "period" && hint.source == "question" && contains_literal_span(question, &hint.text) {
+                not_covered.push(hint.text.trim().to_string());
+                continue;
+            }
             return Err(PlanValidationError::UnknownField(hint.field.clone()));
         };
         if !seen_fields.insert(&hint.field) {
@@ -691,8 +751,16 @@ pub fn validate_model_plan(
                     field: hint.field.clone(),
                 });
             }
-            let value = convert_question_hint(param, text, calendar)?;
-            fields.insert(param.name.clone(), value);
+            let left_out =
+                matches!(param.kind, TokenKind::Enum | TokenKind::Boolean) && follows_negation(question, text);
+            match convert_question_hint(param, text, calendar)?.filter(|_| !left_out) {
+                Some(value) => {
+                    fields.insert(param.name.clone(), value);
+                }
+                // Books asks for a missing required period; any other filter would fall back to its default.
+                None if param.kind == TokenKind::Period && param.required => {}
+                None => not_covered.push(text.to_string()),
+            }
         } else {
             let Some(scope) = scopes.iter().find(|s| s.id == hint.source) else {
                 return Err(PlanValidationError::InvalidSource(hint.source.clone()));
@@ -714,6 +782,10 @@ pub fn validate_model_plan(
             }
             fields.insert(param.name.clone(), value.clone());
         }
+    }
+
+    if !not_covered.is_empty() {
+        return Ok(ValidatedPlan::NotCovered(not_covered));
     }
 
     if op.id == "codemode.query" {
@@ -745,38 +817,37 @@ pub fn validate_model_plan(
     Ok(ValidatedPlan::Draft(draft))
 }
 
-fn convert_question_hint(param: &PlannedField, text: &str, calendar: Calendar) -> Result<Value, PlanValidationError> {
+/// Returns `None` when Books can't read the words as a value of this field.
+fn convert_question_hint(
+    param: &PlannedField,
+    text: &str,
+    calendar: Calendar,
+) -> Result<Option<Value>, PlanValidationError> {
     match param.kind {
-        TokenKind::Account | TokenKind::Category => Ok(Value::String(text.to_string())),
-        TokenKind::Period => {
-            let period = parse_period_hint(text, calendar).ok_or_else(|| PlanValidationError::InvalidFieldValue {
+        TokenKind::Account | TokenKind::Category => Ok(Some(Value::String(text.to_string()))),
+        TokenKind::Period => parse_period_hint(text, calendar)
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| PlanValidationError::InvalidFieldValue {
                 field: param.name.clone(),
-            })?;
-            serde_json::to_value(period).map_err(|_| PlanValidationError::InvalidFieldValue {
-                field: param.name.clone(),
-            })
-        }
+            }),
         TokenKind::Enum => {
+            let word = collapse_whitespace_lower(text);
             let canonical = param
                 .values
                 .iter()
-                .find(|allowed| allowed.eq_ignore_ascii_case(text))
-                .ok_or_else(|| PlanValidationError::InvalidFieldValue {
-                    field: param.name.clone(),
-                })?;
-            Ok(Value::String(canonical.clone()))
+                .find(|allowed| **allowed == word || word.strip_suffix('s') == Some(allowed.as_str()));
+            Ok(canonical.cloned().map(Value::String))
         }
         TokenKind::Boolean => {
-            let normalized = collapse_whitespace_lower(text);
-            match normalized.as_str() {
-                "true" | "yes" | "with children" | "include children" | "including children" => Ok(Value::Bool(true)),
+            let normalized = collapse_whitespace_lower(text).replace("subcategories", "children");
+            Ok(match normalized.as_str() {
+                "true" | "yes" | "with children" | "include children" | "including children" => Some(Value::Bool(true)),
                 "false" | "no" | "without children" | "exclude children" | "excluding children" => {
-                    Ok(Value::Bool(false))
+                    Some(Value::Bool(false))
                 }
-                _ => Err(PlanValidationError::InvalidFieldValue {
-                    field: param.name.clone(),
-                }),
-            }
+                _ => None,
+            })
         }
         _ => Err(PlanValidationError::InvalidFieldValue {
             field: param.name.clone(),
@@ -827,6 +898,19 @@ fn contains_literal_span(question: &str, hint_text: &str) -> bool {
     false
 }
 
+fn follows_negation(question: &str, words: &str) -> bool {
+    let question = collapse_whitespace_lower(question);
+    question
+        .match_indices(&collapse_whitespace_lower(words))
+        .filter_map(|(start, _)| question[..start].split_whitespace().next_back())
+        .any(|before| {
+            matches!(
+                before.trim_matches(|ch: char| !ch.is_alphanumeric()),
+                "no" | "not" | "without" | "excluding" | "exclude" | "except"
+            )
+        })
+}
+
 /// Deterministically parses natural-language or ISO period hints into a `Period`
 /// validated against the workspace `Calendar`. Books computes all actual dates.
 pub fn parse_period_hint(text: &str, calendar: Calendar) -> Option<Period> {
@@ -856,6 +940,13 @@ pub fn parse_period_hint(text: &str, calendar: Calendar) -> Option<Period> {
             };
             Period::Quarter { year, quarter }
         }
+        "this year" | "current year" | "ytd" | "year to date" => Period::Ranges {
+            ranges: vec![Range {
+                from: calendar.today.first_of_year(),
+                to: calendar.today,
+            }],
+        },
+        "last year" | "previous year" => calendar_year(calendar.today.year().checked_sub(1)?)?,
         "today" => Period::Date { date: calendar.today },
         "yesterday" => Period::Date {
             date: calendar.today.yesterday().ok()?,
@@ -883,6 +974,26 @@ fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> 
         }
     }
 
+    // "last 30 days" ends today, like the app's date filter.
+    if let Some(days) = trimmed
+        .strip_prefix("last ")
+        .and_then(|rest| rest.strip_suffix(" days"))
+        .and_then(|days| days.parse::<i32>().ok())
+        .filter(|days| (1..=MAX_DAYS).contains(days))
+    {
+        return Some(Period::Ranges {
+            ranges: vec![Range {
+                from: calendar.today.checked_sub((days - 1).days()).ok()?,
+                to: calendar.today,
+            }],
+        });
+    }
+
+    // Calendar year: YYYY
+    if let Some(year) = parse_year_token(trimmed) {
+        return calendar_year(year);
+    }
+
     // ISO month: YYYY-MM
     if let Some((y, m)) = trimmed.split_once('-')
         && y.len() == 4
@@ -894,10 +1005,10 @@ fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> 
     }
 
     // Quarter forms: "q1", "q1 2026", "2026 q1", "q1-2026", "2026-q1"
-    if let Some(q) = parse_quarter_token(trimmed) {
-        return Some(Period::Quarter {
-            year: calendar.fiscal_year(),
-            quarter: q,
+    if let Some(quarter) = parse_quarter_token(trimmed) {
+        return latest_started(calendar, calendar.fiscal_year(), |year| Period::Quarter {
+            year,
+            quarter,
         });
     }
     let parts: Vec<&str> = trimmed
@@ -919,15 +1030,32 @@ fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> 
         }
     }
 
-    // Month name alone: "dec", "december" -> current workspace calendar year
+    // Month name alone: "dec", "december"
     if let Some(month) = parse_month_name(trimmed) {
-        return Some(Period::Month {
-            year: calendar.today.year(),
-            month,
-        });
+        return latest_started(calendar, calendar.today.year(), |year| Period::Month { year, month });
     }
 
     None
+}
+
+/// A month or quarter without a year means this year's, or last year's when this year's has not started.
+fn latest_started(calendar: Calendar, year: i16, period: impl Fn(i16) -> Period) -> Option<Period> {
+    let this_year = period(year);
+    let starts = this_year.resolve(calendar)?.first()?.from;
+    if starts > calendar.today {
+        return Some(period(year.checked_sub(1)?));
+    }
+    Some(this_year)
+}
+
+fn calendar_year(year: i16) -> Option<Period> {
+    let from = Date::new(year, 1, 1).ok()?;
+    Some(Period::Ranges {
+        ranges: vec![Range {
+            from,
+            to: from.last_of_year(),
+        }],
+    })
 }
 
 fn parse_quarter_token(token: &str) -> Option<i8> {
@@ -948,7 +1076,7 @@ fn parse_year_token(token: &str) -> Option<i16> {
 }
 
 fn parse_month_name(token: &str) -> Option<i8> {
-    match token {
+    match token.trim_end_matches('.') {
         "jan" | "january" => Some(1),
         "feb" | "february" => Some(2),
         "mar" | "march" => Some(3),
@@ -1049,7 +1177,7 @@ pub fn route_turn(
         }
         let eligible_ids: Vec<String> = permitted
             .iter()
-            .filter_map(|op| eligible_operation(op, role, local_pilot).map(|e| e.id))
+            .filter_map(|op| answerable_operation(op, role, local_pilot).map(|e| e.id))
             .collect();
         if eligible_ids.is_empty() {
             return RouteDecision::Unavailable {
@@ -1065,7 +1193,7 @@ pub fn route_turn(
         if !only.policy.allows(role) {
             return RouteDecision::Denied;
         }
-        if eligible_operation(only, role, local_pilot).is_none() {
+        if answerable_operation(only, role, local_pilot).is_none() {
             return RouteDecision::Unavailable {
                 reason: UnavailableReason::OperationNotEligible {
                     operation_id: only.id.clone(),
@@ -1085,7 +1213,7 @@ pub fn route_turn(
     // 5. Short ambiguous queries that match 2+ eligible operations' labels/intents ask the user.
     let ambiguous_eligible: Vec<String> = operations
         .iter()
-        .filter_map(|op| eligible_operation(op, role, local_pilot))
+        .filter_map(|op| answerable_operation(op, role, local_pilot))
         .filter(|op| ambiguous_token_match(op, &normalized))
         .map(|op| op.id)
         .collect();
@@ -1145,7 +1273,7 @@ fn resolve_matched_operations(
         if !op.policy.allows(role) {
             return RouteDecision::Denied;
         }
-        let Some(eligible) = eligible_operation(op, role, local_pilot) else {
+        let Some(eligible) = answerable_operation(op, role, local_pilot) else {
             return RouteDecision::Unavailable {
                 reason: UnavailableReason::OperationNotEligible {
                     operation_id: op.id.clone(),
@@ -1167,7 +1295,7 @@ fn resolve_matched_operations(
     }
     let eligible_ids: Vec<String> = permitted
         .iter()
-        .filter_map(|op| eligible_operation(op, role, local_pilot).map(|e| e.id))
+        .filter_map(|op| answerable_operation(op, role, local_pilot).map(|e| e.id))
         .collect();
     if eligible_ids.is_empty() {
         return RouteDecision::Unavailable {
@@ -1252,11 +1380,12 @@ fn matches_word_phrase(haystack: &str, needle: &str, accept_prefix: impl Fn(&str
     false
 }
 
+/// The phrases that ask for this operation inside a longer sentence. "Cash in Bank" there names the record.
 fn specific_phrases(op: &Operation) -> impl Iterator<Item = String> + '_ {
     [&op.label, &op.id, &op.slash]
         .into_iter()
         .chain(&op.intent)
-        .filter(|phrase| phrase.as_str() != "how much in")
+        .filter(|phrase| !matches!(phrase.as_str(), "how much in" | "cash in bank"))
         .map(|phrase| normalize_phrase(phrase))
         .filter(|phrase| !phrase.is_empty())
 }
@@ -1495,17 +1624,19 @@ pub fn build_codemode_query_plan_request(question: &str) -> Option<AiRequest> {
         AiRequest::new(system)
             .text(json!({ "question": trimmed }).to_string())
             .schema(QUERY_PLAN_SCHEMA_NAME, schema)
-            .max_tokens(PLAN_MAX_TOKENS)
+            .max_tokens(QUERY_PLAN_MAX_TOKENS)
             .timeout(PLAN_DEADLINE),
     )
 }
 
 /// Runs one narrow structured-output call to synthesize a typed `QueryPlan` for
-/// `codemode.query`, then validates it with `QueryPlan::validate()`.
+/// `codemode.query`, then validates it with `QueryPlan::validate()`. It gets at most the time
+/// left until `turn_deadline`.
 pub async fn plan_codemode_query(
     workspace_id: Uuid,
     user_id: Option<i64>,
     question: &str,
+    turn_deadline: Instant,
 ) -> laravel::Result<Result<QueryPlan, PlanCallError>> {
     if !planning_enabled() {
         return Ok(Err(PlanCallError::Disabled));
@@ -1519,6 +1650,7 @@ pub async fn plan_codemode_query(
     } else {
         PLAN_DEADLINE
     };
+    let deadline = deadline.min(turn_deadline.saturating_duration_since(Instant::now()));
     let request = request.timeout(deadline);
     let budget = RequestBudget::new(PLAN_MAX_HTTP_ATTEMPTS, deadline);
     let result = ai
@@ -1527,7 +1659,7 @@ pub async fn plan_codemode_query(
     Ok(match result {
         Ok(call) => match call.value.into_validated_query_plan() {
             Ok(Some(plan)) => Ok(plan),
-            Ok(None) => Err(PlanCallError::NoEligibleOperations),
+            Ok(None) => Err(PlanCallError::Unsupported),
             Err(_) => Err(PlanCallError::Provider(AiError::SchemaInvalid)),
         },
         Err(err) => Err(PlanCallError::Provider(err)),
@@ -1628,6 +1760,7 @@ mod codemode_plan_tests {
                 source: "question".into(),
                 text: "Dec 2026".into(),
             }],
+            unused: vec![],
             query_plan: Some(valid_mqp.clone()),
         };
         let ValidatedPlan::Draft(draft) = validate_model_plan(
@@ -1647,6 +1780,7 @@ mod codemode_plan_tests {
             kind: PlanKind::Propose,
             operation: Some("codemode.query".into()),
             hints: vec![],
+            unused: vec![],
             query_plan: Some(ModelQueryPlan {
                 kind: ModelQueryPlanKind::Unsupported,
                 ..valid_mqp.clone()
@@ -1667,6 +1801,7 @@ mod codemode_plan_tests {
             kind: PlanKind::Propose,
             operation: Some("reports.profit_and_loss".into()),
             hints: vec![],
+            unused: vec![],
             query_plan: Some(valid_mqp),
         };
         assert_eq!(

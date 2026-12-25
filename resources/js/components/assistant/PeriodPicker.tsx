@@ -23,6 +23,12 @@ export function periodChoices(year: number, mode: Mode, query: string) {
         .sort((a, b) => a.score - b.score);
 }
 
+/** Books names a fiscal year by the calendar year in which it starts. */
+export function defaultYear({ today, fiscal_start }: Calendar, mode: Mode) {
+    const [year, month] = today.split('-').map(Number);
+    return mode === 'quarter' && month < fiscal_start ? year - 1 : year;
+}
+
 interface Props {
     calendar: Calendar;
     limits: NonNullable<Control['period']>;
@@ -36,14 +42,18 @@ interface Props {
 
 export function PeriodPicker({ calendar, limits, initial, query, index, reset, pick, busy }: Props) {
     const current = Number(calendar.today.slice(0, 4));
-    const [year, setYear] = useState(
-        initial && 'year' in initial
-            ? initial.year
-            : initial?.mode === 'date'
-              ? Number(initial.date.slice(0, 4))
-              : current,
-    );
     const [mode, setMode] = useState<Mode>(initial?.mode ?? 'month');
+    // A chosen year stays in every mode; without one, the year follows the mode.
+    const [chosenYear, setChosenYear] = useState(() => {
+        const edited =
+            initial && 'year' in initial
+                ? initial.year
+                : initial?.mode === 'date'
+                  ? Number(initial.date.slice(0, 4))
+                  : undefined;
+        return edited === defaultYear(calendar, mode) ? undefined : edited;
+    });
+    const year = chosenYear ?? defaultYear(calendar, mode);
     const [date, setDate] = useState(initial?.mode === 'date' ? initial.date : '');
     const [ranges, setRanges] = useState(initial?.mode === 'ranges' ? initial.ranges : [blank()]);
     const choices = periodChoices(year, mode, query);
@@ -59,7 +69,7 @@ export function PeriodPicker({ calendar, limits, initial, query, index, reset, p
     const error = rangeError(ranges, limits);
     function changeYear(next: number) {
         if (next < 1000 || next > 9998) return;
-        setYear(next);
+        setChosenYear(next);
         setDate('');
         reset();
     }

@@ -102,6 +102,7 @@ cargo test
 
 npm run types:check
 npm run check
+npm run test:frontend
 npm run build
 ```
 
@@ -137,7 +138,19 @@ DATABASE_URL="postgres://<migrator>:<password>@<host>:5432/books" \
 ./target/release/books migrate --force
 ```
 
-   If you already migrate with a login that isn't a superuser, keep using it, and run `ALTER ROLE <migrator> BYPASSRLS;` as a superuser.
+   If you already migrate with a login that isn't a superuser, keep using it, and run this as a superuser:
+
+```sql
+ALTER ROLE <migrator> CREATEROLE BYPASSRLS;
+GRANT SET ON PARAMETER app.internal_statement_line_external_id_audit TO <migrator>;
+```
+
+   The login always needs `BYPASSRLS`. Leave out the other rights when it doesn't need them:
+
+   - `CREATEROLE`, if the roles `app_runtime`, `app_assistant_view_owner` and `app_assistant_readonly` already exist on this server.
+   - The `GRANT SET ON PARAMETER` line, if the migration `2026_12_24_000001_enforce_extraction_commit_readiness` already ran on this database.
+
+   If another login created the role `app_assistant_view_owner` on this server, also run `GRANT app_assistant_view_owner TO <migrator> WITH SET TRUE, INHERIT TRUE;`.
 
 2. Create a dedicated **non-owner** login role for runtime traffic that inherits `app_runtime` (without `BYPASSRLS`):
 

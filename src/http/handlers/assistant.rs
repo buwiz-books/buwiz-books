@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use laravel::auth::{Auth, Authorizable};
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::rate_limit::{self, Limit};
@@ -8,8 +10,12 @@ use super::workspaces::current_workspace;
 use crate::ai::{Ai, AiRequest, AiTask};
 use crate::assistant::activity;
 use crate::assistant::attachments::{Snapshot, decode_images, validate_snapshots};
+use crate::assistant::plan::TURN_TIME_LIMIT;
 use crate::http::json::parse_json;
 use crate::models::{AiCapability, User, WorkspacePolicy};
+
+/// Room for a long answer that a model can still write within `TURN_TIME_LIMIT`.
+const CHAT_MAX_TOKENS: u32 = 2048;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,10 +82,16 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
         },
     };
     let result = Ai::for_workspace(current.workspace.id, Some(user.id as i64))
+        .until(Instant::now() + TURN_TIME_LIMIT)
         .text(task, &prompt)
         .await?;
     let response = match result {
-        Ok(reply) => json!({"answer": reply.value, "model": reply.model_label, "invocation_id": reply.invocation_id}),
+        Ok(reply) => json!({
+            "answer": reply.value,
+            "model": reply.model_label,
+            "invocation_id": reply.invocation_id,
+            "truncated": reply.truncated,
+        }),
         Err(error) => json!({"error": error.class()}),
     };
     Ok(Json(response).into_response())
@@ -96,7 +108,8 @@ When applicable end with ONE card: a fenced code block starting with ```books on
 - When summarizing a current attachment, reference its zero-based context index. The client displays its original fields: {"type":"Financial","index":0}
 - When asking the user to choose, offer 2-6 distinct short options. Use multiple:true only if more than one may be picked. Custom input and dismissal are built in: {"type":"Choice","question":"Which report?","multiple":false,"options":["Cash flow","Balance sheet"]}
 - Only on explicit request to change an attached unsaved Draft field (Description or Reference), propose a replacement: {"type":"Approval","field":"Description","value":"December rent"}. If missing, ask the user to attach that field with @ on New transaction. This requires explicit in-app approval and never saves or posts. Do not propose other changes."#,
-    );
+    )
+    .max_tokens(CHAT_MAX_TOKENS);
     for turn in message.history {
         if turn.answer.trim().is_empty() || turn.answer.len() > 16_384 {
             laravel::abort!(422, "Invalid previous answer");

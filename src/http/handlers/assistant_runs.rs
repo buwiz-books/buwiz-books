@@ -1,15 +1,23 @@
 use laravel::auth::{Auth, Authorizable};
 use laravel::http::{Request, Response};
 use laravel::prelude::Params;
+use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::json;
 
 use super::assistant::private_json;
 use super::workspaces::current_workspace;
+use crate::assistant::activity;
 use crate::assistant::runs::{self, CreateRunInput};
 use crate::http::json::parse_json;
-use crate::models::{User, WorkspacePolicy};
+use crate::models::{User, WorkspacePolicy, WorkspaceRole};
+
+const MONTH_END_READS: [&str; 3] = [
+    "reports.profit_and_loss",
+    "ledger.largest_expense",
+    "ledger.largest_journal",
+];
 
 #[derive(Deserialize)]
 pub struct RunParam {
@@ -41,6 +49,14 @@ async fn authorize(auth: &Auth<User>, request: &Request) -> laravel::Result<(i64
     Ok((user.id as i64, current))
 }
 
+/// Whether the chat may run every read of a month-end check for this role.
+fn can_run_month_end_check(role: WorkspaceRole) -> bool {
+    let available = activity::catalog(role);
+    MONTH_END_READS
+        .iter()
+        .all(|id| available.iter().any(|operation| operation["id"] == *id))
+}
+
 pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let (actor, current) = authorize(&auth, &request).await?;
     let list = runs::list_runs(current.workspace.id, actor, current.role).await?;
@@ -49,6 +65,14 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
 
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let (actor, current) = authorize(&auth, &request).await?;
+    rate_limit::attempt(
+        &format!("assistant:runs:{}:{actor}", current.workspace.id),
+        Limit::per_minute(30),
+    )
+    .await??;
+    if !can_run_month_end_check(current.role) {
+        laravel::abort!(403, "Month-end checks are not available");
+    }
     let body: CreateRunBody = parse_json(&request)?;
     let run = runs::enqueue_run(
         current.workspace.id,

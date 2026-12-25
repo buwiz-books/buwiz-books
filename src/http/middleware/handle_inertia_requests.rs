@@ -29,6 +29,10 @@ impl inertia::Middleware for HandleInertiaRequests {
         matches!(laravel::config().app.env, Environment::Testing).then(String::new)
     }
 
+    fn configure(&self, config: inertia::Config) -> inertia::Config {
+        config.encrypt_history(true)
+    }
+
     async fn share(&self, request: &Request) -> laravel::Result<Props> {
         let user: Option<User> = request.user().await?;
         let auth_prop = json!({

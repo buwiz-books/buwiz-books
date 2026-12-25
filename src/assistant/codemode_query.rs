@@ -285,6 +285,10 @@ pub struct QueryResultDto {
     pub from: Date,
     pub to: Date,
     pub status_scope: &'static str,
+    pub account_types: Vec<&'static str>,
+    pub transaction_types: Vec<&'static str>,
+    pub account_filter_count: usize,
+    pub dimension_filter_count: usize,
     pub exclude_reversals: bool,
     pub as_of: String,
     pub duration_ms: u64,
@@ -298,22 +302,6 @@ pub struct QueryResultDto {
     pub scope_total_debit: Option<String>,
     pub scope_total_credit: Option<String>,
     pub source_refs: Vec<SourceRefDto>,
-}
-
-/// Narrow planner-audience summary: never returns raw ledger rows to the model.
-#[derive(Clone, Debug, Serialize)]
-pub struct PlannerQuerySummary {
-    pub operation: &'static str,
-    pub dataset: &'static str,
-    pub measure: &'static str,
-    pub group_by: Vec<&'static str>,
-    pub from: Date,
-    pub to: Date,
-    pub returned_rows: usize,
-    pub rows_truncated: bool,
-    pub bytes_truncated: bool,
-    pub total_matching_lines: i64,
-    pub total_matching_journals: i64,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +354,17 @@ fn decimal_string(d: &Decimal) -> String {
     }
 }
 
+/// The items without repeats, in the order they were given.
+fn distinct<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut kept = Vec::new();
+    for item in items {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
 fn join_csv<T: AsRef<str>>(items: &[T]) -> Option<String> {
     if items.is_empty() {
         None
@@ -405,22 +404,6 @@ pub fn assert_no_sensitive_keys(value: &Value) -> laravel::Result<()> {
     }
 }
 
-pub fn summarize_for_planner(dto: &QueryResultDto) -> PlannerQuerySummary {
-    PlannerQuerySummary {
-        operation: dto.operation,
-        dataset: dto.dataset,
-        measure: dto.measure,
-        group_by: dto.group_by.clone(),
-        from: dto.from,
-        to: dto.to,
-        returned_rows: dto.returned_rows,
-        rows_truncated: dto.rows_truncated,
-        bytes_truncated: dto.bytes_truncated,
-        total_matching_lines: dto.total_matching_lines,
-        total_matching_journals: dto.total_matching_journals,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_query_plan(
     workspace_id: Uuid,
@@ -441,11 +424,11 @@ pub async fn execute_query_plan(
     let to = range.to;
     let exclude_reversals = plan.filters.exclude_reversals;
     let original_currency = plan.currency_mode == CurrencyMode::Original;
-    let account_type_strs: Vec<&str> = plan.filters.account_types.iter().map(|t| t.as_str()).collect();
+    let account_type_strs = distinct(plan.filters.account_types.iter().map(|t| t.as_str()));
     let account_types_csv = join_csv(&account_type_strs);
     let account_ids_csv = join_uuids(&plan.filters.account_ids);
     let dimension_ids_csv = join_uuids(&plan.filters.dimension_ids);
-    let tx_type_strs: Vec<&str> = plan.filters.transaction_types.iter().map(|t| t.as_str()).collect();
+    let tx_type_strs = distinct(plan.filters.transaction_types.iter().map(|t| t.as_str()));
     let tx_types_csv = join_csv(&tx_type_strs);
 
     let g1_dim = plan.group_by.first().map(|d| d.as_str()).unwrap_or("none").to_string();
@@ -466,8 +449,8 @@ pub async fn execute_query_plan(
                          CASE {g1_dim}
                              WHEN 'account' THEN account_id::text
                              WHEN 'account_type' THEN account_type
-                             WHEN 'dimension' THEN COALESCE(dimension_id::text, 'unassigned')
-                             WHEN 'location' THEN COALESCE(location_dimension_id::text, 'unassigned')
+                             WHEN 'dimension' THEN CASE WHEN dimension_type <> 'location' THEN dimension_id::text ELSE 'unassigned' END
+                             WHEN 'location' THEN COALESCE(location_dimension_id::text, CASE WHEN dimension_type = 'location' THEN dimension_id::text END, 'unassigned')
                              WHEN 'month' THEN to_char(entry_date, 'YYYY-MM')
                              WHEN 'transaction_type' THEN transaction_type
                              WHEN 'currency' THEN line_currency_code
@@ -476,8 +459,8 @@ pub async fn execute_query_plan(
                          CASE {g1_dim}
                              WHEN 'account' THEN account_number || ' · ' || account_name
                              WHEN 'account_type' THEN account_type
-                             WHEN 'dimension' THEN COALESCE(dimension_name, 'Unassigned')
-                             WHEN 'location' THEN COALESCE(location_dimension_name, 'Unassigned')
+                             WHEN 'dimension' THEN CASE WHEN dimension_type <> 'location' THEN dimension_name ELSE 'Unassigned' END
+                             WHEN 'location' THEN COALESCE(location_dimension_name, CASE WHEN dimension_type = 'location' THEN dimension_name END, 'Unassigned')
                              WHEN 'month' THEN to_char(entry_date, 'YYYY-MM')
                              WHEN 'transaction_type' THEN transaction_type
                              WHEN 'currency' THEN line_currency_code
@@ -486,8 +469,8 @@ pub async fn execute_query_plan(
                          CASE {g2_dim}
                              WHEN 'account' THEN account_id::text
                              WHEN 'account_type' THEN account_type
-                             WHEN 'dimension' THEN COALESCE(dimension_id::text, 'unassigned')
-                             WHEN 'location' THEN COALESCE(location_dimension_id::text, 'unassigned')
+                             WHEN 'dimension' THEN CASE WHEN dimension_type <> 'location' THEN dimension_id::text ELSE 'unassigned' END
+                             WHEN 'location' THEN COALESCE(location_dimension_id::text, CASE WHEN dimension_type = 'location' THEN dimension_id::text END, 'unassigned')
                              WHEN 'month' THEN to_char(entry_date, 'YYYY-MM')
                              WHEN 'transaction_type' THEN transaction_type
                              WHEN 'currency' THEN line_currency_code
@@ -496,8 +479,8 @@ pub async fn execute_query_plan(
                          CASE {g2_dim}
                              WHEN 'account' THEN account_number || ' · ' || account_name
                              WHEN 'account_type' THEN account_type
-                             WHEN 'dimension' THEN COALESCE(dimension_name, 'Unassigned')
-                             WHEN 'location' THEN COALESCE(location_dimension_name, 'Unassigned')
+                             WHEN 'dimension' THEN CASE WHEN dimension_type <> 'location' THEN dimension_name ELSE 'Unassigned' END
+                             WHEN 'location' THEN COALESCE(location_dimension_name, CASE WHEN dimension_type = 'location' THEN dimension_name END, 'Unassigned')
                              WHEN 'month' THEN to_char(entry_date, 'YYYY-MM')
                              WHEN 'transaction_type' THEN transaction_type
                              WHEN 'currency' THEN line_currency_code
@@ -674,6 +657,10 @@ pub async fn execute_query_plan(
         from: range.from,
         to: range.to,
         status_scope: "posted",
+        account_types: account_type_strs,
+        transaction_types: tx_type_strs,
+        account_filter_count: distinct(&plan.filters.account_ids).len(),
+        dimension_filter_count: distinct(&plan.filters.dimension_ids).len(),
         exclude_reversals: plan.filters.exclude_reversals,
         as_of,
         duration_ms,

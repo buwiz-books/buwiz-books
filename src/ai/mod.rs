@@ -94,6 +94,8 @@ pub struct AiOutcome<T> {
     pub value: T,
     pub invocation_id: Uuid,
     pub model_label: String,
+    /// Whether the reply stopped at the token limit, so `value` may be only its first part.
+    pub truncated: bool,
 }
 
 #[derive(Debug)]
@@ -137,6 +139,39 @@ impl CandidateRow {
         )
     }
 
+    /// The key, decrypted before anything is reserved or sent. A key that cannot be decrypted is a
+    /// server problem, so it is logged and says nothing about the connection.
+    fn api_key(&self) -> Result<String, AiError> {
+        laravel::crypt::decrypt_string(&self.api_key_encrypted).map_err(|_| {
+            tracing::warn!(connection_id = %self.connection_id, "the stored AI provider key cannot be decrypted, check APP_KEY");
+            AiError::KeyUnreadable
+        })
+    }
+
+    /// The second request to this model after a reply that could not be used, or `None` when only
+    /// another model can help.
+    fn second_request(&self, request: &AiRequest, reply: &ProviderReply) -> Option<AiRequest> {
+        if reply.refused {
+            return None;
+        }
+        if reply.truncated {
+            let limit = AiProviderKind::parse(&self.kind).map_or(request.max_tokens, |kind| {
+                providers::output_limit(kind, &self.model_id, request.max_tokens)
+            });
+            return Some(
+                request
+                    .clone()
+                    .max_tokens(limit.saturating_mul(2))
+                    .timeout(request.timeout.saturating_mul(2)),
+            );
+        }
+        request.schema.is_some().then(|| repair_request(request, &reply.text))
+    }
+
+    fn serves(&self, capability: AiCapability) -> bool {
+        AiProviderKind::parse(&self.kind).is_some_and(|kind| providers::serves(kind, &self.model_id, capability))
+    }
+
     fn usable_for(&self, capabilities: &[AiCapability]) -> bool {
         self.enabled
             && self.revoked_at.is_none()
@@ -166,8 +201,9 @@ impl Ai {
         }
     }
 
-    /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries and fallback
-    /// models. A stopped call is recorded as timed out, so it does not leave an open reservation.
+    /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries, fallback models
+    /// and the wait for a reservation. A stopped call is recorded as timed out, so it does not leave
+    /// an open reservation.
     pub fn until(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
         self
@@ -216,7 +252,8 @@ impl Ai {
     }
 
     /// Runs a schema-only structured request under a shared HTTP attempt + wall-clock deadline
-    /// budget, using strict whole-response JSON parsing (rejecting prose/fences).
+    /// budget, using strict whole-response JSON parsing (rejecting prose/fences). After a transient
+    /// provider error the next attempt goes to the next model; only the last model is asked again.
     pub async fn json_strict_bounded<T: DeserializeOwned>(
         &self,
         task: AiTask,
@@ -237,29 +274,50 @@ impl Ai {
         }
 
         let mut last_error = AiError::Timeout;
-        for mut candidate in candidates {
+        let mut with_keys = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            match candidate.api_key() {
+                Ok(api_key) => with_keys.push((candidate, api_key)),
+                Err(error) => last_error = error,
+            }
+        }
+        let mut candidates = with_keys.into_iter().peekable();
+        while let Some((mut candidate, api_key)) = candidates.next() {
             if !budget.can_attempt() {
                 break;
             }
+            let is_last = candidates.peek().is_none();
+            let send_budget = if is_last {
+                budget.clone()
+            } else {
+                budget.without_retry_wait()
+            };
             let mut attempt_request = request.clone();
+            let mut cut_off = false;
             for attempt in 0..2 {
                 if !budget.can_attempt() {
                     break;
                 }
-                let invocation_id = match self.reserve(task, capability, &candidate).await? {
-                    usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
-                    usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
+                let Some(remaining) = budget.remaining_time() else {
+                    break;
+                };
+                let reserved = tokio::time::timeout(remaining, self.reserve(task, capability, &candidate))
+                    .await
+                    .unwrap_or(Ok(Err(AiError::Timeout)))?;
+                let invocation_id = match reserved {
+                    Ok(invocation_id) => invocation_id,
+                    Err(error) => return Ok(Err(error)),
                 };
 
                 let started = Instant::now();
                 let reply = self
-                    .call_with_budget(&candidate, &attempt_request, Some(budget))
+                    .call_with_budget(&candidate, &api_key, &attempt_request, Some(&send_budget))
                     .await?;
                 let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                 let parsed = reply
                     .as_ref()
                     .ok()
-                    .map(|reply| (parse_json_strict::<T>(&reply.text), reply));
+                    .map(|reply| (usable(request, reply, parse_json_strict::<T>(&reply.text)), reply));
 
                 match parsed {
                     Some((Some(value), reply)) => {
@@ -275,7 +333,7 @@ impl Ai {
                         }));
                     }
                     Some((None, reply)) => {
-                        let error = AiError::SchemaInvalid;
+                        let error = unusable_reply_error(reply);
                         self.finalize_invocation(
                             invocation_id,
                             Some(&error),
@@ -285,10 +343,10 @@ impl Ai {
                         )
                         .await?;
                         last_error = error;
-                        if attempt == 0 && budget.can_attempt() {
-                            attempt_request = repair_request(request, &reply.text);
-                        } else {
-                            break;
+                        cut_off = reply.truncated;
+                        match candidate.second_request(request, reply) {
+                            Some(second) if attempt == 0 && budget.can_attempt() => attempt_request = second,
+                            _ => break,
                         }
                     }
                     None => {
@@ -303,7 +361,7 @@ impl Ai {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
                         let falls_back = error.falls_back();
-                        last_error = error;
+                        last_error = after_cut_off(cut_off, error);
                         if !falls_back || !budget.can_attempt() {
                             return Ok(Err(last_error));
                         }
@@ -323,7 +381,9 @@ impl Ai {
                                     candidate.supports_json_schema = false;
                                     continue;
                                 }
-                                AiError::Unreachable | AiError::RateLimited | AiError::Provider(500..=599) => {
+                                AiError::Unreachable | AiError::RateLimited | AiError::Provider(500..=599)
+                                    if is_last =>
+                                {
                                     let backoff = std::time::Duration::from_millis(250);
                                     if budget.remaining_time().is_none_or(|left| left <= backoff) {
                                         return Ok(Err(last_error));
@@ -384,20 +444,36 @@ impl Ai {
 
         let mut last_error = AiError::Unconfigured(capability.as_str());
         for candidate in &candidates {
+            let api_key = match candidate.api_key() {
+                Ok(api_key) => api_key,
+                Err(error) => {
+                    if matches!(last_error, AiError::Unconfigured(_)) {
+                        last_error = error;
+                    }
+                    continue;
+                }
+            };
             let mut attempt_request = request.clone();
-            for attempt in 0..2 {
+            let mut cut_off = false;
+            for _ in 0..2 {
                 if self.out_of_time() {
                     return Ok(Err(AiError::Timeout));
                 }
-                let invocation_id = match self.reserve(task, capability, candidate).await? {
-                    usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
-                    usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
+                let reserved = self.before_deadline(self.reserve(task, capability, candidate)).await?;
+                let invocation_id = match reserved {
+                    Ok(invocation_id) => invocation_id,
+                    Err(error) => return Ok(Err(error)),
                 };
 
                 let started = Instant::now();
-                let reply = self.before_deadline(self.call(candidate, &attempt_request)).await?;
+                let reply = self
+                    .before_deadline(self.call_with_budget(candidate, &api_key, &attempt_request, None))
+                    .await?;
                 let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
-                let parsed = reply.as_ref().ok().map(|reply| (parse(reply), reply));
+                let parsed = reply
+                    .as_ref()
+                    .ok()
+                    .map(|reply| (usable(request, reply, parse(reply)), reply));
 
                 match parsed {
                     Some((Some(value), reply)) => {
@@ -407,10 +483,11 @@ impl Ai {
                             value,
                             invocation_id,
                             model_label: candidate.label(),
+                            truncated: reply.truncated,
                         }));
                     }
                     Some((None, reply)) => {
-                        let error = AiError::SchemaInvalid;
+                        let error = unusable_reply_error(reply);
                         self.finalize_invocation(
                             invocation_id,
                             Some(&error),
@@ -420,8 +497,10 @@ impl Ai {
                         )
                         .await?;
                         last_error = error;
-                        if attempt == 0 {
-                            attempt_request = repair_request(request, &reply.text);
+                        cut_off = reply.truncated;
+                        match candidate.second_request(request, reply) {
+                            Some(second) => attempt_request = second,
+                            None => break,
                         }
                     }
                     None => {
@@ -432,7 +511,7 @@ impl Ai {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
                         let falls_back = error.falls_back();
-                        last_error = error;
+                        last_error = after_cut_off(cut_off, error);
                         if !falls_back {
                             return Ok(Err(last_error));
                         }
@@ -444,8 +523,8 @@ impl Ai {
         Ok(Err(last_error))
     }
 
-    /// Runs typed System One questions on a native decision provider. Providers without a
-    /// System One endpoint fall through the chain as unsupported.
+    /// Runs typed System One questions on a native decision provider. The chain leaves out models
+    /// whose provider cannot decide.
     pub async fn decide(
         &self,
         task: AiTask,
@@ -466,13 +545,25 @@ impl Ai {
             if self.out_of_time() {
                 return Ok(Err(AiError::Timeout));
             }
-            let invocation_id = match self.reserve(task, capability, candidate).await? {
-                usage::ReservationOutcome::Rejected(_) => return Ok(Err(AiError::Budget)),
-                usage::ReservationOutcome::Reserved(invocation_id) => invocation_id,
+            let api_key = match candidate.api_key() {
+                Ok(api_key) => api_key,
+                Err(error) => {
+                    if matches!(last_error, AiError::Unconfigured(_)) {
+                        last_error = error;
+                    }
+                    continue;
+                }
+            };
+            let reserved = self.before_deadline(self.reserve(task, capability, candidate)).await?;
+            let invocation_id = match reserved {
+                Ok(invocation_id) => invocation_id,
+                Err(error) => return Ok(Err(error)),
             };
 
             let started = Instant::now();
-            let reply = self.before_deadline(self.call_decision(candidate, request)).await?;
+            let reply = self
+                .before_deadline(self.call_decision(candidate, &api_key, request))
+                .await?;
             let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
             match reply {
                 Ok(reply) => {
@@ -495,6 +586,7 @@ impl Ai {
                         value: reply.response,
                         invocation_id,
                         model_label: candidate.label(),
+                        truncated: false,
                     }));
                 }
                 Err(error) => {
@@ -514,17 +606,10 @@ impl Ai {
         Ok(Err(last_error))
     }
 
-    async fn call(
-        &self,
-        candidate: &CandidateRow,
-        request: &AiRequest,
-    ) -> laravel::Result<Result<ProviderReply, AiError>> {
-        self.call_with_budget(candidate, request, None).await
-    }
-
     async fn call_with_budget(
         &self,
         candidate: &CandidateRow,
+        api_key: &str,
         request: &AiRequest,
         budget: Option<&RequestBudget>,
     ) -> laravel::Result<Result<ProviderReply, AiError>> {
@@ -536,13 +621,10 @@ impl Ai {
             .as_deref()
             .or(kind.default_base_url())
             .unwrap_or_default();
-        let Ok(api_key) = laravel::crypt::decrypt_string(&candidate.api_key_encrypted) else {
-            return Ok(Err(AiError::Auth));
-        };
         let target = ProviderTarget {
             kind,
             base_url,
-            api_key: &api_key,
+            api_key,
             model_id: &candidate.model_id,
             supports_json_schema: candidate.supports_json_schema,
             max_http_attempts: budget.map_or(3, RequestBudget::max_http_attempts),
@@ -554,6 +636,7 @@ impl Ai {
     async fn call_decision(
         &self,
         candidate: &CandidateRow,
+        api_key: &str,
         request: &DecisionRequest,
     ) -> laravel::Result<Result<ProviderDecisionReply, AiError>> {
         let Some(kind) = AiProviderKind::parse(&candidate.kind) else {
@@ -564,13 +647,10 @@ impl Ai {
             .as_deref()
             .or(kind.default_base_url())
             .unwrap_or_default();
-        let Ok(api_key) = laravel::crypt::decrypt_string(&candidate.api_key_encrypted) else {
-            return Ok(Err(AiError::Auth));
-        };
         let target = ProviderTarget {
             kind,
             base_url,
-            api_key: &api_key,
+            api_key,
             model_id: &candidate.model_id,
             supports_json_schema: candidate.supports_json_schema,
             max_http_attempts: 3,
@@ -632,7 +712,7 @@ impl Ai {
             for id in model_ids {
                 if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
                     let row = rows.swap_remove(index);
-                    if row.usable_for(capabilities) {
+                    if row.usable_for(capabilities) && row.serves(capability) {
                         ordered.push(row);
                     }
                 }
@@ -649,8 +729,8 @@ impl Ai {
         task: AiTask,
         capability: AiCapability,
         candidate: &CandidateRow,
-    ) -> laravel::Result<usage::ReservationOutcome> {
-        usage::reserve(usage::Reservation {
+    ) -> laravel::Result<Result<Uuid, AiError>> {
+        let outcome = usage::reserve(usage::Reservation {
             workspace_id: self.workspace_id,
             user_id: self.user_id,
             task: task.name,
@@ -658,7 +738,11 @@ impl Ai {
             connection_id: Some(candidate.connection_id),
             model_id: Some(candidate.model_row_id),
         })
-        .await
+        .await?;
+        Ok(match outcome {
+            usage::ReservationOutcome::Reserved(invocation_id) => Ok(invocation_id),
+            usage::ReservationOutcome::Rejected(_) => Err(AiError::Budget),
+        })
     }
 
     async fn finalize_invocation(
@@ -694,6 +778,32 @@ async fn mark_connection_invalid(workspace_id: Uuid, connection_id: Uuid) -> lar
     .await
 }
 
+/// A refused reply is never an answer. Neither is a structured reply that was cut off: it can
+/// still parse with a part of its data missing.
+fn usable<T>(request: &AiRequest, reply: &ProviderReply, value: Option<T>) -> Option<T> {
+    value.filter(|_| !reply.refused && (request.schema.is_none() || !reply.truncated))
+}
+
+fn unusable_reply_error(reply: &ProviderReply) -> AiError {
+    if reply.refused {
+        AiError::Refused
+    } else if reply.truncated {
+        AiError::Truncated
+    } else {
+        AiError::SchemaInvalid
+    }
+}
+
+/// A cut-off reply stays the reason when the larger request after it takes too long or asks for more
+/// than the model can write.
+fn after_cut_off(cut_off: bool, error: AiError) -> AiError {
+    if cut_off && matches!(error, AiError::Timeout | AiError::Unsupported) {
+        AiError::Truncated
+    } else {
+        error
+    }
+}
+
 fn repair_request(request: &AiRequest, invalid_reply: &str) -> AiRequest {
     let excerpt: String = invalid_reply.chars().take(2000).collect();
     request.clone().message(AiMessage::User(vec![request::Part::Text(format!(
@@ -721,4 +831,40 @@ pub fn parse_json_strict<T: DeserializeOwned>(text: &str) -> Option<T> {
         return None;
     }
     serde_json::from_str(trimmed).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_cut_off_reply_is_asked_again_with_twice_the_tokens_and_twice_the_time() {
+        let candidate = CandidateRow {
+            model_row_id: laravel::str::uuid(),
+            model_id: "gpt-4.1-mini".to_string(),
+            model_name: None,
+            capabilities: Json(Vec::new()),
+            enabled: true,
+            connection_id: laravel::str::uuid(),
+            connection_label: "OpenAI".to_string(),
+            kind: "openai".to_string(),
+            base_url: None,
+            api_key_encrypted: String::new(),
+            supports_json_schema: true,
+            revoked_at: None,
+        };
+        let request = AiRequest::new("Read the page.")
+            .max_tokens(8000)
+            .timeout(Duration::from_secs(120));
+        let cut_off = ProviderReply {
+            truncated: true,
+            ..ProviderReply::default()
+        };
+
+        let second = candidate.second_request(&request, &cut_off).expect("a second request");
+        assert_eq!(second.max_tokens, 16_000);
+        assert_eq!(second.timeout, Duration::from_secs(240));
+    }
 }

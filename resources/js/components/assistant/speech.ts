@@ -148,23 +148,31 @@ export function firstSpokenLine(text: string): string {
     return '';
 }
 
+/** Only voices on this device: a reading can hold names and amounts. English voices come first. */
 export function listAvailableVoices(
     speaker: SpeechSynthesis | undefined = typeof window === 'undefined' ? undefined : window.speechSynthesis,
 ): SpeechSynthesisVoice[] {
     if (!speaker || typeof speaker.getVoices !== 'function') return [];
-    const voices = speaker.getVoices();
-    const localEn = voices.filter((v) => v.localService && v.lang.toLowerCase().startsWith('en'));
-    const otherEn = voices.filter((v) => !v.localService && v.lang.toLowerCase().startsWith('en'));
-    const rest = voices.filter((v) => !v.lang.toLowerCase().startsWith('en'));
-    return [...localEn, ...otherEn, ...rest];
+    const voices = speaker.getVoices().filter((v) => v.localService);
+    const english = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+    return [...english, ...voices.filter((v) => !english.includes(v))];
 }
 
 let speechGeneration = 0;
+let endReading: (() => void) | undefined;
+
+/** Browsers may report a cancelled reading late or not at all, so its owner is told here. */
+function supersedeReading() {
+    const end = endReading;
+    endReading = undefined;
+    speechGeneration += 1;
+    end?.();
+}
 
 export function stopAllSpeech(
     speaker: SpeechSynthesis | undefined = typeof window === 'undefined' ? undefined : window.speechSynthesis,
 ): void {
-    speechGeneration += 1;
+    supersedeReading();
     speaker?.cancel();
 }
 
@@ -188,26 +196,27 @@ export function speakFirstLine(
         return { stop() {}, spoken: '' };
     }
     const voices = listAvailableVoices(speaker);
-    const chosen =
-        (prefs.voiceURI ? voices.find((v) => v.voiceURI === prefs.voiceURI) : undefined) ??
-        voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('en')) ??
-        voices.find((v) => v.localService);
+    const chosen = (prefs.voiceURI ? voices.find((v) => v.voiceURI === prefs.voiceURI) : undefined) ?? voices[0];
     if (!chosen) {
         options?.onError?.();
         return { stop() {}, spoken: '' };
     }
 
-    const gen = ++speechGeneration;
+    supersedeReading();
+    const gen = speechGeneration;
+    endReading = options?.onEnd;
     speaker.cancel();
     const utterance = new Utterance(spoken);
     utterance.voice = chosen;
     utterance.rate = clampVoiceRate(prefs.rate);
     utterance.onend = () => {
         if (gen !== speechGeneration) return;
+        endReading = undefined;
         options?.onEnd?.();
     };
     utterance.onerror = () => {
         if (gen !== speechGeneration) return;
+        endReading = undefined;
         options?.onError?.();
     };
     options?.onStart?.();
@@ -216,9 +225,9 @@ export function speakFirstLine(
     return {
         spoken,
         stop() {
-            if (gen === speechGeneration) {
-                speechGeneration += 1;
-            }
+            if (gen !== speechGeneration) return;
+            endReading = undefined;
+            speechGeneration += 1;
             speaker.cancel();
         },
     };
@@ -290,6 +299,23 @@ export function listen(
             mic?.abort();
         },
     };
+}
+
+export function voiceStatus({
+    error,
+    notice,
+    listening,
+    autoSend,
+}: {
+    error: string;
+    notice: string;
+    listening: boolean;
+    autoSend: boolean;
+}): string {
+    if (error) return error;
+    if (!listening) return 'Microphone off';
+    if (notice) return `${notice} Listening…`;
+    return autoSend ? 'Listening… pauses auto-send through Books resolver. Stop always wins.' : 'Listening…';
 }
 
 export interface ConversationOptions {

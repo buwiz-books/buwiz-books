@@ -14,6 +14,7 @@ use crate::models::WorkspaceRole;
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 const MAX_THREADS: i64 = 50;
+const MAX_TURNS: i64 = 200;
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_QUESTION_CHARS: usize = 4000;
 
@@ -136,7 +137,8 @@ pub async fn show_thread(
              WHERE thread_id = {thread_id}
                AND workspace_id = {workspace}
                AND actor_id = {actor}
-             ORDER BY created_at ASC"
+             ORDER BY created_at DESC, id DESC
+             LIMIT {MAX_TURNS}"
         )
         .select_as::<TurnRow>()
         .await?;
@@ -144,6 +146,7 @@ pub async fn show_thread(
         let now = Timestamp::now();
         let turns = rows
             .into_iter()
+            .rev()
             .map(|r| {
                 let scope_expired = match (r.scope_ref, r.scope_expires_at) {
                     (Some(_), Some(exp)) => exp <= now,
@@ -255,6 +258,16 @@ pub async fn record_turn(workspace: Uuid, actor: i64, role: WorkspaceRole, turn:
     let elapsed_ms = turn.elapsed_ms;
 
     with_workspace_context(workspace, Some(actor), role, async move |_| {
+        db::query!(
+            "DELETE FROM assistant_threads
+             WHERE id = {thread_id}
+               AND workspace_id = {workspace}
+               AND actor_id = {actor}
+               AND expires_at <= NOW()"
+        )
+        .delete()
+        .await?;
+
         let existing: Option<Uuid> = db::query!(
             "SELECT id FROM assistant_threads
              WHERE id = {thread_id}
@@ -321,20 +334,6 @@ pub async fn record_turn(workspace: Uuid, actor: i64, role: WorkspaceRole, turn:
         .insert()
         .await?;
         Ok(())
-    })
-    .await
-}
-
-pub async fn sweep_expired_threads(workspace: Uuid, actor: i64, role: WorkspaceRole) -> laravel::Result<u64> {
-    with_workspace_context(workspace, Some(actor), role, async move |_| {
-        db::query!(
-            "DELETE FROM assistant_threads
-             WHERE workspace_id = {workspace}
-               AND actor_id = {actor}
-               AND expires_at <= NOW()"
-        )
-        .delete()
-        .await
     })
     .await
 }

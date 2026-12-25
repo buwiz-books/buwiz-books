@@ -28,8 +28,15 @@ const card = z.discriminatedUnion('type', [
 ]);
 export type Card = z.infer<typeof card>;
 
-export function parseReply(answer: string, context: Snapshot[]): { text: string; card?: Card } {
-    const match = /^```books[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/m.exec(answer.trimEnd());
+/** A card that the model did not finish is no text for the user. */
+export function withoutUnfinishedCard(answer: string) {
+    const start = answer.search(/^```books[ \t]*$(?![\s\S]*^```[ \t]*$)/m);
+    return start === -1 ? answer : answer.slice(0, start).trimEnd();
+}
+
+export function parseReply(answer: string, context: Snapshot[], truncated = false): { text: string; card?: Card } {
+    const shown = truncated ? withoutUnfinishedCard(answer) : answer;
+    const match = /^```books[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/m.exec(shown.trimEnd());
     if (
         !match &&
         context.length === 1 &&
@@ -38,18 +45,18 @@ export function parseReply(answer: string, context: Snapshot[]): { text: string;
     ) {
         return { text: answer, card: { type: 'Financial', index: 0 } };
     }
-    if (!match || match[1].length > 4096 || answer.indexOf('```books', match.index + 1) !== -1) return { text: answer };
+    if (!match || match[1].length > 4096 || shown.indexOf('```books', match.index + 1) !== -1) return { text: shown };
     try {
         const result = card.safeParse(JSON.parse(match[1]));
-        if (!result.success) return { text: answer };
+        if (!result.success) return { text: shown };
         const item = result.data;
-        if (item.type === 'Financial' && !context[item.index]) return { text: answer };
+        if (item.type === 'Financial' && !context[item.index]) return { text: shown };
         return {
-            text: (answer.slice(0, match.index) + answer.slice(match.index + match[0].length)).trim(),
+            text: (shown.slice(0, match.index) + shown.slice(match.index + match[0].length)).trim(),
             card: item,
         };
     } catch {
-        return { text: answer };
+        return { text: shown };
     }
 }
 

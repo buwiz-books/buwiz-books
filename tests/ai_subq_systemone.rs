@@ -1,6 +1,7 @@
 use app::ai::providers::{self, ProviderTarget};
-use app::ai::{Ai, AiError, AiRequest, AiTask, AiTool, AiToolCall, DecisionRequest};
-use app::models::{AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
+use app::ai::{Ai, AiError, AiRequest, AiTask, AiTool, AiToolCall, DecisionRequest, RequestBudget};
+use app::models::{AiCapabilities, AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
+use app::statement_reading::STATEMENT_EXTRACTION;
 use app::tenancy::with_admin_context;
 use laravel::db;
 use laravel::foundation::Application;
@@ -244,6 +245,39 @@ async fn assistant_uses_selected_snapshots_and_workspace_models_without_tools(ap
 }
 
 #[laravel::test]
+async fn a_chat_reply_says_whether_the_model_finished_its_answer(app: Application) -> laravel::Result<()> {
+    let (ws, owner) = workspace_with_owner(&app, "assistant-cut-off").await?;
+    let conn = connection(ws, "openai", None).await?;
+    let id = model(ws, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws, "text", &[id]).await?;
+    for (answer, finish_reason, expected) in [
+        ("1. Rent", "length", json!({"answer":"1. Rent","truncated":true})),
+        ("1. Rent", "stop", json!({"answer":"1. Rent","truncated":false})),
+        ("", "length", json!({"error":"truncated"})),
+    ] {
+        let http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                json!({"choices":[{"message":{"role":"assistant","content":answer},"finish_reason":finish_reason}]}),
+            )
+            .prevent_stray_requests();
+        let response = app
+            .post("/w/assistant-cut-off/assistant/messages")
+            .acting_as(&owner)
+            .json(json!({"question":"List the entries"}))
+            .await;
+        response.assert_status(200);
+        let mut reply: Value = response.json();
+        for key in ["model", "invocation_id"] {
+            reply.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(reply, expected, "{finish_reason}");
+        http.assert_sent(|request: &Request| request.data()["max_completion_tokens"] == 2048);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn assistant_reserves_atomically_and_rejects_at_the_exact_monthly_cap_before_provider_call(
     app: Application,
 ) -> laravel::Result<()> {
@@ -358,7 +392,7 @@ async fn subq_savant_uses_openai_compatible_files_tools_and_token_parameters(app
         let file = &body["messages"][1]["content"][1];
         request.has_header("authorization", &format!("Bearer {FAKE_KEY}"))
             && body["model"] == "subq-savant-1.4"
-            && body["max_tokens"] == 1024
+            && body["max_tokens"] == 2048
             && body.get("max_completion_tokens").is_none()
             && body.get("temperature").is_none()
             && file["type"] == "file"
@@ -597,6 +631,52 @@ async fn native_snap_decision_verification_uses_typed_questions_and_marks_the_mo
 }
 
 #[laravel::test]
+async fn native_decision_verification_needs_a_probability_for_every_label(app: Application) -> laravel::Result<()> {
+    let slug = "ai-subq-verify-labels";
+    let (ws_id, owner) = workspace_with_owner(&app, slug).await?;
+    let conn = connection(ws_id, "subq", None).await?;
+    let snap = model(ws_id, conn, "subq-snap-1.3", json!(["decision"])).await?;
+
+    let answer = |choice: &str| json!({ "type": "choice", "choice": choice, "confidence": 0.9, "probabilities": { choice: 0.9 } });
+    let _http = client::fake()
+        .with(
+            "api.subq.ai/v1/systemone",
+            json!({
+                "model": "subq-snap-1.3",
+                "usage": { "input_tokens": 200, "output_tokens": 15 },
+                "answers": {
+                    "transaction_1": answer("utilities"),
+                    "transaction_2": answer("transport"),
+                    "transaction_3": answer("payroll")
+                }
+            }),
+        )
+        .prevent_stray_requests();
+
+    let resp = app
+        .post(format!("/w/{slug}/ai/models/{snap}/verifications"))
+        .acting_as(&owner)
+        .json(json!({ "capability": "decision" }))
+        .await;
+    resp.assert_status(200);
+    assert_eq!(resp.json()["verification"]["passed"], false);
+    assert_eq!(resp.json()["verification"]["error"], "schema_invalid");
+    assert_eq!(resp.json()["models"][0]["verified_capabilities"], json!([]));
+
+    let recorded: Vec<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT concat_ws(' ', status, error_class, tokens_in, tokens_out) FROM ai_invocations
+             WHERE workspace_id = {ws_id}"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(recorded, ["error schema_invalid 200 15"]);
+    Ok(())
+}
+
+#[laravel::test]
 async fn subq_and_systemone_database_constraints_are_migration_tested(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-subq-constraints").await?;
     connection(ws_id, "subq", None).await?;
@@ -716,7 +796,7 @@ async fn decision_replies_missing_typed_answers_are_schema_invalid(app: Applicat
 }
 
 #[laravel::test]
-async fn unsupported_decision_models_fall_back_to_native_snap(app: Application) -> laravel::Result<()> {
+async fn only_native_decision_models_are_asked_to_decide(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-subq-fallback").await?;
     let conn = connection(ws_id, "subq", None).await?;
     let savant = model(ws_id, conn, "subq-savant-1.4", json!(["decision"])).await?;
@@ -739,21 +819,14 @@ async fn unsupported_decision_models_fall_back_to_native_snap(app: Application) 
         status: String,
         error_class: Option<String>,
     }
-    let mut rows: Vec<Row> = with_admin_context(async move || {
-        db::query!(
-            "SELECT status, error_class FROM ai_invocations WHERE workspace_id = {ws_id} ORDER BY created_at, id"
-        )
-        .select_as()
-        .await
+    let rows: Vec<Row> = with_admin_context(async move || {
+        db::query!("SELECT status, error_class FROM ai_invocations WHERE workspace_id = {ws_id}")
+            .select_as()
+            .await
     })
     .await?;
-    rows.sort_by(|a, b| a.status.cmp(&b.status));
-    assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .any(|row| row.status == "error" && row.error_class.as_deref() == Some("unsupported"))
-    );
-    assert!(rows.iter().any(|row| row.status == "ok" && row.error_class.is_none()));
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status.as_str(), rows[0].error_class.as_deref()), ("ok", None));
     Ok(())
 }
 
@@ -768,7 +841,7 @@ async fn savant_is_not_used_as_a_snap_decision_model(app: Application) -> larave
     let result = Ai::for_workspace(ws_id, None)
         .decide(DECIDE_TASK, &decision_request())
         .await?;
-    assert_eq!(result.unwrap_err(), AiError::Unsupported);
+    assert_eq!(result.unwrap_err(), AiError::Unconfigured("decision"));
     http.assert_nothing_sent();
     Ok(())
 }
@@ -924,12 +997,8 @@ async fn subq_non_decision_model_falls_back_to_systemone_path_prefix(app: Applic
             .await
     })
     .await?;
-    assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .any(|row| row.status == "error" && row.error_class.as_deref() == Some("unsupported"))
-    );
-    assert!(rows.iter().any(|row| row.status == "ok"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].status.as_str(), rows[0].error_class.as_deref()), ("ok", None));
     Ok(())
 }
 
@@ -1083,5 +1152,130 @@ async fn typed_decision_answers_enforce_semantic_contracts(app: Application) -> 
             .all(|row| row.error_class.as_deref() == Some("schema_invalid") && row.tokens_in == Some(120))
     );
     assert_eq!(rows.iter().filter(|row| row.status == "ok").count(), 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_gemini_key_refused_as_a_bad_request_counts_as_a_bad_key(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = workspace_with_owner(&app, "ai-gemini-key").await?;
+    let conn = connection(ws_id, "gemini", None).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE ai_connections SET status = 'ok', last_tested_at = now() - interval '1 day' WHERE id = {conn}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    for (reason, error, status, tested_now) in [
+        ("FIELD_INVALID", "unsupported", "ok", false),
+        ("API_KEY_INVALID", "auth", "invalid", true),
+    ] {
+        let _http = client::fake()
+            .with(
+                "generativelanguage.googleapis.com/*",
+                client::response().status(400).json(json!({
+                    "error": {
+                        "code": 400,
+                        "status": "INVALID_ARGUMENT",
+                        "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason }],
+                    }
+                })),
+            )
+            .prevent_stray_requests();
+        let resp = app
+            .post(format!("/w/ai-gemini-key/ai/connections/{conn}/test"))
+            .acting_as(&owner)
+            .await;
+        resp.assert_status(200);
+        assert_eq!(resp.json()["error"], error);
+        assert_eq!(resp.json()["status"], status);
+        let tested: Option<bool> = with_admin_context(async move || {
+            db::query!("SELECT last_tested_at > now() - interval '1 hour' FROM ai_connections WHERE id = {conn}")
+                .scalar()
+                .await
+        })
+        .await?;
+        assert_eq!(tested, Some(tested_now), "{reason}");
+
+        // A planner call shares a budget and is sent once; it reads the same reason.
+        let budget = RequestBudget::new(1, std::time::Duration::from_secs(5));
+        let target = ProviderTarget {
+            kind: AiProviderKind::Gemini,
+            base_url: "https://generativelanguage.googleapis.com/v1beta",
+            api_key: FAKE_KEY,
+            model_id: "gemini-2.5-flash",
+            supports_json_schema: true,
+            max_http_attempts: 1,
+            budget: Some(&budget),
+        };
+        let reply = providers::complete(&target, &AiRequest::new("Plan.").text("Hi")).await;
+        assert_eq!(reply.unwrap_err().class(), error);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_model_is_only_chosen_for_work_its_provider_can_do(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = workspace_with_owner(&app, "ai-serves").await?;
+    let conn = connection(ws_id, "subq", None).await?;
+    let everything = json!(["text", "vision", "decision"]);
+    let snap = model(ws_id, conn, "subq-snap-1.3", everything.clone()).await?;
+    let savant = model(ws_id, conn, "subq-savant-1.4", everything).await?;
+    for (path, model_ids, refused) in [
+        ("defaults/vision", vec![savant, snap], Some(("subq-snap-1.3", "vision"))),
+        ("defaults/text", vec![snap], Some(("subq-snap-1.3", "text"))),
+        (
+            "defaults/decision",
+            vec![snap, savant],
+            Some(("subq-savant-1.4", "decision")),
+        ),
+        (
+            "tasks/statement_extraction",
+            vec![snap],
+            Some(("subq-snap-1.3", "vision")),
+        ),
+        ("defaults/vision", vec![savant], None),
+        ("defaults/decision", vec![snap], None),
+    ] {
+        let resp = app
+            .put(format!("/w/ai-serves/ai/{path}"))
+            .acting_as(&owner)
+            .json(json!({ "model_ids": model_ids }))
+            .await;
+        let Some((name, capability)) = refused else {
+            assert_eq!(resp.status(), 200, "{path}");
+            continue;
+        };
+        assert_eq!(resp.status(), 422, "{path}");
+        assert_eq!(
+            resp.json()["message"],
+            format!(
+                "{name} cannot be chosen for {capability}: the model must be enabled and declare {capability}, \
+                 and its provider must be able to do that work."
+            )
+        );
+    }
+
+    let settings = app.get("/w/ai-serves/ai").acting_as(&owner).await.json();
+    for (id, servable) in [
+        (snap, json!(["image_generation", "decision", "embeddings"])),
+        (savant, json!(["text", "vision", "image_generation", "embeddings"])),
+    ] {
+        let models = settings["models"].as_array().unwrap();
+        let model = models.iter().find(|model| model["id"] == json!(id)).unwrap();
+        assert_eq!(model["servable_capabilities"], servable);
+    }
+
+    let ai = Ai::for_workspace(ws_id, None);
+    assert!(ai.has_candidate(STATEMENT_EXTRACTION).await?);
+    assert!(AiCapabilities::for_workspace(ws_id).await?.vision);
+    set_default(ws_id, "vision", &[snap]).await?;
+    assert!(!ai.has_candidate(STATEMENT_EXTRACTION).await?);
+    assert!(!AiCapabilities::for_workspace(ws_id).await?.vision);
+    set_default(ws_id, "vision", &[snap, savant]).await?;
+    assert!(AiCapabilities::for_workspace(ws_id).await?.vision);
     Ok(())
 }

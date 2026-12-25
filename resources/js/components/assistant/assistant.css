@@ -557,7 +557,7 @@
     padding-top: 8px;
     border-top: 1px solid var(--rule);
 }
-.ba-card-actions .ba-card-btn {
+:is(.ba-card-actions, .ba-panel) .ba-card-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -577,12 +577,17 @@
         border-color 120ms ease,
         opacity 120ms ease;
 }
-.ba-card-actions .ba-card-btn:hover:not(:disabled) {
+:is(.ba-card-actions, .ba-panel) .ba-card-btn:hover:not(:disabled) {
     border-color: var(--accent);
 }
-.ba-card-actions .ba-card-btn:disabled {
+:is(.ba-card-actions, .ba-panel) .ba-card-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+}
+:is(.ba-card-actions, .ba-panel) .ba-primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--paper);
 }
 .ba-workflow-steps {
     list-style: none;
@@ -605,6 +610,9 @@
 .ba-workflow-step small {
     color: var(--muted);
 }
+.ba-workflow-step .ba-task-badge {
+    background: var(--paper);
+}
 .ba-wf-status {
     font-size: 11.5px;
     font-weight: 600;
@@ -616,8 +624,8 @@
     border-color: color-mix(in srgb, #0f766e 35%, var(--rule));
 }
 .ba-wf-failed {
-    color: #b45309;
-    border-color: color-mix(in srgb, #b45309 35%, var(--rule));
+    color: #af2141;
+    border-color: color-mix(in srgb, #af2141 35%, var(--rule));
 }
 .ba-wf-cancelled,
 .ba-wf-skipped {
@@ -707,11 +715,13 @@
 .ba-history:has(.ba-review) {
     max-height: 60dvh;
 }
-.ba-actions button:hover:not(:disabled) {
+.ba-actions button:hover:not(:disabled),
+.ba-box .ba-primary:hover:not(:disabled) {
     text-decoration: underline;
     text-underline-offset: 3px;
 }
-.ba-actions button:focus-visible {
+.ba-actions button:focus-visible,
+.ba-box .ba-primary:focus-visible {
     outline-color: currentColor;
     outline-offset: -4px;
 }
@@ -757,7 +767,7 @@
 .ba-saved-section {
     margin-top: 6px;
     padding-top: 6px;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--rule);
 }
 
 .ba-section-label {
@@ -774,9 +784,9 @@
     min-height: 32px;
     padding: 4px 8px;
     border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--background);
-    color: var(--foreground);
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    color: var(--ink);
     font-size: 12px;
 }
 
@@ -792,8 +802,8 @@
     gap: 6px;
     padding: 6px 8px;
     border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--background);
+    border: 1px solid var(--rule);
+    background: var(--paper);
 }
 
 .ba-remember-fields {
@@ -818,8 +828,8 @@
     gap: 4px;
     padding: 8px 10px;
     border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--background);
+    border: 1px solid var(--rule);
+    background: var(--paper);
 }
 
 .ba-task-badge {
@@ -828,7 +838,7 @@
     padding: 2px 7px;
     border-radius: 999px;
     text-transform: capitalize;
-    background: color-mix(in oklch, var(--foreground) 8%, transparent);
+    background: color-mix(in oklch, var(--ink) 8%, transparent);
 }
 
 .ba-task-completed {
@@ -845,6 +855,18 @@
 .ba-task-failed {
     color: var(--color-red-700, #b91c1c);
     background: color-mix(in oklch, #b91c1c 12%, transparent);
+}
+
+.dark :is(.ba-wf-done, .ba-wf-completed, .ba-task-completed) {
+    color: #9ddfd6;
+}
+
+.dark :is(.ba-task-running, .ba-task-queued) {
+    color: var(--accent);
+}
+
+.dark :is(.ba-wf-failed, .ba-task-failed) {
+    color: #ffadba;
 }
 
 @media (max-width: 540px) {

@@ -1,13 +1,22 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+    approveDiscardDraftJournal,
+    approveDraftJournalPreview,
     cancelQuestion,
     checkedActivity,
     metric,
+    previewDiscardDraftJournal,
+    previewDraftJournal,
     questionView,
+    readActivity,
     readQuestion,
+    runExploratoryQuery,
+    runWorkflow,
     runnableOperations,
     sourcePath,
+    submitReview,
     type ActivityRequest,
+    type ServerReview,
 } from './activity';
 import { parseReply } from './catalog';
 import {
@@ -575,6 +584,181 @@ describe('Books activity', () => {
         }
     });
 
+    it('offers the operations it knows when the server names every eligible one', async () => {
+        const known = [
+            'ledger.account_activity',
+            'accounts.category_activity',
+            'reports.profit_and_loss',
+            'ledger.largest_expense',
+            'ledger.largest_journal',
+            'analysis.compare',
+            'analysis.breakdown',
+            'codemode.query',
+        ];
+        const exceptions = ['statement_lines', 'duplicates', 'staged_missing', 'stale_proposals'];
+        const operations = [...known, ...exceptions.map((name) => `exceptions.${name}`)];
+        const read = { thread: req.thread, turn: req.turn, message: { kind: 'question' as const, question: 'total' } };
+        const signal = new AbortController().signal;
+        const choose = { kind: 'choose', missing: ['operation'], operations, candidates: [] };
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        fetch.mockResolvedValueOnce(Response.json({ ...response, result: choose }));
+        expect(await readQuestion('demo', read, signal)).toEqual({ pending: { ...choose, operations: known } });
+    });
+
+    it('stops a plan whose finished step holds a result this page cannot show', async () => {
+        const good = { ...result, scope: crypto.randomUUID() };
+        const step = { status: 'done', elapsed_ms: 5 };
+        const [compare, breakdown] = ['analysis.compare', 'analysis.breakdown'];
+        const request = {
+            thread: req.thread,
+            turn: req.turn,
+            started: true,
+            steps: [compare, breakdown].map((operation) => ({
+                operation,
+                label: operation,
+                metric_version: 1 as const,
+            })),
+        };
+        const run = async (first: unknown) => {
+            using fetch = vi.spyOn(globalThis, 'fetch');
+            const steps = [
+                { ...step, index: 0, operation: compare, result: first },
+                { ...step, index: 1, operation: breakdown, result: good },
+            ];
+            fetch.mockResolvedValueOnce(
+                Response.json({ ...response, result: { kind: 'workflow', status: 'completed', steps } }),
+            );
+            return runWorkflow('demo', request, new AbortController().signal);
+        };
+        const stopped = await run({ ...result, forecast: '1' });
+        expect(stopped.readings).toEqual([good]);
+        expect(stopped.workflow?.status).toBe('failed');
+        expect(stopped.workflow?.steps.map((s) => [s.status, s.reason])).toEqual([
+            ['failed', 'Books returned a result this page can’t show. Reload and try again.'],
+            ['done', undefined],
+        ]);
+        const completed = await run(result);
+        expect(completed.readings).toEqual([result, good]);
+        expect(completed.workflow?.status).toBe('completed');
+        expect(completed.workflow?.steps.map((s) => s.status)).toEqual(['done', 'done']);
+    });
+
+    it('says where to start when no named activity can start from a picker', async () => {
+        const [account, compare, breakdown] = ['ledger.account_activity', 'analysis.compare', 'analysis.breakdown'];
+        const start = { error: 'Run an activity first, then press Compare or Break down on its card.', fallback: true };
+        const plan = { error: 'Open Explore ledger to choose what to add up.', fallback: true };
+        const message = { kind: 'question' as const, question: 'Compare periods and show breakdown' };
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        for (const [operations, reply] of [
+            [[compare, breakdown], start],
+            [[compare, 'codemode.query'], start],
+            [[compare, 'exceptions.duplicates'], start],
+            [['codemode.query'], plan],
+            [[account, compare], undefined],
+        ] as const) {
+            const choose = { kind: 'choose', missing: ['operation'], operations, candidates: [] };
+            fetch.mockResolvedValueOnce(Response.json({ ...response, result: choose }));
+            const request = { thread: req.thread, turn: req.turn, message };
+            expect(await readQuestion('demo', request, new AbortController().signal)).toEqual(
+                reply ?? { pending: choose },
+            );
+        }
+    });
+
+    it('says where to start an operation that needs a result or a query plan', async () => {
+        const result = 'Run an activity first, then press Compare or Break down on its card.';
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        for (const [operation, missing, error] of [
+            ['analysis.compare', 'scope', result],
+            ['analysis.breakdown', 'scope', result],
+            ['codemode.query', 'plan', 'Open Explore ledger to choose what to add up.'],
+        ]) {
+            const choose = { kind: 'choose', operation, draft: id, missing: [missing], candidates: [] };
+            for (const expected of [undefined, operation]) {
+                fetch.mockResolvedValueOnce(Response.json({ ...response, result: choose }));
+                const message = { kind: 'operation' as const, operation, metric_version: 1 as const, fields: {} };
+                const request = { thread: req.thread, turn: req.turn, expected, message };
+                expect(await readQuestion('demo', request, new AbortController().signal)).toEqual({
+                    error,
+                    fallback: true,
+                });
+            }
+        }
+    });
+
+    it('says why Books has no answer, and offers guided chat', async () => {
+        const plain = 'Books couldn’t verify this request.';
+        const start = 'Run an activity first, then press Compare or Break down on its card.';
+        const words = ['Makati branch', 'approved'];
+        const named = 'Books can’t use these words: “Makati branch”, “approved”. Ask again without them.';
+        const lost = { error: 'You no longer have access to this activity.' };
+        const operation = 'analysis.compare';
+        const typed = { kind: 'question' as const, question: 'Compare periods' };
+        const chosen = { kind: 'operation' as const, operation, metric_version: 1 as const, fields: {} };
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        for (const [refusal, reply] of [
+            [{ kind: 'unavailable' }, { error: plain, fallback: true }],
+            [
+                { kind: 'unavailable', reason: 'needs_result' },
+                { error: start, fallback: true },
+            ],
+            [
+                { kind: 'unavailable', reason: 'not_covered', words },
+                { error: named, fallback: true },
+            ],
+            [
+                { kind: 'unavailable', reason: 'not_covered' },
+                { error: plain, fallback: true },
+            ],
+            [
+                { kind: 'unavailable', reason: 'at_capacity', words },
+                { error: plain, fallback: true },
+            ],
+            [{ kind: 'unavailable', reason: 'needs_result', plan: 1 }, { error: plain }],
+            [{ kind: 'denied' }, lost],
+            [{ kind: 'denied', reason: 'not_covered', words }, lost],
+        ]) {
+            for (const [message, expected] of [[typed], [chosen, operation]] as const) {
+                fetch.mockResolvedValueOnce(Response.json({ ...response, result: refusal }));
+                const request = { thread: req.thread, turn: req.turn, message, expected };
+                expect(await readQuestion('demo', request, new AbortController().signal)).toEqual(reply);
+            }
+        }
+    });
+
+    const general = 'The AI provider could not answer. Try again.';
+    it.each([
+        ['unconfigured', 'Ask an admin to set a default text model in AI settings.'],
+        ['auth', 'Ask an admin to check the AI connection.'],
+        [
+            'key_unreadable',
+            'Books can’t read the saved AI key. Ask an owner or admin to enter it again in AI settings.',
+        ],
+        ['rate_limited', 'The AI provider is busy. Try again shortly.'],
+        ['timeout', general],
+        ['unreachable', general],
+        ['blocked_url', general],
+        ['schema_invalid', general],
+        ['truncated', 'The AI model stopped before the answer was complete. Ask for a shorter answer.'],
+        ['refused', 'The AI model declined this request. Try asking it in another way.'],
+        ['unsupported', general],
+        ['budget', 'The workspace AI budget is exhausted.'],
+        ['provider', general],
+        ['planning_off', 'Books can’t work out this question here. Choose an activity in guided chat.'],
+        ['not_released', 'This activity isn’t available here. Choose another one in guided chat.'],
+        ['not_supported', 'Books can’t do this from a question. Ask for one total or report instead.'],
+        ['not_understood', 'Books didn’t understand this question. Try asking it in another way.'],
+        ['needs_result', 'Run an activity first, then press Compare or Break down on its card.'],
+        ['not_covered', 'Books can’t use these words: “approved”. Ask again without them.'],
+    ])('says what to do next when a typed question has no answer: %s', async (reason, error) => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        const words = reason === 'not_covered' ? ['approved'] : undefined;
+        fetch.mockResolvedValueOnce(Response.json({ ...response, result: { kind: 'unavailable', reason, words } }));
+        const message = { kind: 'question' as const, question: 'Approved activity' };
+        const request = { thread: req.thread, turn: req.turn, message };
+        expect(await readQuestion('demo', request, new AbortController().signal)).toEqual({ error, fallback: true });
+    });
+
     it('falls back cleanly when the server returns an unrendered future operation', async () => {
         const draft = crypto.randomUUID();
         const fetch = vi
@@ -737,7 +921,16 @@ describe('Books activity', () => {
         ).not.toThrow();
     });
 
-    it('accepts free-form codemode.query query_result responses in readQuestion', async () => {
+    const filters = {
+        account_types: ['expense'],
+        transaction_types: ['pay_out'],
+        account_filter_count: 2,
+        dimension_filter_count: 0,
+    };
+    it.each([
+        ['without the filters', {}],
+        ['with the filters', filters],
+    ])('accepts free-form codemode.query query_result responses %s in readQuestion', async (_, applied) => {
         const t = enqueue(
             { ...newThread(1), draft: 'Show total debits by account type for December 2026' },
             new Map(),
@@ -797,6 +990,7 @@ describe('Books activity', () => {
                             href: `/w/manila-trading/transactions/${crypto.randomUUID()}`,
                         },
                     ],
+                    ...applied,
                 },
             }),
         );
@@ -804,10 +998,161 @@ describe('Books activity', () => {
             const reply = await ask('manila-trading', t, new AbortController().signal);
             expect(reply.error).toBeUndefined();
             expect(reply.queryResult?.card).toBe('query_result');
+            expect(reply.queryResult).toMatchObject(applied);
             expect(reply.queryResult?.rows[0]?.measure_value).toBe('178500.00');
             expect(reply.elapsed).toBe(42);
         } finally {
             post.mockRestore();
         }
+    });
+});
+
+describe('Draft journals and ledger queries', () => {
+    const review = crypto.randomUUID();
+    const query = { thread: req.thread, turn: req.turn, ...period, measure: 'net_activity' as const };
+    const explore = () => runExploratoryQuery('demo', { ...query, groupBy: ['account'] }, new AbortController().signal);
+    const preview = () => previewDraftJournal('demo', { entry_date: period.from, description: 'Rent', lines: [] });
+    const create = () => approveDraftJournalPreview('demo', review, 'nonce');
+    const previewDiscard = () => previewDiscardDraftJournal('demo', review);
+    const discard = () => approveDiscardDraftJournal('demo', review, 'nonce');
+
+    it('says when Books is busy or away in guided chat and Explore ledger', async () => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        const guided = () => readActivity('demo', req, new AbortController().signal);
+        for (const send of [guided, explore]) {
+            fetch.mockResolvedValueOnce(Response.json({ message: 'Too Many Attempts.' }, { status: 429 }));
+            expect(await send()).toEqual({ error: 'Too many requests. Try again in a minute.' });
+            fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+            expect((await send()).error).toBe('Books is temporarily unavailable.');
+        }
+    });
+    it('reads a refusal that carries a reason in guided chat and Explore ledger', async () => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        const guided = () => readActivity('demo', req, new AbortController().signal);
+        const because = { reason: 'not_covered', words: ['approved'] };
+        for (const [send, kind, error] of [
+            [guided, 'denied', 'You no longer have access to this activity.'],
+            [guided, 'unavailable', 'Books couldn’t verify this activity. Check the filters and try again.'],
+            [explore, 'denied', 'You do not have access to exploratory ledger queries.'],
+            [explore, 'unavailable', 'Exploratory ledger queries are currently unavailable.'],
+        ] as const) {
+            for (const refusal of [{ kind }, { kind, ...because }]) {
+                fetch.mockResolvedValueOnce(Response.json({ ...response, result: refusal }));
+                expect(await send()).toEqual({ error });
+            }
+        }
+    });
+    it('shows the reason that Books gives for a refusal as plain words', async () => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        for (const [send, status, fallback] of [
+            [preview, 422, 'Draft journal preview failed validation.'],
+            [create, 409, 'Preview is stale or already consumed. Request a new preview.'],
+            [create, 403, 'Assistant draft writes are disabled or unauthorized.'],
+            [create, 422, 'Books could not create this draft journal.'],
+            [previewDiscard, 409, 'Draft can no longer be discarded via assistant.'],
+            [previewDiscard, 422, 'Books could not prepare a discard preview.'],
+            [discard, 409, 'Discard review is stale or draft was modified.'],
+            [discard, 403, 'Assistant draft writes are disabled or unauthorized.'],
+            [discard, 422, 'Books could not discard this draft journal.'],
+        ] as const) {
+            fetch.mockResolvedValueOnce(Response.json({ message: 'Period locked' }, { status }));
+            expect(await send()).toEqual({ error: 'Period locked' });
+            fetch.mockResolvedValueOnce(new Response('', { status }));
+            expect(await send()).toEqual({ error: fallback });
+        }
+    });
+    it('keeps its own words when Books fails on a draft request', async () => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        for (const [send, error] of [
+            [preview, 'Books could not validate this draft journal preview.'],
+            [create, 'Books could not create this draft journal.'],
+            [previewDiscard, 'Books could not prepare a discard preview.'],
+            [discard, 'Books could not discard this draft journal.'],
+        ] as const) {
+            for (const status of [500, 503]) {
+                fetch.mockResolvedValueOnce(Response.json({ message: 'Server Error' }, { status }));
+                expect(await send()).toEqual({ error });
+            }
+        }
+    });
+    it('names a lost connection and shows the same receipt when an approval is pressed again', async () => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        const lost = 'Connection lost. Try again.';
+        const cases = [
+            [explore, lost],
+            [preview, lost],
+            [previewDiscard, lost],
+            [create, 'Connection lost. Press again to check; Books will not create it twice.'],
+            [discard, 'Connection lost. Press again to check; Books will not discard it twice.'],
+        ] as const;
+        for (const [send, error] of cases) {
+            fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+            expect(await send()).toEqual({ error });
+        }
+        for (const [send, error] of cases.slice(1)) {
+            fetch.mockResolvedValueOnce(new Response('{"kind":"draft_jour'));
+            expect(await send()).toEqual({ error });
+        }
+        const receipt = {
+            kind: 'draft_journal_receipt',
+            operation: 'journals.create_draft',
+            status: 'created_draft',
+            receipt_id: crypto.randomUUID(),
+            review_id: review,
+            journal_id: crypto.randomUUID(),
+            entry_number: 'JE-000010',
+            posted_impact: '0.00',
+            currency: 'PHP',
+            replayed: true,
+            can_discard: true,
+            href: '/w/demo/transactions/1',
+        };
+        fetch.mockResolvedValueOnce(Response.json(receipt));
+        expect(await create()).toEqual({ receipt });
+    });
+});
+
+describe('Signed out or over the limit', () => {
+    const { thread, turn } = req;
+    const { signal } = new AbortController();
+    const question = { thread, turn, message: { kind: 'question' as const, question: 'Activity' } };
+    const plan = { thread, turn, started: true, steps: [] };
+    const review = { action_id: id, nonce: 'nonce', expires_at: new Date(Date.now() + 300_000).toISOString() };
+    const query = { thread, turn, ...period, measure: 'net_activity' as const, groupBy: [] };
+    const draft = { entry_date: period.from, description: 'Rent', lines: [] };
+
+    it.each([
+        ['a question', () => readQuestion('demo', question, signal), 'You no longer have access to this activity.'],
+        ['guided chat', () => readActivity('demo', req, signal), 'You no longer have access to this activity.'],
+        ['a plan', () => runWorkflow('demo', plan, signal), 'You don’t have access to run this workflow.'],
+        [
+            'a decision',
+            () => submitReview('demo', req, review as ServerReview, 'approve', signal),
+            'Books couldn’t confirm this decision. Ask again for a new review.',
+        ],
+        [
+            'Explore ledger',
+            () => runExploratoryQuery('demo', query, signal),
+            'You do not have access to exploratory ledger queries.',
+        ],
+        [
+            'a draft preview',
+            () => previewDraftJournal('demo', draft, signal),
+            'You are not permitted to preview draft journals.',
+        ],
+        ['a draft approval', () => approveDraftJournalPreview('demo', id, 'nonce', signal), 'Server words'],
+        ['a discard preview', () => previewDiscardDraftJournal('demo', id, signal), 'Server words'],
+        ['a discard approval', () => approveDiscardDraftJournal('demo', id, 'nonce', signal), 'Server words'],
+    ])('is told apart from a missing permission by %s', async (_, send, forbidden) => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        const refused = (status: number, headers?: HeadersInit) => {
+            fetch.mockResolvedValueOnce(Response.json({ message: 'Server words' }, { status, headers }));
+            return send();
+        };
+        const signedOut = { error: 'You are signed out. Sign in again.' };
+        expect(await refused(401)).toEqual(signedOut);
+        expect(await refused(403, { 'X-CSRF-Error': 'token-mismatch' })).toEqual(signedOut);
+        expect(await refused(429)).toEqual({ error: 'Too many requests. Try again in a minute.' });
+        expect(await refused(403)).toEqual({ error: forbidden });
     });
 });

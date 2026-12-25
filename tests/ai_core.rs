@@ -1,5 +1,8 @@
-use app::ai::{Ai, AiError, AiRequest, AiTask, usage};
-use app::models::{AiCapability, User, encrypt_api_key, mask_api_key};
+use std::time::{Duration, Instant};
+
+use app::ai::providers::{self, ProviderTarget};
+use app::ai::{Ai, AiError, AiRequest, AiTask, DecisionRequest, RequestBudget, usage};
+use app::models::{AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
 use app::tenancy::with_admin_context;
 use laravel::db;
 use laravel::foundation::Application;
@@ -11,11 +14,19 @@ use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use typesafe_sdk::Question;
 
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 const CATEGORIZE: AiTask = AiTask {
     name: "transaction_category",
     capability: AiCapability::Text,
+};
+const DECIDE: AiTask = AiTask {
+    name: "transaction_decision",
+    capability: AiCapability::Decision,
 };
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -100,7 +111,10 @@ async fn external_workspace_with_model(app: &Application, slug: &str) -> laravel
     .await
 }
 
-async fn cleanup_external_fixtures(app: &Application, fixtures: [(Uuid, i64); 2]) -> laravel::Result<()> {
+async fn cleanup_external_fixtures<const N: usize>(
+    app: &Application,
+    fixtures: [(Uuid, i64); N],
+) -> laravel::Result<()> {
     app.scope(async move || {
         for (workspace_id, user_id) in fixtures {
             db::query!("DELETE FROM workspaces WHERE id = {workspace_id}")
@@ -194,6 +208,24 @@ async fn invocations(ws_id: Uuid) -> laravel::Result<Vec<InvocationRow>> {
     .await
 }
 
+async fn outcomes(ws_id: Uuid) -> laravel::Result<Vec<(String, Option<String>)>> {
+    let mut outcomes: Vec<_> = invocations(ws_id)
+        .await?
+        .into_iter()
+        .map(|row| (row.status, row.error_class))
+        .collect();
+    outcomes.sort();
+    Ok(outcomes)
+}
+
+fn failed(class: &str) -> (String, Option<String>) {
+    ("error".to_string(), Some(class.to_string()))
+}
+
+fn succeeded() -> (String, Option<String>) {
+    ("ok".to_string(), None)
+}
+
 #[laravel::test]
 async fn openai_sends_strict_json_schema_and_images_and_records_usage(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-openai").await?;
@@ -255,7 +287,7 @@ async fn openai_sends_strict_json_schema_and_images_and_records_usage(app: Appli
         .expect("suggestion");
     http.assert_sent(|request: &Request| {
         let body = request.data();
-        body["model"] == "o4-mini" && body["max_completion_tokens"] == 1024 && body.get("temperature").is_none()
+        body["model"] == "o4-mini" && body["max_completion_tokens"] == 2048 && body.get("temperature").is_none()
     });
     Ok(())
 }
@@ -346,7 +378,7 @@ async fn anthropic_forces_a_tool_call_with_the_schema(app: Application) -> larav
     assert_eq!(
         usage,
         vec![
-            ("error".to_string(), Some("schema_invalid".to_string()), Some(1024)),
+            ("error".to_string(), Some("truncated".to_string()), Some(1024)),
             ("ok".to_string(), None, Some(12)),
         ]
     );
@@ -367,6 +399,12 @@ async fn anthropic_fable_and_mythos_request_shapes_match_their_model_generation(
         ("ai-mythos52", "claude-mythos-5-2", false, false),
         ("ai-haiku55", "claude-haiku-5-5", false, true),
         ("ai-haiku45-shape", "claude-haiku-4-5", true, true),
+        ("ai-haiku35-shape", "claude-3-5-haiku-20241022", true, true),
+        ("ai-sonnet46-shape", "claude-sonnet-4-6", true, true),
+        ("ai-opus46-shape", "claude-opus-4-6", true, true),
+        ("ai-opus47-shape", "claude-opus-4-7", false, true),
+        ("ai-opus48-shape", "claude-opus-4-8", false, true),
+        ("ai-opus6-shape", "claude-opus-6", false, true),
     ] {
         let ws_id = workspace(&app, slug).await?;
         let conn = connection(ws_id, "anthropic", None, true).await?;
@@ -878,5 +916,789 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
             "rejected".to_string(),
         ]
     );
+    Ok(())
+}
+
+const MIB: usize = 1024 * 1024;
+const OPEN_ENDED_REPLY: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n";
+
+fn local_provider(base_url: &str) -> ProviderTarget<'_> {
+    ProviderTarget {
+        kind: AiProviderKind::OpenAi,
+        base_url,
+        api_key: FAKE_KEY,
+        model_id: "gpt-4.1-mini",
+        supports_json_schema: true,
+        max_http_attempts: 1,
+        budget: None,
+    }
+}
+
+/// Answers one request with `head`, then sends `chunk` after every `pause` until the client hangs
+/// up or `limit` bytes are out. The task returns how much of the body was sent.
+async fn streaming_provider(
+    head: String,
+    chunk: Vec<u8>,
+    pause: Duration,
+    limit: usize,
+) -> (String, JoinHandle<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let served = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 8192];
+        let _ = socket.read(&mut request).await;
+        socket.write_all(head.as_bytes()).await.unwrap();
+        let mut sent = 0;
+        while sent < limit && socket.write_all(&chunk).await.is_ok() {
+            sent += chunk.len();
+            tokio::time::sleep(pause).await;
+        }
+        let _ = socket.shutdown().await;
+        while socket.read(&mut request).await.is_ok_and(|read| read > 0) {}
+        sent
+    });
+    (base_url, served)
+}
+
+#[laravel::test]
+async fn a_provider_reply_is_read_only_up_to_its_size_limit(_app: Application) -> laravel::Result<()> {
+    let request = AiRequest::new("Say hello.").text("Hi").timeout(Duration::from_secs(5));
+    let spaces = vec![b' '; 64 * 1024];
+
+    let (base_url, served) =
+        streaming_provider(OPEN_ENDED_REPLY.into(), spaces.clone(), Duration::ZERO, 32 * MIB).await;
+    let listed = providers::list_models(&local_provider(&base_url)).await;
+    assert_eq!(listed.unwrap_err(), AiError::SchemaInvalid);
+    assert!(served.await.unwrap() < 8 * MIB);
+
+    let (base_url, served) = streaming_provider(OPEN_ENDED_REPLY.into(), spaces, Duration::ZERO, 32 * MIB).await;
+    let reply = providers::complete(&local_provider(&base_url), &request).await;
+    assert_eq!(reply.unwrap_err(), AiError::SchemaInvalid);
+    assert!(served.await.unwrap() < 8 * MIB);
+
+    // An announced length above the limit is refused before the body is read.
+    let announced = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        MIB + 1
+    );
+    let (base_url, _served) = streaming_provider(announced, vec![b' '], Duration::from_millis(50), MIB).await;
+    let reply = providers::complete(&local_provider(&base_url), &request).await;
+    assert_eq!(reply.unwrap_err(), AiError::SchemaInvalid);
+
+    let body = openai_reply("Hello").to_string();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    let (base_url, _served) = streaming_provider(head, body.clone().into_bytes(), Duration::ZERO, body.len()).await;
+    let reply = providers::complete(&local_provider(&base_url), &request).await?;
+    assert_eq!(reply.text, "Hello");
+    assert_eq!(reply.tokens_in, Some(1200));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reply_with_too_many_values_is_refused(_app: Application) -> laravel::Result<()> {
+    let request = AiRequest::new("Say hello.").text("Hi");
+    let target = local_provider("https://api.openai.com/v1");
+    for (lists, fits) in [(40_000, true), (60_000, false)] {
+        let extra = vec![json!([0]); lists];
+        let mut reply = openai_reply("Hello");
+        reply["extra"] = json!(extra);
+        let _http = client::fake()
+            .with("api.openai.com/v1/chat/completions", reply)
+            .with(
+                "api.openai.com/v1/models",
+                json!({ "data": [{ "id": "gpt-4.1-mini" }], "extra": extra }),
+            )
+            .prevent_stray_requests();
+
+        let replied = providers::complete(&target, &request).await.map(|reply| reply.text);
+        let listed = providers::list_models(&target).await.map(|models| models.len());
+        if fits {
+            assert_eq!((replied, listed), (Ok("Hello".to_string()), Ok(1)));
+        } else {
+            assert_eq!(
+                (replied, listed),
+                (Err(AiError::SchemaInvalid), Err(AiError::SchemaInvalid))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reply_that_arrives_slowly_ends_at_the_total_time_limit(_app: Application) -> laravel::Result<()> {
+    let request = AiRequest::new("Say hello.")
+        .text("Hi")
+        .timeout(Duration::from_millis(300));
+    for budget in [None, Some(RequestBudget::new(2, Duration::from_secs(5)))] {
+        let (base_url, _served) =
+            streaming_provider(OPEN_ENDED_REPLY.into(), vec![b' '], Duration::from_millis(50), MIB).await;
+        let target = ProviderTarget {
+            budget: budget.as_ref(),
+            ..local_provider(&base_url)
+        };
+        let started = Instant::now();
+        let reply = providers::complete(&target, &request).await;
+        assert_eq!(reply.unwrap_err(), AiError::Timeout);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    Ok(())
+}
+
+/// What a server does after it has sent its part of a reply.
+#[derive(Clone, Copy)]
+enum Then {
+    HangsUp,
+    Stalls,
+}
+
+/// Answers each connection in turn with the next of `replies`.
+async fn scripted_provider(replies: Vec<(String, Then)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for (reply, then) in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 8192];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(reply.as_bytes()).await;
+            if matches!(then, Then::HangsUp) {
+                let _ = socket.shutdown().await;
+            }
+            while socket.read(&mut request).await.is_ok_and(|read| read > 0) {}
+        }
+    });
+    base_url
+}
+
+#[laravel::test]
+async fn a_reply_that_breaks_off_is_asked_for_again(_app: Application) -> laravel::Result<()> {
+    let body = openai_reply("Hello").to_string();
+    let whole = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let half = whole[..whole.len() - body.len() / 2].to_string();
+    let whole = (whole, Then::HangsUp);
+    let broken = (half.clone(), Then::HangsUp);
+    let stalled = (half, Then::Stalls);
+    let unanswered = (String::new(), Then::HangsUp);
+
+    let request = AiRequest::new("Say hello.").text("Hi").timeout(Duration::from_secs(2));
+    let budget = RequestBudget::new(2, Duration::from_secs(5));
+    for (case, replies, budget, answer) in [
+        ("broken", vec![&broken, &whole], None, Ok("Hello")),
+        ("stalled", vec![&stalled, &whole], None, Ok("Hello")),
+        ("third attempt", vec![&broken, &unanswered, &whole], None, Ok("Hello")),
+        (
+            "out of attempts",
+            vec![&broken, &unanswered, &broken, &whole],
+            None,
+            Err(AiError::Unreachable),
+        ),
+        (
+            "budgeted",
+            vec![&broken, &whole],
+            Some(&budget),
+            Err(AiError::Unreachable),
+        ),
+    ] {
+        let base_url = scripted_provider(replies.into_iter().cloned().collect()).await;
+        let target = ProviderTarget {
+            max_http_attempts: 3,
+            budget,
+            ..local_provider(&base_url)
+        };
+        let reply = providers::complete(&target, &request).await;
+        assert_eq!(reply.map(|reply| reply.text), answer.map(str::to_string), "{case}");
+    }
+    assert_eq!(budget.http_attempts_used(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_long_model_list_is_cut_to_a_fixed_number(_app: Application) -> laravel::Result<()> {
+    let models: Vec<Value> = (0..2500).map(|n| json!({ "id": format!("model-{n}") })).collect();
+    let _http = client::fake()
+        .with("api.openai.com/v1/models", json!({ "data": models }))
+        .prevent_stray_requests();
+
+    let listed = providers::list_models(&local_provider("https://api.openai.com/v1")).await?;
+    assert_eq!(listed.len(), 2000);
+    assert_eq!(listed[1999].id, "model-1999");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cut_off_structured_reply_is_asked_again_with_twice_the_limit(app: Application) -> laravel::Result<()> {
+    for strict in [false, true] {
+        let ws_id = workspace(&app, if strict { "ai-cut-strict" } else { "ai-cut-off" }).await?;
+        let conn = connection(ws_id, "anthropic", None, true).await?;
+        let text = model(ws_id, conn, "claude-haiku-4-5", json!(["text"])).await?;
+        set_default(ws_id, "text", &[text]).await?;
+        let reply = |category: &str, stop_reason: &str| {
+            json!({
+                "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": category } }],
+                "stop_reason": stop_reason,
+                "usage": { "input_tokens": 90, "output_tokens": 12 },
+            })
+        };
+        let http = client::fake()
+            .with(
+                "api.anthropic.com/v1/messages",
+                client::sequence()
+                    .push(reply("Util", "max_tokens"))
+                    .push(reply("Utilities", "tool_use")),
+            )
+            .prevent_stray_requests();
+
+        let ai = Ai::for_workspace(ws_id, None);
+        let suggestion = if strict {
+            let budget = RequestBudget::new(2, Duration::from_secs(10));
+            ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &suggestion_request(), &budget)
+                .await?
+                .expect("suggestion")
+                .value
+        } else {
+            ai.json::<Suggestion>(CATEGORIZE, &suggestion_request())
+                .await?
+                .expect("suggestion")
+                .value
+        };
+        assert_eq!(suggestion.category, "Utilities");
+        http.assert_sent_count(2);
+        http.assert_sent(|request: &Request| request.data()["max_tokens"] == 1024);
+        http.assert_sent(|request: &Request| {
+            let body = request.data();
+            body["max_tokens"] == 2048 && body["messages"].as_array().is_some_and(|messages| messages.len() == 1)
+        });
+        assert_eq!(outcomes(ws_id).await?, vec![failed("truncated"), succeeded()]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_model_whose_reply_is_cut_off_twice_gives_way_to_the_next(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-cut-twice").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let first = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let second = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[first, second]).await?;
+
+    let mut cut_off = openai_reply(r#"{"category":"Transp"#);
+    cut_off["choices"][0]["finish_reason"] = json!("length");
+    let http = client::fake()
+        .with("api.openai.com/*", cut_off)
+        .with(
+            "api.anthropic.com/*",
+            json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": "Fees" } }] }),
+        )
+        .prevent_stray_requests();
+
+    let ai = Ai::for_workspace(ws_id, None);
+    let outcome = ai
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("suggestion");
+    assert_eq!(outcome.value.category, "Fees");
+    http.assert_sent_count(3);
+    http.assert_sent(|request: &Request| request.data()["max_completion_tokens"] == 2048);
+    http.assert_not_sent(|request: &Request| request.data().to_string().contains("JSON Schema"));
+    assert_eq!(
+        outcomes(ws_id).await?,
+        vec![failed("truncated"), failed("truncated"), succeeded()]
+    );
+
+    set_default(ws_id, "text", &[first]).await?;
+    let result = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+    assert_eq!(result.unwrap_err().class(), "truncated");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cut_off_reply_stays_the_reason_when_the_larger_request_fails(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-cut-then-failed").await?;
+    let conn = connection(ws_id, "anthropic", None, true).await?;
+    let text = model(ws_id, conn, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text]).await?;
+
+    let ai = Ai::for_workspace(ws_id, None);
+    for status in [400, 504] {
+        for strict in [false, true] {
+            let _http = client::fake()
+                .with(
+                    "api.anthropic.com/v1/messages",
+                    client::sequence()
+                        .push(json!({ "content": [], "stop_reason": "max_tokens" }))
+                        .when_empty(client::response().status(status)),
+                )
+                .prevent_stray_requests();
+            let error = if strict {
+                let budget = RequestBudget::new(2, Duration::from_secs(10));
+                ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &suggestion_request(), &budget)
+                    .await?
+                    .unwrap_err()
+            } else {
+                ai.json::<Suggestion>(CATEGORIZE, &suggestion_request())
+                    .await?
+                    .unwrap_err()
+            };
+            assert_eq!(error.class(), "truncated", "{status}, strict: {strict}");
+        }
+    }
+
+    let mut expected = vec![failed("truncated"); 4];
+    expected.extend([
+        failed("timeout"),
+        failed("timeout"),
+        failed("unsupported"),
+        failed("unsupported"),
+    ]);
+    expected.sort();
+    assert_eq!(outcomes(ws_id).await?, expected);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_empty_chat_reply_moves_on_to_the_next_model(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-empty-chat").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let first = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let second = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[first, second]).await?;
+
+    let http = client::fake()
+        .with("api.openai.com/*", openai_reply(""))
+        .with(
+            "api.anthropic.com/*",
+            json!({ "content": [{ "type": "text", "text": "Hello" }], "stop_reason": "end_turn" }),
+        )
+        .prevent_stray_requests();
+
+    let outcome = Ai::for_workspace(ws_id, None)
+        .text(CATEGORIZE, &AiRequest::new("Answer briefly.").text("Hi"))
+        .await?
+        .expect("answer");
+    assert_eq!(outcome.value, "Hello");
+    http.assert_sent_count(2);
+    http.assert_not_sent(|request: &Request| request.data().to_string().contains("JSON Schema"));
+    assert_eq!(outcomes(ws_id).await?, vec![failed("schema_invalid"), succeeded()]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_text_answer_says_whether_it_was_cut_off(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-answer-cut").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let gemini = connection(ws_id, "gemini", None, true).await?;
+    let openai = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let anthropic = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    let gemini = model(ws_id, gemini, "gemini-2.0-flash", json!(["text"])).await?;
+
+    for (model_id, stop, truncated) in [
+        (openai, "length", true),
+        (openai, "stop", false),
+        (anthropic, "max_tokens", true),
+        (anthropic, "end_turn", false),
+        (gemini, "MAX_TOKENS", true),
+        (gemini, "STOP", false),
+    ] {
+        set_default(ws_id, "text", &[model_id]).await?;
+        let http = client::fake()
+            .with(
+                "api.openai.com/*",
+                json!({ "choices": [{ "message": { "content": "1. Rent" }, "finish_reason": stop }] }),
+            )
+            .with(
+                "api.anthropic.com/*",
+                json!({ "content": [{ "type": "text", "text": "1. Rent" }], "stop_reason": stop }),
+            )
+            .with(
+                "generativelanguage.googleapis.com/*",
+                json!({ "candidates": [{ "content": { "parts": [{ "text": "1. Rent" }] }, "finishReason": stop }] }),
+            )
+            .prevent_stray_requests();
+        let outcome = Ai::for_workspace(ws_id, None)
+            .text(CATEGORIZE, &AiRequest::new("List the entries.").text("Go"))
+            .await?
+            .expect("answer");
+        assert_eq!(
+            (outcome.value.as_str(), outcome.truncated),
+            ("1. Rent", truncated),
+            "{stop}"
+        );
+        http.assert_sent_count(1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_time_limit_covers_the_wait_for_the_workspace_row(_app: Application) -> laravel::Result<()> {
+    let external_app = external_test_app().await?;
+    let (ws_id, _, text_model, user_id) = external_workspace_with_model(&external_app, "ai-row-wait").await?;
+    external_app
+        .scope(async move || {
+            set_default(ws_id, "text", &[text_model]).await?;
+            let subq = connection(ws_id, "subq", None, true).await?;
+            let snap = model(ws_id, subq, "subq-snap-1.3", json!(["decision"])).await?;
+            set_default(ws_id, "decision", &[snap]).await
+        })
+        .await?;
+
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let lock_app = external_app.clone();
+    let lock_holder = laravel::task::spawn(async move {
+        lock_app
+            .scope(async move || {
+                let conn = db::default_connection()?.outside_transaction();
+                conn.transaction(async move |tx| {
+                    db::query!(tx, "SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
+                        .statement()
+                        .await?;
+                    let _ = locked_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(())
+                })
+                .await
+            })
+            .await
+    });
+    locked_rx.await.expect("workspace lock acquired");
+
+    let limit = Duration::from_millis(300);
+    let runs = external_app.scope(async move || {
+        let http = client::fake().prevent_stray_requests();
+        let ai = Ai::for_workspace(ws_id, None).until(Instant::now() + limit);
+        let suggested = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+
+        let question = DecisionRequest::new("Electric bill").question(
+            "category",
+            Question::choice("Classify this transaction", [("utilities", None), ("rent", None)]),
+        );
+        let ai = Ai::for_workspace(ws_id, None).until(Instant::now() + limit);
+        let decided = ai.decide(DECIDE, &question).await?;
+
+        let planned = Ai::for_workspace(ws_id, None)
+            .json_strict_bounded::<Suggestion>(CATEGORIZE, &suggestion_request(), &RequestBudget::new(2, limit))
+            .await?;
+        http.assert_nothing_sent();
+        Ok::<_, laravel::Error>([suggested.err(), decided.err(), planned.err()])
+    });
+    let errors = tokio::time::timeout(Duration::from_secs(20), runs).await;
+
+    let _ = release_tx.send(());
+    lock_holder.await.expect("workspace lock holder")?;
+    let rows = external_app.scope(async move || invocations(ws_id).await).await?;
+    cleanup_external_fixtures(&external_app, [(ws_id, user_id)]).await?;
+
+    let errors = errors.expect("every run ends while the row is locked")?;
+    assert_eq!(errors, [const { Some(AiError::Timeout) }; 3]);
+    assert!(rows.is_empty(), "{rows:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_reply_is_not_repeated_and_the_next_model_answers(app: Application) -> laravel::Result<()> {
+    for (slug, kind, model_id, reply, class, tokens_in) in [
+        (
+            "ai-refused-anthropic",
+            "anthropic",
+            "claude-haiku-4-5",
+            json!({ "content": [], "stop_reason": "refusal", "usage": { "input_tokens": 90, "output_tokens": 3 } }),
+            "refused",
+            Some(90),
+        ),
+        (
+            "ai-refused-openai",
+            "openai",
+            "gpt-4.1-mini",
+            json!({
+                "choices": [{ "message": { "content": null, "refusal": "I can't help with that." }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 90, "completion_tokens": 3 },
+            }),
+            "refused",
+            Some(90),
+        ),
+        (
+            "ai-filtered-openai",
+            "openai",
+            "gpt-4.1-mini",
+            json!({
+                "choices": [{ "message": { "content": "{\"category\":" }, "finish_reason": "content_filter" }],
+                "usage": { "prompt_tokens": 90, "completion_tokens": 3 },
+            }),
+            "refused",
+            Some(90),
+        ),
+        (
+            "ai-blocked-gemini",
+            "gemini",
+            "gemini-2.0-flash",
+            json!({ "promptFeedback": { "blockReason": "SAFETY" }, "usageMetadata": { "promptTokenCount": 90 } }),
+            "refused",
+            Some(90),
+        ),
+        (
+            "ai-stopped-gemini",
+            "gemini",
+            "gemini-2.0-flash",
+            json!({ "candidates": [{ "finishReason": "SAFETY" }], "usageMetadata": { "promptTokenCount": 90 } }),
+            "refused",
+            Some(90),
+        ),
+        (
+            "ai-error-openai",
+            "openai",
+            "gpt-4.1-mini",
+            json!({ "error": { "code": 502, "message": "The upstream model failed" } }),
+            "provider",
+            None,
+        ),
+        (
+            "ai-limited-openai",
+            "openai",
+            "gpt-4.1-mini",
+            json!({ "error": { "code": 429, "message": "Too many requests" } }),
+            "rate_limited",
+            None,
+        ),
+        (
+            "ai-uncoded-openai",
+            "openai",
+            "gpt-4.1-mini",
+            json!({ "error": { "code": "overloaded", "message": "Try again later" } }),
+            "provider",
+            None,
+        ),
+    ] {
+        let ws_id = workspace(&app, slug).await?;
+        let first = connection(ws_id, kind, None, true).await?;
+        let backup = connection(ws_id, "openai_compatible", Some("https://backup.example.test/v1"), true).await?;
+        let first = model(ws_id, first, model_id, json!(["text"])).await?;
+        let backup = model(ws_id, backup, "backup-model", json!(["text"])).await?;
+        set_default(ws_id, "text", &[first, backup]).await?;
+
+        let http = client::fake()
+            .with("api.anthropic.com/*", reply.clone())
+            .with("api.openai.com/*", reply.clone())
+            .with("generativelanguage.googleapis.com/*", reply)
+            .with("backup.example.test/*", openai_reply(r#"{"category":"Fees"}"#))
+            .prevent_stray_requests();
+        let outcome = Ai::for_workspace(ws_id, None)
+            .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+            .await?
+            .expect("suggestion");
+        assert_eq!(outcome.model_label, "openai_compatible · backup-model", "{slug}");
+        http.assert_sent_count(2);
+
+        let rows = invocations(ws_id).await?;
+        assert_eq!(rows.len(), 2, "{slug}");
+        let refused = rows.iter().find(|row| row.status == "error").expect("first attempt");
+        assert_eq!(refused.error_class.as_deref(), Some(class), "{slug}");
+        assert_eq!(refused.tokens_in, tokens_in, "{slug}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_key_that_cannot_be_decrypted_is_passed_over_without_using_the_cap(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-unreadable-key").await?;
+    let unreadable = connection(ws_id, "subq", None, true).await?;
+    let good = connection(ws_id, "openai", None, true).await?;
+    let savant = model(ws_id, unreadable, "subq-savant-1.4", json!(["text"])).await?;
+    let snap = model(ws_id, unreadable, "subq-snap-1.3", json!(["decision"])).await?;
+    let backup = model(ws_id, good, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[savant]).await?;
+    set_default(ws_id, "decision", &[snap]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_connections SET api_key_encrypted = 'not-a-sealed-value' WHERE id = {unreadable}")
+            .update()
+            .await?;
+        db::query!("UPDATE workspaces SET ai_monthly_request_cap = 1 WHERE id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+
+    let http = client::fake()
+        .with("api.openai.com/*", openai_reply(r#"{"category":"Fees"}"#))
+        .prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    let question = DecisionRequest::new("Electric bill").question(
+        "category",
+        Question::choice("Classify this transaction", [("utilities", None), ("rent", None)]),
+    );
+    let budget = RequestBudget::new(2, Duration::from_secs(10));
+    for error in [
+        ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?.err(),
+        ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &suggestion_request(), &budget)
+            .await?
+            .err(),
+        ai.decide(DECIDE, &question).await?.err(),
+    ] {
+        assert_eq!(error.expect("no usable key").class(), "key_unreadable");
+    }
+    http.assert_nothing_sent();
+
+    set_default(ws_id, "text", &[savant, backup]).await?;
+    let outcome = ai
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("suggestion");
+    assert_eq!(outcome.model_label, "openai · gpt-4.1-mini");
+    http.assert_sent_count(1);
+    assert_eq!(outcomes(ws_id).await?, vec![succeeded()]);
+
+    // The planner has no other model to turn to here, so it asks the busy one again.
+    set_default(ws_id, "text", &[backup, savant]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_monthly_request_cap = 3 WHERE id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let http = client::fake()
+        .with(
+            "api.openai.com/*",
+            client::sequence()
+                .push(client::response().status(503))
+                .push(openai_reply(r#"{"category":"Fees"}"#)),
+        )
+        .prevent_stray_requests();
+    let budget = RequestBudget::new(2, Duration::from_secs(10));
+    ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &suggestion_request(), &budget)
+        .await?
+        .expect("suggestion");
+    http.assert_sent_count(2);
+
+    let status: Option<String> = with_admin_context(async move || {
+        db::query!("SELECT status FROM ai_connections WHERE id = {unreadable}")
+            .scalar()
+            .await
+    })
+    .await?;
+    assert_eq!(status.as_deref(), Some("untested"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_error_of_a_model_that_was_asked_comes_before_an_unreadable_key(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-busy-then-unreadable").await?;
+    let good = connection(ws_id, "subq", None, true).await?;
+    let unreadable = connection(ws_id, "subq", None, true).await?;
+    for (capability, model_id) in [("text", "subq-savant-1.4"), ("decision", "subq-snap-1.3")] {
+        let asked = model(ws_id, good, model_id, json!([capability])).await?;
+        let passed_over = model(ws_id, unreadable, model_id, json!([capability])).await?;
+        set_default(ws_id, capability, &[asked, passed_over]).await?;
+    }
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_connections SET api_key_encrypted = 'not-a-sealed-value' WHERE id = {unreadable}")
+            .update()
+            .await
+    })
+    .await?;
+
+    let _http = client::fake().with("api.subq.ai/*", 503).prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    let question = DecisionRequest::new("Electric bill").question(
+        "category",
+        Question::choice("Classify this transaction", [("utilities", None), ("rent", None)]),
+    );
+    let budget = RequestBudget::new(2, Duration::from_secs(10));
+    for error in [
+        ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?.err(),
+        ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &suggestion_request(), &budget)
+            .await?
+            .err(),
+        ai.decide(DECIDE, &question).await?.err(),
+    ] {
+        assert_eq!(error, Some(AiError::Provider(503)));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn chat_raises_the_token_limit_only_for_models_that_think_first(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-thinking-chat").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    for (model_id, limit) in [("gpt-5", 2048), ("gpt-4.1-mini", 1024)] {
+        let text = model(ws_id, openai, model_id, json!(["text"])).await?;
+        set_default(ws_id, "text", &[text]).await?;
+        let http = client::fake()
+            .with("api.openai.com/*", openai_reply("Hello"))
+            .prevent_stray_requests();
+        Ai::for_workspace(ws_id, None)
+            .text(CATEGORIZE, &AiRequest::new("Answer briefly.").text("Hi"))
+            .await?
+            .expect("answer");
+        http.assert_sent(|request: &Request| {
+            let body = request.data();
+            body["model"] == model_id
+                && body["max_completion_tokens"] == limit
+                && body.get("reasoning_effort").is_none()
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn models_that_think_by_default_are_recognised_by_provider_and_id() {
+    for (kind, model_id, thinks) in [
+        (AiProviderKind::Anthropic, "claude-haiku-5-5", true),
+        (AiProviderKind::Anthropic, "claude-sonnet-5-5", true),
+        (AiProviderKind::Anthropic, "claude-opus-6", true),
+        (AiProviderKind::Anthropic, "claude-haiku-4-5", false),
+        (AiProviderKind::Anthropic, "claude-opus-4-8", false),
+        (AiProviderKind::Gemini, "gemini-2.5-flash", true),
+        (AiProviderKind::Gemini, "models/gemini-3-pro-preview", true),
+        (AiProviderKind::Gemini, "gemini-2.0-flash", false),
+        (AiProviderKind::OpenAiCompatible, "openai/gpt-5-mini", true),
+        (AiProviderKind::OpenAiCompatible, "openai/gpt-4.1-mini", false),
+        (AiProviderKind::OpenAi, "gpt-5-mini", true),
+        (AiProviderKind::OpenAi, "gpt-5-chat-latest", false),
+        (AiProviderKind::SubQ, "subq-savant-1.4", true),
+        (AiProviderKind::SubQ, "subq-snap-1.3", false),
+    ] {
+        assert_eq!(providers::thinks_by_default(kind, model_id), thinks, "{model_id}");
+    }
+
+    // Thinking first does not put a model in the slower families that the planner gives more time.
+    for (kind, model_id) in [
+        (AiProviderKind::Anthropic, "claude-haiku-5-5"),
+        (AiProviderKind::Gemini, "gemini-2.5-flash"),
+        (AiProviderKind::OpenAiCompatible, "openai/gpt-5-mini"),
+    ] {
+        assert!(!providers::is_reasoning_model(kind, model_id), "{model_id}");
+    }
+}
+
+#[laravel::test]
+async fn a_redirect_from_a_provider_is_not_followed(_app: Application) -> laravel::Result<()> {
+    let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let head = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://{}/v1/messages\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        elsewhere.local_addr().unwrap()
+    );
+    let (base_url, _served) = streaming_provider(head, Vec::new(), Duration::ZERO, 0).await;
+    let target = ProviderTarget {
+        kind: AiProviderKind::Anthropic,
+        model_id: "claude-haiku-4-5",
+        ..local_provider(&base_url)
+    };
+
+    let request = AiRequest::new("Say hello.").text("Hi").timeout(Duration::from_secs(2));
+    let reply = providers::complete(&target, &request).await;
+    assert_eq!(reply.unwrap_err(), AiError::Provider(307));
+    let visitor = tokio::time::timeout(Duration::from_millis(200), elsewhere.accept()).await;
+    assert!(visitor.is_err());
     Ok(())
 }

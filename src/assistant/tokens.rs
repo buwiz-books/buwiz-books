@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::attachments::{Snapshot, decode_images, validate_snapshots};
 use super::periods::{Calendar, Period, Range, valid_ranges};
-use super::tmp::{Parameter, TokenKind, books_registry};
+use super::tmp::{Operation, Parameter, Registry, TokenKind};
 use crate::accounting::{LedgerQueryFilter, PHILIPPINES};
 use crate::models::WorkspaceRole;
 use crate::tenancy::WorkspaceContext;
@@ -91,25 +91,33 @@ pub struct Binding {
     pub(crate) field: String,
 }
 
+pub(crate) fn check_range_count(count: usize, op: &Operation) -> laravel::Result<()> {
+    let limit = op.limits.max_ranges;
+    if count > limit {
+        laravel::abort!(422, "Too many date ranges: this field accepts at most {limit}")
+    }
+    Ok(())
+}
+
 impl Binding {
-    pub fn parameter(&self, role: WorkspaceRole, kind: TokenKind) -> laravel::Result<&'static Parameter> {
-        let Some(op) = books_registry()
-            .previews_for_role(role)
-            .find(|op| op.id == self.operation)
-        else {
+    fn operation<'a>(&self, registry: &'a Registry, role: WorkspaceRole) -> laravel::Result<&'a Operation> {
+        let Some(op) = registry.fillable_for_role(role).find(|op| op.id == self.operation) else {
             laravel::abort!(403, "Operation unavailable")
         };
+        Ok(op)
+    }
+
+    pub fn parameter<'a>(
+        &self,
+        registry: &'a Registry,
+        role: WorkspaceRole,
+        kind: TokenKind,
+    ) -> laravel::Result<&'a Parameter> {
+        let op = self.operation(registry, role)?;
         let Some(p) = op.parameters.iter().find(|p| p.name == self.field && p.kind == kind) else {
             laravel::abort!(422, "Invalid operation field")
         };
         Ok(p)
-    }
-}
-
-pub fn range_limit(operation: &str) -> usize {
-    match operation {
-        "ledger.account_activity" | "accounts.category_activity" => super::periods::MAX_RANGES,
-        _ => 1,
     }
 }
 
@@ -160,9 +168,10 @@ fn check_text(text: &str) -> laravel::Result<()> {
     Ok(())
 }
 
-pub struct Resolver {
+pub struct Resolver<'a> {
     pub context: WorkspaceContext,
     pub calendar: Calendar,
+    pub registry: &'a Registry,
     pub binding: Option<Binding>,
 }
 
@@ -171,10 +180,10 @@ pub(crate) trait TokenResolver {
     async fn resolve(&self, token: Token) -> laravel::Result<Resolution>;
 }
 
-impl TokenResolver for Resolver {
+impl TokenResolver for Resolver<'_> {
     async fn candidates(&self, input: Completion) -> laravel::Result<Vec<Candidate>> {
         if let Some(binding) = &self.binding {
-            binding.parameter(self.context.role, input.kind)?;
+            binding.parameter(self.registry, self.context.role, input.kind)?;
         }
         let query = input.query.as_deref().unwrap_or_default().trim();
         check_text(query)?;
@@ -206,7 +215,7 @@ impl TokenResolver for Resolver {
         let parameter = self
             .binding
             .as_ref()
-            .map(|b| b.parameter(self.context.role, kind))
+            .map(|b| b.parameter(self.registry, self.context.role, kind))
             .transpose()?;
         let (kind, lookup) = match token {
             Token::Account(v) => (K::Account, v),
@@ -220,12 +229,8 @@ impl TokenResolver for Resolver {
                 let Some(ranges) = period.resolve(self.calendar) else {
                     laravel::abort!(422, "Invalid, overlapping or excessive period")
                 };
-                if self
-                    .binding
-                    .as_ref()
-                    .is_some_and(|b| ranges.len() > range_limit(&b.operation))
-                {
-                    laravel::abort!(422, "This field accepts only one date range")
+                if let Some(binding) = &self.binding {
+                    check_range_count(ranges.len(), binding.operation(self.registry, self.context.role)?)?;
                 }
                 let label = match ranges.as_slice() {
                     [r] if r.from == r.to => r.from.to_string(),
@@ -317,7 +322,7 @@ impl TokenResolver for Resolver {
     }
 }
 
-impl Resolver {
+impl Resolver<'_> {
     async fn records(
         &self,
         kind: TokenKind,

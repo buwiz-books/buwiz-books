@@ -1,10 +1,13 @@
+use app::accounting::journal::{CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
 use app::models::{User, Workspace, WorkspaceRole};
 use app::seeders::seed_demo_workspaces;
 use app::tenancy::{with_admin_context, with_assistant_readonly_context, with_workspace_context};
 use laravel::{
     db,
     foundation::Application,
+    numeric::Decimal,
     str::{self, Uuid},
+    time::civil::Date,
 };
 
 async fn demo_workspaces() -> laravel::Result<(User, Workspace, Workspace)> {
@@ -160,6 +163,16 @@ async fn assistant_ro_posted_ledger_lines_returns_workspace_posted_rows_for_perm
     Ok(())
 }
 
+/// Counts the lines of a journal that the assistant can read.
+async fn visible_lines(ws_id: Uuid, uid: i64, journal_id: Uuid) -> laravel::Result<Option<i64>> {
+    with_assistant_readonly_context(ws_id, uid, WorkspaceRole::Owner, 3_000, async move |_| {
+        db::query!("SELECT COUNT(*)::bigint FROM posted_ledger_lines WHERE journal_header_id = {journal_id}")
+            .scalar()
+            .await
+    })
+    .await
+}
+
 #[laravel::test]
 async fn assistant_ro_excludes_draft_and_void_journals(_app: Application) -> laravel::Result<()> {
     let (user, manila, _) = demo_workspaces().await?;
@@ -205,19 +218,53 @@ async fn assistant_ro_excludes_draft_and_void_journals(_app: Application) -> lar
     })
     .await?;
 
-    let draft_visible: i64 =
-        with_assistant_readonly_context(ws_id, uid, WorkspaceRole::Owner, 3_000, async move |_| {
-            let c: Option<i64> = db::query!(
-                "SELECT COUNT(*)::bigint FROM posted_ledger_lines WHERE journal_header_id = {draft_header_id}"
-            )
-            .scalar()
-            .await?;
-            Ok(c.unwrap_or(0))
-        })
-        .await?;
     assert_eq!(
-        draft_visible, 0,
+        visible_lines(ws_id, uid, draft_header_id).await?,
+        Some(0),
         "draft journals must not appear in posted_ledger_lines"
+    );
+
+    let journal_id = with_workspace_context(ws_id, Some(uid), WorkspaceRole::Owner, async move |_| {
+        let account_id: Uuid = db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND is_active LIMIT 1")
+            .scalar()
+            .await?
+            .expect("workspace has an account");
+        let line = |debit: i64, credit: i64| JournalLineInput {
+            account_id,
+            description: None,
+            debit: Decimal::from(debit),
+            credit: Decimal::from(credit),
+            party_id: None,
+            tax_code_id: None,
+            dimension_id: None,
+        };
+        let input = CreateJournalInput {
+            entry_date: Date::constant(2026, 12, 10),
+            transaction_type: TransactionKind::Journal,
+            description: "Entry to void".to_string(),
+            reference: None,
+            currency_code: "PHP".to_string(),
+            exchange_rate: None,
+            party_id: None,
+            idempotency_key: None,
+            lines: vec![line(75, 0), line(0, 75)],
+        };
+        Ok(JournalService::create_journal(ws_id, "PHP", uid, input, true)
+            .await?
+            .header
+            .id)
+    })
+    .await?;
+    assert_eq!(visible_lines(ws_id, uid, journal_id).await?, Some(2));
+
+    with_workspace_context(ws_id, Some(uid), WorkspaceRole::Owner, async move |_| {
+        JournalService::void_journal(ws_id, uid, journal_id).await
+    })
+    .await?;
+    assert_eq!(
+        visible_lines(ws_id, uid, journal_id).await?,
+        Some(0),
+        "voided journals must not appear in posted_ledger_lines"
     );
 
     Ok(())
@@ -299,15 +346,29 @@ async fn assistant_ro_blocks_base_tables_secrets_writes_and_cleans_up_after_erro
         "app_assistant_readonly must not read public.accounts directly"
     );
 
-    // Writes must be rejected by PostgreSQL (read-only transaction + zero write grants)
-    let write_res: laravel::Result<u64> =
+    // PostgreSQL refuses writes twice: the transaction is read-only, and the role has no write grant
+    let read_only: Option<String> =
         with_assistant_readonly_context(ws_id, uid, WorkspaceRole::Owner, 3_000, async move |_| {
-            db::query!("DELETE FROM assistant_ro.posted_ledger_lines")
-                .delete()
-                .await
+            db::query!("SHOW transaction_read_only").scalar().await
         })
-        .await;
-    assert!(write_res.is_err(), "writes must fail inside readonly context");
+        .await?;
+    assert_eq!(read_only.as_deref(), Some("on"));
+
+    let write_grants: Option<String> = db::query!(
+        "SELECT COALESCE(string_agg(privilege || ' on ' || relname, ', ' ORDER BY relname, privilege), '')
+         FROM pg_class
+         CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS privilege
+         WHERE relnamespace = 'public'::regnamespace
+           AND relkind IN ('r', 'p')
+           AND has_table_privilege('app_assistant_readonly', pg_class.oid, privilege)"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(
+        write_grants.as_deref(),
+        Some(""),
+        "app_assistant_readonly must not write to any table"
+    );
 
     // Statement timeout triggers and rolls back cleanly without poisoning subsequent queries
     let timeout_res: laravel::Result<Option<i32>> =

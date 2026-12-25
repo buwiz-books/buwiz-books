@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use laravel::auth::{Auth, Authorizable};
 use laravel::db::{self, Json as DbJson};
 use laravel::http::{Json, Request};
@@ -6,7 +8,7 @@ use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ai::ROUTABLE_TASKS;
+use crate::ai::{AiError, ROUTABLE_TASKS, providers};
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{
     AiCapability, AiCapabilityDefault, AiConnection, AiModel, AiProviderKind, User, WorkspacePolicy, WorkspaceRole,
@@ -72,6 +74,16 @@ impl AiAdmin {
     }
 }
 
+/// How long a settings request waits for a provider, retries included. It ends early enough for the
+/// request to save what happened.
+const PROVIDER_WAIT: Duration = Duration::from_secs(25);
+
+pub async fn wait_for_provider<T>(call: impl Future<Output = Result<T, AiError>>) -> Result<T, AiError> {
+    tokio::time::timeout(PROVIDER_WAIT, call)
+        .await
+        .unwrap_or(Err(AiError::Timeout))
+}
+
 pub fn parse_json<T: serde::de::DeserializeOwned>(request: &Request) -> laravel::Result<T> {
     crate::http::json::parse_json(request)
 }
@@ -124,6 +136,24 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         request_cap: None,
     });
 
+    let model_items: Vec<Value> = models
+        .iter()
+        .map(|model| {
+            let kind = connections
+                .iter()
+                .find(|connection| connection.id == model.connection_id)
+                .and_then(AiConnection::provider_kind);
+            let servable: Vec<&str> = AiCapability::ALL
+                .into_iter()
+                .filter(|capability| kind.is_some_and(|kind| providers::serves(kind, &model.model_id, *capability)))
+                .map(AiCapability::as_str)
+                .collect();
+            let mut item = json!(model);
+            item["servable_capabilities"] = json!(servable);
+            item
+        })
+        .collect();
+
     let defaults: serde_json::Map<String, Value> = AiCapability::ALL
         .iter()
         .map(|capability| {
@@ -164,7 +194,7 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
 
     Ok(json!({
         "connections": connections,
-        "models": models,
+        "models": model_items,
         "defaults": defaults,
         "task_overrides": task_overrides,
         "tasks": ROUTABLE_TASKS
@@ -240,12 +270,13 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
     Ok(Json(payload))
 }
 
-/// Keeps only the models that exist in this workspace, are enabled, and declare `capability`.
+/// Keeps only the models that exist in this workspace, are enabled, declare `capability`, and
+/// belong to a provider that can do its work. The error names the first model that does not.
 pub async fn declared_model_ids(
     ws_id: Uuid,
     capability: AiCapability,
     requested: &[Uuid],
-) -> laravel::Result<Result<Vec<Uuid>, Uuid>> {
+) -> laravel::Result<Result<Vec<Uuid>, String>> {
     let models: Vec<AiModel> = db::query!(
         "SELECT m.* FROM ai_models m
          INNER JOIN ai_connections c ON c.id = m.connection_id AND c.revoked_at IS NULL
@@ -253,13 +284,26 @@ pub async fn declared_model_ids(
     )
     .select_as()
     .await?;
+    let connections: Vec<AiConnection> =
+        db::query!("SELECT * FROM ai_connections WHERE workspace_id = {ws_id} AND revoked_at IS NULL")
+            .select_as()
+            .await?;
+    let serves = |model: &AiModel| {
+        connections
+            .iter()
+            .find(|connection| connection.id == model.connection_id)
+            .and_then(AiConnection::provider_kind)
+            .is_some_and(|kind| providers::serves(kind, &model.model_id, capability))
+    };
     let mut ids: Vec<Uuid> = Vec::new();
     for id in requested {
-        let usable = models
-            .iter()
-            .any(|m| m.id == *id && m.enabled && m.declares(capability));
-        if !usable {
-            return Ok(Err(*id));
+        let model = models.iter().find(|m| m.id == *id);
+        if !model.is_some_and(|m| m.enabled && m.declares(capability) && serves(m)) {
+            let name = model.map_or("This model", |m| m.display_name.as_deref().unwrap_or(&m.model_id));
+            return Ok(Err(format!(
+                "{name} cannot be chosen for {capability}: the model must be enabled and declare {capability}, \
+                 and its provider must be able to do that work."
+            )));
         }
         if !ids.contains(id) {
             ids.push(*id);

@@ -10,9 +10,12 @@ use laravel::{
     foundation::Application,
     queue,
     str::{self, Uuid},
-    testing::MakesHttpRequests,
+    testing::{MakesHttpRequests, TestResponse},
 };
 use serde_json::{Value, json};
+
+#[path = "support/external_database.rs"]
+mod external_database;
 
 const RUNS_PATH: &str = "/w/manila-trading/assistant/runs";
 const THREADS_PATH: &str = "/w/manila-trading/assistant/threads";
@@ -53,7 +56,7 @@ async fn assistant_runs_execute_cancel_isolate_and_recover(app: Application) -> 
     assert_eq!(created["run"]["steps"].as_array().unwrap().len(), 3);
     fake_queue.assert_pushed::<ExecuteAssistantRunJob>();
 
-    // 2. Cross-user RLS isolation in same workspace
+    // 2. Each person sees and cancels only their own runs
     let other_user = User::factory()
         .state(|u, _| u.name("Colleague").email("colleague-runs@books.local"))
         .create()
@@ -191,5 +194,60 @@ async fn assistant_runs_execute_cancel_isolate_and_recover(app: Application) -> 
     assert_eq!(exhaust_after["run"]["status"], "failed");
     assert!(exhaust_after["run"]["error"].as_str().unwrap().contains("timed out"));
 
+    Ok(())
+}
+
+async fn start_december_check(app: &Application, user: &User) -> TestResponse {
+    app.post(RUNS_PATH)
+        .acting_as(user)
+        .json(json!({ "kind": "month_end_check", "year": 2026, "month": 12 }))
+        .await
+}
+
+#[laravel::test]
+async fn a_person_can_start_thirty_runs_a_minute(app: Application) -> laravel::Result<()> {
+    let (user, _workspace) = demo().await?;
+    let _queue = queue::fake();
+    app.freeze_time();
+
+    for _ in 0..30 {
+        let started = start_december_check(&app, &user).await;
+        started.assert_status(200);
+        let run_id = started.json()["run"]["id"].as_str().unwrap().to_string();
+        app.post(format!("{RUNS_PATH}/{run_id}/cancel"))
+            .acting_as(&user)
+            .await
+            .assert_status(200);
+    }
+    start_december_check(&app, &user).await.assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_month_end_check_does_not_start_in_production() -> laravel::Result<()> {
+    let (_app, database) = external_database::migrated_app("assistant_runs_production").await?;
+    let url = external_database::database_url(&database)?;
+    let production = app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "production"),
+            ("BOOKS_ACTIVITY_PILOT", "true"),
+            ("DATABASE_URL", &url),
+            ("ADMIN_DATABASE_URL", &url),
+        ])
+        .create();
+    let outcome: laravel::Result<(u16, Option<i64>)> = production
+        .scope(async || {
+            let (user, _workspace) = demo().await?;
+            let _queue = queue::fake();
+            let refused = start_december_check(&production, &user).await;
+            let saved = with_admin_context(async || db::query!("SELECT COUNT(*) FROM assistant_runs").scalar().await);
+            Ok((refused.status().as_u16(), saved.await?))
+        })
+        .await;
+
+    external_database::drop_database(database).await?;
+    assert_eq!(outcome?, (403, Some(0)));
     Ok(())
 }

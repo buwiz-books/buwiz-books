@@ -45,7 +45,8 @@ const controlsByKind = {
     enum: 'choice',
 };
 
-const preview = z
+export const evidenceKind = z.enum(['parity_test', 'human_review', 'invariant_test']);
+const listedOperation = z
     .object({
         id: z.string().regex(/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/),
         label: text,
@@ -60,11 +61,16 @@ const preview = z
         approval: z.enum(['not_required', 'recommended', 'required']),
         requires_approval: z.boolean(),
         metric_version: z.int().positive(),
-        preview_only: z.literal(true),
-        enabled: z.literal(false),
-        verified: z.literal(false),
-        evidence: z.tuple([]),
+        preview_only: z.boolean(),
+        enabled: z.boolean(),
+        verified: z.boolean(),
+        evidence: z.array(evidenceKind),
     })
+    .refine((op) =>
+        op.preview_only
+            ? !op.enabled && !op.verified && !op.evidence.length
+            : op.enabled && op.verified && op.evidence.length > 0,
+    )
     .refine(
         (op) =>
             Object.keys(op.controls).length === op.parameters.length &&
@@ -83,21 +89,38 @@ const preview = z
         (op) => op.requires_approval || (op.approval !== 'required' && op.risk !== 'high' && op.effect === 'read_only'),
     );
 
-export type TmpOperation = z.infer<typeof preview>;
+export type TmpOperation = z.infer<typeof listedOperation>;
 
-const catalog = z.object({ version: z.literal(1), operations: z.array(preview) });
+/** Leaves out each entry that does not fit, so one new kind of operation never empties a list. */
+export function fittingEntries<T>(entries: unknown[], schema: z.ZodType<T>): T[] {
+    return entries.flatMap((entry) => {
+        const parsed = schema.safeParse(entry);
+        if (parsed.success) return [parsed.data];
+        const named = z.object({ id: z.string() }).safeParse(entry);
+        console.warn(`This page can't show the Books operation "${named.data?.id ?? 'without an id'}".`);
+        return [];
+    });
+}
+
+const catalog = z.object({ version: z.literal(1), operations: z.array(z.unknown()) });
 
 export function parseOperations(payload: unknown): TmpOperation[] {
     const result = catalog.safeParse(payload);
     if (!result.success) return [];
-    const { operations } = result.data;
+    const operations = fittingEntries(result.data.operations, listedOperation);
     if (new Set(operations.map((op) => op.id)).size !== operations.length) return [];
     if (new Set(operations.map((op) => op.slash)).size !== operations.length) return [];
     return operations;
 }
 
+/** Whether a picker can fill in every value of this operation, without a card or a query plan. */
+export function startsFromPicker(op: TmpOperation): boolean {
+    return op.id !== 'codemode.query' && !op.parameters.some((p) => p.kind === 'view');
+}
+
 export function formatOperationHint(op: TmpOperation): string {
-    return `${op.slash} · Preview only${op.requires_approval ? ' · Approval required' : ''}`;
+    const state = op.preview_only ? 'Preview only' : op.effect === 'read_only' && 'Read only';
+    return [op.slash, state, op.requires_approval && 'Approval required'].filter(Boolean).join(' · ');
 }
 
 export function operationDraft(op: TmpOperation, currentDraft: string, operations: TmpOperation[]): string {

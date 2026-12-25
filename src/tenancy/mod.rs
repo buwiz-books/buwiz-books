@@ -37,6 +37,8 @@ pub async fn require_rls_login() -> laravel::Result<()> {
 
 /// Runs `f` inside a PostgreSQL transaction under the non-owner `app_runtime` role
 /// with transaction-scoped (`is_local = true`) RLS context variables set.
+///
+/// Fails when a context is already open. Code that runs inside one calls an `_in_context` function instead.
 pub async fn with_workspace_context<T, F, Fut>(
     workspace_id: Uuid,
     user_id: Option<i64>,
@@ -52,6 +54,19 @@ where
     let role_str = role.as_str().to_string();
 
     db::transaction(async move |tx| {
+        let context_is_open = db::query!(
+            tx,
+            "SELECT NULLIF(current_setting('app.current_workspace_id', true), '') IS NOT NULL"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        if context_is_open {
+            return Err(laravel::Error::msg(
+                "A workspace context is already open. Call the _in_context variant.",
+            ));
+        }
+
         db::query!(tx, "SET LOCAL ROLE app_runtime").statement().await?;
 
         db::query!(tx, "SELECT set_config('app.current_workspace_id', {ws_id_str}, true)")

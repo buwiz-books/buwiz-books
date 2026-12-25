@@ -46,7 +46,7 @@ pub async fn update(
         .run(async move || {
             let model_ids = match declared_model_ids(ws_id, capability, &payload.model_ids).await? {
                 Ok(ids) => ids,
-                Err(_) => laravel::abort!(422, "Only enabled models that declare {capability} can be chosen."),
+                Err(refusal) => laravel::abort!(422, "{refusal}"),
             };
             if model_ids.is_empty() {
                 db::query!("DELETE FROM ai_task_overrides WHERE workspace_id = {ws_id} AND task = {task_name}")

@@ -62,12 +62,12 @@ jobs:
               run: 'echo "Skipping Rust checks: $SKIP_REASON"'
 
             - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-              if: steps.select.outputs.run == 'true'
+              if: steps.select.outputs.run == 'true' || steps.select.outputs.routes == 'true'
               with:
                   components: rustfmt, clippy
 
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-              if: steps.select.outputs.run == 'true'
+              if: steps.select.outputs.run == 'true' || steps.select.outputs.routes == 'true'
               with:
                   cache-on-failure: true
 
@@ -108,6 +108,10 @@ jobs:
             - name: Test
               if: steps.select.outputs.tests == 'true'
               run: cargo test
+
+            - name: Test front-end routes
+              if: steps.select.outputs.routes == 'true'
+              run: cargo test --test frontend_routes
 
     frontend:
         name: Frontend
@@ -151,6 +155,13 @@ jobs:
             - name: Lint and format
               if: steps.select.outputs.run == 'true'
               run: npm run check
+
+            - name: Unit tests
+              if: steps.select.outputs.run == 'true'
+              env:
+                  # laravel-vite-plugin reads a test run as a dev server and stops it when CI is set...
+                  LARAVEL_BYPASS_ENV_CHECK: '1'
+              run: npm run test:frontend
 
             - name: Build assets
               if: steps.select.outputs.run == 'true'

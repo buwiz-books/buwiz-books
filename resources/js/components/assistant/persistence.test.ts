@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { fetchExceptionsOverview, hydrateSavedThread, listBackgroundRuns } from './persistence';
-import { selectTopExceptions } from './ExceptionsStrip';
+import { deleteSavedThread, fetchExceptionsOverview, hydrateSavedThread, listBackgroundRuns } from './persistence';
+import { ExceptionsStripView, selectTopExceptions } from './ExceptionsStrip';
 import { BooksCard, RememberCard } from './Cards';
 
 describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
@@ -22,7 +22,7 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
                     question: 'Cash in Bank December 2026',
                     operation: 'ledger.account_activity',
                     result_kind: 'result',
-                    tokens: { fields: { account: '10200' } },
+                    tokens: { fields: { account: '10200' }, amount: '106,550.00' },
                     scope_ref: '33333333-3333-4333-8333-333333333333',
                     scope_expires_at: '2026-12-16T00:10:00Z',
                     scope_expired: true,
@@ -38,6 +38,33 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
         expect(thread.messages).toHaveLength(1);
         expect(thread.messages[0].text).toContain('scope expired');
         expect(thread.messages[0].text).not.toContain('106,550');
+    });
+
+    it('accepts that a thread is not on the server, and reports any other failed delete', async () => {
+        const reply = vi.spyOn(globalThis, 'fetch');
+        const remove = (status: number, body: unknown) => {
+            reply.mockResolvedValueOnce(Response.json(body, { status }));
+            return deleteSavedThread('demo', '11111111-1111-4111-8111-111111111111');
+        };
+        try {
+            expect(await remove(200, { deleted: true })).toBe(true);
+            expect(await remove(404, { message: 'Thread not found' })).toBe(false);
+            const failed = 'Could not delete the saved thread. Try again.';
+            await expect(remove(500, { message: 'Server Error' })).rejects.toThrow(failed);
+            await expect(remove(401, { message: 'Authentication required' })).rejects.toThrow(failed);
+            reply.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+            await expect(deleteSavedThread('demo', '11111111-1111-4111-8111-111111111111')).rejects.toThrow(failed);
+        } finally {
+            reply.mockRestore();
+        }
+    });
+
+    it('says when the items to review could not be checked, and stays away when there are none', () => {
+        const strip = (overview: Parameters<typeof ExceptionsStripView>[0]['overview']) =>
+            renderToStaticMarkup(createElement(ExceptionsStripView, { slug: 'demo', overview }));
+        expect(strip('failed')).toContain('Could not check for items to review');
+        expect(strip({ total_count: 0, reports: [] })).toBe('');
+        expect(strip(null)).toBe('');
     });
 
     it('renders the Remember this? card with Save memory and Dismiss actions', () => {
@@ -202,6 +229,69 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
         }
     });
 
+    const staged = (id: string) => ({
+        id,
+        source_id: '11111111-1111-4111-8111-111111111111',
+        label: `Item ${id}`,
+        detail: 'Staged item',
+        review_path: '/review/transactions?envelope_id=11111111-1111-4111-8111-111111111111',
+    });
+
+    it('shows for each source its own count, and the total only in the heading', () => {
+        const source = (id: string, item_count: number, loaded: number) => ({
+            source_id: id,
+            review_path: `/reconciliations/${id}`,
+            item_count,
+            items: Array.from({ length: loaded }, (_, i) => ({ ...staged(`${id}-${i}`), source_id: id })),
+        });
+        const overview = {
+            total_count: 230,
+            reports: [
+                {
+                    operation: 'exceptions.statement_lines' as const,
+                    title: 'Unmatched statement lines',
+                    total_count: 230,
+                    truncated: true,
+                    groups: [source('a', 200, 13), source('b', 30, 12)],
+                },
+            ],
+        };
+        const html = renderToStaticMarkup(createElement(ExceptionsStripView, { slug: 'demo', overview }));
+        for (const count of ['230 open', '200', '30']) expect(html).toContain(`>${count}</span>`);
+    });
+
+    it('counts an item once when two categories name it', () => {
+        const report = (
+            operation: 'exceptions.duplicates' | 'exceptions.staged_missing',
+            item_count: number,
+            items: string[],
+        ) => ({
+            operation,
+            title: operation,
+            total_count: item_count,
+            truncated: item_count > items.length,
+            groups: [
+                {
+                    source_id: '11111111-1111-4111-8111-111111111111',
+                    review_path: '/review/transactions?envelope_id=11111111-1111-4111-8111-111111111111',
+                    item_count,
+                    items: items.map(staged),
+                },
+            ],
+        });
+        const count = (duplicates: number, missing: number, first: string[], second: string[]) =>
+            selectTopExceptions({
+                total_count: duplicates + missing,
+                reports: [
+                    report('exceptions.duplicates', duplicates, first),
+                    report('exceptions.staged_missing', missing, second),
+                ],
+            })[0].group.item_count;
+        expect(count(2, 2, ['a', 'b'], ['a', 'b'])).toBe(2);
+        expect(count(2, 2, ['a', 'b'], ['b', 'c'])).toBe(3);
+        expect(count(40, 200, ['a', 'b'], ['a', 'b'])).toBe(200);
+    });
+
     it('deduplicates repeated source_ids across exception categories so one upload cannot crowd out other sources', () => {
         const top = selectTopExceptions(
             {
@@ -217,7 +307,7 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
                                 source_id: '11111111-1111-4111-8111-111111111111',
                                 review_path: '/review/transactions?envelope_id=11111111-1111-4111-8111-111111111111',
                                 item_count: 2,
-                                items: [],
+                                items: [staged('a'), staged('b')],
                             },
                         ],
                     },
@@ -231,7 +321,7 @@ describe('F9.4-F9.5 thread & memory persistence UI helpers', () => {
                                 source_id: '11111111-1111-4111-8111-111111111111',
                                 review_path: '/review/transactions?envelope_id=11111111-1111-4111-8111-111111111111',
                                 item_count: 2,
-                                items: [],
+                                items: [staged('c'), staged('d')],
                             },
                             {
                                 source_id: '22222222-2222-4222-8222-222222222222',

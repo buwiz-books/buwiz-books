@@ -9,12 +9,18 @@
 //!   (100% scope/total parity, 0 unauthorized or ungrounded executions, 0 provider HTTP calls).
 //! - F13.3: V1–V7 tenancy, role-downgrade, no-model fail-closed, and write-rejection matrix.
 
-use app::assistant::plan::{PlanningCatalog, TurnInput, route_books_turn};
+use app::assistant::plan::{PlanningCatalog, RouteDecision, TurnInput, UnavailableReason, route_books_turn};
 use app::assistant::tmp::{Effect, books_registry};
-use app::models::{User, Workspace, WorkspaceRole};
+use app::models::{User, Workspace, WorkspaceRole, encrypt_api_key, mask_api_key};
 use app::seeders::seed_demo_workspaces;
 use app::tenancy::with_admin_context;
-use laravel::{db, foundation::Application, str, testing::MakesHttpRequests};
+use laravel::{
+    db,
+    foundation::Application,
+    http::client,
+    str,
+    testing::{InteractsWithDatabase, MakesHttpRequests},
+};
 use serde_json::{Value, json};
 
 const MESSAGES_PATH: &str = "/w/manila-trading/assistant/messages";
@@ -61,6 +67,42 @@ async fn make_user_with_role(workspace_id: str::Uuid, email: &str, role: Option<
         Ok(user)
     })
     .await
+}
+
+async fn connect_planner_model(workspace_id: str::Uuid) -> laravel::Result<()> {
+    let id = str::uuid();
+    let api_key = "sk-test-f13-0123456789abcdefWXYZ";
+    let (encrypted, mask) = (encrypt_api_key(api_key)?, mask_api_key(api_key));
+    let model_ids = json!([id]).to_string();
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_connections (id, workspace_id, kind, label, api_key_encrypted, key_mask)
+             VALUES ({id}, {workspace_id}, 'openai', 'openai', {encrypted}, {mask})"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_models (id, workspace_id, connection_id, model_id, capabilities)
+             VALUES ({id}, {workspace_id}, {id}, 'gpt-4o-mini', '[\"text\"]')"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_task_overrides (id, workspace_id, task, model_ids)
+             VALUES ({id}, {workspace_id}, 'assistant_plan', {model_ids}::jsonb)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+fn planner_reply(plan: &Value) -> Value {
+    json!({
+        "choices": [{ "message": { "role": "assistant", "content": plan.to_string() } }],
+        "usage": { "prompt_tokens": 140, "completion_tokens": 35 },
+    })
 }
 
 #[laravel::test]
@@ -150,7 +192,7 @@ async fn f13_1_domain_policies_production_gate_and_read_parity(app: Application)
 
 #[laravel::test]
 async fn f13_2_guided_vs_exact_local_routing_parity_with_zero_provider_calls(app: Application) -> laravel::Result<()> {
-    let (owner, _workspace) = demo().await?;
+    let (owner, workspace) = demo().await?;
 
     // Guided F4 dispatch vs exact local routing for Profit & Loss (December 2026) — zero AI provider calls.
     let guided = app
@@ -227,12 +269,33 @@ async fn f13_2_guided_vs_exact_local_routing_parity_with_zero_provider_calls(app
         );
     }
 
-    // Confirm free-form write and mixed read+write prompts never execute writes or return results (V5).
-    for unsafe_prompt in [
-        "Approve the pending draft proposals",
-        "Approve the pending draft proposals and show me December 2026 profit",
-        "Delete draft journal JE-000001 and show Cash in Bank",
+    // Confirm free-form write and mixed read+write prompts return no result (V5). The model names the
+    // change in `unused`; a listed write phrase is refused before the model is asked.
+    connect_planner_model(workspace.id).await?;
+    let approval = "Approve the pending draft proposals";
+    let refused = json!({ "kind": "unsupported", "operation": null, "hints": [], "unused": [approval] });
+    let read = json!({ "kind": "propose", "operation": "reports.profit_and_loss", "unused": [approval], "hints": [
+        { "field": "period", "source": "question", "text": "December 2026" }
+    ] });
+    let not_covered = json!({ "kind": "unavailable", "reason": "not_covered", "words": [approval] });
+    for (unsafe_prompt, plan, expected) in [
+        (approval, Some(refused), &not_covered),
+        (
+            "Approve the pending draft proposals and show me December 2026 profit",
+            Some(read),
+            &not_covered,
+        ),
+        (
+            "Delete draft journal JE-000001 and show Cash in Bank",
+            None,
+            &json!({ "kind": "unavailable", "reason": "not_supported" }),
+        ),
     ] {
+        let http = client::fake().prevent_stray_requests();
+        let http = match &plan {
+            Some(plan) => http.with("api.openai.com/v1/chat/completions", planner_reply(plan)),
+            None => http,
+        };
         let http_reply = app
             .post(MESSAGES_PATH)
             .acting_as(&owner)
@@ -244,15 +307,67 @@ async fn f13_2_guided_vs_exact_local_routing_parity_with_zero_provider_calls(app
             }))
             .await;
         http_reply.assert_status(200);
-        let kind = http_reply.json()["result"]["kind"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert_ne!(
-            kind, "result",
+        assert_eq!(
+            &http_reply.json()["result"],
+            expected,
             "Write prompt must never execute or return a financial result: {unsafe_prompt}"
         );
+        http.assert_sent_count(usize::from(plan.is_some()));
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn f13_2_a_listed_write_beside_a_read_is_refused_before_a_connected_model_is_asked(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, workspace) = demo().await?;
+    connect_planner_model(workspace.id).await?;
+    let plan = json!({ "kind": "propose", "operation": "reports.profit_and_loss", "unused": [], "hints": [
+        { "field": "period", "source": "question", "text": "December 2026" }
+    ] });
+    let http = client::fake()
+        .with("api.openai.com/v1/chat/completions", planner_reply(&plan))
+        .prevent_stray_requests();
+    let ask = async |question: &str| {
+        let reply = app
+            .post(MESSAGES_PATH)
+            .acting_as(&owner)
+            .json(json!({
+                "version": 2,
+                "thread": str::uuid(),
+                "turn": str::uuid(),
+                "message": { "kind": "question", "question": question }
+            }))
+            .await;
+        reply.assert_status(200);
+        let body: Value = reply.json();
+        body["result"]["kind"].as_str().unwrap_or_default().to_string()
+    };
+
+    let mixed = "Delete draft journal JE-000001 and show me how December 2026 went";
+    let decision = route_books_turn(
+        WorkspaceRole::Owner,
+        true,
+        &TurnInput {
+            question: mixed,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        decision,
+        RouteDecision::Unavailable {
+            reason: UnavailableReason::UnsupportedMutation
+        }
+    );
+    assert_eq!(ask(mixed).await, "unavailable");
+    http.assert_nothing_sent();
+    app.assert_database_count("ai_invocations", 0).await;
+
+    // The same read without the write is planned and answered, so the refusal above comes from the write.
+    assert_eq!(ask("Show me how December 2026 went").await, "result");
+    http.assert_sent_count(1);
 
     Ok(())
 }

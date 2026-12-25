@@ -313,6 +313,8 @@ async fn a_link_signs_out_somebody_else_who_was_signed_in_here(app: Application)
     let link = ask_for_link(&app, &mail, &people[1].email).await;
     let saved = save_password(&app, Some(&browser), &link, [NEW_PASSWORD; 2]).await;
     saved.assert_cookie_expired("remember_web");
+    let next = open(&app, Some(&saved), saved.header("location").unwrap()).await;
+    assert_eq!(next.json()["clearHistory"], true);
     let me = app.get("/auth/me").with_cookies_from(&saved).await;
     assert_eq!(me.json()["user"]["email"], people[1].email);
     Ok(())

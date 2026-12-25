@@ -156,13 +156,14 @@ Example of the **entire allowed model contribution** for “Show activity for Ca
   "hints": [
     {"field": "account", "source": "question", "text": "Cash in Bank"},
     {"field": "period", "source": "question", "text": "this month"}
-  ]
+  ],
+  "unused": []
 }
 ```
 
 Books resolves the account under workspace permissions, turns “this month” into the actual dates using the workspace clock and applies the declared status default. If two accounts match, show only that picker. **The model never sees the candidate records.**
 
-**Cost and reliability.** Proposed pilot: at most one logical plan, two provider HTTP attempts total and a 10-second planning deadline, including retries, schema fallback and repair. Enforce the shared cap in the gateway/transport, not just the caller: the current gateway can retry per candidate and the [compatible adapter](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/providers/openai.rs#L10-L17) can retry without native schema. Reuse [existing reservations](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/usage.rs), rate limits and authorized model chains. No DB transaction during inference. Disable planning independently of direct reads. Provider outage, timeout, cancellation or quota must not trigger a different financial answer or late execution.
+**Cost and reliability.** A question gets one logical plan of at most two provider HTTP attempts in 10 seconds (20 seconds with a reasoning model), including retries, schema fallback and repair. When a `codemode.query` proposal comes back without its query plan, as with every reasoning model, one more logical plan of at most two attempts writes it. All model calls of a turn share one limit of 25 seconds, so Books can answer before the 30-second request limit. Enforce the shared cap in the gateway/transport, not just the caller: the current gateway can retry per candidate and the [compatible adapter](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/providers/openai.rs#L10-L17) can retry without native schema. Reuse [existing reservations](https://github.com/buwiz-books/buwiz-books/blob/0d80139/src/ai/usage.rs), rate limits and authorized model chains. No DB transaction during inference. Disable planning independently of direct reads. Provider outage, timeout, cancellation or quota must not trigger a different financial answer or late execution.
 
 **Parity cases to run before enabling F5**
 
@@ -171,7 +172,7 @@ Books resolves the account under workspace permissions, turns “this month” i
 | `! Category activity` → `$utilities` → `$period` | Guided inputs only. Missing required fields block Run. | 0 |
 | Ordinary request with the same explicit scope | Same normalized arguments, handler, result, evidence and permissions as guided; assert both paths with a fixed clock. | 0 if exact, otherwise 1 |
 | Ambiguous account; user chooses a match | Only authorized options; apply to the original pending turn. Dismissal runs nothing. | 0 additional |
-| “Compare previous period” | Until F7, unavailable, not invented. Once enabled, resolve `analysis.compare` against the verified scope, or ask for just the missing scope via the same picker. | 0–1 |
+| “Compare previous period” | Resolve `analysis.compare` against the verified scope of an earlier result. Without one, answer `unavailable` with `reason: needs_result`, not a picker: the page tells the user to run an activity first. | 0–1 |
 | User asks for two operations | Do not drop one or infer an execution order. Ask which to start; multiple explicit guided actions keep separate fields and gates. Dependent chains wait for F8. | At most 1 |
 | “Change this entry” or elevated command | No effect in the pilot. Later, only an authorized, enabled operation may present a server-bound review. | No model approval |
 | Unknown operation, preview, expired scope, role change, provider disabled | No unauthorized call, no leakage; distinguish empty, denied, unavailable and needs-input. Direct permitted reads still work without AI. | 0 when already known |

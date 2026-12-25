@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::workspaces::current_workspace;
 use crate::assistant::periods::Calendar;
+use crate::assistant::tmp::books_registry;
 use crate::assistant::tokens::{Binding, Completion, Resolver, Token, TokenResolver};
 use crate::http::json::require_json_content_type;
 use crate::models::{User, WorkspacePolicy};
@@ -60,6 +61,7 @@ async fn lookup(auth: Auth<User>, request: Request, resolve: bool) -> laravel::R
             let resolver = Resolver {
                 context,
                 calendar,
+                registry: books_registry(),
                 binding,
             };
             let result = if resolve {

@@ -210,11 +210,15 @@ pub fn routes(route: &mut Router) {
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);
             route.delete("/ai/connections/{id}", ai_connections::destroy);
-            route.post("/ai/connections/{id}/test", ai_connection_tests::store);
+            route
+                .post("/ai/connections/{id}/test", ai_connection_tests::store)
+                .middleware(Timeout::after(2.minutes()));
             route.post("/ai/models", ai_models::store);
             route.patch("/ai/models/{id}", ai_models::update);
             route.delete("/ai/models/{id}", ai_models::destroy);
-            route.post("/ai/models/{id}/verifications", ai_model_verifications::store);
+            route
+                .post("/ai/models/{id}/verifications", ai_model_verifications::store)
+                .middleware(Timeout::after(2.minutes()));
             route.put("/ai/defaults/{capability}", ai_defaults::update);
             route.put("/ai/tasks/{task}", ai_task_overrides::update);
             route.get("/members", workspaces::members_index);

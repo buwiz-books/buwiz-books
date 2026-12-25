@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ChevronUp, Plus, X } from 'lucide-react';
-import type { Calendar, Field, TmpOperation } from './operations';
+import { startsFromPicker, type Calendar, type Field, type TmpOperation } from './operations';
 import { PeriodPicker } from './PeriodPicker';
 import { TokenOptions, type PickerOption } from './TokenOptions';
 import {
@@ -104,11 +104,7 @@ export function Guided({
     const fallbackLabel = loading ? 'Loading…' : 'Unavailable';
     const { op, tags, states } = checks.at(current) ?? { op: undefined, tags: [], states: [] };
     const guidedOperations = operations.filter((item) => item.id !== 'codemode.query');
-    const guidedRunnable = runnable.filter(
-        (id) =>
-            id !== 'codemode.query' &&
-            !operations.some((item) => item.id === id && item.parameters.some((p) => p.kind === 'view')),
-    );
+    const guidedRunnable = runnable.filter((id) => operations.some((item) => item.id === id && startsFromPicker(item)));
     const direct = checks.every(({ op }) => op && guidedRunnable.includes(op.id) && !op.requires_approval);
     const [search, setSearch] = useState(draft ? '' : initialQuery);
     const [editing, setEditing] = useState<{ field: Field; tag?: Tag }>();

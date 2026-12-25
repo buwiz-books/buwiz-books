@@ -8,6 +8,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::ai::providers;
 use crate::tenancy::with_admin_context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -211,8 +212,9 @@ pub fn mask_api_key(api_key: &str) -> String {
     format!("{prefix}…{last4}")
 }
 
-/// Which capabilities a workspace can use right now. A capability counts only when its default's
-/// primary model is enabled, declared for that capability, and on a connection that is not revoked.
+/// Which capabilities a workspace can use right now. A capability counts only when a model of its
+/// default is enabled, declared for that capability, on a connection that is not revoked, and of a
+/// provider that can do that work.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AiCapabilities {
     pub text: bool,
@@ -225,13 +227,15 @@ pub struct AiCapabilities {
 #[derive(db::FromRow)]
 struct ReadyCapabilityRow {
     capability: String,
+    kind: String,
+    model_id: String,
 }
 
 impl AiCapabilities {
     pub async fn for_workspace(workspace_id: Uuid) -> laravel::Result<Self> {
         let rows: Vec<ReadyCapabilityRow> = with_admin_context(async move || {
             db::query!(
-                "SELECT DISTINCT d.capability
+                "SELECT DISTINCT d.capability, c.kind, m.model_id
                  FROM ai_capability_defaults d
                  INNER JOIN ai_models m
                      ON m.workspace_id = d.workspace_id
@@ -251,7 +255,10 @@ impl AiCapabilities {
 
         let mut capabilities = Self::default();
         for row in rows {
-            match AiCapability::parse(&row.capability) {
+            let served = AiCapability::parse(&row.capability).filter(|capability| {
+                AiProviderKind::parse(&row.kind).is_some_and(|kind| providers::serves(kind, &row.model_id, *capability))
+            });
+            match served {
                 Some(AiCapability::Text) => capabilities.text = true,
                 Some(AiCapability::Vision) => capabilities.vision = true,
                 Some(AiCapability::ImageGeneration) => capabilities.image_generation = true,

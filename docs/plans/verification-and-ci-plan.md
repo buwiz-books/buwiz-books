@@ -7,7 +7,7 @@ This plan makes Books verification risk-driven without making every pull request
 1. Any user-visible UI/UX change must ship with visual proof: at least one screenshot at the shipped viewport and one screen recording of the primary interaction. Reviewer-agent must reject UI/UX PRs that lack both.
 2. Any Rust-affecting change must pass `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` locally and in CI.
 3. Before a Rust PR is opened or handed to reviewer-agent, backend-agent must run the full relevant Rust test suite locally, normally `cargo test`. CI may skip repeating the full suite only when the diff is low-risk and local evidence is reported.
-4. Before a frontend PR is opened or handed to reviewer-agent, frontend-agent must run `npm run types:check`, `npm run check`, and `npm run build` locally.
+4. Before a frontend PR is opened or handed to reviewer-agent, frontend-agent must run `npm run types:check`, `npm run check`, `npm run test:frontend`, and `npm run build` locally.
 5. `cargo test` must remain order-independent with frontend verification: it must pass even after `npm run build` has populated `public/build`. Tests pin a fixed empty Inertia asset version so build artifacts do not turn Inertia GETs into 409 asset-reload responses.
 6. Claims must match the check that backs them. A bounded model check, fuzz run, or unit suite is not a proof.
 
@@ -63,9 +63,11 @@ CI keeps the existing required check names `Rust` and `Frontend`, but each job f
 | Rust-only low-risk build/config/tooling change | `cargo fmt --check` + Clippy | Skips |
 | Rust high-risk change (production `src/`, `database/`, or `tests/`) | Format + Clippy + `cargo test` | Skips unless frontend files also changed |
 | Vendored `/impeccable-rust` CLI change | Root Rust checks plus vendored CLI format + Clippy; vendored CLI tests when full tests are selected | Skips |
-| Frontend-only change | Skips Rust checks | Typecheck + lint/format + build |
+| Frontend-only change | Skips Rust checks, except the route test for `resources/js/` | Typecheck + lint/format + unit tests + build |
 | Mixed backend/frontend change | Rust rules above | Full frontend checks |
 | Push to `main` | Full Rust test suite when Rust-affected | Full frontend checks when frontend-affected |
+
+A change in `resources/js/` always runs the test that every workspace address in the front end has a route. It is part of `cargo test`; when the diff does not select the full suite, the Rust job runs it alone with `cargo test --test frontend_routes`. A change of `resources/js/components/assistant/contract.json` selects the full suite, because `tests/assistant_page_contract.rs` compares it with the replies of the server.
 
 ### Labels
 

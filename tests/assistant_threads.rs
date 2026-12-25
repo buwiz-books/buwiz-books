@@ -6,7 +6,8 @@ use laravel::{
     db,
     foundation::Application,
     str::{self, Uuid},
-    testing::MakesHttpRequests,
+    testing::{InteractsWithDatabase, MakesHttpRequests},
+    time::ToSpan,
 };
 use serde_json::{Value, json};
 
@@ -25,6 +26,53 @@ async fn demo() -> laravel::Result<(User, Workspace)> {
         Ok((users.remove(0), workspaces.remove(0)))
     })
     .await
+}
+
+fn turn(thread_id: Uuid, question: &str) -> threads::RecordTurn {
+    threads::RecordTurn {
+        thread_id,
+        turn_id: str::uuid(),
+        invocation_id: None,
+        question: question.to_string(),
+        operation: None,
+        result_kind: Some("unavailable".to_string()),
+        tokens: json!({}),
+        scope_ref: None,
+        scope_ttl_secs: None,
+        elapsed_ms: None,
+    }
+}
+
+async fn expire(thread_id: Uuid) -> laravel::Result<()> {
+    with_admin_context(async move || {
+        db::query!("UPDATE assistant_threads SET expires_at = NOW() - INTERVAL '1 day' WHERE id = {thread_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn questions(app: &Application, user: &User, thread_id: Uuid) -> Vec<String> {
+    let shown = app.get(format!("{THREADS_PATH}/{thread_id}")).acting_as(user).await;
+    shown.assert_status(200);
+    shown.json()["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| turn["question"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn another_person_and_business() -> laravel::Result<(i64, Uuid)> {
+    let person = User::factory().create().await?;
+    let business: Option<Uuid> = with_admin_context(async || {
+        db::query!("SELECT id FROM workspaces WHERE slug = 'pacific-digital'")
+            .scalar()
+            .await
+    })
+    .await?;
+    Ok((person.id as i64, business.expect("second demo business")))
 }
 
 #[laravel::test]
@@ -57,7 +105,7 @@ async fn assistant_threads_crud_isolation_no_answer_bodies_and_retention(app: Ap
     let renamed: Value = renamed_resp.json();
     assert_eq!(renamed["thread"]["title"], "Q4 Cash Review");
 
-    // 2. Cross-user isolation inside the same workspace (RLS + actor scoping)
+    // 2. Each person sees and changes only their own threads
     let other_user = User::factory()
         .state(|u, _| u.name("Colleague").email("colleague-f9@books.local"))
         .create()
@@ -240,8 +288,220 @@ async fn assistant_threads_crud_isolation_no_answer_bodies_and_retention(app: Ap
         .await
         .assert_status(404);
 
-    let swept = threads::sweep_expired_threads(workspace.id, user.id as i64, WorkspaceRole::Owner).await?;
-    assert_eq!(swept, 1);
+    threads::sweep_expired_threads_task().await?;
+    app.assert_database_missing("assistant_threads", json!({ "id": thread_id }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_turn_sent_to_an_expired_thread_starts_it_afresh(app: Application) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let actor = user.id as i64;
+    let thread_id = str::uuid();
+
+    threads::record_turn(workspace.id, actor, WorkspaceRole::Owner, turn(thread_id, "First")).await?;
+    assert_eq!(questions(&app, &user, thread_id).await, ["First"]);
+
+    expire(thread_id).await?;
+    threads::record_turn(workspace.id, actor, WorkspaceRole::Owner, turn(thread_id, "Second")).await?;
+    assert_eq!(questions(&app, &user, thread_id).await, ["Second"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_turn_belongs_to_the_business_and_the_person_of_its_thread(_app: Application) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let owner = user.id as i64;
+    let (person, business) = another_person_and_business().await?;
+    let thread = threads::create_thread(workspace.id, owner, WorkspaceRole::Owner, "Cash check").await?;
+    let thread_id = thread.id;
+    let insert_turn = async |workspace_id: Uuid, actor_id: i64| {
+        let id = str::uuid();
+        with_admin_context(async move || {
+            db::query!(
+                "INSERT INTO assistant_turns (id, thread_id, workspace_id, actor_id, question)
+                 VALUES ({id}, {thread_id}, {workspace_id}, {actor_id}, 'Cash?')"
+            )
+            .insert()
+            .await?;
+            Ok(())
+        })
+        .await
+    };
+
+    insert_turn(workspace.id, owner).await?;
+    for (workspace_id, actor_id) in [(business, owner), (workspace.id, person)] {
+        let refused = insert_turn(workspace_id, actor_id).await.unwrap_err();
+        assert!(db::is_foreign_key_violation(&refused), "{refused}");
+    }
+
+    threads::delete_thread(workspace.id, owner, WorkspaceRole::Owner, thread_id).await?;
+    let left: Option<i64> = with_admin_context(async move || {
+        db::query!("SELECT COUNT(*) FROM assistant_turns WHERE thread_id = {thread_id}")
+            .scalar()
+            .await
+    })
+    .await?;
+    assert_eq!(left, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_person_can_start_thirty_threads_a_minute(app: Application) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let colleague = User::factory().create().await?;
+    let (member_id, workspace_id, colleague_id) = (str::uuid(), workspace.id, colleague.id as i64);
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+             VALUES ({member_id}, {workspace_id}, {colleague_id}, 'admin')"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    app.freeze_time();
+    let start = async |person: &User, path: &str| {
+        app.post(path)
+            .acting_as(person)
+            .json(json!({ "title": "Cash check" }))
+            .await
+    };
+
+    for _ in 0..30 {
+        start(&user, THREADS_PATH).await.assert_status(200);
+    }
+    start(&user, THREADS_PATH).await.assert_status(429);
+    start(&colleague, THREADS_PATH).await.assert_status(200);
+    start(&user, "/w/pacific-digital/assistant/threads")
+        .await
+        .assert_status(200);
+
+    app.travel(1.minutes());
+    start(&user, THREADS_PATH).await.assert_status(200);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_long_thread_shows_its_newest_turns_oldest_first(app: Application) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let (workspace_id, actor) = (workspace.id, user.id as i64);
+    let thread = threads::create_thread(workspace_id, actor, WorkspaceRole::Owner, "Long thread").await?;
+    let thread_id = thread.id;
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO assistant_turns (id, thread_id, workspace_id, actor_id, question, created_at)
+             SELECT gen_random_uuid(), {thread_id}, {workspace_id}, {actor}, 'Question ' || n,
+                    NOW() - make_interval(mins => 300 - n)
+             FROM generate_series(1, 203) AS n"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let shown = questions(&app, &user, thread_id).await;
+    let newest: Vec<String> = (4..=203).map(|n| format!("Question {n}")).collect();
+    assert_eq!(shown, newest);
+
+    Ok(())
+}
+
+/// How many rows of a table a person sees in a business, when the query itself has no condition.
+async fn visible_rows(table: &'static str, workspace: Uuid, actor: i64) -> laravel::Result<u64> {
+    with_workspace_context(workspace, Some(actor), WorkspaceRole::Owner, async move |_| {
+        db::table(table).count().await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn row_rules_keep_assistant_and_ai_rows_to_their_business_and_person(_app: Application) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let (workspace_id, actor) = (workspace.id, user.id as i64);
+    let (person, business) = another_person_and_business().await?;
+    threads::record_turn(workspace_id, actor, WorkspaceRole::Owner, turn(str::uuid(), "Cash?")).await?;
+    let id = str::uuid();
+    with_workspace_context(workspace_id, Some(actor), WorkspaceRole::Owner, async move |_| {
+        db::query!("INSERT INTO ai_capability_defaults (id, workspace_id, capability) VALUES ({id}, {workspace_id}, 'text')")
+            .insert()
+            .await?;
+        db::query!("INSERT INTO ai_task_overrides (id, workspace_id, task) VALUES ({id}, {workspace_id}, 'assistant_plan')")
+            .insert()
+            .await?;
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, user_id, task, capability, status)
+             VALUES ({id}, {workspace_id}, {actor}, 'assistant_plan', 'text', 'ok')"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_feedback (id, workspace_id, invocation_id, user_id, task, subject_type, subject_id, suggested, accepted)
+             VALUES ({id}, {workspace_id}, {id}, {actor}, 'assistant_plan', 'question', {id}, '{{}}', TRUE)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    for (table, personal) in [
+        ("assistant_threads", true),
+        ("assistant_turns", true),
+        ("ai_capability_defaults", false),
+        ("ai_task_overrides", false),
+        ("ai_invocations", false),
+        ("ai_feedback", false),
+    ] {
+        assert_eq!(visible_rows(table, workspace_id, actor).await?, 1, "{table}: own rows");
+        assert_eq!(
+            visible_rows(table, business, actor).await?,
+            0,
+            "{table}: another business"
+        );
+        if personal {
+            assert_eq!(
+                visible_rows(table, workspace_id, person).await?,
+                0,
+                "{table}: another person"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_hourly_task_removes_only_expired_threads_in_every_business(app: Application) -> laravel::Result<()> {
+    let (user, workspace) = demo().await?;
+    let actor = user.id as i64;
+    let (_person, business) = another_person_and_business().await?;
+    let mut expired = Vec::new();
+    let mut live = Vec::new();
+    for workspace_id in [workspace.id, business] {
+        let old = threads::create_thread(workspace_id, actor, WorkspaceRole::Owner, "Old").await?;
+        expire(old.id).await?;
+        expired.push(old.id);
+        let new = threads::create_thread(workspace_id, actor, WorkspaceRole::Owner, "New").await?;
+        live.push(new.id);
+    }
+
+    threads::sweep_expired_threads_task().await?;
+
+    for id in expired {
+        app.assert_database_missing("assistant_threads", json!({ "id": id }))
+            .await;
+    }
+    for id in live {
+        app.assert_database_has("assistant_threads", json!({ "id": id })).await;
+    }
 
     Ok(())
 }

@@ -8,6 +8,7 @@ import {
     startConversation,
     stopAllSpeech,
     VOICE_RATES,
+    voiceStatus,
     type VoicePreferences,
 } from './speech';
 import { useEffect, useRef, useState } from 'react';
@@ -32,6 +33,13 @@ export async function prepareImage(file: File): Promise<string> {
     } finally {
         image.close();
     }
+}
+
+/** One at a time: a decoded photo takes far more memory than its file. */
+export async function prepareImages(files: File[], prepare = prepareImage): Promise<string[]> {
+    const images: string[] = [];
+    for (const file of files) images.push(await prepare(file));
+    return images;
 }
 
 function useAvailableVoices(): SpeechSynthesisVoice[] {
@@ -60,7 +68,8 @@ export function Voice({
     voicePrefs?: VoicePreferences;
     onVoicePrefsChange?: (next: VoicePreferences) => void;
     accept: (text: string) => void;
-    autoSend?: (text: string) => boolean | void;
+    /** Sends the words, or returns why they were not sent. */
+    autoSend?: (text: string) => string;
     close: () => void;
 }) {
     const active = useRef<{ stop(): void; abort?: () => void } | null>(null);
@@ -68,7 +77,7 @@ export function Voice({
     const [words, setWords] = useState('');
     const [error, setError] = useState('');
     const [attempt, setAttempt] = useState(0);
-    const [autoSendEnabled, setAutoSendEnabled] = useState(live);
+    const [autoSendEnabled, setAutoSendEnabled] = useState(false);
     const [sentNotice, setSentNotice] = useState('');
     const voices = useAvailableVoices();
     const support = speechSupport();
@@ -88,15 +97,15 @@ export function Voice({
             live && autoSendEnabled && autoSendRef.current
                 ? startConversation(Speech, {
                       pauseMs: 1600,
-                      onTranscript: (text) => setWords(text),
+                      onTranscript: (text) => {
+                          setSentNotice('');
+                          setWords(text);
+                      },
                       onSend: (text) => {
-                          const ok = autoSendRef.current?.(text) !== false;
-                          if (ok) {
-                              setSentNotice('Sent to Books resolver');
-                          } else {
-                              setSentNotice('Blocked — review attachment before sending');
-                          }
-                          return ok;
+                          const problem = autoSendRef.current?.(text);
+                          setSentNotice(problem || 'Sent to Books resolver.');
+                          if (!problem) setWords('');
+                          return !problem;
                       },
                       onEnd: (problem) => {
                           setError(problem);
@@ -152,13 +161,7 @@ export function Voice({
             <p role="status" className="text-xs text-slate-700 dark:text-slate-200">
                 {!support.supported
                     ? support.fallbackMessage
-                    : error ||
-                      sentNotice ||
-                      (listening
-                          ? live && autoSendEnabled
-                              ? 'Listening… pauses auto-send through Books resolver. Stop always wins.'
-                              : 'Listening…'
-                          : 'Microphone off')}
+                    : voiceStatus({ error, notice: sentNotice, listening, autoSend: live && autoSendEnabled })}
             </p>
 
             {words && (
@@ -241,8 +244,10 @@ export function Voice({
             )}
 
             <p className="text-xs text-[var(--muted)]">
-                Your browser may send audio to its speech service. Review the text before sending, or press Stop at any
-                time.
+                Your browser may send audio to its speech service.{' '}
+                {live && autoSendEnabled
+                    ? 'Press Stop at any time.'
+                    : 'Review the text before sending, or press Stop at any time.'}
             </p>
 
             {support.supported && (

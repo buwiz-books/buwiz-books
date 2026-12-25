@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use super::{ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send, token_count};
+use super::{
+    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send,
+    status_error, token_count,
+};
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiMessage, AiRequest, AiToolCall, Part};
 use crate::models::{AiCapability, AiProviderKind};
@@ -49,10 +52,15 @@ async fn call(target: &ProviderTarget<'_>, request: &AiRequest, native_schema: b
             .accept_json()
             .json(body),
         request.timeout,
+        MAX_REPLY_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;
+    if payload["choices"][0].is_null() && !payload["error"].is_null() {
+        return Err(reported_error(target, &payload["error"]));
+    }
     let message = &payload["choices"][0]["message"];
+    let finish_reason = payload["choices"][0]["finish_reason"].as_str();
     let text = match &message["content"] {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
@@ -80,8 +88,19 @@ async fn call(target: &ProviderTarget<'_>, request: &AiRequest, native_schema: b
         tokens_in: token_count(&payload["usage"]["prompt_tokens"]),
         tokens_out: token_count(&payload["usage"]["completion_tokens"]),
         tool_calls,
-        truncated: payload["choices"][0]["finish_reason"].as_str() == Some("length"),
+        truncated: finish_reason == Some("length"),
+        refused: finish_reason == Some("content_filter") || message["refusal"].as_str().is_some_and(|r| !r.is_empty()),
     })
+}
+
+/// Some compatible gateways answer 200 with an error object in place of the choices. Its code counts
+/// like the same HTTP status.
+fn reported_error(target: &ProviderTarget<'_>, error: &Value) -> AiError {
+    error["code"]
+        .as_u64()
+        .and_then(|code| u16::try_from(code).ok())
+        .filter(|status| (400..600).contains(status))
+        .map_or(AiError::Provider(200), |status| status_error(target, status))
 }
 
 pub(crate) fn chat_body(kind: AiProviderKind, model_id: &str, request: &AiRequest, native_schema: bool) -> Value {
@@ -219,6 +238,7 @@ pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderMode
             .token(target.api_key)
             .accept_json(),
         std::time::Duration::from_secs(20),
+        MAX_MODEL_LIST_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;

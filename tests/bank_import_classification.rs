@@ -328,10 +328,7 @@ async fn validation_suggests_review_only_category_and_commit_remains_uninfluence
         Ok((invocations, journals))
     })
     .await?;
-    assert_eq!(
-        invocation_count, 2,
-        "unsupported OpenAI fallback plus successful SubQ attempt"
-    );
+    assert_eq!(invocation_count, 1, "only the SubQ model can decide");
     assert_eq!(journal_count, 0);
 
     let commit = app
@@ -525,6 +522,56 @@ async fn unconfigured_and_budget_exhausted_ai_are_nonblocking(app: Application) 
     assert_eq!(body["rows"][0]["valid"], true);
     assert_eq!(body["rows"][0]["category_suggestion"]["status"], "unavailable");
     assert_eq!(body["rows"][0]["category_suggestion"]["reason"], "budget_exhausted");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unusable_reply_or_key_is_explained_in_plain_words(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-reasons@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-reasons").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let conn = connection(ws_id, "anthropic", None).await?;
+    let text_model = model(ws_id, conn, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text_model]).await?;
+
+    for (stop_reason, reason, cause) in [
+        ("max_tokens", "reply_cut_off", "the reply was cut off"),
+        ("refusal", "reply_refused", "the model declined"),
+        (
+            "end_turn",
+            "provider_key_unreadable",
+            "the server could not read the stored key",
+        ),
+    ] {
+        if reason == "provider_key_unreadable" {
+            with_admin_context(async move || {
+                db::query!("UPDATE ai_connections SET api_key_encrypted = 'not-a-sealed-value' WHERE id = {conn}")
+                    .update()
+                    .await
+            })
+            .await?;
+        }
+        let _http = client::fake()
+            .with(
+                "api.anthropic.com/v1/messages",
+                json!({ "content": [], "stop_reason": stop_reason }),
+            )
+            .prevent_stray_requests();
+        let response = app
+            .post("/w/bank-ai-reasons/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await;
+        response.assert_status(200);
+        let suggestion = &response.json()["rows"][0]["category_suggestion"];
+        assert_eq!(suggestion["reason"], reason);
+        assert_eq!(
+            suggestion["message"],
+            format!("AI classification is unavailable ({cause}); validation remains unchanged.")
+        );
+    }
     Ok(())
 }
 
