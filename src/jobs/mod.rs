@@ -106,6 +106,7 @@ impl DeliverWebhookJob {
             .header("x-books-timestamp", ts.to_string())
             .header("x-books-signature", signature)
             .body(raw_body, "application/json")
+            .stream()
             .await;
 
         let next_attempt = delivery.attempt_count + 1;
@@ -262,8 +263,9 @@ pub struct ExtractStatementJob {
     pub extraction_id: Uuid,
 }
 
-// Pages are read one after another. A provider call is capped at four minutes
-// including its internal retries, and a job retry resumes from the first unread page.
+// Pages are read one after another. A provider call is capped at four minutes including its
+// internal retries, or at eight when it asks again for a page whose reply was cut off. A job retry
+// resumes from the first unread page.
 #[job(queue = "ai", tries = 3, backoff = 30.seconds(), timeout = 15.minutes())]
 impl ExtractStatementJob {
     pub async fn handle(self) -> laravel::Result<()> {

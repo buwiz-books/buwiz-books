@@ -1,7 +1,8 @@
-import { parseReply, type Card } from './catalog';
+import { parseReply, withoutUnfinishedCard, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
-import { changed, editableField, snapshot, type ContextItem, type Snapshot } from './api';
+import { aiRefusal, aiFailed, changed, editableField, refusal, snapshot, type ContextItem, type Snapshot } from './api';
+import { startsFromPicker, type Calendar, type TmpOperation } from './operations';
 import type { AppliedView, GuidedDraft, Tag } from './tokens';
 import {
     cardActionRequest,
@@ -9,9 +10,11 @@ import {
     editRead,
     includeDraftsDraft,
     metricTitle,
+    previewDraftJournal,
     questionView,
     readActivity,
     readQuestion,
+    runExploratoryQuery,
     runWorkflow,
     submitReview,
     workflowPlanRequest,
@@ -58,6 +61,11 @@ export function canSend(draft: string) {
     return draft.length <= questionLimit && draft.trim().length > 0 && !isCommand(draft);
 }
 
+interface Attachments {
+    items: ContextItem[];
+    images: string[];
+}
+
 interface Turn {
     source?: { kind: 'choose' | 'books' | 'attachment' | 'mixed'; id: string };
     activity?: ActivityRequest;
@@ -69,7 +77,10 @@ interface Turn {
     view?: AppliedView;
     question: string;
     context: Snapshot[];
+    items?: ContextItem[];
     images: string[];
+    /** Attachments that are not sent, so that they can go back to the composer. */
+    kept?: Attachments;
     revisions?: (symbol | undefined)[];
 }
 
@@ -86,6 +97,8 @@ interface Reply {
     elapsed?: number;
     answer?: string;
     text?: string;
+    /** The model stopped before the answer was complete. */
+    truncated?: boolean;
     card?: Card;
     decision?: string;
     model?: string;
@@ -100,13 +113,46 @@ export interface Thread {
     draft: string;
     items: ContextItem[];
     images: string[];
+    /** New pictures are on their way to the composer. */
+    preparing?: boolean;
     queue: Turn[];
     messages: (Omit<Turn, 'images' | 'view' | 'workflow'> & Reply & { imageCount: number })[];
     unread: boolean;
 }
 
+type Message = Thread['messages'][number];
+
 export function newThread(id: number): Thread {
     return { id, draft: '', items: [], images: [], queue: [], messages: [], unread: false };
+}
+
+/** The thread with this id or server reference. The list is never empty, so one can always be shown. */
+export function pickThread(threads: Thread[], wanted: number | string) {
+    return threads.find((t) => t.id === wanted || t.reference === wanted) ?? threads[0];
+}
+
+/** Only a thread that is saved on the server has a title to change. */
+export function canRename(thread: Thread, saved: { id: string }[]) {
+    return saved.some((s) => s.id === thread.reference);
+}
+
+export function openThread(threads: Thread[], saved: Thread): Thread[] {
+    return threads.some((t) => t.reference === saved.reference) ? threads : [...threads, saved];
+}
+
+/** Changes one thread. A thread that was deleted meanwhile does not come back. */
+export function updateThread(threads: Thread[], id: number, change: (thread: Thread) => Thread): Thread[] {
+    return threads.map((t) => (t.id === id ? change(t) : t));
+}
+
+export function dropThread(threads: Thread[], id: number, spare: number): Thread[] {
+    const others = threads.filter((t) => t.id !== id);
+    return others.length ? others : [newThread(spare)];
+}
+
+export function removeSaved(threads: Thread[], reference: string, spare: number): Thread[] {
+    const others = threads.filter((t) => t.reference !== reference);
+    return others.length ? others : [newThread(spare)];
 }
 
 export function enqueueActivity(
@@ -147,6 +193,15 @@ function plainConversation(question: string) {
     );
 }
 
+/** Whether the question is about the last result, so that Books needs its scope. */
+function followsUp(question: string) {
+    if (/\b(?:same|previous|that|it|those)\b/i.test(question)) return true;
+    // These words also stand in full questions and in account names. Alone, they can only mean the last result.
+    return /^(?:please )?(?:why (?:is this )?lower|(?:why did this|what did) change|what changed|compare(?: periods| (?:to|with) last (?:month|quarter|year))?|(?:(?:show(?: me)?|what (?:is|are)|who are) )?(?:the )?(?:break ?down(?: scope)?|top contributors))(?:,? please)?[?.!]*$/i.test(
+        question,
+    );
+}
+
 export function enqueue(
     thread: Thread,
     available: Map<string, ContextItem>,
@@ -160,10 +215,7 @@ export function enqueue(
     const reference = thread.reference ?? ids.thread;
     const previous = thread.messages.at(-1)?.readings;
     const hint = questionView(view && structuredClone(view), question);
-    const scope =
-        !thread.queue.length && previous?.length === 1 && /\b(?:same|previous|that|it|those)\b/i.test(question)
-            ? previous[0].scope
-            : undefined;
+    const scope = !thread.queue.length && previous?.length === 1 && followsUp(question) ? previous[0].scope : undefined;
     const request: QuestionRequest | undefined =
         !attached && !plainConversation(question)
             ? {
@@ -177,6 +229,7 @@ export function enqueue(
         revisions,
         question,
         context: thread.items.map(snapshot),
+        items: attached ? thread.items : undefined,
         images: thread.images,
         view: view && structuredClone(view),
     };
@@ -197,26 +250,28 @@ export function chooseSource(thread: Thread, turn: Turn, source: 'attachment' | 
         question: turn.question,
         source: { kind: source, id: turn.source.id },
         context: source === 'attachment' ? turn.context : [],
+        items: source === 'attachment' ? turn.items : undefined,
         images: source === 'attachment' ? turn.images : [],
         revisions: source === 'attachment' ? turn.revisions : undefined,
+        kept: source === 'books' ? { items: turn.items ?? [], images: turn.images } : undefined,
     };
     return { ...thread, queue: [next, ...thread.queue.slice(1)] };
 }
 
-export function chooseRead(thread: Thread, turn: Turn, operation: string, runnable: string[]): Thread {
+export function chooseRead(thread: Thread, turn: Turn, operation: TmpOperation, runnable: string[]): Thread {
     if (
         thread.queue[0] !== turn ||
         turn.source?.kind !== 'books' ||
         !thread.reference ||
-        operation === 'codemode.query' ||
-        !runnable.includes(operation)
+        !startsFromPicker(operation) ||
+        !runnable.includes(operation.id)
     )
         return thread;
     const request: QuestionRequest = {
         thread: thread.reference,
         turn: turn.source.id,
-        expected: operation,
-        message: { kind: 'operation', operation, metric_version: 1, fields: {} },
+        expected: operation.id,
+        message: { kind: 'operation', operation: operation.id, metric_version: 1, fields: {} },
     };
     return { ...thread, queue: [{ ...turn, source: undefined, request }, ...thread.queue.slice(1)] };
 }
@@ -250,9 +305,9 @@ export function answerChoice(thread: Thread, turn: Turn, answer: Tag | string): 
     return { ...thread, queue: [{ ...turn, request: next, pending: undefined }, ...thread.queue.slice(1)] };
 }
 
-function attachmentReply(turn: Turn, answer?: string) {
+function attachmentReply(turn: Turn, { answer, truncated }: Reply) {
     if (answer) {
-        const parsed = parseReply(answer, turn.context);
+        const parsed = parseReply(answer, turn.context, truncated);
         const card = parsed.card;
         if (
             card?.type === 'Approval' &&
@@ -266,7 +321,12 @@ function attachmentReply(turn: Turn, answer?: string) {
         )
             return parsed;
     }
-    return { text: answer };
+    return { text: answer && truncated ? withoutUnfinishedCard(answer) : answer };
+}
+
+/** Nothing may replace what the user has in the composer. */
+function composerInUse({ draft, items, images, preparing }: Thread) {
+    return !!draft.trim() || items.length > 0 || images.length > 0 || !!preparing;
 }
 
 export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
@@ -275,35 +335,172 @@ export function finish(thread: Thread, turn: Turn, result: Reply): Thread {
         return { ...thread, queue: [{ ...turn, review: result.review }, ...thread.queue.slice(1)], unread: true };
     if (turn.request && result.pending)
         return { ...thread, queue: [{ ...turn, pending: result.pending }, ...thread.queue.slice(1)], unread: true };
+    const attached = turn.kept ?? { items: turn.items ?? [], images: turn.images };
+    const failed = !!result.error && (attached.items.length > 0 || attached.images.length > 0);
+    // Retry and guided chat need an empty composer.
+    const restored = failed && !result.retryable && !result.fallback && !composerInUse(thread);
     const message = {
         ...result,
         activity: turn.activity,
         request: turn.request,
         retryView: result.retryable ? turn.view : undefined,
         ...(turn.source?.kind === 'attachment'
-            ? { ...attachmentReply(turn, result.answer), source: turn.source }
+            ? { ...attachmentReply(turn, result), source: turn.source }
             : !turn.activity && !turn.request && result.answer
-              ? parseReply(result.answer, turn.context)
+              ? parseReply(result.answer, turn.context, result.truncated)
               : {}),
         revisions: turn.revisions,
         question: turn.question,
         context: turn.context,
         imageCount: turn.images.length,
+        kept: failed && !restored ? attached : undefined,
     };
     return {
         ...thread,
+        ...(restored ? { draft: turn.question, ...attached } : {}),
         messages: [...thread.messages, message],
         queue: thread.queue.slice(1),
         unread: true,
     };
 }
 
+export function canPutBack(thread: Thread, message: Message) {
+    return !!message.kept && thread.messages.includes(message) && !composerInUse(thread);
+}
+
+/** Puts a failed question and its attachments back in the empty composer. */
+export function putBack(thread: Thread, message: Message): Thread {
+    if (!canPutBack(thread, message)) return thread;
+    return {
+        ...thread,
+        draft: message.question,
+        ...message.kept,
+        messages: thread.messages.map((m) => (m === message ? { ...m, kept: undefined } : m)),
+    };
+}
+
+export interface FormValues {
+    runYear: number | '';
+    runMonth: number | '';
+    queryFrom: string;
+    queryTo: string;
+    draftDate: string;
+    draftDescription: string;
+    draftAmount: string;
+}
+
+/** Dates start on the workspace calendar. What was never entered stays empty. */
+export function formDefaults(calendar?: Calendar): FormValues {
+    const today = calendar?.today ?? '';
+    const [year, month] = today.split('-').map(Number);
+    return {
+        runYear: year || '',
+        runMonth: month || '',
+        queryFrom: today && `${today.slice(0, 7)}-01`,
+        queryTo: today,
+        draftDate: today,
+        draftDescription: '',
+        draftAmount: '',
+    };
+}
+
+const connectionLost = 'Connection lost. Try again.';
+
+export async function previewReply(...request: Parameters<typeof previewDraftJournal>): Promise<Reply> {
+    try {
+        const { preview, error } = await previewDraftJournal(...request);
+        return { draftPreview: preview, error };
+    } catch {
+        return { error: connectionLost };
+    }
+}
+
+export async function queryReply(...request: Parameters<typeof runExploratoryQuery>): Promise<Reply> {
+    try {
+        return await runExploratoryQuery(...request);
+    } catch {
+        return { error: connectionLost };
+    }
+}
+
+/** Adds the reply to a form. The reference that the thread already has always stays. */
+export function addReply(thread: Thread, question: string, reply: Reply, reference?: string): Thread {
+    return {
+        ...thread,
+        reference: thread.reference ?? reference,
+        messages: [...thread.messages, { ...reply, question, context: [], imageCount: 0 }],
+        unread: false,
+    };
+}
+
+export function sourceNote({ source, answer, activity, request }: Message) {
+    if (source?.kind === 'attachment') return 'Attachment only · Not verified by Books';
+    if (answer && !activity && !request) return 'AI answer · Not verified by Books';
+}
+
+function readingWords(reading: Metric) {
+    const name = metricTitle(reading);
+    const [metric] = reading.metrics;
+    if (!metric) return name;
+    if ('net' in metric && metric.net) return `${name}: ${reading.currency} ${metric.net}`;
+    if ('delta' in metric && metric.delta) return `${name}: ${reading.currency} ${metric.delta}`;
+    if ('total' in metric && metric.total) return `${name}: ${reading.currency} ${metric.total}`;
+    if ('amount' in metric && metric.amount) return `${name}: ${reading.currency} ${metric.amount}`;
+    if ('items' in metric && Array.isArray(metric.items) && metric.items[0]) {
+        const top = metric.items[0] as { label?: string; amount?: string };
+        if (top.label && top.amount) return `${name}: ${top.label} (${reading.currency} ${top.amount})`;
+    }
+    return name;
+}
+
+/** The newest answer in words. Each answer has its own key, also when the words are the same. */
+export function spokenReply({ id, messages }: Thread) {
+    const last = messages.at(-1);
+    if (!last || last.error) return;
+    const reading = last.readings?.[0];
+    const text = last.text?.trim() || (reading && readingWords(reading));
+    return text ? { key: `${id}:${messages.length}:${text}`, text } : undefined;
+}
+
+export const spokenProblems = {
+    command: 'Not sent. Type a command instead of saying it.',
+    upload: 'Not sent. Wait until the images are ready.',
+    query: 'Not sent. Wait until the query is done.',
+    stale: 'Not sent. Review the changed context first.',
+    length: 'Not sent. Shorten your question to 4,000 characters.',
+};
+
+/** Why spoken words cannot be sent now. */
+export function spokenProblem(
+    words: string,
+    now: { uploading: boolean; querying: boolean; stale: boolean },
+): keyof typeof spokenProblems | undefined {
+    if (isCommand(words)) return 'command';
+    if (now.uploading) return 'upload';
+    if (now.querying) return 'query';
+    if (now.stale) return 'stale';
+    if (!canSend(words)) return 'length';
+}
+
+/** What to read aloud now, given the key of the answer that was heard last. */
+export function replyToRead(thread: Thread, heard: string) {
+    if (thread.queue.length) return;
+    const reply = spokenReply(thread);
+    return reply?.key === heard ? undefined : reply;
+}
+
+/** The word that heads a Books answer. Only official readings are verified. */
+export function readStatus({ error, queryResult, decision, readings }: Message) {
+    if (error) return 'Not completed';
+    if (queryResult) return 'Exploratory';
+    if (decision) return readings ? 'Approved · Verified' : 'Denied';
+    return 'Verified';
+}
+
 export function respond(thread: Thread, turn: Turn, response: 'approve' | 'revoke'): Thread {
     if (thread.queue[0] !== turn || !turn.review || turn.response) return thread;
     return { ...thread, queue: [{ ...turn, response }, ...thread.queue.slice(1)] };
 }
-
-type Message = Thread['messages'][number];
 
 export function enqueueCardAction(
     thread: Thread,
@@ -430,12 +627,14 @@ export function decide(thread: Thread, index: number, decision: string, answer?:
 }
 
 export function stop(thread: Thread): Thread {
+    const [turn] = thread.queue;
+    const rest = turn?.workflow ? cancelWorkflowTurn(thread, turn) : thread;
     return {
-        ...thread,
+        ...rest,
         queue: [],
         messages: [
-            ...thread.messages,
-            ...thread.queue.map(({ question, context, images, activity }) => ({
+            ...rest.messages,
+            ...rest.queue.map(({ question, context, images, activity }) => ({
                 activity,
                 question,
                 context,
@@ -547,16 +746,13 @@ export async function ask(slug: string, thread: Thread, signal: AbortSignal): Pr
         headers: getJsonHeaders(),
         body: JSON.stringify({ question, context, images, history: source ? [] : history(thread) }),
     });
-    if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
+    const refused = refusal(response);
+    if (refused) return { error: refused };
     if (response.status === 422) return { error: 'Check the question and attachment sizes, then try again.' };
+    if (response.status === 503) return { error: 'Books could not answer in time. Try again.' };
     if (!response.ok) return { error: 'Could not send. Check your workspace access and try again.' };
     const reply = await response.json();
-    if (typeof reply.answer === 'string' && reply.answer.trim()) return { answer: reply.answer, model: reply.model };
-    const errors: Record<string, string> = {
-        unconfigured: `Ask an admin to set a default ${thread.queue[0].images.length ? 'vision' : 'text'} model in AI settings.`,
-        budget: 'The workspace AI budget is exhausted.',
-        auth: 'Ask an admin to check the AI connection.',
-        rate_limited: 'The AI provider is busy. Try again shortly.',
-    };
-    return { error: errors[reply.error] ?? 'The AI provider could not answer. Try again.' };
+    if (typeof reply.answer === 'string' && reply.answer.trim())
+        return { answer: reply.answer, model: reply.model, truncated: reply.truncated === true };
+    return { error: aiRefusal(reply.error, images.length ? 'vision' : 'text') ?? aiFailed };
 }

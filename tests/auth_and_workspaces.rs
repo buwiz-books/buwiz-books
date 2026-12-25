@@ -349,6 +349,49 @@ async fn multi_workspace_creation_url_scoping_and_invitations_flow(app: Applicat
 }
 
 #[laravel::test]
+async fn signing_out_ends_the_page_history_of_the_browser(app: Application) -> laravel::Result<()> {
+    let fake_mail = mail::fake();
+    let session = app
+        .post("/auth/register")
+        .json(json!({
+            "name": "Shared Computer",
+            "email": "shared-computer@books.test",
+            "password": "password123",
+            "password_confirmation": "password123"
+        }))
+        .await;
+    session.assert_status(201);
+    confirm_email(&app, &session, &fake_mail).await;
+    create_workspace(&app, &session, "shared-computer")
+        .await
+        .assert_status(201);
+
+    let page = app
+        .get("/w/shared-computer/transactions")
+        .with_cookies_from(&session)
+        .header("X-Inertia", "true")
+        .await;
+    page.assert_inertia().component("Transactions/Index");
+    assert_eq!(page.json()["encryptHistory"], true);
+    assert!(page.json().get("clearHistory").is_none());
+
+    let signed_out = app
+        .post("/logout")
+        .with_cookies_from(&session)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await;
+    signed_out.assert_redirect_to("/login");
+    let login = app
+        .get("/login")
+        .with_cookies_from(&signed_out)
+        .header("X-Inertia", "true")
+        .await;
+    assert_eq!(login.json()["clearHistory"], true);
+    Ok(())
+}
+
+#[laravel::test]
 async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Application) -> laravel::Result<()> {
     let fake_mail = mail::fake();
     app.get("/login")

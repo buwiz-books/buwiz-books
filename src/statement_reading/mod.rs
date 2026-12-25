@@ -422,7 +422,7 @@ impl StatementReading {
                         break;
                     }
                 }
-                Err(error @ (AiError::Unconfigured(_) | AiError::Budget | AiError::Auth)) => {
+                Err(error @ (AiError::Unconfigured(_) | AiError::Budget | AiError::Auth | AiError::KeyUnreadable)) => {
                     let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
                     Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
                     return Ok(failed);

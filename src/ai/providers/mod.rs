@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use laravel::config::app::Environment;
-use laravel::http::client::{self, Backoff, PendingRequest, Response};
+use laravel::http::client::{self, Backoff, PendingRequest, Response, StreamedResponse};
 use laravel::prelude::*;
+use laravel::stream::StreamExt;
 
 use typesafe_sdk::SystemOneResponse;
 
@@ -27,6 +28,8 @@ use crate::models::{AiCapability, AiProviderKind};
 #[derive(Clone, Debug)]
 pub struct RequestBudget {
     inner: Arc<RequestBudgetInner>,
+    /// Whether a send that is told to try again later waits before it returns.
+    waits_for_retry: bool,
 }
 
 #[derive(Debug)]
@@ -44,6 +47,15 @@ impl RequestBudget {
                 http_attempts: AtomicU32::new(0),
                 deadline: Instant::now() + deadline,
             }),
+            waits_for_retry: true,
+        }
+    }
+
+    /// The same budget for a send whose next attempt goes to another model.
+    pub(crate) fn without_retry_wait(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            waits_for_retry: false,
         }
     }
 
@@ -90,7 +102,7 @@ impl RequestBudget {
     }
 }
 
-/// Everything an adapter needs for one call. The key is decrypted by the caller just before the call.
+/// Everything an adapter needs for one call. The caller decrypts the key before the call.
 pub struct ProviderTarget<'a> {
     pub kind: AiProviderKind,
     pub base_url: &'a str,
@@ -111,6 +123,8 @@ pub struct ProviderReply {
     pub tool_calls: Vec<AiToolCall>,
     /// Whether the provider reported that output stopped at the token limit.
     pub truncated: bool,
+    /// Whether the model declined to answer, or a safety filter stopped the request or the reply.
+    pub refused: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -128,7 +142,16 @@ pub struct ProviderModel {
     pub capability_hints: Vec<AiCapability>,
 }
 
-/// Minimum completion token budget for mandatory-reasoning models that charge
+/// How much of one model's reply is read before the call fails.
+pub(crate) const MAX_REPLY_BYTES: usize = 1024 * 1024;
+/// How much of a provider's model list is read before the call fails.
+pub(crate) const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LISTED_MODELS: usize = 2000;
+/// How many commas and opening brackets a reply may have. Every JSON value comes after one of them,
+/// so this limits how many values a reply is parsed into.
+const MAX_REPLY_SEPARATORS: usize = 100_000;
+
+/// Minimum completion token budget for models that think by default and charge
 /// internal thinking tokens against `max_tokens` / `max_completion_tokens`.
 pub const REASONING_MIN_MAX_TOKENS: u32 = 2048;
 
@@ -149,24 +172,64 @@ pub fn is_reasoning_model(kind: AiProviderKind, model_id: &str) -> bool {
     }
 }
 
+/// Returns true for models that think before they answer unless a request turns it off, and count
+/// that thinking against its token limit. This says nothing about how long they take:
+/// `is_reasoning_model` names the slower families.
+pub fn thinks_by_default(kind: AiProviderKind, model_id: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    match kind {
+        AiProviderKind::Anthropic => anthropic::is_claude_5_or_newer(&id),
+        AiProviderKind::Gemini => gemini::is_gemini_2_5_or_newer(&id),
+        // Routers put the vendor in front, as in `openai/gpt-5-mini`.
+        AiProviderKind::OpenAiCompatible => {
+            is_reasoning_model(kind, id.split_once('/').map_or(&id, |(_, model)| model))
+        }
+        _ => is_reasoning_model(kind, &id),
+    }
+}
+
+/// The token limit a request for `max_tokens` gets: a model that thinks first needs room for it.
+pub(crate) fn output_limit(kind: AiProviderKind, model_id: &str, max_tokens: u32) -> u32 {
+    if thinks_by_default(kind, model_id) {
+        max_tokens.max(REASONING_MIN_MAX_TOKENS)
+    } else {
+        max_tokens
+    }
+}
+
 pub(crate) fn prepare_reasoning_request(target: &ProviderTarget<'_>, request: &AiRequest) -> Option<AiRequest> {
-    if !is_reasoning_model(target.kind, target.model_id) || target.budget.is_none() {
+    if !thinks_by_default(target.kind, target.model_id) {
         return None;
     }
     let mut adjusted = request.clone();
     let mut changed = false;
     // Reasoning models default to higher thinking budgets, which can exhaust bounded deadlines.
-    if adjusted.reasoning_effort.is_none() {
+    if target.budget.is_some() && adjusted.reasoning_effort.is_none() {
         adjusted = adjusted.reasoning_effort("low");
         changed = true;
     }
-    // Mandatory-reasoning models charge thinking tokens against max_tokens / max_completion_tokens;
-    // small bounded planner caps like 256 truncate structured JSON before completion.
-    if adjusted.max_tokens < REASONING_MIN_MAX_TOKENS {
-        adjusted = adjusted.max_tokens(REASONING_MIN_MAX_TOKENS);
+    // Thinking tokens are charged against max_tokens / max_completion_tokens, so a small cap would
+    // cut off structured JSON.
+    let limit = output_limit(target.kind, target.model_id, request.max_tokens);
+    if adjusted.max_tokens < limit {
+        adjusted = adjusted.max_tokens(limit);
         changed = true;
     }
     changed.then_some(adjusted)
+}
+
+/// Whether calls to this model can do the work of `capability` at all, whatever an admin declares.
+pub fn serves(kind: AiProviderKind, model_id: &str, capability: AiCapability) -> bool {
+    let decides = match kind {
+        AiProviderKind::SubQ => subq::is_snap(model_id),
+        AiProviderKind::SystemOneCompatible => true,
+        _ => false,
+    };
+    match capability {
+        AiCapability::Decision => decides,
+        AiCapability::Text | AiCapability::Vision => !decides && kind != AiProviderKind::Classifier,
+        AiCapability::ImageGeneration | AiCapability::Embeddings => true,
+    }
 }
 
 pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Result<ProviderReply, AiError> {
@@ -194,14 +257,16 @@ pub async fn decide(target: &ProviderTarget<'_>, request: &DecisionRequest) -> R
 }
 
 pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderModel>, AiError> {
-    match target.kind {
+    let mut models = match target.kind {
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => openai::list_models(target).await,
         AiProviderKind::Anthropic => anthropic::list_models(target).await,
         AiProviderKind::Gemini => gemini::list_models(target).await,
         AiProviderKind::SubQ => subq::list_models(target).await,
         AiProviderKind::SystemOneCompatible => systemone::list_models(target).await,
         AiProviderKind::Classifier => Ok(Vec::new()),
-    }
+    }?;
+    models.truncate(MAX_LISTED_MODELS);
+    Ok(models)
 }
 
 /// User-supplied base URLs are re-checked on every call so a DNS change cannot point them inward.
@@ -238,64 +303,136 @@ fn retry_after_delay(value: &str) -> Option<Duration> {
     Some(Duration::try_from(date.duration_since(laravel::now().timestamp())).unwrap_or_default())
 }
 
-/// Sends with retries on connection failures, 429 and 5xx (honouring `Retry-After`), and maps any
-/// failure to an `AiError` without echoing the response body, which may contain the key.
+/// How long a request waits before it is sent again after its reply broke off.
+const BROKEN_REPLY_WAIT: Duration = Duration::from_millis(250);
+
+/// Sends with retries on connection failures, 429 and 5xx (honouring `Retry-After`) and on replies
+/// that break off, reads at most `max_bytes` of the reply, and maps any failure to an `AiError`
+/// without echoing the response body, which may contain the key.
 pub(crate) async fn send(
     target: &ProviderTarget<'_>,
     request: PendingRequest,
     timeout: std::time::Duration,
-) -> Result<Response, AiError> {
+    max_bytes: usize,
+) -> Result<Vec<u8>, AiError> {
     let request = match guard_base_url(target).await? {
         Some(checked) => pin_to_checked_addrs(request, &checked),
         None => request,
     };
-    let response = if let Some(budget) = target.budget {
+    let max_attempts = target.max_http_attempts;
+    let failed_attempts = Arc::new(AtomicU32::new(0));
+    let (request, limit) = if let Some(budget) = target.budget {
         let remaining = budget.try_consume_http_attempt()?;
+        let limit = timeout.min(remaining);
         // Bounded retries belong to the gateway: each send needs a fresh usage reservation.
-        let response = request
-            .timeout(timeout.min(remaining))
-            .total_timeout(remaining)
-            .await
-            .map_err(AiError::from_client)?;
-        // Preserve the transient HTTP status until the gateway decides whether to retry.
-        if response.status().as_u16() == 504 {
-            return Err(AiError::Provider(504));
-        }
-        if matches!(response.status().as_u16(), 429 | 503)
-            && let Some(delay) = response.headers().get("retry-after")
-            && budget.can_attempt()
-        {
-            let wait = delay.to_str().ok().and_then(retry_after_delay);
-            let Some(wait) = wait.filter(|d| budget.remaining_time().is_some_and(|left| *d < left)) else {
-                return Err(AiError::Timeout);
-            };
-            tokio::time::sleep(wait).await;
-        }
-        response
+        (request.timeout(limit).ensure_successful(), limit)
     } else {
-        request
+        let failed_attempts = Arc::clone(&failed_attempts);
+        let request = request
             .timeout(timeout)
-            .retry(target.max_http_attempts, Backoff::exponential(250.milliseconds()))
-            .retry_when(|error, _attempt| match error {
-                client::Error::Connection(_) => true,
-                client::Error::Status(response) => {
-                    let status = response.status().as_u16();
-                    status == 429 || status >= 500
-                }
-                _ => false,
-            })
-            .total_timeout(timeout * 2)
-            .await
-            .map_err(AiError::from_client)?
+            .retry(max_attempts, Backoff::exponential(250.milliseconds()))
+            .retry_when(move |error, _attempt| {
+                let attempts_left = failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 < max_attempts;
+                attempts_left
+                    && match error {
+                        client::Error::Connection(_) => true,
+                        client::Error::Status(response) => {
+                            let status = response.status().as_u16();
+                            status == 429 || status >= 500
+                        }
+                        _ => false,
+                    }
+            });
+        (request, timeout * 2)
     };
-    if !response.successful() {
-        return Err(AiError::from_status(response.status().as_u16()));
+    // The client's timeout limits each wait for more of a streamed reply, not the whole of it, and
+    // the client's retries end when a reply begins.
+    let deadline = Instant::now() + limit;
+    let exchange = tokio::time::timeout_at(deadline.into(), async {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let response = request.clone().total_timeout(remaining).stream().await?;
+            let body = read_body(response, max_bytes).await;
+            let broke_off = matches!(body, Err(AiError::Unreachable | AiError::Timeout));
+            if !broke_off
+                || target.budget.is_some()
+                || failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 >= max_attempts
+            {
+                return Ok::<_, client::Error>(body);
+            }
+            tokio::time::sleep(BROKEN_REPLY_WAIT).await;
+        }
+    });
+    match exchange.await.map_err(|_| AiError::Timeout)? {
+        Ok(body) => body,
+        Err(client::Error::Status(response)) => Err(failure(target, &response).await),
+        Err(error) => Err(AiError::from_client(error)),
     }
-    Ok(response)
 }
 
-pub(crate) fn json_body(response: &Response) -> Result<serde_json::Value, AiError> {
-    response.json::<serde_json::Value>().map_err(|_| AiError::SchemaInvalid)
+async fn read_body(response: StreamedResponse, max_bytes: usize) -> Result<Vec<u8>, AiError> {
+    let announced = response
+        .header("content-length")
+        .and_then(|length| length.parse::<usize>().ok());
+    if announced.is_some_and(|length| length > max_bytes) {
+        return Err(AiError::SchemaInvalid);
+    }
+    let mut body = Vec::new();
+    let mut chunks = response.chunks();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(AiError::from_client)?;
+        if body.len() + chunk.len() > max_bytes {
+            return Err(AiError::SchemaInvalid);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// The error for a failure status, after the wait that the provider asked of a budgeted call.
+async fn failure(target: &ProviderTarget<'_>, response: &Response) -> AiError {
+    let status = response.status().as_u16();
+    if let Some(budget) = target.budget
+        && budget.waits_for_retry
+        && matches!(status, 429 | 503)
+        && let Some(delay) = response.headers().get("retry-after")
+        && budget.can_attempt()
+    {
+        let wait = delay.to_str().ok().and_then(retry_after_delay);
+        let Some(wait) = wait.filter(|d| budget.remaining_time().is_some_and(|left| *d < left)) else {
+            return AiError::Timeout;
+        };
+        tokio::time::sleep(wait).await;
+    }
+    if target.kind == AiProviderKind::Gemini && status == 400 && names_a_bad_key(response) {
+        return AiError::Auth;
+    }
+    status_error(target, status)
+}
+
+pub(crate) fn status_error(target: &ProviderTarget<'_>, status: u16) -> AiError {
+    // Preserve the transient HTTP status until the gateway decides whether to retry.
+    if target.budget.is_some() && status == 504 {
+        return AiError::Provider(504);
+    }
+    AiError::from_status(status)
+}
+
+/// Google answers a wrong API key with a 400 whose error details give the reason.
+fn names_a_bad_key(response: &Response) -> bool {
+    response.json::<serde_json::Value>().is_ok_and(|body| {
+        body["error"]["details"]
+            .as_array()
+            .is_some_and(|details| details.iter().any(|detail| detail["reason"] == "API_KEY_INVALID"))
+    })
+}
+
+pub(crate) fn json_body(body: &[u8]) -> Result<serde_json::Value, AiError> {
+    let separators = body.iter().filter(|byte| matches!(byte, b',' | b'[' | b'{')).count();
+    if separators > MAX_REPLY_SEPARATORS {
+        return Err(AiError::SchemaInvalid);
+    }
+    serde_json::from_slice(body).map_err(|_| AiError::SchemaInvalid)
 }
 
 pub(crate) fn token_count(value: &serde_json::Value) -> Option<i32> {

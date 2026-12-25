@@ -40,6 +40,8 @@ import {
     type WorkflowSummary,
 } from './activity';
 import { Link, router } from '@inertiajs/react';
+import { TYPE_LABELS } from '@/components/transactions/constants';
+import { ACCOUNT_TYPE_LABELS } from '@/lib/coa';
 import { formatMoney } from '@/lib/money';
 import type { Snapshot } from './api';
 
@@ -487,6 +489,8 @@ function ApprovalCard() {
     );
 }
 
+const notZero = (amount: string) => /[1-9]/.test(amount);
+
 function MetricCard({ result }: { result: StandardMetric }) {
     const source = useContext(InteractionContext)?.source;
     if (!source) return null;
@@ -585,6 +589,22 @@ function MetricCard({ result }: { result: StandardMetric }) {
                                         <dt>Expenses</dt>
                                         <dd>{value(m.expenses)}</dd>
                                     </div>
+                                    {(notZero(m.other_income) || notZero(m.other_expenses)) && (
+                                        <>
+                                            <div>
+                                                <dt>Operating income</dt>
+                                                <dd>{value(m.operating_income)}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>Other income</dt>
+                                                <dd>{value(m.other_income)}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>Other expenses</dt>
+                                                <dd>{value(m.other_expenses)}</dd>
+                                            </div>
+                                        </>
+                                    )}
                                 </dl>
                             )}
                             <JournalEvidence
@@ -678,10 +698,22 @@ function ComparisonCard({ result }: { result: ComparisonMetric }) {
                                     <dt>Revenue change</dt>
                                     <dd>{signedDelta(m.revenue_delta)}</dd>
                                 </div>
+                                {m.cost_of_revenue_delta && notZero(m.cost_of_revenue_delta) && (
+                                    <div>
+                                        <dt>Cost of revenue change</dt>
+                                        <dd>{signedDelta(m.cost_of_revenue_delta)}</dd>
+                                    </div>
+                                )}
                                 <div>
                                     <dt>Expenses change</dt>
                                     <dd>{signedDelta(m.expenses_delta)}</dd>
                                 </div>
+                                {m.net_other_income_delta && notZero(m.net_other_income_delta) && (
+                                    <div>
+                                        <dt>Net other income change</dt>
+                                        <dd>{signedDelta(m.net_other_income_delta)}</dd>
+                                    </div>
+                                )}
                             </>
                         )}
                     </dl>
@@ -892,8 +924,25 @@ function ExceptionsCard({ report }: { report: ExceptionReport }) {
     );
 }
 
+function appliedFilters(result: QueryResult) {
+    const named = (labels: Record<string, string>, types: string[] = []) =>
+        types.map((type) => labels[type] ?? type.replaceAll('_', ' ')).join(', ');
+    const accountTypes = named(ACCOUNT_TYPE_LABELS, result.account_types);
+    const transactionTypes = named(TYPE_LABELS, result.transaction_types);
+    const { account_filter_count: accounts, dimension_filter_count: dimensions } = result;
+    return [
+        accountTypes && `account type ${accountTypes}`,
+        transactionTypes && `transaction type ${transactionTypes}`,
+        accounts && `${accounts} chosen account${accounts === 1 ? '' : 's'}`,
+        dimensions && `${dimensions} chosen dimension${dimensions === 1 ? '' : 's'}`,
+    ]
+        .filter(Boolean)
+        .join(' · ');
+}
+
 function QueryResultCard({ result }: { result: QueryResult }) {
     const navigate = useContext(InteractionContext)?.source?.navigate;
+    const filters = appliedFilters(result);
     const isMonetary =
         result.measure === 'net_activity' || result.measure === 'total_debit' || result.measure === 'total_credit';
     const formatValue = (value: string) =>
@@ -914,6 +963,7 @@ function QueryResultCard({ result }: { result: QueryResult }) {
                     : 'Original currency'}
                 {result.exclude_reversals ? ' · Reversals excluded' : ' · Includes reversals'} · {result.duration_ms}ms
             </p>
+            {filters && <p className="ba-note">Filters: {filters}</p>}
             <div className="flex flex-wrap gap-3 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1.5 text-xs dark:border-slate-700/70 dark:bg-slate-800/40">
                 <span>
                     <strong>{result.total_matching_lines}</strong> line{result.total_matching_lines === 1 ? '' : 's'}
@@ -1094,7 +1144,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
     }
 
     const badge = discardReceipt
-        ? 'Draft discarded · ₱0 posted impact'
+        ? `Draft discarded · ${formatMoney(discardReceipt.posted_impact, discardReceipt.currency)} posted impact`
         : receipt
           ? `Draft created · ${receipt.entry_number}`
           : preview.writes_enabled
@@ -1323,7 +1373,7 @@ export function WorkflowChecklist({
                         Plan · {workflow.steps.length} {workflow.steps.length === 1 ? 'step' : 'steps'}
                     </strong>
                 </span>
-                <span className={`ba-pill ba-wf-status ba-wf-${workflow.status}`}>
+                <span className={`ba-task-badge ba-wf-status ba-wf-${workflow.status}`}>
                     {cancelling ? 'Cancelling…' : workflowStatusLabel[workflow.status]}
                 </span>
             </header>
@@ -1342,7 +1392,7 @@ export function WorkflowChecklist({
                             {step.elapsed_ms !== undefined && (
                                 <small className="tabular-nums">{step.elapsed_ms} ms</small>
                             )}
-                            <span className={`ba-pill ba-wf-status ba-wf-${step.status}`}>
+                            <span className={`ba-task-badge ba-wf-status ba-wf-${step.status}`}>
                                 {stepStatusLabel[step.status]}
                             </span>
                         </div>
@@ -1352,7 +1402,7 @@ export function WorkflowChecklist({
             {(workflow.status === 'pending' || workflow.status === 'running') && (
                 <div className="ba-card-actions" role="group" aria-label="Plan actions">
                     {workflow.status === 'pending' && onStart && (
-                        <button type="button" className="ba-primary" onClick={onStart}>
+                        <button type="button" className="ba-card-btn ba-primary" onClick={onStart}>
                             Run plan
                         </button>
                     )}
@@ -1380,12 +1430,12 @@ export function RememberCard({
 }) {
     return (
         <section className="ba-card ba-remember" aria-label="Remember this?">
-            <header className="ba-workflow-head">
+            <header className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                     <BookmarkPlus size={14} className="shrink-0" />
                     <strong className="truncate">Remember this?</strong>
                 </div>
-                <span className="ba-pill">{proposal.kind}</span>
+                <span className="ba-task-badge">{proposal.kind}</span>
             </header>
             <dl className="ba-remember-fields">
                 <div>
@@ -1403,7 +1453,7 @@ export function RememberCard({
                 Saved only if you approve. User preferences never override verified Books numbers.
             </small>
             <div className="ba-card-actions" role="group" aria-label="Memory approval actions">
-                <button type="button" className="ba-primary" disabled={saving} onClick={onApprove}>
+                <button type="button" className="ba-card-btn ba-primary" disabled={saving} onClick={onApprove}>
                     {saving ? 'Saving…' : 'Save memory'}
                 </button>
                 <button type="button" className="ba-card-btn" disabled={saving} onClick={onDismiss}>

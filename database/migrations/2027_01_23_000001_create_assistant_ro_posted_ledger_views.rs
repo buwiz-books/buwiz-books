@@ -23,16 +23,32 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         "DO $$
          BEGIN
              IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-                 IF NOT pg_has_role(current_user, 'app_assistant_view_owner', 'MEMBER') THEN
+                 IF NOT (
+                     pg_has_role(current_user, 'app_assistant_view_owner', 'SET')
+                     AND pg_has_role(current_user, 'app_assistant_view_owner', 'USAGE')
+                 ) THEN
                      BEGIN
-                         EXECUTE format('GRANT app_assistant_view_owner TO %I', current_user);
+                         EXECUTE format(
+                             'GRANT app_assistant_view_owner TO %I WITH SET TRUE, INHERIT TRUE',
+                             current_user
+                         );
                      EXCEPTION
-                         WHEN insufficient_privilege THEN NULL;
+                         WHEN insufficient_privilege THEN
+                             RAISE EXCEPTION
+                                 'The migration login needs a role. Run as a superuser: GRANT app_assistant_view_owner TO % WITH SET TRUE, INHERIT TRUE;',
+                                 quote_ident(current_user)
+                                 USING ERRCODE = 'insufficient_privilege';
                      END;
                  END IF;
-                 IF NOT pg_has_role(current_user, 'app_assistant_readonly', 'MEMBER') THEN
+                 IF NOT (
+                     pg_has_role(current_user, 'app_assistant_readonly', 'SET')
+                     AND pg_has_role(current_user, 'app_assistant_readonly', 'USAGE')
+                 ) THEN
                      BEGIN
-                         EXECUTE format('GRANT app_assistant_readonly TO %I', current_user);
+                         EXECUTE format(
+                             'GRANT app_assistant_readonly TO %I WITH SET TRUE, INHERIT TRUE',
+                             current_user
+                         );
                      EXCEPTION
                          WHEN insufficient_privilege THEN NULL;
                      END;

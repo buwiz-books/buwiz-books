@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     approveReconciliationMatch,
     approveReconciliationUnmatch,
-    extractErrorMessage,
     previewReconciliationMatch,
     previewReconciliationUnmatch,
     reconciliationMatchPreviewSchema,
@@ -108,16 +107,6 @@ describe('reconciliationMatchApproval', () => {
         expect(reconciliationMatchPreviewSchema.parse(previewOnly).review).toBeUndefined();
         expect(reconciliationMatchReceiptSchema.parse(sampleReceipt).can_unmatch).toBe(true);
         expect(reconciliationUnmatchPreviewSchema.parse(sampleUnmatchPreview).original_receipt_id).toBe('rcpt-1');
-    });
-
-    it('extracts JSON or plain error messages and ignores HTML error pages', () => {
-        expect(extractErrorMessage('{"message":"Preview is stale"}', 'fallback')).toBe('Preview is stale');
-        expect(extractErrorMessage('{"error":"Forbidden"}', 'fallback')).toBe('Forbidden');
-        expect(extractErrorMessage('Statement line already matched', 'fallback')).toBe(
-            'Statement line already matched',
-        );
-        expect(extractErrorMessage('<html>500</html>', 'fallback')).toBe('fallback');
-        expect(extractErrorMessage('   ', 'fallback')).toBe('fallback');
     });
 
     it('calls the four P7 routes with expected paths and payloads', async () => {

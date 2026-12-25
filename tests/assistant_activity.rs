@@ -1,4 +1,5 @@
-use app::models::User;
+use app::assistant::threads::{RecordTurn, record_turn};
+use app::models::{User, Workspace, WorkspaceRole};
 use app::seeders::seed_demo_workspaces;
 use app::tenancy::with_admin_context;
 use laravel::time::ToSpan;
@@ -6,6 +7,7 @@ use laravel::{db, foundation::Application, numeric::Decimal, str, testing::Makes
 use serde_json::{Value, json};
 
 const PATH: &str = "/w/manila-trading/assistant/messages";
+const THREADS_PATH: &str = "/w/manila-trading/assistant/threads";
 
 async fn demo() -> laravel::Result<User> {
     seed_demo_workspaces().await?;
@@ -816,10 +818,13 @@ async fn compare_and_breakdown_run_on_verified_scope_and_explain_why_lower(app: 
     }
     assert_eq!(pnl_sum, Decimal::from(98500));
 
-    // 4. Fail-closed checks: missing scope -> choose; unknown/cross-thread scope -> unavailable; malformed -> 422.
-    let missing = send(&app, &user, operation("analysis.compare", json!({}))).await;
-    assert_eq!(missing["kind"], "choose");
-    assert_eq!(missing["missing"], json!(["scope"]));
+    // 4. Fail-closed checks: missing or unknown/cross-thread scope -> unavailable; malformed -> 422.
+    for follow_up in ["analysis.compare", "analysis.breakdown"] {
+        assert_eq!(
+            send(&app, &user, operation(follow_up, json!({}))).await,
+            json!({"kind":"unavailable","reason":"needs_result"})
+        );
+    }
 
     let foreign = send(
         &app,
@@ -834,6 +839,100 @@ async fn compare_and_breakdown_run_on_verified_scope_and_explain_why_lower(app: 
         .json(operation("analysis.compare", json!({"scope": "not-a-uuid"})))
         .await
         .assert_status(422);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_profit_and_loss_comparison_names_every_part_of_the_change(app: Application) -> laravel::Result<()> {
+    use app::accounting::{CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+    use app::tenancy::with_workspace_context;
+    use laravel::str::Uuid;
+
+    let user = demo().await?;
+    let actor_id = i64::try_from(user.id).expect("user id fits i64");
+    let ws_id: Uuid = with_admin_context(async move || {
+        db::query!("SELECT id FROM workspaces WHERE slug = 'manila-trading'")
+            .scalar()
+            .await
+    })
+    .await?
+    .expect("demo workspace");
+    with_workspace_context(ws_id, Some(actor_id), WorkspaceRole::Owner, async move |_| {
+        for (day, account, amount) in [
+            ("2026-12-28", "80100", 500),
+            ("2026-12-29", "80100", 1200),
+            ("2026-12-30", "80100", 1200),
+            ("2026-12-30", "50100", 300),
+        ] {
+            let mut lines = Vec::new();
+            for (number, debit, credit) in [(account, amount, 0), ("10200", 0, amount)] {
+                let account_id: Uuid =
+                    db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = {number}")
+                        .scalar()
+                        .await?
+                        .expect("demo account");
+                lines.push(JournalLineInput {
+                    account_id,
+                    description: None,
+                    debit: Decimal::from(debit),
+                    credit: Decimal::from(credit),
+                    party_id: None,
+                    tax_code_id: None,
+                    dimension_id: None,
+                });
+            }
+            JournalService::create_journal(
+                ws_id,
+                "PHP",
+                actor_id,
+                CreateJournalInput {
+                    entry_date: day.parse().unwrap(),
+                    transaction_type: TransactionKind::PayOut,
+                    description: format!("{account} on {day}"),
+                    reference: None,
+                    currency_code: "PHP".to_string(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines,
+                },
+                true,
+            )
+            .await?;
+        }
+        Ok(())
+    })
+    .await?;
+
+    let thread = str::uuid();
+    for (day, cost_of_revenue, net_other_income, net) in [("2026-12-29", 0, -700, -700), ("2026-12-30", 300, 0, -300)] {
+        let mut read = operation("reports.profit_and_loss", json!({"period":{"mode":"date","date":day}}));
+        read["thread"] = json!(thread);
+        let result = send(&app, &user, read).await;
+        let mut compare = operation("analysis.compare", json!({"scope":result["scope"]}));
+        compare["thread"] = json!(thread);
+        let comparison = send(&app, &user, compare).await;
+        let change = &comparison["metrics"][0];
+        assert_eq!(
+            [
+                "revenue_delta",
+                "cost_of_revenue_delta",
+                "expenses_delta",
+                "net_other_income_delta",
+                "delta"
+            ]
+            .map(|part| amount(&change[part])),
+            [0, cost_of_revenue, 0, net_other_income, net].map(Decimal::from),
+            "{day}: {comparison}"
+        );
+        assert_eq!(
+            amount(&change["revenue_delta"])
+                - amount(&change["cost_of_revenue_delta"])
+                - amount(&change["expenses_delta"])
+                + amount(&change["net_other_income_delta"]),
+            amount(&change["delta"])
+        );
+    }
     Ok(())
 }
 
@@ -1223,5 +1322,188 @@ async fn workflow_binds_step_outputs_and_stops_on_failure_or_cancel(app: Applica
     assert_eq!(cancelled_wf["status"], "cancelled");
     assert_eq!(cancelled_wf["steps"][0]["status"], "cancelled");
     assert_eq!(cancelled_wf["steps"][1]["status"], "cancelled");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_action_over_the_size_limit_is_refused_and_not_saved(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let small = json!({"operation":"not.a_handler","metric_version":1,"fields":{}});
+    let mut long_name = small.clone();
+    long_name["operation"] = json!("n".repeat(5_000));
+    let mut large_fields = small.clone();
+    large_fields["fields"] = json!({"note":"x".repeat(100_000)});
+    for large in [long_name, large_fields] {
+        let mut single = large.clone();
+        single["kind"] = json!("operation");
+        for message in [
+            single,
+            json!({"kind":"batch","actions":[small,large]}),
+            json!({"kind":"workflow","steps":[small,large]}),
+        ] {
+            let thread = str::uuid();
+            app.post(PATH)
+                .acting_as(&user)
+                .json(json!({"version":2,"thread":thread,"turn":str::uuid(),"message":message}))
+                .await
+                .assert_status(422);
+            app.get(format!("{THREADS_PATH}/{thread}"))
+                .acting_as(&user)
+                .await
+                .assert_status(404);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn four_actions_of_the_largest_size_are_saved_with_the_turn(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    // {"note":"…"} is exactly 4,096 bytes long.
+    let action = json!({"operation":"not.a_handler","metric_version":1,"fields":{"note":"x".repeat(4_085)}});
+    let thread = str::uuid();
+    let body = json!({"version":2,"thread":thread,"turn":str::uuid(),
+        "message":{"kind":"batch","actions":[action,action,action,action]}});
+    assert_eq!(send(&app, &user, body).await["kind"], "unavailable");
+    let saved = app
+        .get(format!("{THREADS_PATH}/{thread}"))
+        .acting_as(&user)
+        .await
+        .json();
+    let turns = saved["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["tokens"]["actions"][3]["fields"], action["fields"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_database_keeps_no_turn_with_more_than_64_kb_of_fields(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let workspace: Workspace = db::query!("SELECT * FROM workspaces WHERE slug='manila-trading'")
+        .select_one_as()
+        .await?
+        .unwrap();
+    for (length, saved) in [(65_000, true), (66_000, false)] {
+        let thread = str::uuid();
+        let recorded = record_turn(
+            workspace.id,
+            user.id as i64,
+            WorkspaceRole::Owner,
+            RecordTurn {
+                thread_id: thread,
+                turn_id: str::uuid(),
+                invocation_id: None,
+                question: "Account activity".into(),
+                operation: None,
+                result_kind: None,
+                tokens: json!({"note":"x".repeat(length)}),
+                scope_ref: None,
+                scope_ttl_secs: None,
+                elapsed_ms: None,
+            },
+        )
+        .await;
+        assert_eq!(recorded.is_ok(), saved, "{length}");
+        app.get(format!("{THREADS_PATH}/{thread}"))
+            .acting_as(&user)
+            .await
+            .assert_status(if saved { 200 } else { 404 });
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_ledger_query_with_an_unreadable_plan_or_period_is_bad_input(app: Application) -> laravel::Result<()> {
+    let user = demo().await?;
+    let december = json!({"mode":"month","year":2026,"month":12});
+    let plan = json!({"dataset":"posted_ledger_lines","measure":"total_debit","group_by":["account_type"]});
+    let mut other_measure = plan.clone();
+    other_measure["measure"] = json!("profit");
+    for (period, plan) in [
+        (&december, other_measure),
+        (&december, json!("not a plan")),
+        (&json!({"mode":"moon"}), plan.clone()),
+        (
+            &json!({"mode":"ranges","ranges":[{"from":"","to":"2026-12-14"}]}),
+            plan.clone(),
+        ),
+    ] {
+        app.post(PATH)
+            .acting_as(&user)
+            .json(operation("codemode.query", json!({"period":period,"plan":plan})))
+            .await
+            .assert_status(422);
+    }
+    let valid = operation("codemode.query", json!({"period":december,"plan":plan}));
+    assert_eq!(send(&app, &user, valid).await["kind"], "result");
+    Ok(())
+}
+
+#[laravel::test]
+async fn picking_a_period_and_running_the_read_accept_the_same_number_of_ranges(
+    app: Application,
+) -> laravel::Result<()> {
+    const OPERATIONS_PATH: &str = "/w/manila-trading/assistant/operations";
+    let user = demo().await?;
+    let guided = app.get(OPERATIONS_PATH).acting_as(&user).await.json();
+    let runnable = app
+        .get(format!("{OPERATIONS_PATH}?version=2"))
+        .acting_as(&user)
+        .await
+        .json();
+    let mut limits = Vec::new();
+    for op in guided["operations"].as_array().unwrap() {
+        let id = op["id"].as_str().unwrap();
+        let Some(limit) = op["controls"]["period"]["period"]["max_ranges"].as_u64() else {
+            continue;
+        };
+        limits.push((id, limit));
+        for (count, status) in [(limit, 200), (limit + 1, 422)] {
+            let days: Vec<Value> = (1..=count)
+                .map(|day| json!({"from":format!("2026-12-0{day}"),"to":format!("2026-12-0{day}")}))
+                .collect();
+            let period = json!({"mode":"ranges","ranges":days});
+            app.post("/w/manila-trading/assistant/tokens/resolve")
+                .acting_as(&user)
+                .json(json!({"binding":{"operation":id,"field":"period"},"token":{"kind":"period","value":period}}))
+                .await
+                .assert_status(status);
+            if !runnable["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["id"] == id)
+            {
+                continue;
+            }
+            let mut fields = json!({"period":period});
+            match id {
+                "ledger.account_activity" => fields["account"] = json!("10200"),
+                "accounts.category_activity" => fields["category"] = json!("60400"),
+                "codemode.query" => {
+                    fields["plan"] = json!({"dataset":"posted_ledger_lines","measure":"total_debit"});
+                }
+                _ => {}
+            }
+            let response = app.post(PATH).acting_as(&user).json(operation(id, fields)).await;
+            response.assert_status(status);
+            if status == 200 && id != "codemode.query" {
+                let metrics = response.json()["result"]["metrics"].clone();
+                assert_eq!(metrics.as_array().unwrap().len() as u64, count, "{id}");
+            }
+        }
+    }
+    assert_eq!(
+        limits,
+        [
+            ("ledger.account_activity", 4),
+            ("accounts.category_activity", 4),
+            ("reports.profit_and_loss", 4),
+            ("ledger.largest_expense", 4),
+            ("ledger.largest_journal", 4),
+            ("exceptions.summary", 1),
+            ("codemode.query", 1),
+        ]
+    );
     Ok(())
 }

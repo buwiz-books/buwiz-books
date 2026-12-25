@@ -1,15 +1,15 @@
 use app::assistant::activity::{Fields, IntentDraft};
-use app::assistant::periods::{Calendar, Period};
+use app::assistant::periods::{Calendar, Period, Range};
 use app::assistant::plan::{
     MatchSource, ModelPlan, PlanHint, PlanKind, PlanValidationError, PlanningCatalog, RouteDecision, ScopeBinding,
-    ScopeChoice, TurnInput, UnavailableReason, ValidatedPlan, parse_period_hint, route_books_turn, route_turn,
-    validate_model_plan, validate_raw_plan_json,
+    ScopeChoice, TurnInput, UnavailableReason, ValidatedPlan, build_codemode_query_plan_request, build_plan_request,
+    parse_period_hint, route_books_turn, route_turn, validate_model_plan, validate_raw_plan_json,
 };
 use app::assistant::tmp::{Approval, Effect, EvidenceKind, Risk, books_registry};
 use app::models::WorkspaceRole;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog() {
@@ -48,10 +48,6 @@ fn planning_catalog_projects_only_eligible_f3_operations_with_no_second_catalog(
                 "reports.profit_and_loss",
                 "ledger.largest_expense",
                 "ledger.largest_journal",
-                "exceptions.statement_lines",
-                "exceptions.duplicates",
-                "exceptions.staged_missing",
-                "exceptions.stale_proposals",
                 "analysis.compare",
                 "analysis.breakdown",
                 "codemode.query",
@@ -69,7 +65,7 @@ fn disabled_writes_never_enter_a_plan_or_a_mixed_read() {
     let catalog = PlanningCatalog::for_role(role, true);
     for op in books_registry().all().iter().filter(|op| op.effect != Effect::ReadOnly) {
         assert!(catalog.get(&op.id).is_none());
-        let raw = json!({"kind":"propose","operation":op.id,"hints":[]}).to_string();
+        let raw = json!({"kind":"propose","operation":op.id,"hints":[],"unused":[]}).to_string();
         assert_eq!(
             validate_raw_plan_json(&raw, &op.label, &catalog, &[], fixed_calendar(2026, 12, 15, 1)),
             Err(PlanValidationError::OperationNotAllowed(op.id.clone()))
@@ -160,7 +156,7 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
     assert_eq!(without_scope["additionalProperties"], json!(false));
     assert_eq!(
         without_scope["required"],
-        json!(["kind", "operation", "hints", "query_plan"])
+        json!(["kind", "operation", "hints", "unused", "query_plan"])
     );
     assert_eq!(
         without_scope["properties"]["kind"]["enum"],
@@ -174,10 +170,6 @@ fn planning_schema_is_strict_narrow_and_excludes_model_supplied_ids_or_totals() 
             "reports.profit_and_loss",
             "ledger.largest_expense",
             "ledger.largest_journal",
-            "exceptions.statement_lines",
-            "exceptions.duplicates",
-            "exceptions.staged_missing",
-            "exceptions.stale_proposals",
             "analysis.compare",
             "analysis.breakdown",
             "codemode.query",
@@ -709,10 +701,6 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "reports.profit_and_loss".to_string(),
                         "ledger.largest_expense".to_string(),
                         "ledger.largest_journal".to_string(),
-                        "exceptions.statement_lines".to_string(),
-                        "exceptions.duplicates".to_string(),
-                        "exceptions.staged_missing".to_string(),
-                        "exceptions.stale_proposals".to_string(),
                         "analysis.compare".to_string(),
                         "analysis.breakdown".to_string(),
                         "codemode.query".to_string(),
@@ -727,10 +715,6 @@ fn unresolved_ordinary_question_requests_one_narrow_plan_when_eligible_set_is_no
                         "reports.profit_and_loss",
                         "ledger.largest_expense",
                         "ledger.largest_journal",
-                        "exceptions.statement_lines",
-                        "exceptions.duplicates",
-                        "exceptions.staged_missing",
-                        "exceptions.stale_proposals",
                         "analysis.compare",
                         "analysis.breakdown",
                         "codemode.query",
@@ -762,7 +746,8 @@ fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_perio
             {"field": "account", "source": "question", "text": "Cash in Bank"},
             {"field": "period", "source": "question", "text": "this month"},
             {"field": "status", "source": "question", "text": "DRAFT"}
-        ]
+        ],
+        "unused": []
     }"#;
     let validated = validate_raw_plan_json(
         raw,
@@ -789,7 +774,8 @@ fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_perio
             {"field": "category", "source": "question", "text": "Utilities"},
             {"field": "period", "source": "question", "text": "last month"},
             {"field": "include_children", "source": "question", "text": "without children"}
-        ]
+        ],
+        "unused": []
     }"#;
     let validated_cat = validate_raw_plan_json(
         category_raw,
@@ -812,7 +798,7 @@ fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_perio
     // Clarify and unsupported pass cleanly without producing a draft.
     assert_eq!(
         validate_raw_plan_json(
-            r#"{"kind":"clarify","operation":null,"hints":[]}"#,
+            r#"{"kind":"clarify","operation":null,"hints":[],"unused":[]}"#,
             "Show activity",
             &catalog,
             &[],
@@ -822,7 +808,7 @@ fn validated_proposal_builds_shared_f4_intent_draft_with_calendar_resolved_perio
     );
     assert_eq!(
         validate_raw_plan_json(
-            r#"{"kind":"unsupported","operation":null,"hints":[]}"#,
+            r#"{"kind":"unsupported","operation":null,"hints":[],"unused":[]}"#,
             "Forecast cash flow",
             &catalog,
             &[],
@@ -859,6 +845,7 @@ fn prior_record_keeps_its_filter_unless_the_question_overrides_it() {
                 source: "last_scope".into(),
                 text: "same".into(),
             }],
+            unused: vec![],
             query_plan: None,
         };
         let resolve = |plan: &ModelPlan| {
@@ -914,6 +901,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
                 text: "Dec 2026".into(),
             },
         ],
+        unused: vec![],
         query_plan: None,
     };
     let validated = validate_model_plan(&plan, "Show this account for Dec 2026", &catalog, &scopes, calendar)
@@ -938,6 +926,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
             source: "other_workspace_scope".into(),
             text: "current".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -954,6 +943,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
             source: "view_scope".into(),
             text: "current".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -976,6 +966,7 @@ fn scope_binding_supplies_server_verified_values_and_rejects_out_of_scope_refere
             source: "view_scope".into(),
             text: "draft".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1007,6 +998,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "Petty Cash".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1026,6 +1018,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "cash".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1045,6 +1038,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "100".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1068,6 +1062,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
                 text: "Bank".into(),
             },
         ],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1085,6 +1080,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: uuid_str.into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1099,6 +1095,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
         kind: PlanKind::Propose,
         operation: Some("exceptions.summary".into()),
         hints: vec![],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1106,7 +1103,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
         Err(PlanValidationError::OperationNotAllowed("exceptions.summary".into()))
     );
 
-    // Invalid enum / period values rejected.
+    // An unknown filter value stops by name; an unreadable period is left for the picker.
     let bad_enum = ModelPlan {
         kind: PlanKind::Propose,
         operation: Some("ledger.account_activity".into()),
@@ -1115,11 +1112,12 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "approved".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
         validate_model_plan(&bad_enum, "Show approved activity", &catalog, &[], calendar),
-        Err(PlanValidationError::InvalidFieldValue { field: "status".into() })
+        Ok(ValidatedPlan::NotCovered(vec!["approved".into()]))
     );
 
     let reversed_period = ModelPlan {
@@ -1130,6 +1128,7 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             source: "question".into(),
             text: "2026-12-31 to 2026-12-01".into(),
         }],
+        unused: vec![],
         query_plan: None,
     };
     assert_eq!(
@@ -1140,7 +1139,11 @@ fn rejects_invented_source_words_unknown_fields_duplicate_fields_and_model_suppl
             &[],
             calendar,
         ),
-        Err(PlanValidationError::InvalidFieldValue { field: "period".into() })
+        Ok(ValidatedPlan::Draft(IntentDraft::new(
+            "ledger.account_activity".into(),
+            1,
+            Fields::new()
+        )))
     );
 }
 
@@ -1150,13 +1153,15 @@ fn prose_fences_multiple_proposals_and_malformed_output_never_become_drafts() {
     let calendar = fixed_calendar(2026, 12, 15, 1);
     let question = "Show Cash in Bank for this month";
 
-    let valid = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[]}"#;
+    let valid = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"unused":[]}"#;
     let cases = [
         format!("Sure! {valid}"),
         format!("```json\n{valid}\n```"),
         format!("{valid}{valid}"),
         format!("[{valid},{valid}]"),
-        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"total":"192900"}"#.to_string(),
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"unused":[],"total":"192900"}"#
+            .to_string(),
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[]}"#.to_string(),
         "Cash in Bank had PHP 192,900.00 in debits.".to_string(),
     ];
     for raw in &cases {
@@ -1169,7 +1174,7 @@ fn prose_fences_multiple_proposals_and_malformed_output_never_become_drafts() {
 
     assert_eq!(
         validate_raw_plan_json(
-            r#"{"kind":"clarify","operation":"ledger.account_activity","hints":[]}"#,
+            r#"{"kind":"clarify","operation":"ledger.account_activity","hints":[],"unused":[]}"#,
             question,
             &catalog,
             &[],
@@ -1179,7 +1184,7 @@ fn prose_fences_multiple_proposals_and_malformed_output_never_become_drafts() {
     );
     assert_eq!(
         validate_raw_plan_json(
-            r#"{"kind":"unsupported","operation":null,"hints":[{"field":"account","source":"question","text":"Cash"}]}"#,
+            r#"{"kind":"unsupported","operation":null,"hints":[{"field":"account","source":"question","text":"Cash"}],"unused":[]}"#,
             question,
             &catalog,
             &[],
@@ -1232,4 +1237,353 @@ fn period_hint_parser_handles_relative_iso_month_quarter_and_fiscal_boundaries()
     assert!(parse_period_hint("2025-01-01 to 2026-12-31", cal).is_none());
     assert!(parse_period_hint("2026-12-14 to 2026-12-01", cal).is_none());
     assert!(parse_period_hint("sometime last year maybe", cal).is_none());
+}
+
+fn hint_ranges(text: &str, calendar: Calendar) -> Option<Vec<Range>> {
+    parse_period_hint(text, calendar)?.resolve(calendar)
+}
+
+fn range(from: &str, to: &str) -> Range {
+    Range {
+        from: from.parse().unwrap(),
+        to: to.parse().unwrap(),
+    }
+}
+
+#[test]
+fn period_hint_parser_reads_calendar_years_day_counts_and_abbreviated_months() {
+    // Years follow the calendar like the app's date filter, also when the fiscal year starts in April.
+    for fiscal_start in [1, 4] {
+        let cal = fixed_calendar(2026, 12, 25, fiscal_start);
+        for (text, from, to) in [
+            ("this year", "2026-01-01", "2026-12-25"),
+            ("Year to date", "2026-01-01", "2026-12-25"),
+            ("YTD", "2026-01-01", "2026-12-25"),
+            ("last year", "2025-01-01", "2025-12-31"),
+            ("2024", "2024-01-01", "2024-12-31"),
+            ("last 30 days", "2026-11-26", "2026-12-25"),
+            ("last 366 days", "2025-12-25", "2026-12-25"),
+            ("Dec. 2026", "2026-12-01", "2026-12-31"),
+            ("2026 Sept.", "2026-09-01", "2026-09-30"),
+        ] {
+            assert_eq!(hint_ranges(text, cal), Some(vec![range(from, to)]), "{text}");
+        }
+        for text in [
+            "last 0 days",
+            "last 367 days",
+            "last 99999999999 days",
+            "last few days",
+            "December 1 to 14",
+            "November and December",
+        ] {
+            assert_eq!(hint_ranges(text, cal), None, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_period_books_cannot_read_is_left_open_for_the_picker() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 25, 1);
+    for (text, period) in [
+        (
+            "this year",
+            Some(json!({"mode": "ranges", "ranges": [{"from": "2026-01-01", "to": "2026-12-25"}]})),
+        ),
+        ("December 1 to 14", None),
+        ("November and December", None),
+        ("2026-12-31 to 2026-12-01", None),
+    ] {
+        let raw = json!({"kind": "propose", "operation": "reports.profit_and_loss", "unused": [],
+            "hints": [{"field": "period", "source": "question", "text": text}]});
+        let question = format!("What is our net income for {text}?");
+        let fields = period
+            .map(|period| ("period".to_string(), period))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            validate_raw_plan_json(&raw.to_string(), &question, &catalog, &[], calendar),
+            Ok(ValidatedPlan::Draft(IntentDraft::new(
+                "reports.profit_and_loss".into(),
+                1,
+                fields
+            ))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn filter_words_from_everyday_questions_become_the_exact_filter() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 25, 1);
+    for (operation, field, text, value) in [
+        ("ledger.account_activity", "status", "drafts", json!("draft")),
+        (
+            "accounts.category_activity",
+            "include_children",
+            "without subcategories",
+            json!(false),
+        ),
+        (
+            "accounts.category_activity",
+            "include_children",
+            "including subcategories",
+            json!(true),
+        ),
+    ] {
+        let raw = json!({"kind": "propose", "operation": operation, "unused": [],
+            "hints": [{"field": field, "source": "question", "text": text}]});
+        assert_eq!(
+            validate_raw_plan_json(&raw.to_string(), &format!("Show it {text}"), &catalog, &[], calendar),
+            Ok(ValidatedPlan::Draft(IntentDraft::new(
+                operation.into(),
+                1,
+                Fields::from([(field.into(), value)])
+            ))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_filter_the_question_leaves_out_is_named() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 25, 1);
+    for (operation, field, text, question) in [
+        (
+            "ledger.account_activity",
+            "status",
+            "drafts",
+            "Show 10200 without drafts",
+        ),
+        (
+            "ledger.account_activity",
+            "status",
+            "draft",
+            "Show 10200 without draft entries",
+        ),
+        ("ledger.account_activity", "status", "posted", "Show 10200, not posted"),
+        (
+            "accounts.category_activity",
+            "include_children",
+            "including subcategories",
+            "Show Utilities, not including subcategories",
+        ),
+    ] {
+        let raw = json!({"kind": "propose", "operation": operation, "unused": [],
+            "hints": [{"field": field, "source": "question", "text": text}]});
+        assert_eq!(
+            validate_raw_plan_json(&raw.to_string(), question, &catalog, &[], calendar),
+            Ok(ValidatedPlan::NotCovered(vec![text.into()])),
+            "{question}"
+        );
+    }
+    let prompt = build_plan_request("Show 10200 without drafts", &catalog, &[])
+        .expect("plan request")
+        .system;
+    assert!(prompt.contains("with its negation in unused"), "{prompt}");
+}
+
+#[test]
+fn a_month_or_quarter_without_a_year_is_the_latest_one_that_has_started() {
+    let new_year = fixed_calendar(2027, 1, 5, 1);
+    let december = fixed_calendar(2026, 12, 25, 1);
+    let april_books = fixed_calendar(2026, 5, 10, 4);
+    let july_books = fixed_calendar(2027, 2, 10, 7);
+    for (text, cal, from, to) in [
+        ("december", new_year, "2026-12-01", "2026-12-31"),
+        ("Q4", new_year, "2026-10-01", "2026-12-31"),
+        ("january", new_year, "2027-01-01", "2027-01-31"),
+        ("Q1", new_year, "2027-01-01", "2027-03-31"),
+        ("december", december, "2026-12-01", "2026-12-31"),
+        ("Q1", april_books, "2026-04-01", "2026-06-30"),
+        ("Q4", april_books, "2026-01-01", "2026-03-31"),
+        ("Q3", july_books, "2027-01-01", "2027-03-31"),
+        // A written year is always kept.
+        ("December 2027", new_year, "2027-12-01", "2027-12-31"),
+        ("Q4 2027", new_year, "2027-10-01", "2027-12-31"),
+    ] {
+        assert_eq!(
+            hint_ranges(text, cal),
+            Some(vec![range(from, to)]),
+            "{text} on {}",
+            cal.today
+        );
+    }
+}
+
+#[test]
+fn every_plan_must_name_the_words_no_field_covers() {
+    let without_codemode: Vec<_> = books_registry()
+        .all()
+        .iter()
+        .filter(|op| op.id != "codemode.query")
+        .cloned()
+        .collect();
+    let catalog = PlanningCatalog::from_operations(&without_codemode, WorkspaceRole::Accountant, true);
+    assert!(catalog.get("codemode.query").is_none());
+    let schema = catalog.json_schema(&[]).expect("eligible catalog builds schema");
+    assert_eq!(schema["required"], json!(["kind", "operation", "hints", "unused"]));
+    assert_eq!(schema["properties"]["unused"]["items"]["type"], "string");
+    let prompt = build_plan_request("Show Utilities for Makati", &catalog, &[])
+        .expect("plan request")
+        .system;
+    assert!(prompt.contains("Never silently drop a filter"), "{prompt}");
+    assert!(prompt.contains("in unused"), "{prompt}");
+}
+
+/// The number of characters of the longest compact JSON that a schema of the planner allows.
+fn longest_reply(schema: &Value) -> usize {
+    let longest = |values: &[Value]| values.iter().map(|value| value.to_string().len()).max().unwrap();
+    if let Some(choices) = schema["anyOf"].as_array() {
+        return choices.iter().map(longest_reply).max().unwrap();
+    }
+    if let Some(values) = schema["enum"].as_array() {
+        return longest(values);
+    }
+    match schema["type"].as_str().unwrap() {
+        "object" => schema["properties"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, value)| name.len() + 4 + longest_reply(value))
+            .sum::<usize>()
+            .saturating_add(1),
+        "array" => 1 + schema["maxItems"].as_u64().unwrap() as usize * (longest_reply(&schema["items"]) + 1),
+        "string" => 2 + schema["maxLength"].as_u64().unwrap() as usize,
+        "integer" => longest(&[schema["minimum"].clone(), schema["maximum"].clone()]),
+        "boolean" => "false".len(),
+        "null" => "null".len(),
+        other => panic!("no size for {other}"),
+    }
+}
+
+#[test]
+fn the_longest_reply_of_the_schema_fits_the_token_limit() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let scopes = [
+        ScopeChoice::new("view_scope", "Current view"),
+        ScopeChoice::new("last_scope", "Previous result"),
+    ];
+    let first = build_plan_request("Show Utilities", &catalog, &scopes).expect("plan request");
+    let query = build_codemode_query_plan_request("Show Utilities").expect("query plan request");
+    for request in [first, query] {
+        let schema = &request.schema.as_ref().unwrap().schema;
+        // Words and JSON take more than two characters for each token.
+        let tokens = longest_reply(schema).div_ceil(2);
+        assert!(tokens <= request.max_tokens as usize, "{tokens} tokens");
+    }
+}
+
+#[test]
+fn words_no_field_covers_never_become_a_draft() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 25, 1);
+    let question = "How much did the Makati branch spend on Utilities in December 2026?";
+    let plan = |unused| {
+        json!({"kind": "propose", "operation": "accounts.category_activity", "unused": unused, "hints": [
+            {"field": "category", "source": "question", "text": "Utilities"},
+            {"field": "period", "source": "question", "text": "December 2026"}
+        ]})
+        .to_string()
+    };
+    let validate = |raw: String| validate_raw_plan_json(&raw, question, &catalog, &[], calendar);
+    assert_eq!(
+        validate(plan(json!(["Makati branch"]))),
+        Ok(ValidatedPlan::NotCovered(vec!["Makati branch".into()]))
+    );
+    assert_eq!(
+        validate(plan(json!(["Cebu branch"]))),
+        Err(PlanValidationError::InventedQuestionText {
+            field: "unused".into(),
+            text: "Cebu branch".into(),
+        })
+    );
+    assert!(matches!(validate(plan(json!([]))), Ok(ValidatedPlan::Draft(_))));
+    assert_eq!(
+        validate(json!({"kind":"unsupported","operation":null,"hints":[],"unused":["Makati branch"]}).to_string()),
+        Ok(ValidatedPlan::NotCovered(vec!["Makati branch".into()]))
+    );
+}
+
+#[test]
+fn a_period_without_a_field_in_the_operation_is_named() {
+    let catalog = PlanningCatalog::for_role(WorkspaceRole::Accountant, true);
+    let calendar = fixed_calendar(2026, 12, 25, 1);
+    let scope = json!("2f0c6f5e-6f0b-4c43-9f6e-0d8f7a1b2c3d");
+    let scopes = [ScopeBinding::new(
+        "last_scope",
+        "Previous result",
+        Fields::from([("scope".into(), scope)]),
+    )];
+    let validate = |period: &str| {
+        let raw = json!({"kind": "propose", "operation": "analysis.compare", "unused": [], "hints": [
+            {"field": "scope", "source": "last_scope", "text": "it"},
+            {"field": "period", "source": "question", "text": period}
+        ]});
+        validate_raw_plan_json(
+            &raw.to_string(),
+            "Compare it with March 2026",
+            &catalog,
+            &scopes,
+            calendar,
+        )
+    };
+    assert_eq!(
+        validate("March 2026"),
+        Ok(ValidatedPlan::NotCovered(vec!["March 2026".into()]))
+    );
+    assert_eq!(
+        validate("April 2026"),
+        Err(PlanValidationError::UnknownField("period".into()))
+    );
+    let prompt = build_plan_request("Compare it with March 2026", &catalog, &[])
+        .expect("plan request")
+        .system;
+    assert!(
+        prompt.contains("(no period field, or a second period) is copied in unused"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_record_name_or_the_plain_word_exceptions_does_not_count_as_a_second_request() {
+    let route = |question| {
+        route_books_turn(
+            WorkspaceRole::Owner,
+            true,
+            &TurnInput {
+                question,
+                ..Default::default()
+            },
+        )
+    };
+    for question in [
+        "Show category activity for Cash in Bank this month",
+        "List expenses by month, no exceptions",
+    ] {
+        let decision = route(question);
+        assert!(
+            matches!(decision, RouteDecision::NeedsPlan { .. }),
+            "{question}: {decision:?}"
+        );
+    }
+    let statement = route("Show the statement exceptions");
+    assert!(!matches!(statement, RouteDecision::MultiIntent { .. }), "{statement:?}");
+
+    // The name alone still opens the account, and a second request is still seen.
+    assert!(matches!(
+        route("Cash in Bank"),
+        RouteDecision::Direct { operation_id, .. } if operation_id == "ledger.account_activity"
+    ));
+    assert_eq!(
+        route("How much in Cash in Bank and show category activity for Utilities?"),
+        RouteDecision::MultiIntent {
+            candidates: vec![
+                "ledger.account_activity".to_string(),
+                "accounts.category_activity".to_string(),
+            ],
+        }
+    );
 }

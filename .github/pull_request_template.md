@@ -6,7 +6,7 @@
 
 ### Local verification
 
-<!-- List the exact checks run locally. Rust PRs must include the full relevant local test run, normally `cargo test`. Frontend PRs must include `npm run types:check`, `npm run check`, and `npm run build`. -->
+<!-- List the exact checks run locally. Rust PRs must include the full relevant local test run, normally `cargo test`. Frontend PRs must include `npm run types:check`, `npm run check`, `npm run test:frontend`, and `npm run build`. -->
 
 ### Verification impact
 

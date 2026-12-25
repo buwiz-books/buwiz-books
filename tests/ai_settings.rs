@@ -1,3 +1,6 @@
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
 use app::ai::Ai;
 use app::assistant::plan::ASSISTANT_PLAN;
 use app::models::{AiCapabilities, User, WorkspaceRole};
@@ -5,13 +8,14 @@ use app::tenancy::with_admin_context;
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::hash::Password;
-use laravel::http::client;
+use laravel::http::{Method, client};
 use laravel::model::create;
 use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde_json::{Value, json};
 
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
+const VISION_ANSWER: &str = r#"{"code":"K7P3Q","rows":[{"description":"Office rent","amount":"18,500.00"},{"description":"Internet bill","amount":"2,199.00"},{"description":"Client payment","amount":"45,000.00"}]}"#;
 
 async fn make_user(name: &str, email: &str) -> laravel::Result<User> {
     let pw = Password::from("AiSettings!2026");
@@ -348,7 +352,7 @@ async fn subq_and_systemone_connection_tests_list_models_with_capability_hints(
     let body = resp.json();
     let models = body["models"].as_array().unwrap();
     assert_eq!(models[0]["capability_hints"], json!(["text", "vision"]));
-    assert_eq!(models[1]["capability_hints"], json!(["decision", "vision"]));
+    assert_eq!(models[1]["capability_hints"], json!(["decision"]));
     assert_eq!(models[2]["capability_hints"], json!([]));
 
     let _http = client::fake()
@@ -504,6 +508,293 @@ async fn verifying_vision_adds_and_removes_the_badge(app: Application) -> larave
     .await?;
     assert_eq!(recorded, 2);
     Ok(())
+}
+
+#[laravel::test]
+async fn a_check_cut_off_by_the_token_limit_keeps_the_badge(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-cut-off.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-cut-off").await;
+    let connection_id = add_openai(&app, &owner, "ai-cut-off").await;
+    let model_id = add_model(&app, &owner, "ai-cut-off", &connection_id, json!(["vision"])).await;
+    let verify = async || {
+        let resp = app
+            .post(format!("/w/ai-cut-off/ai/models/{model_id}/verifications"))
+            .acting_as(&owner)
+            .json(json!({ "capability": "vision" }))
+            .await;
+        resp.assert_status(200);
+        resp.json()
+    };
+
+    let http = client::fake()
+        .with("api.openai.com/v1/chat/completions", openai_reply(VISION_ANSWER))
+        .prevent_stray_requests();
+    assert_eq!(verify().await["verification"]["passed"], true);
+    http.assert_sent(|request| request.data()["max_completion_tokens"] == 2048);
+
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            json!({
+                "choices": [{ "message": { "role": "assistant", "content": "" }, "finish_reason": "length" }],
+                "usage": { "prompt_tokens": 900, "completion_tokens": 2048 },
+            }),
+        )
+        .prevent_stray_requests();
+    let cut_off = verify().await;
+    assert_eq!(cut_off["verification"]["passed"], false);
+    assert_eq!(cut_off["verification"]["error"], "truncated");
+    assert_eq!(cut_off["models"][0]["verified_capabilities"], json!(["vision"]));
+    let recorded: Vec<String> = with_admin_context(async move || {
+        db::query!("SELECT error_class FROM ai_invocations WHERE workspace_id = {ws_id} AND error_class IS NOT NULL")
+            .select_as()
+            .await
+    })
+    .await?;
+    assert_eq!(recorded, ["truncated"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_connection_test_reports_an_unreadable_key_and_keeps_the_status(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-test-key.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-test-key").await;
+    let connection_id = add_openai(&app, &owner, "ai-test-key").await;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE ai_connections SET api_key_encrypted = 'not-a-sealed-value', status = 'ok'
+             WHERE workspace_id = {ws_id}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    let http = client::fake().prevent_stray_requests();
+    let resp = app
+        .post(format!("/w/ai-test-key/ai/connections/{connection_id}/test"))
+        .acting_as(&owner)
+        .await;
+    resp.assert_status(200);
+    assert_eq!(
+        resp.json(),
+        json!({ "ok": false, "status": "ok", "error": "key_unreadable", "models": [] })
+    );
+    http.assert_nothing_sent();
+    let resp = app.get("/w/ai-test-key/ai").acting_as(&owner).await;
+    assert_eq!(resp.json()["connections"][0]["status"], "ok");
+    assert_eq!(resp.json()["connections"][0]["last_tested_at"], Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_is_refused_for_work_the_provider_cannot_do(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-check-served.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-check-served").await;
+    let connection_id = add_openai(&app, &owner, "ai-check-served").await;
+    let model_id = add_model(&app, &owner, "ai-check-served", &connection_id, json!(["decision"])).await;
+
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(r#"{"labels":["utilities","transport","payroll"]}"#),
+        )
+        .prevent_stray_requests();
+    let resp = app
+        .post(format!("/w/ai-check-served/ai/models/{model_id}/verifications"))
+        .acting_as(&owner)
+        .json(json!({ "capability": "decision" }))
+        .await;
+    resp.assert_status(422);
+    http.assert_nothing_sent();
+
+    let resp = app.get("/w/ai-check-served/ai").acting_as(&owner).await;
+    assert_eq!(resp.json()["models"][0]["verified_capabilities"], json!([]));
+    let recorded: i64 = with_admin_context(async move || {
+        db::query!("SELECT COUNT(*)::bigint FROM ai_invocations WHERE workspace_id = {ws_id}")
+            .select_one_as()
+            .await
+            .map(Option::unwrap_or_default)
+    })
+    .await?;
+    assert_eq!(recorded, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_reports_a_declined_reply_and_an_unreadable_key_and_keeps_the_badge(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-check-errors.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-check-errors").await;
+    let connection_id = add_openai(&app, &owner, "ai-check-errors").await;
+    let model_id = add_model(&app, &owner, "ai-check-errors", &connection_id, json!(["vision"])).await;
+    let model_id: Uuid = model_id.parse().unwrap();
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET verified_capabilities = '[\"vision\"]'::jsonb WHERE id = {model_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let verify = async || {
+        let resp = app
+            .post(format!("/w/ai-check-errors/ai/models/{model_id}/verifications"))
+            .acting_as(&owner)
+            .json(json!({ "capability": "vision" }))
+            .await;
+        resp.assert_status(200);
+        let body: Value = resp.json();
+        assert_eq!(body["verification"]["passed"], false);
+        assert_eq!(body["models"][0]["verified_capabilities"], json!(["vision"]));
+        body["verification"]["error"].clone()
+    };
+
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            json!({ "choices": [{ "message": { "role": "assistant", "content": null, "refusal": "I can't help." } }] }),
+        )
+        .prevent_stray_requests();
+    assert_eq!(verify().await, "refused");
+    http.assert_sent_count(1);
+
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_connections SET api_key_encrypted = 'not-a-sealed-value' WHERE workspace_id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let http = client::fake().prevent_stray_requests();
+    assert_eq!(verify().await, "key_unreadable");
+    http.assert_nothing_sent();
+
+    let recorded: Vec<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT task || ' ' || status || ' ' || COALESCE(error_class, '') FROM ai_invocations
+             WHERE workspace_id = {ws_id}"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(recorded, ["verify_vision error refused"]);
+    Ok(())
+}
+
+/// Sends requests for `host` to a local port that takes connections and never answers. Connecting
+/// has no limit of its own here, so the wait ends only where the app ends it.
+fn provider_that_never_answers(app: &Application, host: &'static str) -> TcpListener {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    app.swap(
+        client::Client::new()
+            .connect_timeout(Duration::ZERO)
+            .configure_transport(move |transport| transport.no_proxy().resolve(host, address)),
+    );
+    listener
+}
+
+#[laravel::test]
+async fn a_provider_that_never_answers_makes_the_connection_unreachable(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-silent-test.test").await?;
+    create_workspace(&app, &owner, "ai-silent-test").await;
+    let connection_id = add_openai(&app, &owner, "ai-silent-test").await;
+    let _provider = provider_that_never_answers(&app, "api.openai.com");
+
+    let started = Instant::now();
+    let resp = app
+        .post(format!("/w/ai-silent-test/ai/connections/{connection_id}/test"))
+        .acting_as(&owner)
+        .await;
+    resp.assert_status(200);
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "all tries together share one limit"
+    );
+    assert_eq!(resp.json()["ok"], false);
+    assert_eq!(resp.json()["error"], "timeout");
+    let settings = app.get("/w/ai-silent-test/ai").acting_as(&owner).await.json();
+    assert_eq!(settings["connections"][0]["status"], "unreachable");
+    Ok(())
+}
+
+/// Checks a model that already has its badge while the provider at `host` stays silent.
+async fn assert_a_silent_check_is_recorded_as_timed_out(
+    app: &Application,
+    slug: &str,
+    (kind, host): (&str, &'static str),
+    model: &str,
+    capability: &str,
+) -> laravel::Result<()> {
+    let owner = make_user("Owner", &format!("owner@{slug}.test")).await?;
+    let ws_id = create_workspace(app, &owner, slug).await;
+    let resp = app
+        .post(format!("/w/{slug}/ai/connections"))
+        .acting_as(&owner)
+        .json(json!({ "kind": kind, "label": kind, "api_key": FAKE_KEY }))
+        .await;
+    resp.assert_status(201);
+    let connection_id = resp.json()["connection_id"].clone();
+    let resp = app
+        .post(format!("/w/{slug}/ai/models"))
+        .acting_as(&owner)
+        .json(json!({ "connection_id": connection_id, "model_id": model, "capabilities": [capability] }))
+        .await;
+    resp.assert_status(201);
+    let model_id: Uuid = resp.json()["model_id"].as_str().unwrap().parse().unwrap();
+    let badges = json!([capability]).to_string();
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET verified_capabilities = {badges}::jsonb WHERE id = {model_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let _provider = provider_that_never_answers(app, host);
+
+    let started = Instant::now();
+    let resp = app
+        .post(format!("/w/{slug}/ai/models/{model_id}/verifications"))
+        .acting_as(&owner)
+        .json(json!({ "capability": capability }))
+        .await;
+    resp.assert_status(200);
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the check stops waiting for the provider"
+    );
+    assert_eq!(resp.json()["verification"]["passed"], false);
+    assert_eq!(resp.json()["verification"]["error"], "timeout");
+    assert_eq!(resp.json()["models"][0]["verified_capabilities"], json!([capability]));
+
+    let recorded: Vec<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT task || ' ' || status || ' ' || COALESCE(error_class, '') FROM ai_invocations
+             WHERE workspace_id = {ws_id}"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(recorded, [format!("verify_{capability} error timeout")]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_the_provider_never_answers_is_recorded_as_timed_out(app: Application) -> laravel::Result<()> {
+    let openai = ("openai", "api.openai.com");
+    assert_a_silent_check_is_recorded_as_timed_out(&app, "ai-silent-check", openai, "gpt-4.1-mini", "text").await
+}
+
+#[laravel::test]
+async fn a_native_decision_check_the_provider_never_answers_is_recorded_as_timed_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let subq = ("subq", "api.subq.ai");
+    assert_a_silent_check_is_recorded_as_timed_out(&app, "ai-silent-native", subq, "subq-snap-1.3", "decision").await
 }
 
 #[laravel::test]
@@ -663,6 +954,146 @@ async fn updating_a_systemone_base_url_resets_status_and_model_verification(app:
 }
 
 #[laravel::test]
+async fn a_model_update_changes_only_the_fields_it_names(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-model-update.test").await?;
+    create_workspace(&app, &owner, "ai-model-update").await;
+    let connection_id = add_openai(&app, &owner, "ai-model-update").await;
+    let resp = app
+        .post("/w/ai-model-update/ai/models")
+        .acting_as(&owner)
+        .json(json!({
+            "connection_id": connection_id,
+            "model_id": "gpt-4.1-mini",
+            "display_name": "Mini",
+            "capabilities": ["text", "vision"],
+            "input_price_per_mtok": "0.40",
+            "output_price_per_mtok": "1.60",
+            "image_price": "0.002",
+        }))
+        .await;
+    resp.assert_status(201);
+    let model_id: Uuid = resp.json()["model_id"].as_str().unwrap().parse().unwrap();
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET verified_capabilities = '[\"vision\"]'::jsonb WHERE id = {model_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    app.put("/w/ai-model-update/ai/defaults/vision")
+        .acting_as(&owner)
+        .json(json!({ "model_ids": [model_id] }))
+        .await
+        .assert_status(200);
+
+    let update = async |body: Value| {
+        let resp = app
+            .patch(format!("/w/ai-model-update/ai/models/{model_id}"))
+            .acting_as(&owner)
+            .json(body)
+            .await;
+        resp.assert_status(200);
+        let payload = resp.json();
+        let mut model = payload["models"][0].clone();
+        model["updated_at"] = Value::Null;
+        (model, payload["defaults"]["vision"].clone())
+    };
+    let settings = app.get("/w/ai-model-update/ai").acting_as(&owner).await.json();
+    let mut expected = settings["models"][0].clone();
+    expected["updated_at"] = Value::Null;
+    assert_eq!(expected["verified_capabilities"], json!(["vision"]));
+
+    let (model, vision_default) = update(json!({ "enabled": true })).await;
+    assert_eq!(model, expected);
+    assert_eq!(vision_default, json!([model_id]));
+
+    let (model, vision_default) = update(json!({ "input_price_per_mtok": null })).await;
+    expected["input_price_per_mtok"] = Value::Null;
+    assert_eq!(model, expected);
+    assert_eq!(vision_default, json!([model_id]));
+
+    let (model, vision_default) = update(json!({ "enabled": false })).await;
+    expected["enabled"] = json!(false);
+    assert_eq!(model, expected);
+    assert_eq!(vision_default, json!([]));
+
+    let (model, _) = update(json!({ "display_name": "", "image_price": "" })).await;
+    expected["display_name"] = Value::Null;
+    expected["image_price"] = Value::Null;
+    assert_eq!(model, expected, "a model that is off stays off");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_on_another_host_needs_the_api_key_again(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-new-host.test").await?;
+    create_workspace(&app, &owner, "ai-new-host").await;
+    let resp = app
+        .post("/w/ai-new-host/ai/connections")
+        .acting_as(&owner)
+        .json(json!({
+            "kind": "openai_compatible",
+            "label": "Router",
+            "base_url": "https://router.example.test/api/v1",
+            "api_key": FAKE_KEY,
+        }))
+        .await;
+    resp.assert_status(201);
+    let connection_id: Uuid = resp.json()["connection_id"].as_str().unwrap().parse().unwrap();
+    let url = format!("/w/ai-new-host/ai/connections/{connection_id}");
+    let saved = async || {
+        with_admin_context(async move || {
+            db::query!("SELECT base_url || ' ' || api_key_encrypted FROM ai_connections WHERE id = {connection_id}")
+                .scalar::<String>()
+                .await
+        })
+        .await
+    };
+    let first = saved().await?.unwrap();
+
+    for base_url in [
+        "https://elsewhere.example.test/api/v1",
+        "https://router.example.test:8443/api/v1",
+        "https://router.example.test.elsewhere.test/api/v1",
+    ] {
+        for api_key in [None, Some(" ")] {
+            let resp = app
+                .patch(&url)
+                .acting_as(&owner)
+                .json(json!({ "label": "Renamed", "base_url": base_url, "api_key": api_key }))
+                .await;
+            resp.assert_status(422);
+            assert_eq!(resp.json()["message"], "Enter the API key again for the new address.");
+        }
+    }
+    assert_eq!(saved().await?.unwrap(), first);
+
+    app.patch(&url)
+        .acting_as(&owner)
+        .json(json!({ "base_url": "https://Router.example.test:443/api/v2" }))
+        .await
+        .assert_status(200);
+    assert_eq!(
+        saved().await?.unwrap().split_once(' ').unwrap().1,
+        first.split_once(' ').unwrap().1,
+        "another path on the same host keeps the key"
+    );
+
+    let resp = app
+        .patch(&url)
+        .acting_as(&owner)
+        .json(json!({ "base_url": "https://elsewhere.example.test/api/v1", "api_key": "another-key-9876" }))
+        .await;
+    resp.assert_status(200);
+    assert_eq!(
+        resp.json()["connections"][0]["base_url"],
+        "https://elsewhere.example.test/api/v1"
+    );
+    assert_eq!(resp.json()["connections"][0]["key_mask"], "anot…9876");
+    Ok(())
+}
+
+#[laravel::test]
 async fn connection_tests_are_throttled_per_user(app: Application) -> laravel::Result<()> {
     let owner = make_user("Owner", "owner@ai-throttle.test").await?;
     create_workspace(&app, &owner, "ai-throttle").await;
@@ -681,43 +1112,112 @@ async fn connection_tests_are_throttled_per_user(app: Application) -> laravel::R
     Ok(())
 }
 
+/// Every AI settings route of `slug`, with a body the owner could send.
+fn ai_settings_routes(slug: &str, connection_id: &str, model_id: &str) -> [(Method, String, Value); 12] {
+    let ai = format!("/w/{slug}/ai");
+    [
+        (Method::GET, ai.clone(), json!({})),
+        (Method::PATCH, ai.clone(), json!({ "monthly_request_cap": 1 })),
+        (
+            Method::POST,
+            format!("{ai}/connections"),
+            json!({ "kind": "openai", "label": "Mine", "api_key": FAKE_KEY }),
+        ),
+        (
+            Method::PATCH,
+            format!("{ai}/connections/{connection_id}"),
+            json!({ "label": "Mine" }),
+        ),
+        (Method::DELETE, format!("{ai}/connections/{connection_id}"), json!({})),
+        (
+            Method::POST,
+            format!("{ai}/connections/{connection_id}/test"),
+            json!({}),
+        ),
+        (
+            Method::POST,
+            format!("{ai}/models"),
+            json!({ "connection_id": connection_id, "model_id": "gpt-4.1", "capabilities": ["text"] }),
+        ),
+        (
+            Method::PATCH,
+            format!("{ai}/models/{model_id}"),
+            json!({ "enabled": false }),
+        ),
+        (Method::DELETE, format!("{ai}/models/{model_id}"), json!({})),
+        (
+            Method::POST,
+            format!("{ai}/models/{model_id}/verifications"),
+            json!({ "capability": "text" }),
+        ),
+        (
+            Method::PUT,
+            format!("{ai}/defaults/text"),
+            json!({ "model_ids": [model_id] }),
+        ),
+        (
+            Method::PUT,
+            format!("{ai}/tasks/assistant_plan"),
+            json!({ "model_ids": [model_id] }),
+        ),
+    ]
+}
+
 #[laravel::test]
 async fn only_owners_and_admins_can_manage_ai_settings(app: Application) -> laravel::Result<()> {
     let owner = make_user("Owner", "owner@ai-rbac.test").await?;
     let admin = make_user("Admin", "admin@ai-rbac.test").await?;
-    let bookkeeper = make_user("Bookkeeper", "bookkeeper@ai-rbac.test").await?;
     let ws_id = create_workspace(&app, &owner, "ai-rbac").await;
     add_member(ws_id, &admin, WorkspaceRole::Admin).await?;
-    add_member(ws_id, &bookkeeper, WorkspaceRole::Bookkeeper).await?;
     let connection_id = add_openai(&app, &owner, "ai-rbac").await;
+    let model_id = add_model(&app, &owner, "ai-rbac", &connection_id, json!(["text"])).await;
+    let http = client::fake().prevent_stray_requests();
+    let before = app.get("/w/ai-rbac/ai").acting_as(&admin).await;
+    before.assert_status(200);
 
-    app.get("/w/ai-rbac/ai").acting_as(&admin).await.assert_status(200);
+    for role in [
+        WorkspaceRole::Accountant,
+        WorkspaceRole::Bookkeeper,
+        WorkspaceRole::Viewer,
+    ] {
+        let role_name = role.as_str();
+        let member = make_user(role_name, &format!("{role_name}@ai-rbac.test")).await?;
+        add_member(ws_id, &member, role).await?;
+        for (method, path, body) in ai_settings_routes("ai-rbac", &connection_id, &model_id) {
+            let resp = app.request(method.clone(), &path).acting_as(&member).json(body).await;
+            assert_eq!(resp.status(), 403, "{role_name}: {method} {path}");
+        }
+    }
 
-    app.get("/w/ai-rbac/ai").acting_as(&bookkeeper).await.assert_status(403);
-    app.post("/w/ai-rbac/ai/connections")
-        .acting_as(&bookkeeper)
-        .json(json!({ "kind": "openai", "label": "Mine", "api_key": FAKE_KEY }))
-        .await
-        .assert_status(403);
-    app.post(format!("/w/ai-rbac/ai/connections/{connection_id}/test"))
-        .acting_as(&bookkeeper)
-        .await
-        .assert_status(403);
-    app.put("/w/ai-rbac/ai/defaults/text")
-        .acting_as(&bookkeeper)
-        .json(json!({ "model_ids": [] }))
-        .await
-        .assert_status(403);
-    app.put("/w/ai-rbac/ai/tasks/assistant_plan")
-        .acting_as(&bookkeeper)
-        .json(json!({ "model_ids": [] }))
-        .await
-        .assert_status(403);
-    app.patch("/w/ai-rbac/ai")
-        .acting_as(&bookkeeper)
-        .json(json!({ "monthly_budget_usd": "1", "monthly_request_cap": 1 }))
-        .await
-        .assert_status(403);
+    let after = app.get("/w/ai-rbac/ai").acting_as(&admin).await;
+    assert_eq!(after.json(), before.json());
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn ai_settings_take_no_ids_of_another_business(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-two-shops.test").await?;
+    create_workspace(&app, &owner, "ai-shop-a").await;
+    create_workspace(&app, &owner, "ai-shop-b").await;
+    let connection_id = add_openai(&app, &owner, "ai-shop-b").await;
+    let model_id = add_model(&app, &owner, "ai-shop-b", &connection_id, json!(["text"])).await;
+    let http = client::fake().prevent_stray_requests();
+    let settings = async |slug: &str| app.get(format!("/w/{slug}/ai")).acting_as(&owner).await.json();
+    let before = [settings("ai-shop-a").await, settings("ai-shop-b").await];
+
+    for (method, path, body) in ai_settings_routes("ai-shop-a", &connection_id, &model_id) {
+        let request = format!("{path} {body}");
+        if !request.contains(&connection_id) && !request.contains(&model_id) {
+            continue;
+        }
+        let expected = if method == Method::PUT { 422 } else { 404 };
+        let resp = app.request(method.clone(), &path).acting_as(&owner).json(body).await;
+        assert_eq!(resp.status(), expected, "{method} {path}");
+    }
+
+    assert_eq!([settings("ai-shop-a").await, settings("ai-shop-b").await], before);
+    http.assert_nothing_sent();
     Ok(())
 }
 

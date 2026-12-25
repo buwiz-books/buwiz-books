@@ -7,8 +7,6 @@ import { fetchExceptionsOverview, type ExceptionGroup, type ExceptionsOverview }
 interface StripEntry {
     key: string;
     title: string;
-    totalCount: number;
-    truncated: boolean;
     group: ExceptionGroup;
 }
 
@@ -30,11 +28,10 @@ export function selectTopExceptions(overview: ExceptionsOverview, maxItems = 3):
                 const seenIds = new Set(existing.group.items.map((item) => item.id));
                 const mergedItems = [...existing.group.items, ...group.items.filter((item) => !seenIds.has(item.id))];
                 existing.title = `${existing.title} · ${report.title}`;
-                existing.totalCount += report.total_count;
-                existing.truncated = existing.truncated || report.truncated;
                 existing.group = {
                     ...existing.group,
-                    item_count: existing.group.item_count + group.item_count,
+                    // A list can be shorter than its count. This many items are certain.
+                    item_count: Math.max(existing.group.item_count, group.item_count, mergedItems.length),
                     items: mergedItems,
                 };
                 continue;
@@ -43,8 +40,6 @@ export function selectTopExceptions(overview: ExceptionsOverview, maxItems = 3):
             bySource.set(group.source_id, {
                 key: group.source_id,
                 title: report.title,
-                totalCount: report.total_count,
-                truncated: report.truncated,
                 group: { ...group, items: [...group.items] },
             });
         }
@@ -53,7 +48,7 @@ export function selectTopExceptions(overview: ExceptionsOverview, maxItems = 3):
 }
 
 export function ExceptionsStrip({ slug, enabled }: { slug: string; enabled: boolean }) {
-    const [overview, setOverview] = useState<ExceptionsOverview | null>(null);
+    const [overview, setOverview] = useState<ExceptionsOverview | 'failed' | null>(null);
 
     useEffect(() => {
         if (!enabled || !slug) {
@@ -66,13 +61,29 @@ export function ExceptionsStrip({ slug, enabled }: { slug: string; enabled: bool
                 if (!cancelled) setOverview(data);
             })
             .catch(() => {
-                if (!cancelled) setOverview(null);
+                if (!cancelled) setOverview('failed');
             });
         return () => {
             cancelled = true;
         };
     }, [enabled, slug]);
 
+    return <ExceptionsStripView slug={slug} overview={overview} />;
+}
+
+export function ExceptionsStripView({
+    slug,
+    overview,
+}: {
+    slug: string;
+    overview: ExceptionsOverview | 'failed' | null;
+}) {
+    if (overview === 'failed')
+        return (
+            <p role="status" className="mb-6 text-xs text-slate-600 dark:text-slate-400">
+                Could not check for items to review.
+            </p>
+        );
     if (!overview || overview.total_count <= 0) return null;
     const entries = selectTopExceptions(overview, 3);
     if (entries.length === 0) return null;
@@ -109,7 +120,6 @@ export function ExceptionsStrip({ slug, enabled }: { slug: string; enabled: bool
                                 </span>
                                 <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                                     {entry.group.item_count}
-                                    {entry.truncated ? ` of ${entry.totalCount}` : ''}
                                 </span>
                             </div>
                             <p className="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">

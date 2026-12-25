@@ -10,16 +10,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::approval::{ApprovalGate, Review};
+use super::codemode_query::QueryPlan;
 use super::periods::{Calendar, MAX_DAYS, Period, Range, prior_range};
 use super::plan::{
-    PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TurnInput, ValidatedPlan, plan_codemode_query,
-    plan_question, route_books_turn, validate_model_plan,
+    PlanningCatalog, RouteDecision, ScopeBinding, ScopeChoice, TURN_TIME_LIMIT, TurnInput, ValidatedPlan,
+    plan_codemode_query, plan_question, route_books_turn, validate_model_plan,
 };
 use super::tmp::{
     Approval, Effect, EvidenceKind, InvocationGate, Operation, OutputMode, Registry, Risk, books_registry,
     check_invocation_gate,
 };
-use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver};
+use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver, check_range_count};
 use crate::accounting::{CategoryActivityService, LedgerReadService, ReportService};
 use crate::config::services::Assistant;
 use crate::models::WorkspaceRole;
@@ -40,6 +41,9 @@ const CODEMODE_QUERY: &str = "codemode.query";
 const BREAKDOWN_TOP_N: usize = 5;
 const TTL: i64 = 300;
 const MAX_ACTIONS: usize = 4;
+const MAX_OPERATION_CHARS: usize = 100;
+const MAX_FIELDS_BYTES: usize = 4096;
+const MAX_VERSION_CHARS: usize = 128;
 const MAX_WORKFLOW_STEPS: usize = 4;
 const WORKFLOW_LATENCY_CAP_MS: u128 = 10_000;
 pub type Fields = BTreeMap<String, Value>;
@@ -564,6 +568,9 @@ fn enrich_non_financial_tokens(result: &Value, mut base: Value) -> Value {
     {
         map.insert("resolved".to_string(), Value::Object(obj.clone()));
     }
+    if let Some(reason) = result.get("reason") {
+        map.insert("reason".to_string(), reason.clone());
+    }
     if let Some(items) = result.get("results").and_then(Value::as_array) {
         let resolved_items: Vec<Value> = items.iter().map(non_financial_result_meta).collect();
         map.insert("resolved_results".to_string(), Value::Array(resolved_items));
@@ -582,6 +589,15 @@ fn enrich_non_financial_tokens(result: &Value, mut base: Value) -> Value {
 
 fn unavailable() -> Value {
     json!({"kind":"unavailable"})
+}
+
+/// `reason` is a code for the client and the saved turn, never the user's words.
+fn unavailable_because(reason: &str) -> Value {
+    json!({"kind":"unavailable","reason":reason})
+}
+
+fn not_covered(words: &[String]) -> Value {
+    json!({"kind":"unavailable","reason":"not_covered","words":words})
 }
 
 fn choose_operation(candidates: &[String]) -> Value {
@@ -673,9 +689,8 @@ async fn plan_v2_question(
     );
     match decision {
         RouteDecision::Denied => Ok(QuestionPlanResult::Stop(json!({"kind":"denied"}))),
-        RouteDecision::Unavailable { .. } | RouteDecision::SeparateAttachments => {
-            Ok(QuestionPlanResult::Stop(unavailable()))
-        }
+        RouteDecision::Unavailable { reason } => Ok(QuestionPlanResult::Stop(unavailable_because(reason.code()))),
+        RouteDecision::SeparateAttachments => Ok(QuestionPlanResult::Stop(unavailable())),
         RouteDecision::Ambiguous { candidates } | RouteDecision::MultiIntent { candidates } => {
             Ok(QuestionPlanResult::Stop(choose_operation(&candidates)))
         }
@@ -709,9 +724,13 @@ async fn plan_v2_question(
                     }
                 }
             }
-            Ok(QuestionPlanResult::Draft(draft))
+            if draft.operation == CODEMODE_QUERY {
+                super::limit_inference(owner.workspace, owner.actor).await?;
+            }
+            add_query_plan(owner, &question, Instant::now() + TURN_TIME_LIMIT, draft).await
         }
         RouteDecision::NeedsPlan { operations, .. } => {
+            let turn_deadline = Instant::now() + TURN_TIME_LIMIT;
             super::limit_inference(owner.workspace, owner.actor).await?;
             // Run model planning strictly outside any DB transaction.
             let outcome = match plan_question(
@@ -725,32 +744,58 @@ async fn plan_v2_question(
             .await?
             {
                 Ok(outcome) => outcome,
-                Err(_) => return Ok(QuestionPlanResult::Stop(unavailable())),
+                Err(error) => return Ok(QuestionPlanResult::Stop(unavailable_because(error.code()))),
             };
             let catalog = PlanningCatalog::for_role(owner.role, local);
             match validate_model_plan(&outcome.plan, &question, &catalog, &scopes, calendar) {
-                Ok(ValidatedPlan::Draft(mut draft)) => {
-                    if draft.operation == CODEMODE_QUERY && !draft.fields.contains_key("plan") {
-                        match plan_codemode_query(owner.workspace, Some(owner.actor), &question).await? {
-                            Ok(query_plan) => {
-                                draft
-                                    .fields
-                                    .insert("plan".to_string(), serde_json::to_value(query_plan)?);
-                            }
-                            Err(_) => return Ok(QuestionPlanResult::Stop(unavailable())),
-                        }
-                    }
-                    Ok(QuestionPlanResult::Draft(draft))
-                }
+                Ok(ValidatedPlan::Draft(draft)) => add_query_plan(owner, &question, turn_deadline, draft).await,
                 Ok(ValidatedPlan::Clarify) => Ok(QuestionPlanResult::Stop(choose_operation(&operations))),
-                Ok(ValidatedPlan::Unsupported) | Err(_) => Ok(QuestionPlanResult::Stop(unavailable())),
+                Ok(ValidatedPlan::NotCovered(words)) => Ok(QuestionPlanResult::Stop(not_covered(&words))),
+                Ok(ValidatedPlan::Unsupported) => Ok(QuestionPlanResult::Stop(unavailable_because("not_supported"))),
+                Err(_) => Ok(QuestionPlanResult::Stop(unavailable_because("not_understood"))),
             }
         }
     }
 }
 
+/// A ledger query runs on a typed plan of its own; every other draft stays as it is.
+async fn add_query_plan(
+    owner: Owner,
+    question: &str,
+    turn_deadline: Instant,
+    mut draft: IntentDraft,
+) -> laravel::Result<QuestionPlanResult> {
+    if draft.operation != CODEMODE_QUERY || draft.fields.contains_key("plan") {
+        return Ok(QuestionPlanResult::Draft(draft));
+    }
+    if let Some(op) = books_registry().get(CODEMODE_QUERY)
+        && let Some(ranges) = draft
+            .fields
+            .get("period")
+            .and_then(|period| period["ranges"].as_array())
+    {
+        check_range_count(ranges.len(), op)?;
+    }
+    match plan_codemode_query(owner.workspace, Some(owner.actor), question, turn_deadline).await? {
+        Ok(query_plan) => {
+            draft
+                .fields
+                .insert("plan".to_string(), serde_json::to_value(query_plan)?);
+            Ok(QuestionPlanResult::Draft(draft))
+        }
+        Err(error) => Ok(QuestionPlanResult::Stop(unavailable_because(error.code()))),
+    }
+}
+
 pub async fn dispatch(current: CurrentWorkspace, actor: i64, request: Request) -> laravel::Result<Value> {
     dispatch_using(books_registry(), current, actor, request).await
+}
+
+fn check_action_size(operation: &str, fields: &Fields) -> laravel::Result<()> {
+    if operation.chars().count() > MAX_OPERATION_CHARS || json!(fields).to_string().len() > MAX_FIELDS_BYTES {
+        laravel::abort!(422, "Activity request too large")
+    }
+    Ok(())
 }
 
 async fn dispatch_using(
@@ -761,6 +806,28 @@ async fn dispatch_using(
 ) -> laravel::Result<Value> {
     if request.version != 2 {
         laravel::abort!(422, "Unsupported message version")
+    }
+    match &request.message {
+        Message::Operation(action) => check_action_size(&action.operation, &action.fields)?,
+        Message::Batch { actions } => {
+            for action in actions {
+                check_action_size(&action.operation, &action.fields)?;
+            }
+        }
+        Message::Workflow { steps } => {
+            for step in steps {
+                check_action_size(&step.operation, &step.fields)?;
+            }
+        }
+        Message::Question {
+            view: Some(ViewHint {
+                version: Some(version), ..
+            }),
+            ..
+        } if version.chars().count() > MAX_VERSION_CHARS => {
+            laravel::abort!(422, "Activity request too large")
+        }
+        _ => {}
     }
     let owner = Owner {
         actor,
@@ -1035,7 +1102,7 @@ async fn execute_codemode_query(
     if op.metric_version != draft.metric_version {
         return Ok(unavailable());
     }
-    if json!(draft.fields).to_string().len() > 4096
+    if json!(draft.fields).to_string().len() > MAX_FIELDS_BYTES
         || draft
             .fields
             .iter()
@@ -1050,8 +1117,9 @@ async fn execute_codemode_query(
         };
         return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}));
     };
-    let period: Period =
-        serde_json::from_value(period_val.clone()).map_err(|_| laravel::Error::msg("Invalid period"))?;
+    let Ok(period) = serde_json::from_value::<Period>(period_val.clone()) else {
+        laravel::abort!(422, "Invalid period")
+    };
     let Some(ranges) = period.resolve(calendar) else {
         laravel::abort!(422, "Period exceeds 366-day limit or is invalid")
     };
@@ -1066,9 +1134,12 @@ async fn execute_codemode_query(
         };
         return Ok(json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}));
     };
-    let plan: super::codemode_query::QueryPlan = match plan_val {
-        Value::String(raw) => serde_json::from_str(raw).map_err(|_| laravel::Error::msg("Invalid query plan"))?,
-        other => serde_json::from_value(other.clone()).map_err(|_| laravel::Error::msg("Invalid query plan"))?,
+    let parsed = match plan_val {
+        Value::String(raw) => serde_json::from_str::<QueryPlan>(raw),
+        other => serde_json::from_value(other.clone()),
+    };
+    let Ok(plan) = parsed else {
+        laravel::abort!(422, "Invalid query plan")
     };
     plan.validate()?;
 
@@ -1139,7 +1210,7 @@ async fn execute_drafts(
             if op.metric_version != draft.metric_version {
                 return Ok(unavailable());
             }
-            match prepare(context.clone(), owner, &op, draft, calendar, batch).await? {
+            match prepare(context.clone(), owner, registry, &op, draft, calendar, batch).await? {
                 Preflight::Ready(read) => ready.push((op, read)),
                 Preflight::Stop(result) => return Ok(bounded(result, &op)),
             }
@@ -1330,7 +1401,7 @@ async fn execute_workflow(
             if role.as_deref() != Some(owner.role.as_str()) {
                 return Ok(StepOutcome::Failed(json!({"kind": "denied"})));
             }
-            let read = match prepare(context, owner, &op_clone, draft, calendar, false).await? {
+            let read = match prepare(context, owner, registry, &op_clone, draft, calendar, false).await? {
                 Preflight::Ready(read) => read,
                 Preflight::Stop(stop) => return Ok(StepOutcome::Failed(bounded(stop, &op_clone))),
             };
@@ -1517,7 +1588,7 @@ async fn approve(
                         return Ok(None);
                     }
                 }
-                match prepare(context, owner, op, draft, calendar, false).await? {
+                match prepare(context, owner, registry, op, draft, calendar, false).await? {
                     Preflight::Ready(read) if !is_turn_cancelled_in_context(owner).await? => Ok(Some(read)),
                     _ => Ok(None),
                 }
@@ -1606,6 +1677,7 @@ enum Preflight {
 async fn prepare(
     context: WorkspaceContext,
     owner: Owner,
+    registry: &Registry,
     op: &Operation,
     mut draft: IntentDraft,
     calendar: Calendar,
@@ -1616,7 +1688,7 @@ async fn prepare(
         CATEGORY => Some("category"),
         _ => None,
     };
-    if json!(draft.fields).to_string().len() > 4096
+    if json!(draft.fields).to_string().len() > MAX_FIELDS_BYTES
         || draft
             .fields
             .iter()
@@ -1642,13 +1714,8 @@ async fn prepare(
             if batch {
                 laravel::abort!(422, "Resolve every action before running the message")
             }
-            let missing = vec!["scope".to_owned()];
-            let Some(handle) = save_in_context(owner, draft, Purpose::Picker(missing.clone())).await? else {
-                return Ok(Preflight::Stop(unavailable()));
-            };
-            return Ok(Preflight::Stop(
-                json!({"kind":"choose","operation":op.id,"missing":missing,"candidates":[],"draft":handle}),
-            ));
+            // Only an earlier result has a scope, so there is nothing to pick here.
+            return Ok(Preflight::Stop(unavailable_because("needs_result")));
         };
         let Some(scope_id) = parse_scope_uuid(scope_value) else {
             laravel::abort!(422, "Invalid scope")
@@ -1660,13 +1727,22 @@ async fn prepare(
         if !matches!(target_draft.operation.as_str(), ACCOUNT | CATEGORY | PROFIT_AND_LOSS) {
             return Ok(Preflight::Stop(unavailable()));
         }
-        let Some(target_op) = books_registry()
+        let Some(target_op) = registry
             .get(&target_draft.operation)
             .and_then(|o| eligible_operation(o, owner.role, pilot()))
         else {
             return Ok(Preflight::Stop(json!({"kind":"denied"})));
         };
-        let prepared = Box::pin(prepare(context, owner, &target_op, target_draft, calendar, true)).await?;
+        let prepared = Box::pin(prepare(
+            context,
+            owner,
+            registry,
+            &target_op,
+            target_draft,
+            calendar,
+            true,
+        ))
+        .await?;
         let Preflight::Ready(target_read) = prepared else {
             return Ok(prepared);
         };
@@ -1708,6 +1784,7 @@ async fn prepare(
         else {
             laravel::abort!(422, "Invalid period")
         };
+        check_range_count(ranges.len(), op)?;
         draft
             .fields
             .insert("period".into(), json!({"mode":"ranges","ranges":ranges}));
@@ -1725,6 +1802,7 @@ async fn prepare(
             let resolver = Resolver {
                 context,
                 calendar,
+                registry,
                 binding: Some(Binding {
                     operation: op.id.clone(),
                     field: field.into(),
@@ -2022,7 +2100,10 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                             .await?;
                         let delta = cur_r.net_income.clone() - prev_r.net_income.clone();
                         let rev_delta = cur_r.revenue.clone() - prev_r.revenue.clone();
+                        let cost_delta = cur_r.cost_of_revenue.clone() - prev_r.cost_of_revenue.clone();
                         let exp_delta = cur_r.expenses.clone() - prev_r.expenses.clone();
+                        let other_delta = (cur_r.other_income.clone() - cur_r.other_expenses.clone())
+                            - (prev_r.other_income.clone() - prev_r.other_expenses.clone());
                         let pct = percent_change(&delta, &prev_r.net_income);
                         (
                             json!({
@@ -2046,7 +2127,9 @@ async fn run(owner: Owner, op: &Operation, read: PreparedRead, currency: &str) -
                                 },
                                 "delta": delta.to_string(),
                                 "revenue_delta": rev_delta.to_string(),
+                                "cost_of_revenue_delta": cost_delta.to_string(),
                                 "expenses_delta": exp_delta.to_string(),
+                                "net_other_income_delta": other_delta.to_string(),
                                 "percent": pct,
                             }),
                             cur_count,
@@ -2245,6 +2328,86 @@ mod tests {
         Ok(())
     }
 
+    #[laravel::test(app = crate::testing::create)]
+    async fn released_reads_resolve_their_records_and_run() -> laravel::Result<()> {
+        use crate::models::{Workspace, WorkspaceMember};
+
+        crate::seeders::seed_demo_workspaces().await?;
+        let workspace: Workspace = db::query!("SELECT * FROM workspaces WHERE slug='manila-trading'")
+            .select_one_as()
+            .await?
+            .unwrap();
+        let ws = workspace.id;
+        let member: WorkspaceMember =
+            db::query!("SELECT * FROM workspace_members WHERE workspace_id={ws} AND role='owner' LIMIT 1")
+                .select_one_as()
+                .await?
+                .unwrap();
+        let actor = member.user_id;
+        let role = WorkspaceRole::Owner;
+        let calendar = Calendar::for_workspace(&workspace);
+        let current = CurrentWorkspace {
+            workspace,
+            member,
+            role,
+        };
+        let release = |id: &str| Operation {
+            preview_only: false,
+            verified: true,
+            enabled: true,
+            evidence: vec![EvidenceKind::ParityTest, EvidenceKind::HumanReview],
+            ..books_registry().get(id).unwrap().clone()
+        };
+        let mut one_range = release(PROFIT_AND_LOSS);
+        one_range.limits.max_ranges = 1;
+        let registry = Registry::new(vec![release(ACCOUNT), release(COMPARE), one_range]).unwrap();
+        for op in registry.all() {
+            assert!(eligible_operation(op, role, false).is_some(), "{}", op.id);
+        }
+
+        let token = with_workspace_context(ws, Some(actor), role, async |context| {
+            Resolver {
+                context,
+                calendar,
+                registry: &registry,
+                binding: Some(Binding {
+                    operation: ACCOUNT.into(),
+                    field: "account".into(),
+                }),
+            }
+            .resolve(Token::Account(Lookup::Text("10200".into())))
+            .await
+        })
+        .await?;
+        assert!(matches!(token, Resolution::Resolved { .. }));
+
+        let thread = str::uuid();
+        let run = async |operation: &str, fields: Value| -> laravel::Result<Value> {
+            let request = serde_json::from_value(json!({"version":2, "thread":thread, "turn":str::uuid(),
+                "message":{"kind":"operation", "operation":operation, "metric_version":1, "fields":fields}}))?;
+            Ok(Box::pin(dispatch_using(&registry, current.clone(), actor, request)).await?["result"].clone())
+        };
+        let december = json!({"mode":"month", "year":2026, "month":12});
+        let activity = run(ACCOUNT, json!({"account":"10200", "period":december})).await?;
+        assert_eq!(activity["kind"], "result");
+        let compared = run(COMPARE, json!({"scope":activity["scope"]})).await?;
+        assert_eq!(compared["kind"], "result");
+        assert_eq!(compared["target_operation"], ACCOUNT);
+
+        let days = [
+            json!({"from":"2026-12-01", "to":"2026-12-01"}),
+            json!({"from":"2026-12-02", "to":"2026-12-02"}),
+        ];
+        let one = json!({"period":{"mode":"ranges", "ranges":days[..1]}});
+        assert_eq!(run(PROFIT_AND_LOSS, one).await?["kind"], "result");
+        let two = json!({"period":{"mode":"ranges", "ranges":days}});
+        assert_eq!(
+            run(PROFIT_AND_LOSS, two).await.unwrap_err().to_string(),
+            "Too many date ranges: this field accepts at most 1"
+        );
+        Ok(())
+    }
+
     #[test]
     fn production_needs_both_reviews_and_a_registered_safe_read() {
         let role = WorkspaceRole::Owner;
@@ -2274,11 +2437,25 @@ mod tests {
         assert!(eligible_operation(&op, role, false).is_none());
         op.evidence.push(EvidenceKind::HumanReview);
         assert!(eligible_operation(&op, role, false).is_some());
-        op.enabled = false;
-        assert!(eligible_operation(&op, role, true).is_none());
-        op.enabled = true;
-        op.effect = Effect::DraftWrite;
-        assert!(eligible_operation(&op, role, true).is_none());
+        assert!(eligible_operation(&op, WorkspaceRole::Viewer, false).is_none());
+
+        let changed = |change: fn(&mut Operation)| {
+            let mut op = op.clone();
+            change(&mut op);
+            op
+        };
+        for (name, refused) in [
+            ("unknown", changed(|op| op.id = "sql.drop_everything".into())),
+            ("draft", changed(|op| op.verified = false)),
+            ("disabled", changed(|op| op.enabled = false)),
+            ("write", changed(|op| op.effect = Effect::DraftWrite)),
+            ("high risk", changed(|op| op.risk = Risk::High)),
+            ("needs approval", changed(|op| op.approval = Approval::Required)),
+        ] {
+            for local in [true, false] {
+                assert!(eligible_operation(&refused, role, local).is_none(), "{name}");
+            }
+        }
     }
 
     #[laravel::test(app = crate::testing::create)]

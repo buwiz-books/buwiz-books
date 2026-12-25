@@ -1,9 +1,10 @@
 use laravel::auth::Auth;
 use laravel::db::{self, Json as DbJson};
 use laravel::http::{Json, Request, StatusCode};
+use laravel::numeric::Decimal;
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::http::handlers::ai_connections::{AiResourceParam, find_connection, with_id};
@@ -18,54 +19,57 @@ struct StoreModelPayload {
     fields: ModelFields,
 }
 
-/// The editable fields of a model. Updates replace all of them, so the form always sends the full set.
+/// The editable fields of a model. An update keeps the fields that were left out; `null` clears a
+/// name or a price.
 #[derive(Deserialize)]
 struct ModelFields {
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    capabilities: Vec<String>,
-    #[serde(default = "default_true")]
-    enabled: bool,
-    #[serde(default)]
-    input_price_per_mtok: Option<String>,
-    #[serde(default)]
-    output_price_per_mtok: Option<String>,
-    #[serde(default)]
-    image_price: Option<String>,
+    #[serde(default, deserialize_with = "sent")]
+    display_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent")]
+    capabilities: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "sent")]
+    enabled: Option<bool>,
+    #[serde(default, deserialize_with = "sent")]
+    input_price_per_mtok: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent")]
+    output_price_per_mtok: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent")]
+    image_price: Option<Option<String>>,
 }
 
-fn default_true() -> bool {
-    true
+/// Keeps a field sent as `null` apart from one that was left out.
+fn sent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 struct CleanFields {
-    display_name: Option<String>,
-    capabilities: DbJson<Vec<String>>,
-    enabled: bool,
-    input_price: Option<String>,
-    output_price: Option<String>,
-    image_price: Option<String>,
+    display_name: Option<Option<String>>,
+    capabilities: Option<DbJson<Vec<String>>>,
+    enabled: Option<bool>,
+    input_price: Option<Option<String>>,
+    output_price: Option<Option<String>>,
+    image_price: Option<Option<String>>,
 }
 
 impl ModelFields {
     fn clean(self) -> laravel::Result<CleanFields> {
-        let display_name = self
-            .display_name
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty());
-        if display_name.as_ref().is_some_and(|name| name.chars().count() > 120) {
-            laravel::abort!(422, "Display name must be 120 characters or fewer.");
-        }
         Ok(CleanFields {
-            display_name,
-            capabilities: capability_list(&self.capabilities)?,
+            display_name: self.display_name.map(display_name).transpose()?,
+            capabilities: self.capabilities.as_deref().map(capability_list).transpose()?,
             enabled: self.enabled,
-            input_price: price(self.input_price_per_mtok)?,
-            output_price: price(self.output_price_per_mtok)?,
-            image_price: price(self.image_price)?,
+            input_price: self.input_price_per_mtok.map(price).transpose()?,
+            output_price: self.output_price_per_mtok.map(price).transpose()?,
+            image_price: self.image_price.map(price).transpose()?,
         })
     }
+}
+
+fn display_name(raw: Option<String>) -> laravel::Result<Option<String>> {
+    let name = raw.map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+    if name.as_ref().is_some_and(|name| name.chars().count() > 120) {
+        laravel::abort!(422, "Display name must be 120 characters or fewer.");
+    }
+    Ok(name)
 }
 
 /// An unknown price stays NULL so spend is reported as unknown rather than zero.
@@ -111,6 +115,12 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
                 output_price,
                 image_price,
             } = fields;
+            let display_name = display_name.flatten();
+            let capabilities = capabilities.unwrap_or(DbJson(Vec::new()));
+            let enabled = enabled.unwrap_or(true);
+            let input_price = input_price.flatten();
+            let output_price = output_price.flatten();
+            let image_price = image_price.flatten();
             db::query!(
                 "INSERT INTO ai_models
                      (id, workspace_id, connection_id, model_id, display_name, capabilities, enabled,
@@ -146,6 +156,13 @@ pub async fn update(
     let payload = admin
         .run(async move || {
             let model = find_model(ws_id, id).await?;
+            let display_name = display_name.unwrap_or(model.display_name);
+            let capabilities = capabilities.unwrap_or(model.capabilities);
+            let enabled = enabled.unwrap_or(model.enabled);
+            let saved = |price: Option<Decimal>| price.map(|price| price.to_string());
+            let input_price = input_price.unwrap_or_else(|| saved(model.input_price_per_mtok));
+            let output_price = output_price.unwrap_or_else(|| saved(model.output_price_per_mtok));
+            let image_price = image_price.unwrap_or_else(|| saved(model.image_price));
             let verified = DbJson(
                 model
                     .verified_capabilities

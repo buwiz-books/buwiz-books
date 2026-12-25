@@ -6,6 +6,8 @@ pub enum AiError {
     Unconfigured(&'static str),
     #[error("The provider rejected the API key")]
     Auth,
+    #[error("The server could not read the stored API key")]
+    KeyUnreadable,
     #[error("The provider rate-limited the request")]
     RateLimited,
     #[error("The provider timed out")]
@@ -16,6 +18,10 @@ pub enum AiError {
     BlockedUrl(String),
     #[error("The model's reply did not match the expected format")]
     SchemaInvalid,
+    #[error("The model's reply was cut off at its token limit")]
+    Truncated,
+    #[error("The model declined to answer this request")]
+    Refused,
     #[error("The provider or model does not support this request")]
     Unsupported,
     #[error("This workspace has used its AI budget for the month")]
@@ -29,11 +35,14 @@ impl AiError {
         match self {
             Self::Unconfigured(_) => "unconfigured",
             Self::Auth => "auth",
+            Self::KeyUnreadable => "key_unreadable",
             Self::RateLimited => "rate_limited",
             Self::Timeout => "timeout",
             Self::Unreachable => "unreachable",
             Self::BlockedUrl(_) => "blocked_url",
             Self::SchemaInvalid => "schema_invalid",
+            Self::Truncated => "truncated",
+            Self::Refused => "refused",
             Self::Unsupported => "unsupported",
             Self::Budget => "budget",
             Self::Provider(_) => "provider",

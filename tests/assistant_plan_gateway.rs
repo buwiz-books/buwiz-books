@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app::ai::{Ai, AiError, AiRequest, AiTool, RequestBudget, parse_json, parse_json_strict};
 use app::assistant::plan::{
@@ -27,7 +27,7 @@ fn openai_reply(content: &str) -> Value {
 }
 
 fn valid_propose_json() -> &'static str {
-    r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"Cash in Bank"},{"field":"period","source":"question","text":"this month"}]}"#
+    r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"Cash in Bank"},{"field":"period","source":"question","text":"this month"}],"unused":[]}"#
 }
 
 async fn workspace(app: &Application, slug: &str) -> laravel::Result<Uuid> {
@@ -159,7 +159,8 @@ fn strict_planner_parser_rejects_prose_fences_and_unknown_fields_without_changin
     let bare = valid_propose_json();
     let fenced = format!("```json\n{bare}\n```");
     let prose = format!("Sure, here is the plan: {bare} Hope that helps!");
-    let unknown_field = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"total":"100.00"}"#;
+    let unknown_field =
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"unused":[],"total":"100.00"}"#;
 
     // Global parse_json keeps accepting fenced/prose JSON for existing callers.
     assert!(parse_json::<ModelPlan>(bare).is_some());
@@ -191,7 +192,7 @@ fn strict_planner_parser_rejects_prose_fences_and_unknown_fields_without_changin
     assert!(parse_json_strict::<ModelPlan>(unknown_field).is_none());
     assert!(
         parse_json_strict::<ModelPlan>(
-            r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"user_approved":true}"#
+            r#"{"kind":"propose","operation":"ledger.account_activity","hints":[],"unused":[],"user_approved":true}"#
         )
         .is_none()
     );
@@ -240,7 +241,7 @@ async fn assistant_plan_uses_strict_schema_task_override_and_records_usage(app: 
             && body["response_format"]["json_schema"]["strict"] == true
             && body.get("reasoning_effort").is_none()
             && body.get("tools").is_none()
-            && body["max_completion_tokens"] == 256
+            && body["max_completion_tokens"] == 1280
     });
 
     let rows = invocations(ws_id).await?;
@@ -260,7 +261,7 @@ async fn savant_plans_partial_inputs_with_low_effort_and_the_same_schema_budget(
     let conn = connection(ws_id, "subq", None, true).await?;
     let savant = model(ws_id, conn, "subq-savant-1.4", json!(["text"])).await?;
     set_task_override(ws_id, ASSISTANT_PLAN.name, &[savant]).await?;
-    let partial = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"Cash in Bank"}]}"#;
+    let partial = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"Cash in Bank"}],"unused":[]}"#;
     let http = client::fake()
         .with("api.subq.ai/v1/chat/completions", openai_reply(partial))
         .prevent_stray_requests();
@@ -334,10 +335,10 @@ async fn shared_budget_counts_prose_rejection_and_repair_and_stops_at_two_http_s
             "api.openai.com/v1/chat/completions",
             client::sequence()
                 .push(openai_reply(
-                    "```json\n{\"kind\":\"clarify\",\"operation\":null,\"hints\":[]}\n```",
+                    "```json\n{\"kind\":\"clarify\",\"operation\":null,\"hints\":[],\"unused\":[]}\n```",
                 ))
                 .push(openai_reply(
-                    "Still prose {\"kind\":\"clarify\",\"operation\":null,\"hints\":[]}",
+                    "Still prose {\"kind\":\"clarify\",\"operation\":null,\"hints\":[],\"unused\":[]}",
                 ))
                 .push(openai_reply(valid_propose_json())),
         )
@@ -395,22 +396,29 @@ async fn gateway_timeout_retries_once_and_records_timeout_usage(app: Application
     let conn = connection(ws_id, "openai", None, true).await?;
     let planner = model(ws_id, conn, "gpt-4o-mini", json!(["text"])).await?;
     set_default(ws_id, "text", &[planner]).await?;
-    let http = client::fake()
-        .with(
-            "api.openai.com/v1/chat/completions",
-            client::sequence()
-                .push(client::response().status(504))
-                .push(openai_reply(valid_propose_json())),
-        )
-        .prevent_stray_requests();
-    let plan = plan_question(ws_id, None, WorkspaceRole::Owner, true, "Cash in Bank this month", &[])
-        .await?
-        .unwrap();
-    assert_eq!(plan.http_attempts, 2);
-    http.assert_sent_count(2);
+    // Some gateways answer 200 and give the status in the body.
+    for timed_out in [
+        client::response().status(504),
+        client::response().json(json!({ "error": { "code": 504 } })),
+    ] {
+        let http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                client::sequence()
+                    .push(timed_out)
+                    .push(openai_reply(valid_propose_json())),
+            )
+            .prevent_stray_requests();
+        let plan = plan_question(ws_id, None, WorkspaceRole::Owner, true, "Cash in Bank this month", &[])
+            .await?
+            .unwrap();
+        assert_eq!(plan.http_attempts, 2);
+        http.assert_sent_count(2);
+    }
     let rows = invocations(ws_id).await?;
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().any(|row| row.error_class.as_deref() == Some("timeout")));
+    assert_eq!(rows.len(), 4);
+    let timeouts = rows.iter().filter(|row| row.error_class.as_deref() == Some("timeout"));
+    assert_eq!(timeouts.count(), 2);
     Ok(())
 }
 
@@ -454,7 +462,7 @@ async fn shared_budget_counts_compatible_schema_fallback_and_transport_retries(
     assert_eq!(err, PlanCallError::Provider(AiError::SchemaInvalid));
     http.assert_sent_count(2);
 
-    // Transient 503 retries once (consuming the 2nd HTTP attempt) and must NOT send a 3rd request or try m2.
+    // A 503 from m1 moves on to m2, whose 503 uses up the 2nd HTTP attempt -> NO 3rd HTTP send.
     let http = client::fake()
         .with(
             "llm.example.test/v1/chat/completions",
@@ -477,6 +485,8 @@ async fn shared_budget_counts_compatible_schema_fallback_and_transport_retries(
     .unwrap_err();
     assert_eq!(err, PlanCallError::Provider(AiError::Provider(503)));
     http.assert_sent_count(2);
+    http.assert_sent(|request: &Request| request.data()["model"] == "llama-a");
+    http.assert_sent(|request: &Request| request.data()["model"] == "llama-b");
     Ok(())
 }
 
@@ -691,4 +701,130 @@ fn planning_can_be_disabled_independently_without_sending_http_requests() {
         assert_eq!(err, PlanCallError::Disabled);
         http.assert_nothing_sent();
     }));
+}
+
+#[laravel::test]
+async fn a_busy_first_model_hands_the_second_send_to_the_next_model(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "plan-busy-first").await?;
+    let first = connection(ws_id, "openai", None, true).await?;
+    let second = connection(
+        ws_id,
+        "openai_compatible",
+        Some("https://backup.example.test/v1/"),
+        true,
+    )
+    .await?;
+    let m1 = model(ws_id, first, "gpt-4.1-mini", json!(["text"])).await?;
+    let m2 = model(ws_id, second, "backup-model", json!(["text"])).await?;
+    set_default(ws_id, "text", &[m1, m2]).await?;
+
+    for busy in [
+        client::response().status(503),
+        client::response().status(429).header("retry-after", "6"),
+        client::response().status(503).header("retry-after", "3600"),
+    ] {
+        let http = client::fake()
+            .with("api.openai.com/v1/chat/completions", busy)
+            .with(
+                "backup.example.test/v1/chat/completions",
+                openai_reply(valid_propose_json()),
+            )
+            .prevent_stray_requests();
+        let started = Instant::now();
+        let outcome = plan_question(
+            ws_id,
+            None,
+            WorkspaceRole::Accountant,
+            true,
+            "Show me Cash in Bank for this month",
+            &[],
+        )
+        .await?
+        .expect("the second model plans");
+        assert_eq!(outcome.http_attempts, 2);
+        assert_eq!(outcome.model_label, "openai_compatible · backup-model");
+        assert!(started.elapsed() < Duration::from_secs(6));
+        http.assert_sent_count(2);
+    }
+    let classes: Vec<_> = invocations(ws_id)
+        .await?
+        .into_iter()
+        .filter_map(|row| row.error_class)
+        .collect();
+    assert_eq!(classes.len(), 3);
+    assert!(!classes.iter().any(|class| class == "timeout"), "{classes:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_plan_leaves_the_second_send_to_the_next_model(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "plan-refused").await?;
+    let first = connection(ws_id, "anthropic", None, true).await?;
+    let second = connection(ws_id, "openai", None, true).await?;
+    let m1 = model(ws_id, first, "claude-haiku-4-5", json!(["text"])).await?;
+    let m2 = model(ws_id, second, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[m1, m2]).await?;
+
+    let http = client::fake()
+        .with(
+            "api.anthropic.com/v1/messages",
+            json!({ "content": [], "stop_reason": "refusal", "usage": { "input_tokens": 90, "output_tokens": 3 } }),
+        )
+        .with("api.openai.com/v1/chat/completions", openai_reply(valid_propose_json()))
+        .prevent_stray_requests();
+    let outcome = plan_question(
+        ws_id,
+        None,
+        WorkspaceRole::Accountant,
+        true,
+        "Show me Cash in Bank for this month",
+        &[],
+    )
+    .await?
+    .expect("the second model plans");
+    assert_eq!(outcome.http_attempts, 2);
+    assert_eq!(outcome.model_label, "openai · gpt-4.1-mini");
+    http.assert_sent_count(2);
+
+    let rows = invocations(ws_id).await?;
+    let refused = rows.iter().find(|row| row.status == "error").expect("refused attempt");
+    assert_eq!(refused.error_class.as_deref(), Some("refused"));
+    assert_eq!((refused.tokens_in, refused.tokens_out), (Some(90), Some(3)));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_planner_gives_thinking_claude_models_more_tokens_and_low_effort(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "plan-claude").await?;
+    let conn = connection(ws_id, "anthropic", None, true).await?;
+    let plan: Value = serde_json::from_str(valid_propose_json()).unwrap();
+    for (model_id, limit, effort) in [
+        ("claude-haiku-5-5", 2048, json!("low")),
+        ("claude-haiku-4-5", 1280, Value::Null),
+    ] {
+        let planner = model(ws_id, conn, model_id, json!(["text"])).await?;
+        set_default(ws_id, "text", &[planner]).await?;
+        let http = client::fake()
+            .with(
+                "api.anthropic.com/v1/messages",
+                json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": plan }] }),
+            )
+            .prevent_stray_requests();
+        plan_question(
+            ws_id,
+            None,
+            WorkspaceRole::Accountant,
+            true,
+            "Show me Cash in Bank for this month",
+            &[],
+        )
+        .await?
+        .expect("plan outcome");
+        http.assert_sent_count(1);
+        http.assert_sent(|request: &Request| {
+            let body = request.data();
+            body["model"] == model_id && body["max_tokens"] == limit && body["output_config"]["effort"] == effort
+        });
+    }
+    Ok(())
 }

@@ -45,6 +45,35 @@ export function useAssistantSource(source: AssistantSource) {
     useLayoutEffect(() => register?.(source), [register, source]);
 }
 
+/** The text for a refusal that has the same cause on every assistant route. */
+export function refusal({ status, headers }: Response) {
+    if (status === 401 || (status === 403 && headers.get('X-CSRF-Error') === 'token-mismatch'))
+        return 'You are signed out. Sign in again.';
+    if (status === 429) return 'Too many requests. Try again in a minute.';
+}
+
+export const aiFailed = 'The AI provider could not answer. Try again.';
+
+/** The text for an AI error class that the server sends, or nothing for a class this page does not know. */
+export function aiRefusal(error: string, model: 'text' | 'vision' = 'text') {
+    const texts: Record<string, string> = {
+        unconfigured: `Ask an admin to set a default ${model} model in AI settings.`,
+        budget: 'The workspace AI budget is exhausted.',
+        auth: 'Ask an admin to check the AI connection.',
+        key_unreadable: 'Books can’t read the saved AI key. Ask an owner or admin to enter it again in AI settings.',
+        rate_limited: 'The AI provider is busy. Try again shortly.',
+        truncated: 'The AI model stopped before the answer was complete. Ask for a shorter answer.',
+        refused: 'The AI model declined this request. Try asking it in another way.',
+        timeout: aiFailed,
+        unreachable: aiFailed,
+        blocked_url: aiFailed,
+        schema_invalid: aiFailed,
+        unsupported: aiFailed,
+        provider: aiFailed,
+    };
+    return texts[error];
+}
+
 export function snapshot({ kind, label, data }: ContextItem): Snapshot {
     return { kind, label, data: { ...data } };
 }

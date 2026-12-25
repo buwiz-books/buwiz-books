@@ -1,7 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { BooksCard, ReviewCard, WorkflowChecklist } from './Cards';
-import { cardActionRequest, cardForMetric, metric, workflowPlanRequest, workflowResult } from './activity';
+import {
+    cardActionRequest,
+    cardForMetric,
+    metric,
+    workflowPlanRequest,
+    workflowResult,
+    type QueryResult,
+} from './activity';
 import { cancelWorkflowTurn, decide, enqueue, enqueueCardAction, finish, newThread, startWorkflow } from './threads';
 import { draftApproval, parseReply } from './catalog';
 
@@ -48,6 +55,21 @@ describe('Books catalog', () => {
         expect(parseReply('Debit', [row]).card).toEqual({ type: 'Financial', index: 0 });
         expect(parseReply('Debit', [row, row]).card).toBeUndefined();
     });
+    it('leaves out a card that the end of a cut-off answer left unfinished', () => {
+        const open = 'Check this\n```books\n{"type":"Choice","quest';
+        const whole = '```books\n{"type":"Financial","index":0}\n```';
+        for (const answer of [open, 'Check this\n```books', 'Check this\r\n```books\r\n{}\r\n``'])
+            expect(parseReply(answer, snapshots, true)).toEqual({ text: 'Check this' });
+        expect(parseReply(open, snapshots)).toEqual({ text: open });
+        expect(parseReply(`${whole}\n${open}`, snapshots, true)).toEqual({
+            text: 'Check this',
+            card: { type: 'Financial', index: 0 },
+        });
+        for (const answer of [`Check this\n${whole}\nThen`, 'Run\n```sh\nls'])
+            expect(parseReply(answer, snapshots, true)).toEqual(parseReply(answer, snapshots));
+        const row = { ...snapshots[0], kind: 'Journal entry · account view' };
+        expect(parseReply(open, [row], true)).toEqual({ text: 'Check this' });
+    });
     it('displays the original snapshot data, not model-defined figures', () => {
         const { text, card } = parse({ type: 'Financial', index: 0 });
         expect(text).toBe('Check this');
@@ -68,6 +90,86 @@ describe('Books catalog', () => {
         ])
             expect(parse(value).card).toBeUndefined();
     });
+    it('explains net income with every part that is not zero', () => {
+        const source = { slug: 'manila-trading', navigate: vi.fn() };
+        const range = { from: '2026-12-01', to: '2026-12-31', count: 1, omitted: 0 };
+        const read = {
+            kind: 'result',
+            metric_version: 1,
+            scope: crypto.randomUUID(),
+            as_of: '2026-12-31T00:00:00Z',
+            currency: 'PHP',
+            filter: { status: 'posted' },
+        };
+        const journals = [{ id: crypto.randomUUID(), number: 'JE-000010', date: '2026-12-10' }];
+        const render = (value: unknown) =>
+            renderToStaticMarkup(
+                <BooksCard card={cardForMetric(metric.parse(value))} source={source} decide={vi.fn()} />,
+            );
+        const pnl = {
+            ...range,
+            journals,
+            revenue: '100000.00',
+            cost_of_revenue: '0',
+            gross_profit: '100000.00',
+            expenses: '60000.00',
+            operating_income: '40000.00',
+            other_income: '0.00000000',
+            other_expenses: '15000.00',
+            net_other_income: '-15000.00',
+            net: '25000.00',
+        };
+        const report = (slice: object) =>
+            render({ ...read, operation: 'reports.profit_and_loss', metrics: [{ ...pnl, ...slice }] });
+        const html = report({});
+        expect(html).toContain('<dt>Operating income</dt><dd>₱40,000.00</dd>');
+        expect(html).toContain('<dt>Other income</dt><dd>₱0.00</dd>');
+        expect(html).toContain('<dt>Other expenses</dt><dd>₱15,000.00</dd>');
+        const gain = report({
+            other_income: '15000.00',
+            other_expenses: '0',
+            net_other_income: '15000.00',
+            net: '55000.00',
+        });
+        expect(gain).toContain('<dt>Operating income</dt><dd>₱40,000.00</dd>');
+        expect(gain).toContain('<dt>Other income</dt><dd>₱15,000.00</dd>');
+        const plain = report({ other_expenses: '0', net_other_income: '0', net: '40000.00' });
+        expect(plain).toContain('<dt>Expenses</dt>');
+        expect(plain).not.toContain('Operating income');
+        expect(plain).not.toContain('Other ');
+
+        const period = { from: range.from, to: range.to, revenue: '100000', expenses: '60000', net: '25000', count: 1 };
+        const comparison = (slice: object) =>
+            render({
+                ...read,
+                operation: 'analysis.compare',
+                target_operation: 'reports.profit_and_loss',
+                metrics: [
+                    {
+                        ...range,
+                        journals,
+                        prior_from: '2026-11-01',
+                        prior_to: '2026-11-30',
+                        current: period,
+                        previous: { ...period, from: '2026-11-01', to: '2026-11-30', net: '40000', count: 0 },
+                        delta: '-15000',
+                        revenue_delta: '0',
+                        expenses_delta: '0',
+                        percent: '-37.50',
+                        current_count: 1,
+                        previous_count: 0,
+                        ...slice,
+                    },
+                ],
+            });
+        const other = comparison({ cost_of_revenue_delta: '0', net_other_income_delta: '-15000' });
+        expect(other).toContain('<dt>Net other income change</dt><dd>-₱15,000.00</dd>');
+        expect(other).not.toContain('Cost of revenue change');
+        const cost = comparison({ cost_of_revenue_delta: '15000', net_other_income_delta: '0.00' });
+        expect(cost).toContain('<dt>Cost of revenue change</dt><dd>+₱15,000.00</dd>');
+        expect(cost).not.toContain('Net other income change');
+        expect(comparison({})).not.toContain('Net other income change');
+    });
     it.each([false, true])('renders selectable answers and a custom option (multiple=%s)', (multiple) => {
         const { card } = parse({ type: 'Choice', question: 'Which?', multiple, options: ['a', 'b'] });
         const html = renderToStaticMarkup(<BooksCard card={card!} decide={vi.fn()} />);
@@ -75,19 +177,6 @@ describe('Books catalog', () => {
         expect(html).toContain('Custom answer');
         expect(html).toContain('Dismiss');
     });
-    it('cannot run model-supplied instructions at render time', () => {
-        const run = vi.fn();
-        const html = renderToStaticMarkup(
-            <BooksCard
-                card={{ type: 'Approval' }}
-                approval={{ title: 'Open settings', detail: 'Admin', run }}
-                decide={vi.fn()}
-            />,
-        );
-        expect(html).toContain('Approve once');
-        expect(run).not.toHaveBeenCalled();
-    });
-
     it('renders Comparison, Breakdown, Ranking, and P&L cards with real action buttons (not Markdown)', () => {
         const runnable = [
             'ledger.account_activity',
@@ -514,70 +603,85 @@ describe('Human review', () => {
         const dismissed = decide(result, 0, 'Dismissed');
         expect(decide(dismissed, 0, 'Answered', 'late').queue).toHaveLength(0);
     });
-    it('renders QueryResult card with exploratory badge, scope totals, truncation note, and source links', () => {
+    it('renders QueryResult card with exploratory badge, filters, scope totals, truncation note, and source links', () => {
         const jId = crypto.randomUUID();
-        const html = renderToStaticMarkup(
-            <BooksCard
-                card={{
-                    type: 'QueryResult',
-                    result: {
-                        kind: 'result',
-                        card: 'query_result',
-                        operation: 'codemode.query',
-                        exploratory: true,
-                        dataset: 'posted_ledger_lines',
-                        measure: 'total_debit',
-                        measure_label: 'Total debits',
-                        group_by: ['account_type'],
-                        currency_mode: 'functional',
-                        functional_currency: 'PHP',
-                        period_label: '2026-12-01 to 2026-12-14',
-                        from: '2026-12-01',
-                        to: '2026-12-14',
-                        status_scope: 'posted',
-                        exclude_reversals: true,
-                        as_of: '1797465000',
-                        duration_ms: 12,
-                        returned_rows: 1,
-                        rows: [
-                            {
-                                group_keys: ['expense'],
-                                group_labels: ['expense'],
-                                measure_value: '80000.00',
-                                total_debit: '80000.00',
-                                total_credit: '0.00',
-                                net_activity: '80000.00',
-                                line_count: 5,
-                                journal_count: 3,
-                            },
-                        ],
-                        rows_truncated: true,
-                        bytes_truncated: false,
-                        total_matching_lines: 18,
-                        total_matching_journals: 9,
-                        scope_net_activity: '0.00',
-                        scope_total_debit: '258500.00',
-                        scope_total_credit: '258500.00',
-                        source_refs: [
-                            {
-                                id: jId,
-                                entry_number: 'JE-000010',
-                                entry_date: '2026-12-10',
-                                href: `/w/manila-trading/transactions/${jId}`,
-                            },
-                        ],
-                    },
-                }}
-                decide={vi.fn()}
-            />,
-        );
+        const render = (filters: Partial<QueryResult>) =>
+            renderToStaticMarkup(
+                <BooksCard
+                    card={{
+                        type: 'QueryResult',
+                        result: {
+                            kind: 'result',
+                            card: 'query_result',
+                            operation: 'codemode.query',
+                            exploratory: true,
+                            dataset: 'posted_ledger_lines',
+                            measure: 'total_debit',
+                            measure_label: 'Total debits',
+                            group_by: ['account_type'],
+                            currency_mode: 'functional',
+                            functional_currency: 'PHP',
+                            period_label: '2026-12-01 to 2026-12-14',
+                            from: '2026-12-01',
+                            to: '2026-12-14',
+                            status_scope: 'posted',
+                            exclude_reversals: true,
+                            as_of: '1797465000',
+                            duration_ms: 12,
+                            returned_rows: 1,
+                            rows: [
+                                {
+                                    group_keys: ['expense'],
+                                    group_labels: ['expense'],
+                                    measure_value: '80000.00',
+                                    total_debit: '80000.00',
+                                    total_credit: '0.00',
+                                    net_activity: '80000.00',
+                                    line_count: 5,
+                                    journal_count: 3,
+                                },
+                            ],
+                            rows_truncated: true,
+                            bytes_truncated: false,
+                            total_matching_lines: 18,
+                            total_matching_journals: 9,
+                            scope_net_activity: '0.00',
+                            scope_total_debit: '258500.00',
+                            scope_total_credit: '258500.00',
+                            source_refs: [
+                                {
+                                    id: jId,
+                                    entry_number: 'JE-000010',
+                                    entry_date: '2026-12-10',
+                                    href: `/w/manila-trading/transactions/${jId}`,
+                                },
+                            ],
+                            ...filters,
+                        },
+                    }}
+                    decide={vi.fn()}
+                />,
+            );
+        const html = render({});
         expect(html).toContain('Exploratory · Read-only');
         expect(html).toContain('Posted only');
         expect(html).toContain('Showing 1 row (truncated)');
-        expect(html).toContain('18');
-        expect(html).toContain('9');
+        expect(html).toContain('<strong>18</strong>');
+        expect(html).toContain('<strong>9</strong>');
+        expect(html.match(/258,500\.00/g)).toHaveLength(2);
         expect(html).toContain('JE-000010');
         expect(html).toContain(`/w/manila-trading/transactions/${jId}`);
+
+        const none = { account_types: [], transaction_types: [], account_filter_count: 0, dimension_filter_count: 0 };
+        expect(html).not.toContain('Filters');
+        expect(render(none)).toBe(html);
+        const types = { account_types: ['expense', 'cost_of_revenue'], transaction_types: ['pay_out', 'refund_in'] };
+        expect(render({ ...none, ...types })).toContain(
+            '>Filters: account type Operating Expenses, Cost of Revenue · transaction type Pay Out, refund in</p>',
+        );
+        expect(render({ ...none, account_filter_count: 2, dimension_filter_count: 1 })).toContain(
+            '>Filters: 2 chosen accounts · 1 chosen dimension</p>',
+        );
     });
 
     it('renders M4 ApprovalPreview card with zero posted impact, balanced totals, and disabled write button', () => {

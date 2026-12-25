@@ -1,0 +1,1843 @@
+{
+    "listed": {
+        "version": 1,
+        "calendar": {
+            "today": "2026-12-14",
+            "fiscal_start": 1
+        },
+        "operations": [
+            {
+                "id": "ledger.account_activity",
+                "label": "Account activity",
+                "slash": "/activity",
+                "description": "Total inflows, outflows, net change and balances for an account in a period.",
+                "surface": "service",
+                "intent": ["total transactions", "account activity", "how much in", "cash in bank"],
+                "parameters": [
+                    {
+                        "name": "account",
+                        "description": "Workspace account to summarize",
+                        "kind": "account",
+                        "required": true,
+                        "resolver": "books:accounts",
+                        "default": "@view"
+                    },
+                    {
+                        "name": "period",
+                        "description": "Inclusive date range",
+                        "kind": "period",
+                        "required": true,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    },
+                    {
+                        "name": "status",
+                        "description": "Journal status filter",
+                        "kind": "enum",
+                        "required": false,
+                        "default": "posted",
+                        "values": ["posted", "draft"]
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 4,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "metric_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "account": {
+                        "control": "search",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false
+                    },
+                    "period": {
+                        "control": "period",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 4,
+                            "max_days": 366
+                        }
+                    },
+                    "status": {
+                        "control": "choice",
+                        "min": 0,
+                        "max": 1,
+                        "repeatable": false
+                    }
+                }
+            },
+            {
+                "id": "accounts.category_activity",
+                "label": "Category activity",
+                "slash": "/category",
+                "description": "Signed summary and distinct journal count for a category and its children.",
+                "surface": "service",
+                "intent": ["category total", "category activity", "what drove this category"],
+                "parameters": [
+                    {
+                        "name": "category",
+                        "description": "Account category to summarize",
+                        "kind": "category",
+                        "required": true,
+                        "resolver": "books:categories",
+                        "default": "@view"
+                    },
+                    {
+                        "name": "period",
+                        "description": "Inclusive date range",
+                        "kind": "period",
+                        "required": true,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    },
+                    {
+                        "name": "include_children",
+                        "description": "Include descendant categories",
+                        "kind": "boolean",
+                        "required": false,
+                        "default": "true"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 4,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "metric_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "category": {
+                        "control": "search",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false
+                    },
+                    "period": {
+                        "control": "period",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 4,
+                            "max_days": 366
+                        }
+                    },
+                    "include_children": {
+                        "control": "choice",
+                        "min": 0,
+                        "max": 1,
+                        "repeatable": false
+                    }
+                }
+            },
+            {
+                "id": "reports.profit_and_loss",
+                "label": "Profit & Loss",
+                "slash": "/earnings",
+                "description": "Posted revenue, expenses and net income for a period.",
+                "surface": "service",
+                "intent": ["total earnings", "net income", "profit and loss"],
+                "parameters": [
+                    {
+                        "name": "period",
+                        "description": "Inclusive date range",
+                        "kind": "period",
+                        "required": true,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 4,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "metric_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "period": {
+                        "control": "period",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 4,
+                            "max_days": 366
+                        }
+                    }
+                }
+            },
+            {
+                "id": "ledger.largest_expense",
+                "label": "Largest expense",
+                "slash": "/largest",
+                "description": "Highest posted expense transactions in a period, preserving ties.",
+                "surface": "service",
+                "intent": ["largest expense", "most expensive transaction", "biggest spend"],
+                "parameters": [
+                    {
+                        "name": "period",
+                        "description": "Inclusive date range",
+                        "kind": "period",
+                        "required": true,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 4,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "ranking_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "period": {
+                        "control": "period",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 4,
+                            "max_days": 366
+                        }
+                    }
+                }
+            },
+            {
+                "id": "ledger.largest_journal",
+                "label": "Largest journal",
+                "slash": "/topjournal",
+                "description": "Highest posted journal entries in a period, preserving ties.",
+                "surface": "service",
+                "intent": ["largest journal", "largest transaction", "biggest journal", "biggest entry"],
+                "parameters": [
+                    {
+                        "name": "period",
+                        "description": "Inclusive date range",
+                        "kind": "period",
+                        "required": true,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 4,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "ranking_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "period": {
+                        "control": "period",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 4,
+                            "max_days": 366
+                        }
+                    }
+                }
+            },
+            {
+                "id": "exceptions.statement_lines",
+                "label": "Unmatched statement lines",
+                "slash": "/unmatched",
+                "description": "List unmatched statement lines on open reconciliations grouped by reconciliation with full server counts.",
+                "surface": "sql",
+                "intent": ["unmatched statement lines", "statement exceptions", "open reconciliation lines"],
+                "parameters": [],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "exceptions_card"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {}
+            },
+            {
+                "id": "exceptions.duplicates",
+                "label": "Duplicate staged items",
+                "slash": "/duplicates",
+                "description": "List active staged ingestion rows with duplicate hashes or metadata grouped by envelope with full server counts.",
+                "surface": "sql",
+                "intent": ["duplicate staged items", "duplicate ingestion rows", "potential duplicates"],
+                "parameters": [],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "exceptions_card"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {}
+            },
+            {
+                "id": "exceptions.staged_missing",
+                "label": "Staged items missing details",
+                "slash": "/staged",
+                "description": "List active staged ingestion rows missing account assignments or review grouped by envelope with full server counts.",
+                "surface": "sql",
+                "intent": ["staged items missing", "unassigned staged items", "needs review staged"],
+                "parameters": [],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "exceptions_card"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {}
+            },
+            {
+                "id": "exceptions.stale_proposals",
+                "label": "Stale or expired proposals",
+                "slash": "/proposals",
+                "description": "List stale, expired, failed, or overdue pending-review proposals with full server counts.",
+                "surface": "sql",
+                "intent": ["stale proposals", "expired proposals", "failed proposals"],
+                "parameters": [],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "exceptions_card"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {}
+            },
+            {
+                "id": "analysis.compare",
+                "label": "Compare periods",
+                "slash": "/compare",
+                "description": "Compare the active or last verified scope against the equal prior period.",
+                "surface": "workflow",
+                "intent": ["compare periods", "why is that lower", "why lower", "why did that change"],
+                "parameters": [
+                    {
+                        "name": "scope",
+                        "description": "Active view or prior verified scope",
+                        "kind": "view",
+                        "required": true,
+                        "resolver": "view:current",
+                        "default": "@view"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "comparison_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "scope": {
+                        "control": "view",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false
+                    }
+                }
+            },
+            {
+                "id": "analysis.breakdown",
+                "label": "Break down scope",
+                "slash": "/breakdown",
+                "description": "Show the largest verified contributors and remainder for the current scope.",
+                "surface": "workflow",
+                "intent": ["break down", "top contributors", "show breakdown"],
+                "parameters": [
+                    {
+                        "name": "scope",
+                        "description": "Active view or prior verified scope",
+                        "kind": "view",
+                        "required": true,
+                        "resolver": "view:current",
+                        "default": "@view"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "breakdown_card",
+                    "evidence": "journal_list"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "scope": {
+                        "control": "view",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false
+                    }
+                }
+            },
+            {
+                "id": "exceptions.summary",
+                "label": "Review exceptions",
+                "slash": "/exceptions",
+                "description": "Summarize unresolved statement lines, duplicates, missing inputs and stale proposals.",
+                "surface": "service",
+                "intent": ["what needs review", "reconciliation gaps"],
+                "parameters": [
+                    {
+                        "name": "period",
+                        "description": "Optional period focus",
+                        "kind": "period",
+                        "required": false,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "exceptions_card"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "period": {
+                        "control": "period",
+                        "min": 0,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 1,
+                            "max_days": 366
+                        }
+                    }
+                }
+            },
+            {
+                "id": "migration.blockers",
+                "label": "Migration blockers",
+                "slash": "/migration",
+                "description": "Inspect authorized migration batch counts, evidence freshness and missing mappings.",
+                "surface": "service",
+                "intent": ["what blocks migration", "migration readiness"],
+                "parameters": [],
+                "policy": "manage_migration",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "exceptions_card"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {}
+            },
+            {
+                "id": "codemode.query",
+                "label": "Exploratory ledger query",
+                "slash": "/query",
+                "description": "Run a bounded, read-only typed query plan over posted ledger lines grouped by account, type, dimension, location, month, transaction type, or currency.",
+                "surface": "sql",
+                "intent": ["group posted expenses by department and month", "exploratory ledger query"],
+                "parameters": [
+                    {
+                        "name": "period",
+                        "description": "Date range (max 366 days)",
+                        "kind": "period",
+                        "required": true,
+                        "resolver": "books:periods",
+                        "default": "@view"
+                    },
+                    {
+                        "name": "plan",
+                        "description": "Typed JSON query plan",
+                        "kind": "string",
+                        "required": true
+                    }
+                ],
+                "policy": "draft_journals",
+                "effect": "read_only",
+                "risk": "low",
+                "approval": "not_required",
+                "limits": {
+                    "max_days": 366,
+                    "max_ranges": 1,
+                    "max_refs": 10,
+                    "max_bytes": 32768
+                },
+                "output_policy": {
+                    "mode": "json_projection"
+                },
+                "metric_version": 1,
+                "preview_only": true,
+                "verified": false,
+                "enabled": false,
+                "evidence": [],
+                "requires_approval": false,
+                "controls": {
+                    "period": {
+                        "control": "period",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false,
+                        "period": {
+                            "modes": ["month", "quarter", "date", "ranges"],
+                            "max_ranges": 1,
+                            "max_days": 366
+                        }
+                    },
+                    "plan": {
+                        "control": "search",
+                        "min": 1,
+                        "max": 1,
+                        "repeatable": false
+                    }
+                }
+            }
+        ]
+    },
+    "released": {
+        "version": 2,
+        "operations": [
+            {
+                "id": "ledger.account_activity",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "accounts.category_activity",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "reports.profit_and_loss",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "ledger.largest_expense",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "ledger.largest_journal",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "exceptions.statement_lines",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "exceptions.duplicates",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "exceptions.staged_missing",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "exceptions.stale_proposals",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "analysis.compare",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "analysis.breakdown",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            },
+            {
+                "id": "codemode.query",
+                "metric_version": 1,
+                "effect": "read_only",
+                "evidence": ["parity_test"],
+                "pilot": true
+            }
+        ]
+    },
+    "choices": {
+        "a question that needs a choice": {
+            "kind": "choose",
+            "missing": ["operation"],
+            "operations": [
+                "ledger.account_activity",
+                "accounts.category_activity",
+                "reports.profit_and_loss",
+                "ledger.largest_expense",
+                "ledger.largest_journal",
+                "analysis.compare",
+                "analysis.breakdown",
+                "codemode.query"
+            ],
+            "candidates": []
+        },
+        "ledger.account_activity": {
+            "kind": "choose",
+            "operation": "ledger.account_activity",
+            "missing": ["period", "account"],
+            "candidates": [],
+            "draft": "0cbbb513-f3a7-4fb4-b8ce-6fe97312bffa"
+        },
+        "accounts.category_activity": {
+            "kind": "choose",
+            "operation": "accounts.category_activity",
+            "missing": ["period", "category"],
+            "candidates": [],
+            "draft": "115a5a6a-b362-45de-9907-33d1b449ba85"
+        },
+        "reports.profit_and_loss": {
+            "kind": "choose",
+            "operation": "reports.profit_and_loss",
+            "missing": ["period"],
+            "candidates": [],
+            "draft": "deb4c099-3599-43e0-95c1-eef054f858b4"
+        },
+        "ledger.largest_expense": {
+            "kind": "choose",
+            "operation": "ledger.largest_expense",
+            "missing": ["period"],
+            "candidates": [],
+            "draft": "03ee9949-9daf-4f5c-b798-94c6421786b0"
+        },
+        "ledger.largest_journal": {
+            "kind": "choose",
+            "operation": "ledger.largest_journal",
+            "missing": ["period"],
+            "candidates": [],
+            "draft": "a7fffae8-c1f9-4e4d-9a5c-d36c2fd104da"
+        },
+        "codemode.query": {
+            "kind": "choose",
+            "operation": "codemode.query",
+            "missing": ["period"],
+            "candidates": [],
+            "draft": "8f7d13f1-5d4b-424b-bf71-d4a4978c6dc8"
+        },
+        "analysis.compare": {
+            "kind": "unavailable",
+            "reason": "needs_result"
+        },
+        "analysis.breakdown": {
+            "kind": "unavailable",
+            "reason": "needs_result"
+        },
+        "codemode.query without a plan": {
+            "kind": "choose",
+            "operation": "codemode.query",
+            "missing": ["plan"],
+            "candidates": [],
+            "draft": "0d1ac62c-9f32-4d0e-be2d-b38e03ddfb6e"
+        }
+    },
+    "results": {
+        "ledger.account_activity result": {
+            "kind": "result",
+            "operation": "ledger.account_activity",
+            "metric_version": 1,
+            "scope": "d2743811-415d-45a3-8e98-f359d533d4d5",
+            "as_of": "2026-12-25T09:33:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "debit": "192900.00000000",
+                    "credit": "0.00000000",
+                    "opening": "954520.00000000",
+                    "closing": "1147420.00000000",
+                    "net": "192900.00000000",
+                    "from": "2026-12-01",
+                    "to": "2026-12-02",
+                    "count": 2,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "number": "PI-000010",
+                            "date": "2026-12-01"
+                        }
+                    ]
+                }
+            ],
+            "record": {
+                "id": "7b41f8c7-69fe-4de7-b3b9-9d5ba5b943dc",
+                "label": "Cash in Bank",
+                "detail": "10200"
+            }
+        },
+        "analysis.compare of ledger.account_activity result": {
+            "kind": "result",
+            "operation": "analysis.compare",
+            "metric_version": 1,
+            "scope": "965bfd7e-b4a8-4fb8-a8a0-641d2f3c9a01",
+            "as_of": "2026-12-25T09:33:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "prior_from": "2026-11-01",
+                    "prior_to": "2026-11-02",
+                    "current": {
+                        "from": "2026-12-01",
+                        "to": "2026-12-02",
+                        "net": "192900.00000000",
+                        "debit": "192900.00000000",
+                        "credit": "0.00000000",
+                        "opening": "954520.00000000",
+                        "closing": "1147420.00000000",
+                        "count": 2
+                    },
+                    "previous": {
+                        "from": "2026-11-01",
+                        "to": "2026-11-02",
+                        "net": "89600.00000000",
+                        "debit": "89600.00000000",
+                        "credit": "0.00000000",
+                        "opening": "686900.00000000",
+                        "closing": "776500.00000000",
+                        "count": 1
+                    },
+                    "delta": "103300.00000000",
+                    "debit_delta": "103300.00000000",
+                    "credit_delta": "0.00000000",
+                    "percent": "115.29",
+                    "current_count": 2,
+                    "previous_count": 1,
+                    "from": "2026-12-01",
+                    "to": "2026-12-02",
+                    "count": 3,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "number": "PI-000010",
+                            "date": "2026-12-01"
+                        },
+                        {
+                            "id": "e3766b3b-f331-4bde-a002-e28d4dd915bf",
+                            "number": "PI-000004",
+                            "date": "2026-11-02"
+                        }
+                    ]
+                }
+            ],
+            "target_operation": "ledger.account_activity",
+            "record": {
+                "id": "7b41f8c7-69fe-4de7-b3b9-9d5ba5b943dc",
+                "label": "Cash in Bank",
+                "detail": "10200"
+            }
+        },
+        "analysis.breakdown of ledger.account_activity result": {
+            "kind": "result",
+            "operation": "analysis.breakdown",
+            "metric_version": 1,
+            "scope": "5a52257b-6386-4989-9b0e-fb6e44aeb7cc",
+            "as_of": "2026-12-25T09:33:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "total": "192900.00000000",
+                    "contributors": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "label": "PI-000011 · December wholesale vatable sales (12% Output VAT)",
+                            "detail": "pay_in",
+                            "amount": "134400.00000000",
+                            "count": 1
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "label": "PI-000010 · Export consulting invoice collected in USD",
+                            "detail": "pay_in",
+                            "amount": "58500.00000000",
+                            "count": 1
+                        }
+                    ],
+                    "remainder": "0.00000000",
+                    "remainder_count": 0,
+                    "from": "2026-12-01",
+                    "to": "2026-12-02",
+                    "count": 2,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "number": "PI-000010",
+                            "date": "2026-12-01"
+                        }
+                    ]
+                }
+            ],
+            "target_operation": "ledger.account_activity",
+            "record": {
+                "id": "7b41f8c7-69fe-4de7-b3b9-9d5ba5b943dc",
+                "label": "Cash in Bank",
+                "detail": "10200"
+            }
+        },
+        "ledger.account_activity empty": {
+            "kind": "empty",
+            "operation": "ledger.account_activity",
+            "metric_version": 1,
+            "scope": "6fb288ab-fcb2-43f6-be3d-04dde6ec1cf3",
+            "as_of": "2026-12-25T09:33:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "debit": "0",
+                    "credit": "0",
+                    "opening": "0",
+                    "closing": "0",
+                    "net": "0",
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "record": {
+                "id": "7b41f8c7-69fe-4de7-b3b9-9d5ba5b943dc",
+                "label": "Cash in Bank",
+                "detail": "10200"
+            }
+        },
+        "analysis.compare of ledger.account_activity empty": {
+            "kind": "empty",
+            "operation": "analysis.compare",
+            "metric_version": 1,
+            "scope": "2e030dfd-a3ec-4ec6-a2d6-1e86b41b2877",
+            "as_of": "2026-12-25T09:33:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "prior_from": "1999-11-01",
+                    "prior_to": "1999-11-02",
+                    "current": {
+                        "from": "1999-12-01",
+                        "to": "1999-12-02",
+                        "net": "0",
+                        "debit": "0",
+                        "credit": "0",
+                        "opening": "0",
+                        "closing": "0",
+                        "count": 0
+                    },
+                    "previous": {
+                        "from": "1999-11-01",
+                        "to": "1999-11-02",
+                        "net": "0",
+                        "debit": "0",
+                        "credit": "0",
+                        "opening": "0",
+                        "closing": "0",
+                        "count": 0
+                    },
+                    "delta": "0",
+                    "debit_delta": "0",
+                    "credit_delta": "0",
+                    "percent": null,
+                    "current_count": 0,
+                    "previous_count": 0,
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "target_operation": "ledger.account_activity",
+            "record": {
+                "id": "7b41f8c7-69fe-4de7-b3b9-9d5ba5b943dc",
+                "label": "Cash in Bank",
+                "detail": "10200"
+            }
+        },
+        "analysis.breakdown of ledger.account_activity empty": {
+            "kind": "empty",
+            "operation": "analysis.breakdown",
+            "metric_version": 1,
+            "scope": "771815b3-10f7-410a-9c7b-18363d0bfcde",
+            "as_of": "2026-12-25T09:33:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "total": "0",
+                    "contributors": [],
+                    "remainder": "0",
+                    "remainder_count": 0,
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "target_operation": "ledger.account_activity",
+            "record": {
+                "id": "7b41f8c7-69fe-4de7-b3b9-9d5ba5b943dc",
+                "label": "Cash in Bank",
+                "detail": "10200"
+            }
+        },
+        "accounts.category_activity result": {
+            "kind": "result",
+            "operation": "accounts.category_activity",
+            "metric_version": 1,
+            "scope": "7ad95a16-8074-4090-856c-7850f4c522e8",
+            "as_of": "2026-12-25T09:35:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "include_children": true
+            },
+            "metrics": [
+                {
+                    "net": "15000.00000000",
+                    "from": "2026-12-01",
+                    "to": "2026-12-14",
+                    "count": 1,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "c2bd2846-054d-4244-a36b-db86358e8ded",
+                            "number": "PO-000018",
+                            "date": "2026-12-05"
+                        }
+                    ]
+                }
+            ],
+            "record": {
+                "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                "label": "Utilities & Communications",
+                "detail": "60400"
+            }
+        },
+        "analysis.compare of accounts.category_activity result": {
+            "kind": "result",
+            "operation": "analysis.compare",
+            "metric_version": 1,
+            "scope": "94a83aac-d3de-4ced-907d-bac06815dd38",
+            "as_of": "2026-12-25T09:35:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "include_children": true
+            },
+            "metrics": [
+                {
+                    "prior_from": "2026-11-01",
+                    "prior_to": "2026-11-14",
+                    "current": {
+                        "from": "2026-12-01",
+                        "to": "2026-12-14",
+                        "net": "15000.00000000",
+                        "count": 1
+                    },
+                    "previous": {
+                        "from": "2026-11-01",
+                        "to": "2026-11-14",
+                        "net": "26000.00000000",
+                        "count": 2
+                    },
+                    "delta": "-11000.00000000",
+                    "percent": "-42.31",
+                    "current_count": 1,
+                    "previous_count": 2,
+                    "from": "2026-12-01",
+                    "to": "2026-12-14",
+                    "count": 3,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "c2bd2846-054d-4244-a36b-db86358e8ded",
+                            "number": "PO-000018",
+                            "date": "2026-12-05"
+                        },
+                        {
+                            "id": "b9807d22-a664-4b78-bb4e-42354d38f1fc",
+                            "number": "PO-000006",
+                            "date": "2026-11-06"
+                        },
+                        {
+                            "id": "c5256db1-30af-473e-a27f-a57aab48b6ce",
+                            "number": "PO-000004",
+                            "date": "2026-11-03"
+                        }
+                    ]
+                }
+            ],
+            "target_operation": "accounts.category_activity",
+            "record": {
+                "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                "label": "Utilities & Communications",
+                "detail": "60400"
+            }
+        },
+        "analysis.breakdown of accounts.category_activity result": {
+            "kind": "result",
+            "operation": "analysis.breakdown",
+            "metric_version": 1,
+            "scope": "f8e7c772-4ed2-4be4-b74e-c17ab78bd483",
+            "as_of": "2026-12-25T09:35:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "include_children": true
+            },
+            "metrics": [
+                {
+                    "total": "15000.00000000",
+                    "contributors": [
+                        {
+                            "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                            "label": "60400 Utilities & Communications",
+                            "detail": "expense",
+                            "amount": "15000.00000000",
+                            "count": 1
+                        }
+                    ],
+                    "remainder": "0.00000000",
+                    "remainder_count": 0,
+                    "from": "2026-12-01",
+                    "to": "2026-12-14",
+                    "count": 1,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "c2bd2846-054d-4244-a36b-db86358e8ded",
+                            "number": "PO-000018",
+                            "date": "2026-12-05"
+                        }
+                    ]
+                }
+            ],
+            "target_operation": "accounts.category_activity",
+            "record": {
+                "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                "label": "Utilities & Communications",
+                "detail": "60400"
+            }
+        },
+        "accounts.category_activity empty": {
+            "kind": "empty",
+            "operation": "accounts.category_activity",
+            "metric_version": 1,
+            "scope": "f9a1228d-7d25-409d-b40c-b2c7aa34e926",
+            "as_of": "2026-12-25T09:35:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "include_children": true
+            },
+            "metrics": [
+                {
+                    "net": "0",
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "record": {
+                "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                "label": "Utilities & Communications",
+                "detail": "60400"
+            }
+        },
+        "analysis.compare of accounts.category_activity empty": {
+            "kind": "empty",
+            "operation": "analysis.compare",
+            "metric_version": 1,
+            "scope": "01e28396-ae18-4b11-8a75-764f5cb69ac6",
+            "as_of": "2026-12-25T09:35:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "include_children": true
+            },
+            "metrics": [
+                {
+                    "prior_from": "1999-11-01",
+                    "prior_to": "1999-11-02",
+                    "current": {
+                        "from": "1999-12-01",
+                        "to": "1999-12-02",
+                        "net": "0",
+                        "count": 0
+                    },
+                    "previous": {
+                        "from": "1999-11-01",
+                        "to": "1999-11-02",
+                        "net": "0",
+                        "count": 0
+                    },
+                    "delta": "0",
+                    "percent": null,
+                    "current_count": 0,
+                    "previous_count": 0,
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "target_operation": "accounts.category_activity",
+            "record": {
+                "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                "label": "Utilities & Communications",
+                "detail": "60400"
+            }
+        },
+        "analysis.breakdown of accounts.category_activity empty": {
+            "kind": "empty",
+            "operation": "analysis.breakdown",
+            "metric_version": 1,
+            "scope": "6fa21ae3-6c46-47fd-8681-680aa65b41bc",
+            "as_of": "2026-12-25T09:35:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "include_children": true
+            },
+            "metrics": [
+                {
+                    "total": "0",
+                    "contributors": [],
+                    "remainder": "0",
+                    "remainder_count": 0,
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "target_operation": "accounts.category_activity",
+            "record": {
+                "id": "b57249d7-fa5f-49eb-a403-76822c7583a6",
+                "label": "Utilities & Communications",
+                "detail": "60400"
+            }
+        },
+        "reports.profit_and_loss result": {
+            "kind": "result",
+            "operation": "reports.profit_and_loss",
+            "metric_version": 1,
+            "scope": "6e989c62-7788-4979-a82f-53d60b53a31d",
+            "as_of": "2026-12-25T09:37:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "revenue": "178500.00000000",
+                    "cost_of_revenue": "0",
+                    "gross_profit": "178500.00000000",
+                    "expenses": "0",
+                    "operating_income": "178500.00000000",
+                    "other_income": "0",
+                    "other_expenses": "0",
+                    "net_other_income": "0",
+                    "net": "178500.00000000",
+                    "from": "2026-12-01",
+                    "to": "2026-12-02",
+                    "count": 2,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "number": "PI-000010",
+                            "date": "2026-12-01"
+                        }
+                    ]
+                }
+            ]
+        },
+        "analysis.compare of reports.profit_and_loss result": {
+            "kind": "result",
+            "operation": "analysis.compare",
+            "metric_version": 1,
+            "scope": "bebe3971-f3ea-498a-937b-58fdf56bda8e",
+            "as_of": "2026-12-25T09:37:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "prior_from": "2026-11-01",
+                    "prior_to": "2026-11-02",
+                    "current": {
+                        "from": "2026-12-01",
+                        "to": "2026-12-02",
+                        "revenue": "178500.00000000",
+                        "expenses": "0",
+                        "net": "178500.00000000",
+                        "count": 2
+                    },
+                    "previous": {
+                        "from": "2026-11-01",
+                        "to": "2026-11-02",
+                        "revenue": "80000.00000000",
+                        "expenses": "0",
+                        "net": "80000.00000000",
+                        "count": 1
+                    },
+                    "delta": "98500.00000000",
+                    "revenue_delta": "98500.00000000",
+                    "cost_of_revenue_delta": "0",
+                    "expenses_delta": "0",
+                    "net_other_income_delta": "0",
+                    "percent": "123.13",
+                    "current_count": 2,
+                    "previous_count": 1,
+                    "from": "2026-12-01",
+                    "to": "2026-12-02",
+                    "count": 3,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "number": "PI-000010",
+                            "date": "2026-12-01"
+                        },
+                        {
+                            "id": "e3766b3b-f331-4bde-a002-e28d4dd915bf",
+                            "number": "PI-000004",
+                            "date": "2026-11-02"
+                        }
+                    ]
+                }
+            ],
+            "target_operation": "reports.profit_and_loss"
+        },
+        "analysis.breakdown of reports.profit_and_loss result": {
+            "kind": "result",
+            "operation": "analysis.breakdown",
+            "metric_version": 1,
+            "scope": "a3e9cae2-bac9-40d0-b467-59cafaa970ca",
+            "as_of": "2026-12-25T09:37:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "total": "178500.00000000",
+                    "contributors": [
+                        {
+                            "id": "fd5d6591-b81a-4ea7-8005-988e2c02e5b9",
+                            "label": "40100 Sales Revenue - Vatable",
+                            "detail": "revenue",
+                            "amount": "120000.00000000",
+                            "count": 1
+                        },
+                        {
+                            "id": "51934af1-cbfb-4f81-928f-270831db8195",
+                            "label": "40200 Service Revenue",
+                            "detail": "revenue",
+                            "amount": "58500.00000000",
+                            "count": 1
+                        }
+                    ],
+                    "remainder": "0.00000000",
+                    "remainder_count": 0,
+                    "from": "2026-12-01",
+                    "to": "2026-12-02",
+                    "count": 2,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        },
+                        {
+                            "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                            "number": "PI-000010",
+                            "date": "2026-12-01"
+                        }
+                    ]
+                }
+            ],
+            "target_operation": "reports.profit_and_loss"
+        },
+        "reports.profit_and_loss empty": {
+            "kind": "empty",
+            "operation": "reports.profit_and_loss",
+            "metric_version": 1,
+            "scope": "0528987d-72e5-45c3-b297-1c06b1ebdeb5",
+            "as_of": "2026-12-25T09:37:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "revenue": "0",
+                    "cost_of_revenue": "0",
+                    "gross_profit": "0",
+                    "expenses": "0",
+                    "operating_income": "0",
+                    "other_income": "0",
+                    "other_expenses": "0",
+                    "net_other_income": "0",
+                    "net": "0",
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ]
+        },
+        "analysis.compare of reports.profit_and_loss empty": {
+            "kind": "empty",
+            "operation": "analysis.compare",
+            "metric_version": 1,
+            "scope": "070e5d61-f77c-4002-9204-095388b07574",
+            "as_of": "2026-12-25T09:37:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "prior_from": "1999-11-01",
+                    "prior_to": "1999-11-02",
+                    "current": {
+                        "from": "1999-12-01",
+                        "to": "1999-12-02",
+                        "revenue": "0",
+                        "expenses": "0",
+                        "net": "0",
+                        "count": 0
+                    },
+                    "previous": {
+                        "from": "1999-11-01",
+                        "to": "1999-11-02",
+                        "revenue": "0",
+                        "expenses": "0",
+                        "net": "0",
+                        "count": 0
+                    },
+                    "delta": "0",
+                    "revenue_delta": "0",
+                    "cost_of_revenue_delta": "0",
+                    "expenses_delta": "0",
+                    "net_other_income_delta": "0",
+                    "percent": null,
+                    "current_count": 0,
+                    "previous_count": 0,
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "target_operation": "reports.profit_and_loss"
+        },
+        "analysis.breakdown of reports.profit_and_loss empty": {
+            "kind": "empty",
+            "operation": "analysis.breakdown",
+            "metric_version": 1,
+            "scope": "aa641a01-4e3d-482a-8b25-535ee88d3166",
+            "as_of": "2026-12-25T09:37:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "total": "0",
+                    "contributors": [],
+                    "remainder": "0",
+                    "remainder_count": 0,
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ],
+            "target_operation": "reports.profit_and_loss"
+        },
+        "ledger.largest_expense result": {
+            "kind": "result",
+            "operation": "ledger.largest_expense",
+            "metric_version": 1,
+            "scope": "7ea91229-ca06-483e-ab9f-f22095fb1078",
+            "as_of": "2026-12-25T09:39:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "amount": "40000.00000000",
+                    "tied": false,
+                    "entries": [
+                        {
+                            "id": "e8553376-f39d-4983-8b42-07761c796287",
+                            "number": "PO-000016",
+                            "date": "2026-12-03",
+                            "transaction_type": "pay_out",
+                            "description": "December office rent (12% Input VAT, 5% EWT WC100)",
+                            "account_types": ["expense"],
+                            "amount": "40000.00000000"
+                        }
+                    ],
+                    "from": "2026-12-01",
+                    "to": "2026-12-14",
+                    "count": 1,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "e8553376-f39d-4983-8b42-07761c796287",
+                            "number": "PO-000016",
+                            "date": "2026-12-03"
+                        }
+                    ]
+                }
+            ]
+        },
+        "ledger.largest_expense empty": {
+            "kind": "empty",
+            "operation": "ledger.largest_expense",
+            "metric_version": 1,
+            "scope": "305a89dd-0ec6-4f42-8dd3-d59348d59510",
+            "as_of": "2026-12-25T09:39:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "amount": "0",
+                    "tied": false,
+                    "entries": [],
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ]
+        },
+        "ledger.largest_journal result": {
+            "kind": "result",
+            "operation": "ledger.largest_journal",
+            "metric_version": 1,
+            "scope": "fe3cef2b-9028-4be9-a97f-f2861495c6f4",
+            "as_of": "2026-12-25T09:41:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "amount": "134400.00000000",
+                    "tied": false,
+                    "entries": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02",
+                            "transaction_type": "pay_in",
+                            "description": "December wholesale vatable sales (12% Output VAT)",
+                            "account_types": ["asset", "liability", "revenue"],
+                            "amount": "134400.00000000"
+                        }
+                    ],
+                    "from": "2026-12-01",
+                    "to": "2026-12-14",
+                    "count": 1,
+                    "omitted": 0,
+                    "journals": [
+                        {
+                            "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                            "number": "PI-000011",
+                            "date": "2026-12-02"
+                        }
+                    ]
+                }
+            ]
+        },
+        "ledger.largest_journal empty": {
+            "kind": "empty",
+            "operation": "ledger.largest_journal",
+            "metric_version": 1,
+            "scope": "b1ac22fe-b4d7-4711-94a6-518428056dfe",
+            "as_of": "2026-12-25T09:41:06.173639Z",
+            "currency": "PHP",
+            "filter": {
+                "status": "posted"
+            },
+            "metrics": [
+                {
+                    "amount": "0",
+                    "tied": false,
+                    "entries": [],
+                    "from": "1999-12-01",
+                    "to": "1999-12-02",
+                    "count": 0,
+                    "omitted": 0,
+                    "journals": []
+                }
+            ]
+        },
+        "codemode.query result": {
+            "kind": "result",
+            "operation": "codemode.query",
+            "exploratory": true,
+            "dataset": "posted_ledger_lines",
+            "measure": "net_activity",
+            "measure_label": "Net activity (debit − credit)",
+            "group_by": ["account_type"],
+            "currency_mode": "functional",
+            "functional_currency": "PHP",
+            "period_label": "2026-12-01 to 2026-12-02",
+            "from": "2026-12-01",
+            "to": "2026-12-02",
+            "status_scope": "posted",
+            "account_types": [],
+            "transaction_types": [],
+            "account_filter_count": 0,
+            "dimension_filter_count": 0,
+            "exclude_reversals": false,
+            "as_of": "2026-12-25T09:43:06.173639Z",
+            "duration_ms": 26,
+            "rows": [
+                {
+                    "group_keys": ["asset"],
+                    "group_labels": ["asset"],
+                    "measure_value": "192900.00",
+                    "total_debit": "192900.00",
+                    "total_credit": "0.00",
+                    "net_activity": "192900.00",
+                    "line_count": 2,
+                    "journal_count": 2
+                },
+                {
+                    "group_keys": ["liability"],
+                    "group_labels": ["liability"],
+                    "measure_value": "-14400.00",
+                    "total_debit": "0.00",
+                    "total_credit": "14400.00",
+                    "net_activity": "-14400.00",
+                    "line_count": 1,
+                    "journal_count": 1
+                },
+                {
+                    "group_keys": ["revenue"],
+                    "group_labels": ["revenue"],
+                    "measure_value": "-178500.00",
+                    "total_debit": "0.00",
+                    "total_credit": "178500.00",
+                    "net_activity": "-178500.00",
+                    "line_count": 2,
+                    "journal_count": 2
+                }
+            ],
+            "returned_rows": 3,
+            "rows_truncated": false,
+            "bytes_truncated": false,
+            "total_matching_lines": 5,
+            "total_matching_journals": 2,
+            "scope_net_activity": "0.00",
+            "scope_total_debit": "192900.00",
+            "scope_total_credit": "192900.00",
+            "source_refs": [
+                {
+                    "id": "1f154b39-9b7d-4599-af7c-2272f2d471c0",
+                    "entry_number": "PI-000011",
+                    "entry_date": "2026-12-02",
+                    "href": "/w/manila-trading/transactions/1f154b39-9b7d-4599-af7c-2272f2d471c0"
+                },
+                {
+                    "id": "02a2afff-835a-4ff7-b915-dc1e61f4d53c",
+                    "entry_number": "PI-000010",
+                    "entry_date": "2026-12-01",
+                    "href": "/w/manila-trading/transactions/02a2afff-835a-4ff7-b915-dc1e61f4d53c"
+                }
+            ],
+            "scope": "b3a669b7-874f-4299-acca-88f63a8554e3",
+            "card": "query_result"
+        },
+        "codemode.query empty": {
+            "kind": "empty",
+            "operation": "codemode.query",
+            "exploratory": true,
+            "dataset": "posted_ledger_lines",
+            "measure": "net_activity",
+            "measure_label": "Net activity (debit − credit)",
+            "group_by": ["account_type"],
+            "currency_mode": "functional",
+            "functional_currency": "PHP",
+            "period_label": "1999-12-01 to 1999-12-02",
+            "from": "1999-12-01",
+            "to": "1999-12-02",
+            "status_scope": "posted",
+            "account_types": [],
+            "transaction_types": [],
+            "account_filter_count": 0,
+            "dimension_filter_count": 0,
+            "exclude_reversals": false,
+            "as_of": "2026-12-25T09:43:06.173639Z",
+            "duration_ms": 4,
+            "rows": [],
+            "returned_rows": 0,
+            "rows_truncated": false,
+            "bytes_truncated": false,
+            "total_matching_lines": 0,
+            "total_matching_journals": 0,
+            "scope_net_activity": "0.00",
+            "scope_total_debit": "0.00",
+            "scope_total_credit": "0.00",
+            "source_refs": [],
+            "scope": "3c8265c7-640f-470f-896c-e8f4208cd27b",
+            "card": "query_result"
+        }
+    }
+}

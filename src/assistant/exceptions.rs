@@ -1,10 +1,9 @@
 //! Read-only Books exception queries with exact full server counts and source_id grouping (F11.1).
 //!
 //! Each query runs in a single atomic SQL CTE snapshot inside an active workspace RLS context so
-//! `total_count` (exact full server count across the workspace) and the bounded item list
-//! (`MAX_EXCEPTION_ITEMS`) can never skew across concurrent commits.
-
-use std::collections::BTreeMap;
+//! `total_count` (exact full server count across the workspace), the count of each source and the
+//! bounded item list (`MAX_EXCEPTION_ITEMS`) can never skew across concurrent commits. The list takes
+//! the newest row of every source first, the largest source leading, then the next row of each.
 
 use laravel::db;
 use laravel::str::Uuid;
@@ -30,7 +29,7 @@ pub struct ExceptionItem {
 pub struct ExceptionGroup {
     pub source_id: Uuid,
     pub review_path: String,
-    pub item_count: usize,
+    pub item_count: i64,
     pub items: Vec<ExceptionItem>,
 }
 
@@ -49,30 +48,32 @@ pub struct ExceptionsOverview {
     pub reports: Vec<ExceptionReport>,
 }
 
+/// Groups the items by source and keeps their order. Each item comes with the full count of its source.
 fn group_items(
     operation: &'static str,
     title: &'static str,
     total_count: i64,
-    items: Vec<ExceptionItem>,
+    items: Vec<(i64, ExceptionItem)>,
 ) -> ExceptionReport {
     let truncated = total_count > items.len() as i64;
-    let mut by_source: BTreeMap<Uuid, ExceptionGroup> = BTreeMap::new();
-    for item in items {
-        let entry = by_source.entry(item.source_id).or_insert_with(|| ExceptionGroup {
-            source_id: item.source_id,
-            review_path: item.review_path.clone(),
-            item_count: 0,
-            items: Vec::new(),
-        });
-        entry.item_count += 1;
-        entry.items.push(item);
+    let mut groups: Vec<ExceptionGroup> = Vec::new();
+    for (item_count, item) in items {
+        match groups.iter_mut().find(|group| group.source_id == item.source_id) {
+            Some(group) => group.items.push(item),
+            None => groups.push(ExceptionGroup {
+                source_id: item.source_id,
+                review_path: item.review_path.clone(),
+                item_count,
+                items: vec![item],
+            }),
+        }
     }
     ExceptionReport {
         operation,
         title,
         total_count,
         truncated,
-        groups: by_source.into_values().collect(),
+        groups,
     }
 }
 
@@ -82,6 +83,7 @@ async fn unmatched_statement_lines_in_context(workspace: Uuid) -> laravel::Resul
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
+        source_count: i64,
         id: Uuid,
         source_id: Uuid,
         description: String,
@@ -112,13 +114,16 @@ async fn unmatched_statement_lines_in_context(workspace: Uuid) -> laravel::Resul
                     AND rm.statement_line_id = sl.id
               )
         ),
-        counted AS (
-            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
+        ranked AS (
+            SELECT m.*,
+                   COUNT(*) OVER () AS total_count,
+                   COUNT(*) OVER (PARTITION BY m.source_id) AS source_count,
+                   ROW_NUMBER() OVER (PARTITION BY m.source_id ORDER BY m.tx_date DESC, m.id) AS source_rank
+            FROM matched_rows m
         )
-        SELECT c.total_count, m.id, m.source_id, m.description, m.reference, m.tx_date, m.amount
-        FROM counted c
-        JOIN matched_rows m ON TRUE
-        ORDER BY m.tx_date DESC, m.id
+        SELECT total_count, source_count, id, source_id, description, reference, tx_date, amount
+        FROM ranked
+        ORDER BY source_rank, source_count DESC, tx_date DESC, id
         LIMIT {MAX_EXCEPTION_ITEMS}"
     )
     .select_as()
@@ -132,7 +137,7 @@ async fn unmatched_statement_lines_in_context(workspace: Uuid) -> laravel::Resul
                 Some(ref_str) => format!("Unmatched statement line · ref {ref_str}"),
                 None => "Unmatched statement line on open reconciliation".to_string(),
             };
-            ExceptionItem {
+            let item = ExceptionItem {
                 id: r.id,
                 source_id: r.source_id,
                 label: r.description,
@@ -140,7 +145,8 @@ async fn unmatched_statement_lines_in_context(workspace: Uuid) -> laravel::Resul
                 date: Some(r.tx_date),
                 amount: Some(r.amount),
                 review_path: format!("/reconciliations/{}", r.source_id),
-            }
+            };
+            (r.source_count, item)
         })
         .collect();
 
@@ -152,12 +158,14 @@ async fn unmatched_statement_lines_in_context(workspace: Uuid) -> laravel::Resul
     ))
 }
 
-/// `exceptions.duplicates`: active staged ingestion items with duplicate hashes or `duplicate_detected = true`.
+/// `exceptions.duplicates`: staged ingestion items still open for review with `duplicate_detected = true` or
+/// the hash of another active item, which may already be committed but not rejected.
 /// Must be called inside an active `with_workspace_context`.
 async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Result<ExceptionReport> {
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
+        source_count: i64,
         id: Uuid,
         source_id: Uuid,
         description: String,
@@ -169,7 +177,7 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
     let rows: Vec<Row> = db::query!(
         "WITH active AS (
             SELECT id, envelope_id, description, transaction_date, amount,
-                   dedupe_hash, duplicate_metadata, ingestion_state
+                   dedupe_hash, duplicate_metadata, ingestion_state, review_state, commit_state
             FROM ingestion_items
             WHERE workspace_id = {workspace}
               AND ingestion_state IN ('normalized', 'quarantined')
@@ -177,6 +185,7 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
         dup_hashes AS (
             SELECT dedupe_hash
             FROM active
+            WHERE review_state <> 'rejected'
             GROUP BY dedupe_hash
             HAVING COUNT(*) > 1
         ),
@@ -188,16 +197,23 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
                    ROUND(a.amount, 2)::text AS amount,
                    a.ingestion_state
             FROM active a
-            WHERE COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
-               OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
+            WHERE a.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
+              AND a.review_state <> 'rejected'
+              AND (
+                  COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
+                  OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
+              )
         ),
-        counted AS (
-            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
+        ranked AS (
+            SELECT m.*,
+                   COUNT(*) OVER () AS total_count,
+                   COUNT(*) OVER (PARTITION BY m.source_id) AS source_count,
+                   ROW_NUMBER() OVER (PARTITION BY m.source_id ORDER BY m.tx_date DESC, m.id) AS source_rank
+            FROM matched_rows m
         )
-        SELECT c.total_count, m.id, m.source_id, m.description, m.tx_date, m.amount, m.ingestion_state
-        FROM counted c
-        JOIN matched_rows m ON TRUE
-        ORDER BY m.tx_date DESC, m.id
+        SELECT total_count, source_count, id, source_id, description, tx_date, amount, ingestion_state
+        FROM ranked
+        ORDER BY source_rank, source_count DESC, tx_date DESC, id
         LIMIT {MAX_EXCEPTION_ITEMS}"
     )
     .select_as()
@@ -206,14 +222,17 @@ async fn duplicate_ingestion_items_in_context(workspace: Uuid) -> laravel::Resul
     let total_count = rows.first().map(|r| r.total_count).unwrap_or(0);
     let items = rows
         .into_iter()
-        .map(|r| ExceptionItem {
-            id: r.id,
-            source_id: r.source_id,
-            label: r.description,
-            detail: format!("Potential duplicate staged row ({})", r.ingestion_state),
-            date: Some(r.tx_date),
-            amount: Some(r.amount),
-            review_path: format!("/review/transactions?envelope_id={}", r.source_id),
+        .map(|r| {
+            let item = ExceptionItem {
+                id: r.id,
+                source_id: r.source_id,
+                label: r.description,
+                detail: format!("Potential duplicate staged row ({})", r.ingestion_state),
+                date: Some(r.tx_date),
+                amount: Some(r.amount),
+                review_path: format!("/review/transactions?envelope_id={}", r.source_id),
+            };
+            (r.source_count, item)
         })
         .collect();
 
@@ -231,6 +250,7 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
     #[derive(db::FromRow)]
     struct Row {
         total_count: i64,
+        source_count: i64,
         id: Uuid,
         source_id: Uuid,
         description: String,
@@ -258,14 +278,17 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
               AND ii.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
               AND (a.assigned_account_id IS NULL OR ii.review_state IN ('unreviewed', 'needs_review'))
         ),
-        counted AS (
-            SELECT COUNT(*)::bigint AS total_count FROM matched_rows
+        ranked AS (
+            SELECT m.*,
+                   COUNT(*) OVER () AS total_count,
+                   COUNT(*) OVER (PARTITION BY m.source_id) AS source_count,
+                   ROW_NUMBER() OVER (PARTITION BY m.source_id ORDER BY m.tx_date DESC, m.id) AS source_rank
+            FROM matched_rows m
         )
-        SELECT c.total_count, m.id, m.source_id, m.description, m.tx_date, m.amount,
-               m.review_state, m.missing_account
-        FROM counted c
-        JOIN matched_rows m ON TRUE
-        ORDER BY m.tx_date DESC, m.id
+        SELECT total_count, source_count, id, source_id, description, tx_date, amount,
+               review_state, missing_account
+        FROM ranked
+        ORDER BY source_rank, source_count DESC, tx_date DESC, id
         LIMIT {MAX_EXCEPTION_ITEMS}"
     )
     .select_as()
@@ -280,7 +303,7 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
             } else {
                 format!("Needs review · {}", r.review_state)
             };
-            ExceptionItem {
+            let item = ExceptionItem {
                 id: r.id,
                 source_id: r.source_id,
                 label: r.description,
@@ -288,7 +311,8 @@ async fn staged_missing_assignments_in_context(workspace: Uuid) -> laravel::Resu
                 date: Some(r.tx_date),
                 amount: Some(r.amount),
                 review_path: format!("/review/transactions?envelope_id={}", r.source_id),
-            }
+            };
+            (r.source_count, item)
         })
         .collect();
 
@@ -347,7 +371,7 @@ async fn stale_proposals_in_context(workspace: Uuid) -> laravel::Result<Exceptio
                 Some(reason) => format!("{} · {}", r.status, reason),
                 None => format!("Proposal status: {}", r.status),
             };
-            ExceptionItem {
+            let item = ExceptionItem {
                 id: r.id,
                 source_id: r.id,
                 label: format!("{} ({})", r.proposal_type, r.status),
@@ -355,7 +379,8 @@ async fn stale_proposals_in_context(workspace: Uuid) -> laravel::Result<Exceptio
                 date: Some(r.updated_date),
                 amount: None,
                 review_path: "/review".to_string(),
-            }
+            };
+            (1, item)
         })
         .collect();
 
@@ -365,6 +390,50 @@ async fn stale_proposals_in_context(workspace: Uuid) -> laravel::Result<Exceptio
         total_count,
         items,
     ))
+}
+
+/// Counts the staged items in `exceptions.duplicates` or `exceptions.staged_missing`; an item in both counts once.
+/// Must be called inside an active `with_workspace_context`.
+async fn staged_item_count_in_context(workspace: Uuid) -> laravel::Result<i64> {
+    let count = db::query!(
+        "WITH active AS (
+            SELECT id, dedupe_hash, duplicate_metadata, review_state, commit_state
+            FROM ingestion_items
+            WHERE workspace_id = {workspace}
+              AND ingestion_state IN ('normalized', 'quarantined')
+        ),
+        dup_hashes AS (
+            SELECT dedupe_hash
+            FROM active
+            WHERE review_state <> 'rejected'
+            GROUP BY dedupe_hash
+            HAVING COUNT(*) > 1
+        ),
+        staged_items AS (
+            SELECT a.id
+            FROM active a
+            WHERE a.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
+              AND a.review_state <> 'rejected'
+              AND (
+                  COALESCE((a.duplicate_metadata->>'duplicate_detected')::boolean, false) = true
+                  OR a.dedupe_hash IN (SELECT dedupe_hash FROM dup_hashes)
+              )
+            UNION
+            SELECT ii.id
+            FROM ingestion_items ii
+            LEFT JOIN ingestion_item_staging_assignments a
+              ON a.workspace_id = ii.workspace_id
+             AND a.item_id = ii.id
+            WHERE ii.workspace_id = {workspace}
+              AND ii.ingestion_state = 'normalized'
+              AND ii.commit_state IN ('not_ready', 'ready_to_commit', 'commit_failed')
+              AND (a.assigned_account_id IS NULL OR ii.review_state IN ('unreviewed', 'needs_review'))
+        )
+        SELECT COUNT(*) FROM staged_items"
+    )
+    .scalar()
+    .await?;
+    Ok(count.unwrap_or(0))
 }
 
 /// Runs a single exception operation inside the caller's already-active `with_workspace_context`.
@@ -378,14 +447,15 @@ pub async fn run_operation_in_context(operation: &str, workspace: Uuid) -> larav
     }
 }
 
-/// Full read-only overview of all 4 exception categories (zero model calls on load).
+/// Full read-only overview of all 4 exception categories (zero model calls on load). The total counts each item once.
 pub async fn overview(workspace: Uuid, actor: i64, role: WorkspaceRole) -> laravel::Result<ExceptionsOverview> {
     with_workspace_context(workspace, Some(actor), role, async move |_| {
         let r1 = unmatched_statement_lines_in_context(workspace).await?;
         let r2 = duplicate_ingestion_items_in_context(workspace).await?;
         let r3 = staged_missing_assignments_in_context(workspace).await?;
         let r4 = stale_proposals_in_context(workspace).await?;
-        let total_count = r1.total_count + r2.total_count + r3.total_count + r4.total_count;
+        let staged_count = staged_item_count_in_context(workspace).await?;
+        let total_count = r1.total_count + staged_count + r4.total_count;
         Ok(ExceptionsOverview {
             total_count,
             reports: vec![r1, r2, r3, r4],

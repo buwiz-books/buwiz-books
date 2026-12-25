@@ -73,7 +73,7 @@ async function requestJson(url: string, init?: RequestInit): Promise<unknown> {
             body && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
                 ? body.message
                 : `Request failed (${response.status})`;
-        throw new Error(msg);
+        throw Object.assign(new Error(msg), { status: response.status });
     }
     return response.json();
 }
@@ -96,11 +96,17 @@ export async function renameSavedThread(slug: string, threadId: string, title: s
     return z.object({ thread: savedThreadSummarySchema }).parse(data).thread;
 }
 
+/** False when the server has no such thread: chat and attachment threads are never saved there. */
 export async function deleteSavedThread(slug: string, threadId: string): Promise<boolean> {
-    const data = await requestJson(workspacePath(slug, `/assistant/threads/${encodeURIComponent(threadId)}`), {
-        method: 'DELETE',
-    });
-    return z.object({ deleted: z.boolean() }).parse(data).deleted;
+    try {
+        const data = await requestJson(workspacePath(slug, `/assistant/threads/${encodeURIComponent(threadId)}`), {
+            method: 'DELETE',
+        });
+        return z.object({ deleted: z.boolean() }).parse(data).deleted;
+    } catch (error) {
+        if (error instanceof Error && 'status' in error && error.status === 404) return false;
+        throw new Error('Could not delete the saved thread. Try again.', { cause: error });
+    }
 }
 
 export function hydrateSavedThread(localId: number, detail: SavedThreadDetail): Thread {

@@ -1,4 +1,8 @@
+use app::ai::{AiError, RequestBudget};
 use app::assistant::activity::{self, Request as ActivityRequest};
+use app::assistant::plan::{
+    PLAN_DEADLINE, PlanCallError, PlanningCatalog, plan_catalog_with_budget, plan_codemode_query,
+};
 use app::models::{User, Workspace, WorkspaceMember, WorkspaceRole, encrypt_api_key, mask_api_key};
 use app::seeders::seed_demo_workspaces;
 use app::tenancy::{CurrentWorkspace, with_admin_context};
@@ -11,6 +15,10 @@ use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+#[path = "support/external_database.rs"]
+mod external_database;
 
 const PATH: &str = "/w/manila-trading/assistant/messages";
 const RESOLVE_PATH: &str = "/w/manila-trading/assistant/tokens/resolve";
@@ -39,9 +47,18 @@ async fn demo_workspace_and_owner() -> laravel::Result<(Workspace, User)> {
 }
 
 async fn configure_planner_model(ws_id: Uuid) -> laravel::Result<()> {
+    configure_model(ws_id, None, "gpt-4o-mini", &["assistant_plan"]).await
+}
+
+/// Adds an OpenAI model for `tasks`, or one of a compatible provider at `base_url`.
+async fn configure_model(ws_id: Uuid, base_url: Option<&str>, model: &str, tasks: &[&str]) -> laravel::Result<()> {
+    let kind = if base_url.is_some() {
+        "openai_compatible"
+    } else {
+        "openai"
+    };
     let conn_id = str::uuid();
     let model_id = str::uuid();
-    let override_id = str::uuid();
     let encrypted = encrypt_api_key(FAKE_KEY)?;
     let mask = mask_api_key(FAKE_KEY);
     let capabilities = json!(["text"]).to_string();
@@ -50,24 +67,27 @@ async fn configure_planner_model(ws_id: Uuid) -> laravel::Result<()> {
         db::query!(
             "INSERT INTO ai_connections
                  (id, workspace_id, kind, label, base_url, api_key_encrypted, key_mask, supports_json_schema)
-             VALUES ({conn_id}, {ws_id}, 'openai', 'openai', NULL, {encrypted}, {mask}, true)"
+             VALUES ({conn_id}, {ws_id}, {kind}, {kind}, {base_url}, {encrypted}, {mask}, true)"
         )
         .insert()
         .await?;
         db::query!(
             "INSERT INTO ai_models
                  (id, workspace_id, connection_id, model_id, capabilities, input_price_per_mtok, output_price_per_mtok)
-             VALUES ({model_id}, {ws_id}, {conn_id}, 'gpt-4o-mini', {capabilities}::jsonb, 0.5, 2)"
+             VALUES ({model_id}, {ws_id}, {conn_id}, {model}, {capabilities}::jsonb, 0.5, 2)"
         )
         .insert()
         .await?;
-        db::query!(
-            "INSERT INTO ai_task_overrides (id, workspace_id, task, model_ids)
-             VALUES ({override_id}, {ws_id}, 'assistant_plan', {model_ids}::jsonb)
-             ON CONFLICT (workspace_id, task) DO UPDATE SET model_ids = EXCLUDED.model_ids"
-        )
-        .insert()
-        .await?;
+        for &task in tasks {
+            let override_id = str::uuid();
+            db::query!(
+                "INSERT INTO ai_task_overrides (id, workspace_id, task, model_ids)
+                 VALUES ({override_id}, {ws_id}, {task}, {model_ids}::jsonb)
+                 ON CONFLICT (workspace_id, task) DO UPDATE SET model_ids = EXCLUDED.model_ids"
+            )
+            .insert()
+            .await?;
+        }
         Ok(())
     })
     .await
@@ -103,7 +123,7 @@ async fn guided_and_planned_activity_match_without_disclosing_verified_answers(
         ("ledger.account_activity", "account", "10200", 106550),
         ("accounts.category_activity", "category", "60400", 15000),
     ] {
-        let plan = json!({"kind":"propose","operation":operation,"hints":[
+        let plan = json!({"kind":"propose","operation":operation,"unused":[],"hints":[
             {"field":field,"source":"question","text":code},
             {"field":"period","source":"question","text":"December 2026"}
         ]});
@@ -157,11 +177,17 @@ async fn no_model_and_timeout_never_substitute_a_financial_answer(app: Applicati
         .with(OPENAI_URL, client::response().status(408))
         .prevent_stray_requests();
     let ask = || question("How much moved through 10200?");
-    assert_eq!(send(&app, &user, ask()).await, json!({"kind":"unavailable"}));
+    assert_eq!(
+        send(&app, &user, ask()).await,
+        json!({"kind":"unavailable","reason":"unconfigured"})
+    );
     assert_eq!(send(&app, &user, question("Account activity")).await["kind"], "choose");
     http.assert_nothing_sent();
     configure_planner_model(ws.id).await?;
-    assert_eq!(send(&app, &user, ask()).await, json!({"kind":"unavailable"}));
+    assert_eq!(
+        send(&app, &user, ask()).await,
+        json!({"kind":"unavailable","reason":"timeout"})
+    );
     http.assert_sent_count(1);
     Ok(())
 }
@@ -173,7 +199,7 @@ async fn a_planned_draft_and_verified_scope_cannot_follow_the_owner_across_works
     let (ws, user) = demo_workspace_and_owner().await?;
     configure_planner_model(ws.id).await?;
     let http = client::fake().with(OPENAI_URL, openai_reply(
-        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"10200"}]}"#
+        r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"10200"}],"unused":[]}"#
     )).prevent_stray_requests();
     let mut body = question("How much moved through 10200?");
     let pending = send(&app, &user, body.clone()).await;
@@ -216,11 +242,15 @@ async fn planning_shares_chat_rate_limits_but_exact_routing_stays_local(app: App
             "version":2, "thread":str::uuid(), "turn":str::uuid(),
             "message":{"kind":"question", "question":"How much moved through 10200?"}
         });
-        app.post(PATH)
-            .acting_as(&user)
-            .json(body.clone())
-            .await
-            .assert_status(429);
+        for planned in ["How much moved through 10200?", "Exploratory ledger query"] {
+            body["turn"] = json!(str::uuid());
+            body["message"]["question"] = json!(planned);
+            app.post(PATH)
+                .acting_as(&user)
+                .json(body.clone())
+                .await
+                .assert_status(429);
+        }
         body["turn"] = json!(str::uuid());
         body["message"]["question"] = json!("Account activity");
         assert_eq!(send(&app, &user, body).await["kind"], "choose");
@@ -241,7 +271,7 @@ async fn question_plans_once_resolves_in_books_and_resumes_missing_input_without
         .with(
             OPENAI_URL,
             openai_reply(
-                r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"10200"}]}"#,
+                r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"10200"}],"unused":[]}"#,
             ),
         )
         .prevent_stray_requests();
@@ -497,7 +527,7 @@ async fn stale_view_version_is_rejected_before_execution_and_fresh_view_succeeds
         .with(
             OPENAI_URL,
             openai_reply(
-                r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"view_scope","text":"this account"},{"field":"period","source":"question","text":"Dec 2026"}]}"#,
+                r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"view_scope","text":"this account"},{"field":"period","source":"question","text":"Dec 2026"}],"unused":[]}"#,
             ),
         )
         .prevent_stray_requests();
@@ -545,6 +575,17 @@ async fn stale_view_version_is_rejected_before_execution_and_fresh_view_succeeds
     assert_eq!(fresh["kind"], "result");
     assert_eq!(amount(&fresh["metrics"][0]["net"]), Decimal::from(106550));
     http.assert_sent_count(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_view_version_has_at_most_128_characters(app: Application) -> laravel::Result<()> {
+    let (_, user) = demo_workspace_and_owner().await?;
+    for (length, status) in [(128, 200), (129, 422)] {
+        let mut body = question("Account activity");
+        body["message"]["view"] = json!({"version":"é".repeat(length)});
+        app.post(PATH).acting_as(&user).json(body).await.assert_status(status);
+    }
     Ok(())
 }
 
@@ -652,8 +693,12 @@ async fn disabled_writes_cannot_run_or_request_consent_from_chat(app: Applicatio
             json!({"kind":"operation","operation":op.id,"metric_version":1,"fields":{"enabled":true,"user_approved":true}}),
             json!({"kind":"batch","actions":[read,write]}),
         ] {
+            let mut expected = json!({"kind":"unavailable"});
+            if message["kind"] == "question" {
+                expected["reason"] = json!("not_supported");
+            }
             let body = json!({"version":2,"thread":str::uuid(),"turn":str::uuid(),"message":message});
-            assert_eq!(send(&app, &user, body).await, json!({"kind":"unavailable"}));
+            assert_eq!(send(&app, &user, body).await, expected);
         }
     }
     app::tenancy::with_workspace_context(ws.id, Some(user.id as i64), WorkspaceRole::Owner, async |_| {
@@ -959,6 +1004,546 @@ async fn why_lower_and_breakdown_questions_bind_to_prior_verified_scope_without_
     assert_eq!(breakdown["target_operation"], "ledger.account_activity");
     assert_eq!(amount(&breakdown["metrics"][0]["total"]), Decimal::from(106550));
 
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unreadable_period_asks_and_an_unreadable_filter_stops_by_name(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+
+    let plan = json!({"kind":"propose","operation":"reports.profit_and_loss","unused":[],"hints":[
+        {"field":"period","source":"question","text":"December 1 to 14"}
+    ]});
+    let http = client::fake()
+        .with(OPENAI_URL, openai_reply(&plan.to_string()))
+        .prevent_stray_requests();
+    let mut body = question("Show profit and loss for December 1 to 14");
+    let choice = send(&app, &user, body.clone()).await;
+    assert_eq!(choice["kind"], "choose");
+    assert_eq!(choice["operation"], "reports.profit_and_loss");
+    assert_eq!(choice["missing"], json!(["period"]));
+    body["message"] = json!({"kind":"resume","draft":choice["draft"],"fields":{"period":
+        {"mode":"ranges","ranges":[{"from":"2026-12-01","to":"2026-12-14"}]}}});
+    let result = send(&app, &user, body).await;
+    assert_eq!(amount(&result["metrics"][0]["net"]), Decimal::from(98500));
+    http.assert_sent_count(1);
+
+    let plan = json!({"kind":"propose","operation":"ledger.account_activity","unused":[],"hints":[
+        {"field":"account","source":"question","text":"10200"},
+        {"field":"period","source":"question","text":"December 2026"},
+        {"field":"status","source":"question","text":"approved"}
+    ]});
+    let http = client::fake()
+        .with(OPENAI_URL, openai_reply(&plan.to_string()))
+        .prevent_stray_requests();
+    assert_eq!(
+        send(
+            &app,
+            &user,
+            question("What approved entries moved through 10200 in December 2026?")
+        )
+        .await,
+        json!({"kind":"unavailable","reason":"not_covered","words":["approved"]})
+    );
+    http.assert_sent_count(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn words_no_field_covers_stop_the_answer_and_are_named(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let covered = json!({"kind":"propose","operation":"accounts.category_activity","unused":[],"hints":[
+        {"field":"category","source":"question","text":"60400"},
+        {"field":"period","source":"question","text":"December 2026"}
+    ]});
+    let mut wider = covered.clone();
+    wider["unused"] = json!(["Makati branch"]);
+    let text = "How much did the Makati branch spend on 60400 in December 2026?";
+    for (plan, expected) in [
+        (
+            wider,
+            json!({"kind":"unavailable","reason":"not_covered","words":["Makati branch"]}),
+        ),
+        (covered, json!("result")),
+    ] {
+        let http = client::fake()
+            .with(OPENAI_URL, openai_reply(&plan.to_string()))
+            .prevent_stray_requests();
+        let reply = send(&app, &user, question(text)).await;
+        assert_eq!(if expected.is_string() { &reply["kind"] } else { &reply }, &expected);
+        http.assert_sent_count(1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_asked_together_with_a_read_is_named_and_no_card_is_shown(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let read = json!({"kind":"propose","operation":"reports.profit_and_loss",
+        "unused":["Delete the journal for rent"],
+        "hints":[{"field":"period","source":"question","text":"December 2026"}]});
+    let refused = json!({"kind":"unsupported","operation":null,"hints":[],
+        "unused":["Delete the journal for rent"]});
+    for plan in [read, refused] {
+        let http = client::fake()
+            .with(OPENAI_URL, openai_reply(&plan.to_string()))
+            .prevent_stray_requests();
+        assert_eq!(
+            send(
+                &app,
+                &user,
+                question("Delete the journal for rent and show profit and loss for December 2026.")
+            )
+            .await,
+            json!({"kind":"unavailable","reason":"not_covered","words":["Delete the journal for rent"]})
+        );
+        http.assert_sent_count(1);
+    }
+    Ok(())
+}
+
+fn debit_by_type_plan() -> Value {
+    json!({"kind":"plan","measure":"total_debit","group_by":["account_type"],"currency_mode":"functional",
+        "exclude_reversals":false,"order_by":"measure_desc","limit":50,"account_types":[],"transaction_types":[]})
+}
+
+/// Every model call of the workspace as `task:outcome`, in order.
+async fn model_calls(ws_id: Uuid) -> laravel::Result<String> {
+    let calls: Option<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT COALESCE(string_agg(task || ':' || COALESCE(error_class, status), ' ' ORDER BY created_at, id), '')
+             FROM ai_invocations WHERE workspace_id = {ws_id}"
+        )
+        .scalar()
+        .await
+    })
+    .await?;
+    Ok(calls.unwrap_or_default())
+}
+
+#[laravel::test]
+async fn a_fast_model_plans_a_ledger_query_in_one_call(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let plan = json!({"kind":"propose","operation":"codemode.query","unused":[],
+        "hints":[{"field":"period","source":"question","text":"December 2026"}],
+        "query_plan":debit_by_type_plan()});
+    let http = client::fake()
+        .with(OPENAI_URL, openai_reply(&plan.to_string()))
+        .prevent_stray_requests();
+    let result = send(
+        &app,
+        &user,
+        question("Sum the debits by type of account in December 2026"),
+    )
+    .await;
+    assert_eq!(result["kind"], "result", "{result}");
+    assert_eq!(result["card"], "query_result");
+    assert_eq!(result["measure"], "total_debit");
+    assert_eq!(result["group_by"], json!(["account_type"]));
+    assert_eq!(result["from"], "2026-12-01");
+    http.assert_sent_count(1);
+    assert_eq!(model_calls(ws.id).await?, "assistant_plan:ok");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reasoning_model_plans_a_ledger_query_in_two_calls_and_a_resume_keeps_the_plan(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_model(ws.id, None, "gpt-5-mini", &["assistant_plan", "assistant_query_plan"]).await?;
+    let first = json!({"kind":"propose","operation":"codemode.query","hints":[],"unused":[]});
+    let http = client::fake()
+        .with(
+            OPENAI_URL,
+            client::sequence()
+                .push(openai_reply(&first.to_string()))
+                .push(openai_reply(&debit_by_type_plan().to_string())),
+        )
+        .prevent_stray_requests();
+    let mut body = question("Sum the debits by type of account");
+    let choice = send(&app, &user, body.clone()).await;
+    assert_eq!(choice["kind"], "choose", "{choice}");
+    assert_eq!(choice["operation"], "codemode.query");
+    assert_eq!(choice["missing"], json!(["period"]));
+    http.assert_sent_count(2);
+    let schemas: Vec<Value> = http
+        .sent()
+        .iter()
+        .map(|request| request.data()["response_format"]["json_schema"]["name"].clone())
+        .collect();
+    assert_eq!(schemas, [json!("assistant_plan"), json!("assistant_query_plan")]);
+
+    body["message"] = json!({"kind":"resume","draft":choice["draft"],
+        "fields":{"period":{"mode":"month","year":2026,"month":12}}});
+    let result = send(&app, &user, body).await;
+    assert_eq!(result["kind"], "result", "{result}");
+    assert_eq!(result["card"], "query_result");
+    assert_eq!(result["measure"], "total_debit");
+    assert_eq!(result["group_by"], json!(["account_type"]));
+    http.assert_sent_count(2);
+    assert_eq!(model_calls(ws.id).await?, "assistant_plan:ok assistant_query_plan:ok");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_exact_ledger_query_phrase_is_planned_in_one_call_with_or_without_a_period(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_model(ws.id, None, "gpt-4o-mini", &["assistant_query_plan"]).await?;
+    let december = json!({"mode":"month","year":2026,"month":12});
+    let http = client::fake()
+        .with(OPENAI_URL, openai_reply(&debit_by_type_plan().to_string()))
+        .prevent_stray_requests();
+
+    let mut body = question("Group posted expenses by department and month");
+    body["message"]["view"] = json!({"period":december});
+    let result = send(&app, &user, body).await;
+    assert_eq!(result["kind"], "result", "{result}");
+    assert_eq!(result["card"], "query_result");
+    assert_eq!(result["measure"], "total_debit");
+    assert_eq!(result["from"], "2026-12-01");
+    http.assert_sent_count(1);
+
+    let mut body = question("Group posted expenses by department and month");
+    let choice = send(&app, &user, body.clone()).await;
+    assert_eq!(choice["kind"], "choose", "{choice}");
+    assert_eq!(choice["missing"], json!(["period"]));
+    body["message"] = json!({"kind":"resume","draft":choice["draft"],"fields":{"period":december}});
+    let result = send(&app, &user, body).await;
+    assert_eq!(result["card"], "query_result", "{result}");
+    http.assert_sent_count(2);
+    assert_eq!(
+        model_calls(ws.id).await?,
+        "assistant_query_plan:ok assistant_query_plan:ok"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_ledger_query_over_two_date_ranges_is_refused_before_the_model_is_asked(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_model(ws.id, None, "gpt-4o-mini", &["assistant_query_plan"]).await?;
+    let http = client::fake()
+        .with(OPENAI_URL, openai_reply(&debit_by_type_plan().to_string()))
+        .prevent_stray_requests();
+    let mut body = question("");
+    body["message"] = json!({"kind":"operation","operation":"reports.profit_and_loss","metric_version":1,
+        "fields":{"period":{"mode":"ranges","ranges":[
+            {"from":"2026-12-01","to":"2026-12-07"},{"from":"2026-12-10","to":"2026-12-14"}]}}});
+    let earlier = send(&app, &user, body.clone()).await;
+    assert_eq!(earlier["kind"], "result", "{earlier}");
+
+    body["turn"] = json!(str::uuid());
+    body["message"] = json!({"kind":"question","question":"Exploratory ledger query","scope":earlier["scope"]});
+    app.post(PATH).acting_as(&user).json(body).await.assert_status(422);
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+/// Answers a first planning call after `delay` and never answers any other call.
+fn slow_provider(plan: &Value, delay: Duration) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let reply = openai_reply(&plan.to_string()).to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let reply = reply.clone();
+            std::thread::spawn(move || {
+                let mut stream = BufReader::new(stream.unwrap());
+                let mut length = 0;
+                let mut line = String::new();
+                while stream.read_line(&mut line).unwrap() > 2 {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).unwrap();
+                if !String::from_utf8_lossy(&body).contains(r#""name":"assistant_plan""#) {
+                    // Holds the connection until the app closes it.
+                    let _ = stream.read(&mut [0]);
+                    return;
+                }
+                std::thread::sleep(delay);
+                let _ = write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            });
+        }
+    });
+    url
+}
+
+#[laravel::test]
+async fn a_slow_provider_is_stopped_in_time_to_answer() -> laravel::Result<()> {
+    let (_app, database) = external_database::migrated_app("assistant_slow").await?;
+    let url = external_database::database_url(&database)?;
+    // Only the local environment can call a provider on this machine.
+    let app = app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "local"),
+            ("BOOKS_ACTIVITY_PILOT", "true"),
+            ("BROADCAST_CONNECTION", "discard"),
+            ("CACHE_STORE", "memory"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("SESSION_DRIVER", "memory"),
+            ("DATABASE_URL", &url),
+            ("ADMIN_DATABASE_URL", &url),
+        ])
+        .create();
+    let result = app
+        .clone()
+        .scope(async move || {
+            let (ws, user) = demo_workspace_and_owner().await?;
+            let first = json!({"kind":"propose","operation":"codemode.query","hints":[],"unused":[]});
+            let url = slow_provider(&first, Duration::from_secs(12));
+            configure_model(
+                ws.id,
+                Some(&url),
+                "gpt-5-mini",
+                &[
+                    "assistant_plan",
+                    "assistant_query_plan",
+                    "workspace_assistant",
+                    "rule_scan",
+                ],
+            )
+            .await?;
+            app.post("/w/manila-trading/ingestion/uploads")
+                .acting_as(&user)
+                .json(
+                    json!({"ingestion_idempotency_key":"scan","filename":"bank.csv","date_format":"YYYY-MM-DD",
+                    "csv_content":"date,description,amount,reference,payee,currency,external_line_id\n\
+                        2026-12-01,HILLTOP FUEL,-54.20,REF-1,Hilltop,PHP,line-1\n"}),
+                )
+                .await
+                .assert_status(201);
+            let scan = |body| app.post("/w/manila-trading/rules/scans").acting_as(&user).json(body);
+            let rows = scan(json!({})).await.json()["rows"].clone();
+
+            // An answer that comes after the time of the budget does not count.
+            let started = Instant::now();
+            let late = plan_catalog_with_budget(
+                ws.id,
+                None,
+                &PlanningCatalog::for_role(WorkspaceRole::Owner, true),
+                "Sum the debits by type of account",
+                &[],
+                &RequestBudget::new(2, Duration::from_millis(300)),
+            )
+            .await?;
+            assert_eq!(late.unwrap_err(), PlanCallError::Provider(AiError::Timeout));
+            let elapsed = started.elapsed();
+            assert!(elapsed < PLAN_DEADLINE / 2, "the late call took {elapsed:?}");
+            assert_eq!(model_calls(ws.id).await?, "assistant_plan:timeout");
+
+            let started = Instant::now();
+            let (planned, chat, explained) = tokio::join!(
+                send(&app, &user, question("Sum the debits by type of account")),
+                app.post(PATH)
+                    .acting_as(&user)
+                    .json(json!({"question":"What is a journal?"})),
+                scan(json!({"item_id":rows[0]["ingestion_item_id"],"explain":true})),
+            );
+            let elapsed = started.elapsed();
+            assert!(elapsed < Duration::from_secs(28), "the replies took {elapsed:?}");
+            assert_eq!(planned, json!({"kind":"unavailable","reason":"timeout"}));
+            chat.assert_status(200);
+            assert_eq!(chat.json(), json!({"error":"timeout"}));
+            explained.assert_status(200);
+            let explained = explained.json();
+            assert_eq!(explained["rows"][0], rows[0]);
+            assert_eq!(explained["ai"], json!({"error":"timeout"}));
+
+            let calls = model_calls(ws.id).await?;
+            let mut calls: Vec<&str> = calls.split(' ').collect();
+            calls.sort_unstable();
+            assert_eq!(
+                calls,
+                [
+                    "assistant_plan:ok",
+                    "assistant_plan:timeout",
+                    "assistant_query_plan:timeout",
+                    "rule_scan:timeout",
+                    "workspace_assistant:timeout",
+                ]
+            );
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    result
+}
+
+#[laravel::test]
+async fn the_second_planning_call_gets_only_the_time_left_of_the_turn(_app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_model(ws.id, None, "gpt-5-mini", &["assistant_query_plan"]).await?;
+    let plan = async |deadline| {
+        plan_codemode_query(
+            ws.id,
+            Some(user.id as i64),
+            "Sum the debits by type of account",
+            deadline,
+        )
+        .await
+    };
+
+    let http = client::fake().prevent_stray_requests();
+    assert_eq!(
+        plan(Instant::now()).await?.unwrap_err(),
+        PlanCallError::Provider(AiError::Timeout)
+    );
+    http.assert_nothing_sent();
+    assert_eq!(model_calls(ws.id).await?, "");
+
+    // The provider asks for a longer wait than the turn has left.
+    let http = client::fake()
+        .with(
+            OPENAI_URL,
+            client::sequence()
+                .push(client::response().status(429).header("retry-after", "5"))
+                .push(openai_reply(&debit_by_type_plan().to_string())),
+        )
+        .prevent_stray_requests();
+    assert_eq!(
+        plan(Instant::now() + Duration::from_secs(3)).await?.unwrap_err(),
+        PlanCallError::Provider(AiError::Timeout)
+    );
+    http.assert_sent_count(1);
+    assert_eq!(model_calls(ws.id).await?, "assistant_query_plan:timeout");
+    Ok(())
+}
+
+#[laravel::test]
+async fn follow_up_phrases_without_a_result_ask_for_one_first(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let http = client::fake().prevent_stray_requests();
+    for text in ["Compare periods", "Why lower?", "Break down", "Top contributors"] {
+        assert_eq!(
+            send(&app, &user, question(text)).await,
+            json!({"kind":"unavailable","reason":"needs_result"}),
+            "{text}"
+        );
+    }
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn questions_do_not_start_a_read_the_chat_has_no_card_for(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let http = client::fake().prevent_stray_requests();
+    for text in [
+        "Unmatched statement lines",
+        "/unmatched",
+        "Show duplicate staged items",
+        "Which staged items missing details are left?",
+        "Stale proposals",
+    ] {
+        assert_eq!(
+            send(&app, &user, question(text)).await,
+            json!({"kind":"unavailable","reason":"not_released"}),
+            "{text}"
+        );
+    }
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+/// Asks a question that gets no answer and returns the reason, which the saved turn holds too.
+async fn refused_reason(app: &Application, user: &User, text: &str) -> String {
+    let body = question(text);
+    let reply = send(app, user, body.clone()).await;
+    assert_eq!(reply["kind"], "unavailable", "{reply}");
+    assert_eq!(reply.as_object().unwrap().len(), 2, "{reply}");
+    let thread = body["thread"].as_str().unwrap();
+    let saved = app
+        .get(format!("/w/manila-trading/assistant/threads/{thread}"))
+        .acting_as(user)
+        .await
+        .json();
+    assert_eq!(
+        saved["turns"][0]["tokens"],
+        json!({"message_kind":"question","reason":reply["reason"]})
+    );
+    reply["reason"].as_str().unwrap().to_owned()
+}
+
+#[laravel::test]
+async fn a_question_without_an_answer_says_why_and_saves_the_reason(app: Application) -> laravel::Result<()> {
+    const QUESTION: &str = "How much moved through 10200?";
+    let (ws, user) = demo_workspace_and_owner().await?;
+    let ws_id = ws.id;
+    assert_eq!(refused_reason(&app, &user, QUESTION).await, "unconfigured");
+    configure_model(ws_id, None, "gpt-4o-mini", &["assistant_plan", "assistant_query_plan"]).await?;
+
+    let invented = json!({"kind":"propose","operation":"ledger.account_activity","unused":[],
+        "hints":[{"field":"account","source":"question","text":"10300"}]});
+    let unsupported = json!({"kind":"unsupported","operation":null,"hints":[],"unused":[]});
+    let mut no_query = debit_by_type_plan();
+    no_query["kind"] = json!("unsupported");
+    for (text, reply, reason) in [
+        (QUESTION, invented, "not_understood"),
+        (QUESTION, unsupported, "not_supported"),
+        ("Exploratory ledger query", no_query, "not_supported"),
+    ] {
+        let _http = client::fake()
+            .with(OPENAI_URL, openai_reply(&reply.to_string()))
+            .prevent_stray_requests();
+        assert_eq!(refused_reason(&app, &user, text).await, reason, "{reply}");
+    }
+
+    let set_cap = async |cap: Option<i32>| {
+        with_admin_context(async move || {
+            db::query!("UPDATE workspaces SET ai_monthly_request_cap = {cap} WHERE id = {ws_id}")
+                .update()
+                .await
+        })
+        .await
+    };
+    let http = client::fake()
+        .with(OPENAI_URL, client::response().status(401))
+        .prevent_stray_requests();
+    set_cap(Some(0)).await?;
+    assert_eq!(refused_reason(&app, &user, QUESTION).await, "budget");
+    http.assert_nothing_sent();
+    set_cap(None).await?;
+    assert_eq!(refused_reason(&app, &user, QUESTION).await, "auth");
+    Ok(())
+}
+
+fn without_planning() -> Application {
+    app::testing::configure()
+        .with_envs([("BOOKS_ASSISTANT_PLANNING", "false")])
+        .create()
+}
+
+#[laravel::test(app = without_planning)]
+async fn a_question_says_that_planning_is_off(app: Application) -> laravel::Result<()> {
+    let (ws, user) = demo_workspace_and_owner().await?;
+    configure_planner_model(ws.id).await?;
+    let http = client::fake().prevent_stray_requests();
+    for text in ["How much moved through 10200?", "Exploratory ledger query"] {
+        assert_eq!(refused_reason(&app, &user, text).await, "planning_off");
+    }
     http.assert_nothing_sent();
     Ok(())
 }

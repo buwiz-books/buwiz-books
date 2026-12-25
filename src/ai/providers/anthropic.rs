@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use super::{ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send, token_count};
+use super::{
+    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send,
+    token_count,
+};
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiMessage, AiRequest, AiToolCall, Part};
 use crate::models::AiCapability;
@@ -19,6 +22,7 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
             .accept_json()
             .json(messages_body(target.model_id, request)),
         request.timeout,
+        MAX_REPLY_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;
@@ -29,7 +33,7 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
             .iter()
             .find(|block| block["type"] == "tool_use" && block["name"] == STRUCTURED_TOOL)
             .map(|block| block["input"].to_string())
-            // A reply cut off before the tool call is still billed; an empty reply goes to repair.
+            // A reply cut off before the tool call is still billed.
             .unwrap_or_default()
     } else {
         blocks
@@ -56,6 +60,7 @@ pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Resul
         tokens_out: token_count(&payload["usage"]["output_tokens"]),
         tool_calls,
         truncated: payload["stop_reason"].as_str() == Some("max_tokens"),
+        refused: payload["stop_reason"].as_str() == Some("refusal"),
     })
 }
 
@@ -83,16 +88,22 @@ fn validate(request: &AiRequest) -> Result<(), AiError> {
     Ok(())
 }
 
-fn is_claude_5_or_newer(model_id: &str) -> bool {
-    [
-        "claude-opus-5",
-        "claude-sonnet-5",
-        "claude-haiku-5",
-        "claude-fable-5",
-        "claude-mythos-5",
-    ]
-    .iter()
-    .any(|prefix| model_id.starts_with(prefix))
+fn is_claude_3_or_4(model_id: &str) -> bool {
+    ["claude-3-", "claude-opus-4", "claude-sonnet-4", "claude-haiku-4"]
+        .iter()
+        .any(|prefix| model_id.starts_with(prefix))
+}
+
+pub(super) fn is_claude_5_or_newer(model_id: &str) -> bool {
+    model_id.starts_with("claude-") && !is_claude_3_or_4(model_id)
+}
+
+/// Opus 4.7 and everything after it answer a request that sets `temperature` with a 400.
+fn accepts_temperature(model_id: &str) -> bool {
+    is_claude_3_or_4(model_id)
+        && !["claude-opus-4-7", "claude-opus-4-8"]
+            .iter()
+            .any(|prefix| model_id.starts_with(prefix))
 }
 
 fn fable_or_mythos_rejects_forced_tool(model_id: &str) -> bool {
@@ -142,9 +153,14 @@ Return the result by calling the {STRUCTURED_TOOL} tool.",
         "max_tokens": request.max_tokens,
         "messages": anthropic_messages(request),
     });
-    // Live Claude 5.5 models reject the deprecated temperature parameter; older Claude models still accept it.
-    if !is_claude_5_or_newer(model_id) {
+    if accepts_temperature(model_id) {
         body["temperature"] = json!(request.temperature);
+    }
+    // Some Claude 4 models, such as Haiku 4.5, refuse an effort.
+    if let Some(effort) = &request.reasoning_effort
+        && is_claude_5_or_newer(model_id)
+    {
+        body["output_config"] = json!({ "effort": effort });
     }
     let mut tools = Vec::new();
     if let Some(schema) = &request.schema {
@@ -267,6 +283,7 @@ pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderMode
             .query([("limit", "1000")])
             .accept_json(),
         std::time::Duration::from_secs(20),
+        MAX_MODEL_LIST_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;

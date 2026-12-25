@@ -29,15 +29,19 @@ assert_selection() {
     local expected_run=$5
     local expected_tests=$6
     local expected_cli=${7:-false}
+    local expected_routes=${8:-false}
+    local event_name=${9:-pull_request}
+    local ref_name=${10:-test-branch}
 
-    local out actual_run actual_tests actual_cli
-    out=$(env -u GITHUB_OUTPUT "$selector" "$area" "$from" "$to" "$labels" pull_request test-branch 2>/dev/null)
+    local out actual_run actual_tests actual_cli actual_routes
+    out=$(env -u GITHUB_OUTPUT "$selector" "$area" "$from" "$to" "$labels" "$event_name" "$ref_name" 2>/dev/null)
     actual_run=$(printf '%s\n' "$out" | sed -n 's/^run=//p')
     actual_tests=$(printf '%s\n' "$out" | sed -n 's/^tests=//p')
     actual_cli=$(printf '%s\n' "$out" | sed -n 's/^cli=//p')
+    actual_routes=$(printf '%s\n' "$out" | sed -n 's/^routes=//p')
 
-    if [[ "$actual_run" != "$expected_run" || "$actual_tests" != "$expected_tests" || "$actual_cli" != "$expected_cli" ]]; then
-        echo "selection mismatch for $area labels='$labels': expected run=$expected_run tests=$expected_tests cli=$expected_cli, got run=$actual_run tests=$actual_tests cli=$actual_cli" >&2
+    if [[ "$actual_run" != "$expected_run" || "$actual_tests" != "$expected_tests" || "$actual_cli" != "$expected_cli" || "$actual_routes" != "$expected_routes" ]]; then
+        echo "selection mismatch for $area labels='$labels' event=$event_name ref=$ref_name: expected run=$expected_run tests=$expected_tests cli=$expected_cli routes=$expected_routes, got run=$actual_run tests=$actual_tests cli=$actual_cli routes=$actual_routes" >&2
         return 1
     fi
 }
@@ -82,8 +86,22 @@ git add resources/js/app.js
 git commit -qm frontend
 frontend=$(git rev-parse HEAD)
 
-assert_selection rust "$production_src" "$frontend" '' false false
+# The route test reads resources/js, so it runs without the rest of the Rust checks...
+assert_selection rust "$production_src" "$frontend" '' false false false true
+assert_selection rust "$production_src" "$frontend" 'ci: rust-tests' true true
+assert_selection rust "$rust_high" "$frontend" '' true true
+assert_selection rust "$production_src" "$frontend" '' false false false true push main
+assert_selection rust "$rust_high" "$frontend" '' true true false false push main
 assert_selection frontend "$production_src" "$frontend" '' true false
+
+mkdir -p resources/css
+echo ':root {}' > resources/css/app.css
+git add resources/css/app.css
+git commit -qm styles
+styles=$(git rev-parse HEAD)
+
+assert_selection rust "$frontend" "$styles" '' false false
+assert_selection frontend "$frontend" "$styles" '' true false
 
 mkdir -p .agents/skills/impeccable-rust/cli/src
 echo 'fn main() {}' > .agents/skills/impeccable-rust/cli/src/main.rs
@@ -91,8 +109,10 @@ git add .agents/skills/impeccable-rust/cli/src/main.rs
 git commit -qm vendored-cli
 vendored_cli=$(git rev-parse HEAD)
 
-assert_selection rust "$frontend" "$vendored_cli" '' true false true
-assert_selection frontend "$frontend" "$vendored_cli" '' false false
+assert_selection rust "$styles" "$vendored_cli" '' true false true
+assert_selection rust "$production_src" "$vendored_cli" '' true false true true
+assert_selection rust "$production_src" "$vendored_cli" '' true true true false push main
+assert_selection frontend "$styles" "$vendored_cli" '' false false
 
 echo '#!/usr/bin/env bash' > .agents/skills/impeccable-rust/impeccable-rust
 git add .agents/skills/impeccable-rust/impeccable-rust
@@ -101,5 +121,30 @@ vendored_wrapper=$(git rev-parse HEAD)
 
 assert_selection rust "$vendored_cli" "$vendored_wrapper" '' true false true
 assert_selection frontend "$vendored_cli" "$vendored_wrapper" '' false false
+
+# The list of changed files is larger than a pipe holds, and the first path already selects the checks...
+long_name=$(printf 'n%.0s' {1..200})
+large_dir="resources/js/$long_name/$long_name/$long_name/$long_name"
+mkdir -p database "$large_dir"
+echo '// migration' > database/migration.rs
+for i in {1..200}; do
+    echo 'export {};' > "$large_dir/page-$i.tsx"
+done
+git add database resources
+git commit -qm large-change
+large=$(git rev-parse HEAD)
+
+assert_selection rust "$vendored_wrapper" "$large" '' true true
+assert_selection frontend "$vendored_wrapper" "$large" '' true false
+
+mkdir -p resources/js/components/assistant
+echo '{}' > resources/js/components/assistant/contract.json
+git add resources/js/components/assistant/contract.json
+git commit -qm contract
+contract=$(git rev-parse HEAD)
+
+# The recorded replies are compared with the server, so they select the full suite...
+assert_selection rust "$large" "$contract" '' true true
+assert_selection frontend "$large" "$contract" '' true false
 
 echo 'select-checks scenarios passed'

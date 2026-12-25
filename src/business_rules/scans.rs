@@ -9,6 +9,10 @@ use laravel::db;
 use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+/// Leaves time to answer before the framework's 30-second handler timeout discards the scan.
+const EXPLANATION_TIME: Duration = Duration::from_secs(25);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,6 +95,7 @@ pub async fn explain(ws: Uuid, actor: i64, snapshot: &Value) -> laravel::Result<
         capability: AiCapability::Text,
     };
     let result = Ai::for_workspace(ws, Some(actor))
+        .until(Instant::now() + EXPLANATION_TIME)
         .json::<ScanNote>(task, &explanation_request(snapshot))
         .await?;
     Ok(match result {

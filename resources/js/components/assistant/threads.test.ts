@@ -1,17 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
 import { changed, type ContextItem } from './api';
 import {
+    addReply,
     ask,
     assistantBadgeSummary,
+    canPutBack,
+    canRename,
     canSend,
     chooseRead,
     chooseSource,
+    decide,
+    dropThread,
     enqueue,
     finish,
+    formDefaults,
     history,
     newThread,
+    openThread,
+    pickThread,
+    previewReply,
+    putBack,
+    queryReply,
+    readControl,
+    readStatus,
+    removeSaved,
+    replyToRead,
+    sourceNote,
+    spokenProblem,
+    spokenProblems,
+    spokenReply,
     stop,
+    updateThread,
+    type Thread,
 } from './threads';
+import type { Metric, QueryResult } from './activity';
+import contract from './contract.json';
+import { parseOperations } from './operations';
 import { ledgerItem } from '@/components/transactions/assistant';
 import type { LedgerRowData } from '@/types/books';
 
@@ -23,6 +47,8 @@ const item: ContextItem = {
     data: { value: '1.23456789' },
 };
 const available = new Map([[item.id, item]]);
+const operations = parseOperations(contract.listed);
+const accountActivity = operations.find((op) => op.id === 'ledger.account_activity')!;
 
 describe('Assistant snapshots', () => {
     it('blocks changed or missing values unless the user keeps the snapshot', () => {
@@ -34,6 +60,7 @@ describe('Assistant snapshots', () => {
         const sent = enqueue({ ...draft, items: [{ ...item, keep: true }] }, new Map());
         expect(sent.queue[0]).toEqual({
             question: 'Explain this',
+            items: [{ ...item, keep: true }],
             revisions: [undefined],
             context: [{ kind: 'Field', label: 'Line 1 · debit', data: { value: '1.23456789' } }],
             images: [],
@@ -196,9 +223,9 @@ describe('Thread ownership', () => {
                 expect(post).not.toHaveBeenCalled();
 
                 const books = chooseSource(thread, turn, 'books');
-                expect(chooseRead(books, books.queue[0], operation, [])).toBe(books);
+                expect(chooseRead(books, books.queue[0], accountActivity, [])).toBe(books);
                 expect(chooseSource(books, turn, 'attachment')).toBe(books);
-                const ready = chooseRead(books, books.queue[0], operation, [operation]);
+                const ready = chooseRead(books, books.queue[0], accountActivity, [operation]);
                 expect(ready.queue[0]).toMatchObject({ context: [], images: [] });
                 await ask('demo', ready, new AbortController().signal);
                 expect(JSON.parse(post.mock.calls[0][1]?.body as string)).toEqual({
@@ -372,6 +399,376 @@ describe('Thread ownership', () => {
             t = finish(t, t.queue[0], { answer: i === 5 ? '界'.repeat(6000) : 'A', model: 'model' });
         }
         expect(history(t)).toEqual([1, 2, 3, 4].map((i) => ({ question: `Q${i}`, context: [], answer: 'A' })));
+    });
+
+    it('puts a failed attachment question back in an empty composer, never over new text', () => {
+        const queued = enqueue({ ...newThread(1), draft: 'Explain', items: [item], images: ['photo'] }, available);
+        const sent = chooseSource(queued, queued.queue[0], 'attachment');
+        const failed = finish(sent, sent.queue[0], { error: 'The AI provider is busy.' });
+        expect(failed).toMatchObject({ draft: 'Explain', items: [item], images: ['photo'], queue: [] });
+        expect(failed.messages[0]).toMatchObject({ question: 'Explain', imageCount: 1 });
+        expect(finish({ ...sent, draft: 'Next' }, sent.queue[0], { error: 'Busy' })).toMatchObject({
+            draft: 'Next',
+            items: [],
+            images: [],
+        });
+        expect(finish({ ...sent, images: ['new'] }, sent.queue[0], { error: 'Busy' })).toMatchObject({
+            draft: '',
+            images: ['new'],
+        });
+        expect(finish(sent, sent.queue[0], { answer: 'Rent' })).toMatchObject({ draft: '', items: [], images: [] });
+        const plain = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        expect(finish(plain, plain.queue[0], { error: 'Busy' }).draft).toBe('');
+    });
+
+    it('starts no read that needs an earlier result or a query plan', () => {
+        const asked = enqueue({ ...newThread(1), draft: 'What is the balance?', images: ['photo'] }, available);
+        const books = chooseSource(asked, asked.queue[0], 'books');
+        const runnable = operations.map((op) => op.id);
+        const started = operations.filter((op) => chooseRead(books, books.queue[0], op, runnable) !== books);
+        const ids = started.map((op) => op.id);
+        expect(ids).toContain('reports.profit_and_loss');
+        for (const id of ['analysis.compare', 'analysis.breakdown', 'codemode.query']) expect(ids).not.toContain(id);
+    });
+
+    it('puts attachments that were set aside for a Books read back when it fails, and never sends them', async () => {
+        const operation = 'ledger.account_activity';
+        const asked = enqueue(
+            { ...newThread(1), draft: 'What is the balance?', items: [item], images: ['a', 'b'] },
+            available,
+        );
+        const books = chooseSource(asked, asked.queue[0], 'books');
+        const whole = { draft: 'What is the balance?', items: [item], images: ['a', 'b'], queue: [] };
+        const dismissed = finish(books, books.queue[0], { error: 'Dismissed' });
+        expect(dismissed).toMatchObject(whole);
+        expect(dismissed.messages[0]).toMatchObject({ context: [], imageCount: 0 });
+
+        const read = chooseRead(books, books.queue[0], accountActivity, [operation]);
+        const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+        try {
+            await ask('demo', read, new AbortController().signal);
+            expect(JSON.stringify(post.mock.calls)).not.toMatch(/1\.23456789|images|kept/);
+        } finally {
+            post.mockRestore();
+        }
+        expect(finish(read, read.queue[0], { error: 'You no longer have access.' })).toMatchObject(whole);
+        const lost = finish(read, read.queue[0], { error: 'Connection lost. Try again.', retryable: true });
+        expect(lost).toMatchObject({ draft: '', items: [], images: [] });
+        expect(readControl(lost, lost.messages[0], [operation])).toBe('Retry');
+        expect(putBack(lost, lost.messages[0])).toMatchObject(whole);
+        expect(finish(read, read.queue[0], { readings: [{} as Metric] }).messages[0].kept).toBeUndefined();
+    });
+
+    it('keeps the attachments of a failed question until the composer is empty', () => {
+        let t = enqueue({ ...newThread(1), draft: 'Explain this receipt', images: ['a'] }, available);
+        t = enqueue({ ...t, draft: 'Read this invoice', items: [item], images: ['b'] }, available);
+        t = finish(t, t.queue[0], { error: 'Busy' });
+        t = finish(t, t.queue[0], { error: 'Busy' });
+        expect(t).toMatchObject({ draft: 'Explain this receipt', images: ['a'], queue: [] });
+        const [first, second] = t.messages;
+        expect(canPutBack(t, second)).toBe(false);
+        expect(putBack(t, second)).toBe(t);
+
+        const emptied = { ...t, draft: '', images: [] };
+        expect(canPutBack(emptied, first)).toBe(false);
+        expect(canPutBack(emptied, second)).toBe(true);
+        const back = putBack(emptied, second);
+        expect(back).toMatchObject({ draft: 'Read this invoice', items: [item], images: ['b'] });
+        expect(canPutBack({ ...back, draft: '', items: [], images: [] }, back.messages[1])).toBe(false);
+        expect(putBack(back, second)).toBe(back);
+    });
+
+    it('leaves the composer alone while new pictures are prepared for it', () => {
+        const four = ['a', 'b', 'c', 'd'];
+        const sent = enqueue({ ...newThread(1), draft: 'Explain', images: four }, available);
+        const failed = finish({ ...sent, preparing: true }, sent.queue[0], { error: 'Busy' });
+        expect(failed).toMatchObject({ draft: '', images: [] });
+        expect(putBack(failed, failed.messages[0])).toBe(failed);
+        const ready = { ...failed, preparing: false, images: ['e'] };
+        expect(putBack(ready, ready.messages[0])).toBe(ready);
+        expect(putBack({ ...ready, images: [] }, ready.messages[0]).images).toEqual(four);
+    });
+
+    it('names the cause when a question is refused', async () => {
+        const post = vi.spyOn(globalThis, 'fetch');
+        const refused = (status: number, headers?: HeadersInit) => {
+            post.mockResolvedValueOnce(new Response(null, { status, headers }));
+            return ask('demo', enqueue({ ...newThread(1), draft: 'Hi' }, available), new AbortController().signal);
+        };
+        try {
+            const signedOut = { error: 'You are signed out. Sign in again.' };
+            expect(await refused(401)).toEqual(signedOut);
+            expect(await refused(403, { 'X-CSRF-Error': 'token-mismatch' })).toEqual(signedOut);
+            expect(await refused(403)).toEqual({
+                error: 'Could not send. Check your workspace access and try again.',
+            });
+            expect(await refused(429)).toEqual({ error: 'Too many requests. Try again in a minute.' });
+            expect(await refused(503)).toEqual({ error: 'Books could not answer in time. Try again.' });
+        } finally {
+            post.mockRestore();
+        }
+    });
+
+    it('keeps with an answer that the model did not finish it', async () => {
+        using post = vi.spyOn(globalThis, 'fetch');
+        const asked = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        const answered = async (extra: object) => {
+            post.mockResolvedValueOnce(Response.json({ answer: 'First, open', model: 'model', ...extra }));
+            const done = finish(asked, asked.queue[0], await ask('demo', asked, new AbortController().signal));
+            expect(done.messages[0]).toMatchObject({ answer: 'First, open', text: 'First, open', model: 'model' });
+            return done.messages[0].truncated;
+        };
+        expect(await answered({ truncated: true })).toBe(true);
+        expect(await answered({ truncated: false })).toBeFalsy();
+        expect(await answered({})).toBeFalsy();
+    });
+
+    it('shows no unfinished card of a cut-off answer, with or without an attachment', () => {
+        const answer = 'First, open\n```books\n{"type":"Choice","quest';
+        const asked = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        for (const source of [undefined, { kind: 'attachment' as const, id: 'source' }]) {
+            const turn = { ...asked.queue[0], source };
+            const shown = (truncated: boolean) =>
+                finish({ ...asked, queue: [turn] }, turn, { answer, truncated }).messages[0];
+            expect(shown(true)).toMatchObject({ text: 'First, open', truncated: true });
+            expect(shown(false).text).toBe(answer);
+        }
+    });
+
+    const general = 'The AI provider could not answer. Try again.';
+    it.each([
+        ['unconfigured', 'Ask an admin to set a default text model in AI settings.'],
+        ['auth', 'Ask an admin to check the AI connection.'],
+        [
+            'key_unreadable',
+            'Books can’t read the saved AI key. Ask an owner or admin to enter it again in AI settings.',
+        ],
+        ['rate_limited', 'The AI provider is busy. Try again shortly.'],
+        ['timeout', general],
+        ['unreachable', general],
+        ['blocked_url', general],
+        ['schema_invalid', general],
+        ['truncated', 'The AI model stopped before the answer was complete. Ask for a shorter answer.'],
+        ['refused', 'The AI model declined this request. Try asking it in another way.'],
+        ['unsupported', general],
+        ['budget', 'The workspace AI budget is exhausted.'],
+        ['provider', general],
+    ])('explains in chat why the AI gave no answer: %s', async (error, text) => {
+        using post = vi.spyOn(globalThis, 'fetch');
+        post.mockResolvedValueOnce(Response.json({ error }));
+        const asked = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        expect(await ask('demo', asked, new AbortController().signal)).toEqual({ error: text });
+    });
+
+    it('marks every free chat answer as not verified, and no Books answer', () => {
+        const asked = enqueue({ ...newThread(1), draft: 'Help' }, available);
+        const choice =
+            '```books\n{"type":"Choice","question":"Which report?","multiple":false,"options":["Cash flow","Balance sheet"]}\n```';
+        const offered = finish(asked, asked.queue[0], { answer: choice });
+        const picked = decide(offered, 0, 'Answered', 'Our March net income');
+        const replied = finish(picked, picked.queue[0], { answer: 'It was 100.' });
+        expect(replied.messages.map(sourceNote)).toEqual(Array(2).fill('AI answer · Not verified by Books'));
+
+        const photo = enqueue({ ...newThread(1), draft: 'What is the balance?', images: ['photo'] }, available);
+        const attachment = chooseSource(photo, photo.queue[0], 'attachment');
+        expect(sourceNote(finish(attachment, attachment.queue[0], { answer: 'Rent' }).messages[0])).toBe(
+            'Attachment only · Not verified by Books',
+        );
+        const books = enqueue({ ...newThread(1), draft: 'Activity for Cash' }, available);
+        expect(sourceNote(finish(books, books.queue[0], { readings: [{} as Metric] }).messages[0])).toBeUndefined();
+        expect(sourceNote(stop(asked).messages[0])).toBeUndefined();
+    });
+
+    it('names the real reason when spoken words are not sent', () => {
+        const clear = { uploading: false, querying: false, stale: false };
+        expect(spokenProblem('Activity for Cash', clear)).toBeUndefined();
+        expect(spokenProblem('Activity for Cash', { ...clear, uploading: true })).toBe('upload');
+        expect(spokenProblem('Activity for Cash', { ...clear, querying: true })).toBe('query');
+        expect(spokenProblem('Activity for Cash', { ...clear, stale: true })).toBe('stale');
+        expect(spokenProblem('/activity', clear)).toBe('command');
+        expect(spokenProblem('a'.repeat(4001), clear)).toBe('length');
+        expect(new Set(Object.values(spokenProblems)).size).toBe(5);
+    });
+
+    it('reads an answer aloud only when it is newer than the one already heard', () => {
+        const answer = (thread: Thread, text: string) => {
+            const asked = enqueue({ ...thread, draft: 'Hi' }, available);
+            return finish(asked, asked.queue[0], { answer: text });
+        };
+        const old = answer(newThread(1), 'Old answer');
+        const heard = spokenReply(old)?.key ?? '';
+        expect(replyToRead(old, heard)).toBeUndefined();
+        expect(replyToRead(enqueue({ ...old, draft: 'Hi' }, available), heard)).toBeUndefined();
+        expect(replyToRead(answer(old, 'New answer'), heard)?.text).toBe('New answer');
+        expect(replyToRead(answer(old, 'Old answer'), heard)?.text).toBe('Old answer');
+        expect(replyToRead(newThread(2), '')).toBeUndefined();
+        const failed = enqueue({ ...old, draft: 'Hi' }, available);
+        expect(replyToRead(finish(failed, failed.queue[0], { error: 'Busy' }), heard)).toBeUndefined();
+
+        const asked = enqueue({ ...newThread(1), draft: 'Profit' }, available);
+        const reading = {
+            operation: 'reports.profit_and_loss',
+            currency: 'PHP',
+            metrics: [{ net: '10.00' }],
+        } as unknown as Metric;
+        expect(replyToRead(finish(asked, asked.queue[0], { readings: [reading] }), '')?.text).toBe(
+            'Profit & Loss: PHP 10.00',
+        );
+    });
+
+    it('starts the forms on the workspace calendar, with empty text and amount', () => {
+        expect(formDefaults({ today: '2027-02-10', fiscal_start: 1 })).toEqual({
+            runYear: 2027,
+            runMonth: 2,
+            queryFrom: '2027-02-01',
+            queryTo: '2027-02-10',
+            draftDate: '2027-02-10',
+            draftDescription: '',
+            draftAmount: '',
+        });
+        expect(Object.values(formDefaults()).join('')).toBe('');
+    });
+
+    it('tells the user when a preview or a query loses its connection', async () => {
+        const post = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+        const { signal } = new AbortController();
+        const range = { from: '2027-02-01', to: '2027-02-10' };
+        const query = { ...range, thread: 'a', turn: 'b', measure: 'net_activity', groupBy: [] } as const;
+        const lost = { error: 'Connection lost. Try again.' };
+        try {
+            expect(
+                await previewReply('demo', { entry_date: range.to, description: 'Rent', lines: [] }, signal),
+            ).toEqual(lost);
+            expect(await queryReply('demo', { ...query, groupBy: [] }, signal)).toEqual(lost);
+            post.mockResolvedValueOnce(new Response(null, { status: 403 }));
+            expect(
+                await previewReply('demo', { entry_date: range.to, description: 'Rent', lines: [] }, signal),
+            ).toEqual({ error: 'You are not permitted to preview draft journals.' });
+        } finally {
+            post.mockRestore();
+        }
+    });
+
+    it('keeps the reference of a thread when a form reply arrives', () => {
+        const preview = { error: 'Books could not validate this draft journal preview.' };
+        const asked = enqueue({ ...newThread(1), draft: 'Activity for Cash' }, available);
+        const replied = addReply(asked, 'Draft journal preview', preview, 'late');
+        expect(replied.reference).toBe(asked.reference);
+        expect(replied.queue).toBe(asked.queue);
+        expect(replied.messages).toEqual([
+            { ...preview, question: 'Draft journal preview', context: [], imageCount: 0 },
+        ]);
+        expect(addReply(newThread(1), 'Draft journal preview', preview).reference).toBeUndefined();
+        expect(addReply(newThread(1), 'Exploratory query', {}, 'asked').reference).toBe('asked');
+    });
+
+    it('stops a plan and keeps each question that waits behind it', () => {
+        const steps = [{ operation: 'reports.profit_and_loss', label: 'Profit & Loss', metric_version: 1 as const }];
+        const workflow = { thread: 'a', turn: 'b', steps, started: true };
+        const plan = { ...newThread(1), queue: [{ workflow, question: 'Run plan', context: [], images: [] }] };
+        const stopped = stop(enqueue({ ...plan, draft: 'Activity for Cash' }, available));
+        expect(stopped.queue).toEqual([]);
+        expect(stopped.messages).toHaveLength(2);
+        expect(stopped.messages[0]).toMatchObject({ question: 'Run plan', workflow: { status: 'cancelled' } });
+        expect(stopped.messages[1]).toMatchObject({ question: 'Activity for Cash', error: 'Stopped' });
+    });
+
+    it('sends the last result with a follow-up that compares or breaks it down', () => {
+        const reading = { scope: 'last-result' } as Metric;
+        const asked = enqueue({ ...newThread(1), draft: 'Activity for Cash' }, available);
+        const answered = finish(asked, asked.queue[0], { readings: [reading] });
+        const sent = (draft: string) => enqueue({ ...answered, draft }, available).queue[0].request?.message;
+        for (const draft of [
+            'Why lower?',
+            'Why is that lower?',
+            'Why did this change?',
+            'Compare periods',
+            'Compare with last month',
+            'What did change?',
+            'What changed?',
+            'Break down',
+            'Show breakdown',
+            'Show me the breakdown, please.',
+            'Top contributors',
+            'Who are the top contributors?',
+        ])
+            expect(sent(draft), draft).toMatchObject({ scope: 'last-result' });
+    });
+
+    it('sends no last result with a question that names its own record or period', () => {
+        const asked = enqueue({ ...newThread(1), draft: 'Activity for Cash' }, available);
+        const answered = finish(asked, asked.queue[0], { readings: [{ scope: 'last-result' } as Metric] });
+        for (const draft of [
+            'Account activity',
+            'Activity for Change Fund',
+            'Compare net income for October and November 2026',
+            'Compare Cash in Bank for March and April',
+            'How did rent change in March?',
+            'Break down travel for March',
+            'Top contributors to sales in March',
+        ])
+            expect(enqueue({ ...answered, draft }, available).queue[0].request?.message, draft).toMatchObject({
+                kind: 'question',
+                scope: undefined,
+            });
+    });
+
+    it('removes only the saved thread from the present list', () => {
+        const saved = { ...newThread(1), reference: 'saved' };
+        const asking = enqueue({ ...newThread(2), draft: 'Hi' }, available);
+        const answered = finish(asking, asking.queue[0], { answer: 'Hello' });
+        const added = newThread(3);
+        expect(removeSaved([saved, answered, added], 'saved', 9)).toEqual([answered, added]);
+        expect(removeSaved([saved], 'saved', 9)).toEqual([newThread(9)]);
+        expect(removeSaved([answered], 'saved', 9)).toEqual([answered]);
+    });
+
+    it('offers a rename only for a thread that is saved on the server', () => {
+        const thread = enqueue({ ...newThread(1), draft: 'How do I export a report?' }, available);
+        expect(thread.reference).toBeDefined();
+        expect(canRename(thread, [{ id: 'other' }])).toBe(false);
+        expect(canRename(thread, [{ id: 'other' }, { id: thread.reference! }])).toBe(true);
+        expect(canRename(newThread(2), [{ id: 'other' }])).toBe(false);
+    });
+
+    it('delivers an answer to the thread that asked, also after a switch to another one', () => {
+        const asking = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        const other = { ...newThread(2), draft: 'Half a question' };
+        const threads = updateThread([asking, other], 1, (t) => finish(t, asking.queue[0], { answer: 'Hello' }));
+        expect(threads[0]).toMatchObject({ queue: [], unread: true, messages: [{ answer: 'Hello' }] });
+        expect(pickThread(threads, 2)).toBe(other);
+    });
+
+    it('keeps a deleted thread away when its answer arrives late', () => {
+        const asking = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        const other = newThread(2);
+        const late = (threads: Thread[]) =>
+            updateThread(threads, 1, (t) => finish(t, asking.queue[0], { answer: 'Late' }));
+        expect(late(dropThread([asking, other], 1, 9))).toEqual([other]);
+        expect(late(dropThread([asking], 1, 9))).toEqual([newThread(9)]);
+        expect(pickThread(dropThread([asking, other], 1, 9), 1)).toBe(other);
+    });
+
+    it('opens a saved thread once and always has a thread to show', () => {
+        const first = { ...newThread(2), reference: 'saved' };
+        const once = openThread([newThread(1)], first);
+        const twice = openThread(once, { ...first, id: 3 });
+        expect(twice).toEqual([newThread(1), first]);
+        expect(pickThread(twice, 'saved')).toBe(first);
+        expect(pickThread(twice, 2)).toBe(first);
+        expect(pickThread(removeSaved(twice, 'saved', 9), 2)).toEqual(newThread(1));
+    });
+
+    it('heads a planned query as exploratory and only official readings as verified', () => {
+        const asked = enqueue({ ...newThread(1), draft: 'What did we spend by month?' }, available);
+        const status = (result: Parameters<typeof finish>[2]) =>
+            readStatus(finish(asked, asked.queue[0], result).messages[0]);
+        expect(asked.queue[0].request).toBeDefined();
+        expect(status({ queryResult: {} as QueryResult })).toBe('Exploratory');
+        expect(status({ readings: [{} as Metric] })).toBe('Verified');
+        expect(status({ readings: [{} as Metric], decision: 'Approved' })).toBe('Approved · Verified');
+        expect(status({ decision: 'Denied. No activity was read.' })).toBe('Denied');
+        expect(status({ error: 'Books is temporarily unavailable.' })).toBe('Not completed');
     });
 
     it('summarizes navbar running/ready counts without revealing answer text', () => {

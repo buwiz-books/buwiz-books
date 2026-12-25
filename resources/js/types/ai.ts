@@ -21,6 +21,7 @@ export interface AiModelItem {
     display_name: string | null;
     capabilities: AiCapability[];
     verified_capabilities: AiCapability[];
+    servable_capabilities?: AiCapability[];
     input_price_per_mtok: string | null;
     output_price_per_mtok: string | null;
     image_price: string | null;
@@ -83,7 +84,9 @@ export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: str
 };
 
 export const AI_ERROR_MESSAGES: Record<string, string> = {
+    unconfigured: 'No AI model is set up for this.',
     auth: 'The provider rejected the API key.',
+    key_unreadable: 'Books can’t read the saved API key of this connection. Enter the key again.',
     unreachable: 'The provider could not be reached.',
     timeout: 'The provider took too long to answer.',
     blocked_url: 'That base URL is not allowed.',
@@ -93,4 +96,6 @@ export const AI_ERROR_MESSAGES: Record<string, string> = {
     budget: 'The workspace monthly AI limit has been reached.',
     provider: 'The provider returned an error.',
     wrong_answer: 'The model answered, but got the check wrong.',
+    truncated: 'The model reached its answer limit before it finished.',
+    refused: 'The model declined this request.',
 };

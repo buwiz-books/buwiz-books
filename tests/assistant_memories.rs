@@ -26,7 +26,7 @@ async fn demo() -> laravel::Result<(User, Workspace)> {
 }
 
 #[laravel::test]
-async fn assistant_memories_require_approval_enforce_rls_and_resolve_preferences(
+async fn assistant_memories_require_approval_stay_personal_and_resolve_preferences(
     app: Application,
 ) -> laravel::Result<()> {
     let (user, workspace) = demo().await?;
@@ -135,7 +135,7 @@ async fn assistant_memories_require_approval_enforce_rls_and_resolve_preferences
     assert_eq!(index_body["preferences"]["authoritative"], false);
     assert_eq!(index_body["preferences"]["preferences"][0]["key"], "reporting_period");
 
-    // Cross-user RLS isolation
+    // Each person sees and changes only their own memories
     let other_index: Value = app.get(MEMORIES_PATH).acting_as(&other_user).await.json();
     assert!(other_index["memories"].as_array().unwrap().is_empty());
     assert!(other_index["preferences"]["preferences"].as_array().unwrap().is_empty());

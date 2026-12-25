@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { PendingChoice } from './activity';
-import type { Calendar, TmpOperation } from './operations';
+import { startsFromPicker, type Calendar, type TmpOperation } from './operations';
 import { candidates, fieldLabel, resolveTag, type Literal, type Tag } from './tokens';
 import { PeriodPicker } from './PeriodPicker';
 import { TokenOptions } from './TokenOptions';
@@ -29,7 +29,9 @@ export function QuestionPicker({ slug, choice, operations, runnable, calendar, l
     const field = op?.parameters.find((f) => f.name === name);
     const period = op?.controls[name]?.period;
     const options =
-        'operations' in choice ? available.filter((o) => choice.operations.some((key) => key === o.id)) : [];
+        'operations' in choice
+            ? available.filter((o) => startsFromPicker(o) && choice.operations.some((key) => key === o.id))
+            : [];
     useEffect(() => () => resolving.current?.abort(), []);
     useEffect(() => {
         if (!op || !field || period) return;

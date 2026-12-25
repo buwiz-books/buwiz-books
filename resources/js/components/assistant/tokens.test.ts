@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { periodChoices } from './PeriodPicker';
+import { defaultYear, periodChoices } from './PeriodPicker';
 import { countInfo, pickerField, rank, rangeError } from './tokens';
 import type { Control, Field } from './operations';
 
@@ -15,6 +15,14 @@ describe('TMP input controls', () => {
         expect(rank('Status', 'cat')).toBe(Infinity);
         expect(periodChoices(2026, 'month', 'dec')[0].value).toEqual({ mode: 'month', year: 2026, month: 12 });
         expect(periodChoices(2024, 'quarter', 'q3')[0].value).toEqual({ mode: 'quarter', year: 2024, quarter: 3 });
+    });
+    it('opens quarters on the fiscal year that has started, and the other modes on the calendar year', () => {
+        const calendar = { today: '2027-02-10', fiscal_start: 7 };
+        expect(defaultYear(calendar, 'quarter')).toBe(2026);
+        for (const mode of ['month', 'date', 'ranges'] as const) expect(defaultYear(calendar, mode)).toBe(2027);
+        expect(defaultYear({ ...calendar, today: '2027-06-30' }, 'quarter')).toBe(2026);
+        expect(defaultYear({ ...calendar, today: '2027-07-01' }, 'quarter')).toBe(2027);
+        expect(defaultYear({ ...calendar, fiscal_start: 1 }, 'quarter')).toBe(2027);
     });
     it('shows either field suggestions or one value picker, never both', () => {
         const category: Field = {

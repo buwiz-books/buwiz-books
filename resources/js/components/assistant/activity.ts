@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { workspacePath } from '@/types/books';
 import { getJsonHeaders } from '@/lib/csrf';
+import { extractErrorMessage } from '@/lib/errorMessage';
+import { aiRefusal, refusal as refusalOf } from './api';
 import { appliedValues, maxActions, type AppliedView, type GuidedAction, type GuidedDraft, type Tag } from './tokens';
-import type { TmpOperation } from './operations';
+import { evidenceKind, fittingEntries, type TmpOperation } from './operations';
 
 const account = 'ledger.account_activity';
 const category = 'accounts.category_activity';
@@ -28,22 +30,22 @@ const release = z
         id: z.string().min(1),
         metric_version: z.literal(1),
         effect: z.literal('read_only'),
-        evidence: z.array(z.enum(['parity_test', 'human_review'])),
+        evidence: z.array(evidenceKind),
         pilot: z.boolean(),
     })
     .refine((r) => r.evidence.includes('parity_test') && (r.pilot || r.evidence.includes('human_review')));
-const catalog = z.strictObject({ version: z.literal(2), operations: z.array(release).max(20) });
+const catalog = z.strictObject({ version: z.literal(2), operations: z.array(z.unknown()).max(20) });
 
-export function runnableOperations(payload: unknown, previews: TmpOperation[]) {
+export function runnableOperations(payload: unknown, listed: TmpOperation[]) {
     const parsed = catalog.safeParse(payload);
     if (!parsed.success) return [];
-    const { operations } = parsed.data;
+    const operations = fittingEntries(parsed.data.operations, release);
     if (new Set(operations.map((o) => o.id)).size !== operations.length) return [];
     return operations
         .filter(
             (r) =>
                 operation.safeParse(r.id).success &&
-                previews.some(
+                listed.some(
                     (p) =>
                         p.id === r.id &&
                         p.metric_version === r.metric_version &&
@@ -127,7 +129,9 @@ const compareSlice = z.union([
         previous: comparePnlPeriod,
         delta: amount,
         revenue_delta: amount,
+        cost_of_revenue_delta: amount.optional(),
         expenses_delta: amount,
+        net_other_income_delta: amount.optional(),
         percent: amount.nullable(),
         current_count: z.int().nonnegative(),
         previous_count: z.int().nonnegative(),
@@ -290,6 +294,10 @@ export const queryResultSchema = z.strictObject({
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     status_scope: z.literal('posted'),
+    account_types: z.array(z.string()).optional(),
+    transaction_types: z.array(z.string()).optional(),
+    account_filter_count: z.int().nonnegative().optional(),
+    dimension_filter_count: z.int().nonnegative().optional(),
     exclude_reversals: z.boolean(),
     as_of: z.string().min(1),
     duration_ms: z.int().nonnegative(),
@@ -319,14 +327,21 @@ export interface ExploratoryQueryInput {
     limit?: number;
 }
 
+const refusal = z.strictObject({
+    kind: z.enum(['denied', 'unavailable']),
+    reason: z.string().optional(),
+    words: z.array(z.string()).optional(),
+});
 const queryEnvelope = z.strictObject({
     version: z.literal(2),
     thread: z.uuid(),
     turn: z.uuid(),
     invocation: z.uuid(),
     elapsed_ms: z.int().nonnegative(),
-    result: z.union([queryResultSchema, z.strictObject({ kind: z.enum(['denied', 'unavailable']) })]),
+    result: z.union([queryResultSchema, refusal]),
 });
+
+const connectionLost = 'Connection lost. Try again.';
 
 export async function runExploratoryQuery(
     slug: string,
@@ -360,8 +375,12 @@ export async function runExploratoryQuery(
                 },
             },
         }),
-    });
+    }).catch(() => undefined);
+    if (!response) return { error: connectionLost };
+    const refused = refusalOf(response);
+    if (refused) return { error: refused };
     const raw: unknown = await response.json().catch(() => undefined);
+    if (response.status >= 500) return { error: 'Books is temporarily unavailable.' };
     if (response.status === 403) return { error: 'You do not have access to exploratory ledger queries.' };
     const parsed = queryEnvelope.safeParse(raw);
     if (!parsed.success || parsed.data.thread !== input.thread || parsed.data.turn !== input.turn) {
@@ -510,7 +529,8 @@ export async function runWorkflow(
             },
         }),
     });
-    if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
+    const refused = refusalOf(response);
+    if (refused) return { error: refused };
     if (response.status === 403) return { error: 'You don’t have access to run this workflow.' };
     if (!response.ok) return { error: 'Books couldn’t run this workflow. Check the steps and try again.' };
     const parsed = workflowEnvelope.safeParse(await response.json());
@@ -519,24 +539,25 @@ export async function runWorkflow(
     }
     const wf = parsed.data.result;
     const readings: Metric[] = [];
+    let unreadable = false;
     const steps: WorkflowStepSummary[] = wf.steps.map((step) => {
         const spec = request.steps[step.index];
-        if (step.status === 'done' && step.result) {
-            const parsedMetric = metric.safeParse(step.result);
-            if (parsedMetric.success) readings.push(parsedMetric.data);
-        }
+        const reading = step.status === 'done' ? metric.safeParse(step.result) : undefined;
+        if (reading?.success) readings.push(reading.data);
+        const failed = reading?.success === false;
+        if (failed) unreadable = true;
         return {
             index: step.index,
             operation: step.operation,
             label: spec?.label ?? step.operation,
             detail: spec?.detail,
-            status: step.status,
-            reason: step.reason,
+            status: failed ? 'failed' : step.status,
+            reason: failed ? 'Books returned a result this page can’t show. Reload and try again.' : step.reason,
             elapsed_ms: step.elapsed_ms,
         };
     });
     return {
-        workflow: { status: wf.status, steps },
+        workflow: { status: unreadable ? 'failed' : wf.status, steps },
         readings: readings.length ? readings : undefined,
         elapsed: parsed.data.elapsed_ms,
     };
@@ -720,7 +741,7 @@ const operationChoice = z
         operations: z
             .array(z.string().min(1))
             .min(1)
-            .max(10)
+            .max(20)
             .refine((ids) => new Set(ids).size === ids.length),
         candidates: z.tuple([]),
     })
@@ -730,6 +751,37 @@ const operationChoice = z
     }))
     .refine((value) => value.operations.length > 0);
 export type PendingChoice = z.infer<typeof choice> | z.infer<typeof operationChoice>;
+const startElsewhere = {
+    scope: 'Run an activity first, then press Compare or Break down on its card.',
+    plan: 'Open Explore ledger to choose what to add up.',
+};
+// No picker can fill in a verified scope or a query plan.
+const noPicker = z.enum([compare, breakdown, codemodeQuery]);
+const elsewhere = z
+    .strictObject({
+        kind: z.literal('choose'),
+        operation: noPicker,
+        draft: z.uuid(),
+        missing: z.tuple([z.enum(['scope', 'plan'])]),
+        candidates: z.tuple([]),
+    })
+    .transform(({ operation: op, missing: [field] }) => ({
+        kind: 'elsewhere' as const,
+        operation: op,
+        error: startElsewhere[field],
+    }));
+const noAnswer: Record<string, string> = {
+    needs_result: startElsewhere.scope,
+    planning_off: 'Books can’t work out this question here. Choose an activity in guided chat.',
+    not_released: 'This activity isn’t available here. Choose another one in guided chat.',
+    not_supported: 'Books can’t do this from a question. Ask for one total or report instead.',
+    not_understood: 'Books didn’t understand this question. Try asking it in another way.',
+};
+function unavailable({ reason = '', words }: z.infer<typeof refusal>) {
+    if (reason === 'not_covered' && words?.length)
+        return `Books can’t use these words: ${words.map((w) => `“${w}”`).join(', ')}. Ask again without them.`;
+    return noAnswer[reason] ?? aiRefusal(reason) ?? 'Books couldn’t verify this request.';
+}
 const envelope = z.strictObject({
     version: z.literal(2),
     thread: z.uuid(),
@@ -740,7 +792,7 @@ const envelope = z.strictObject({
         metric,
         review,
         choice,
-        z.strictObject({ kind: z.enum(['denied', 'unavailable']) }),
+        refusal,
         z.strictObject({ kind: z.literal('batch'), results: z.array(metric).min(2).max(maxActions) }),
     ]),
 });
@@ -800,14 +852,7 @@ export function questionView(view?: AppliedView, question = '') {
 }
 
 const questionEnvelope = envelope.extend({
-    result: z.union([
-        metric,
-        queryResultSchema,
-        review,
-        choice,
-        operationChoice,
-        z.strictObject({ kind: z.enum(['denied', 'unavailable']) }),
-    ]),
+    result: z.union([metric, queryResultSchema, review, choice, elsewhere, operationChoice, refusal]),
 });
 const unsupportedOperationEnvelope = z.object({
     version: z.literal(2),
@@ -852,6 +897,8 @@ export async function submitReview(
     const { action_id, nonce } = card;
     try {
         const response = await postQuestion(slug, request, { kind, action_id, nonce }, signal);
+        const refused = refusalOf(response);
+        if (refused) return { error: refused };
         if (!response.ok) return failure;
         const parsed = decisionEnvelope.safeParse(await response.json());
         if (!parsed.success || parsed.data.thread !== request.thread || parsed.data.turn !== request.turn)
@@ -886,8 +933,9 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     if (request.message.kind === 'question' && request.message.view === null)
         return { error: 'This view has filters Books can’t use.', fallback: true };
     const response = await postQuestion(slug, request, request.message, signal);
+    const refused = refusalOf(response);
+    if (refused) return { error: refused };
     if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
-    if (response.status === 429) return { error: 'Too many requests. Try again in a minute.' };
     const raw = response.ok ? await response.json() : undefined;
     const parsed = raw !== undefined ? questionEnvelope.safeParse(raw) : undefined;
     const data =
@@ -897,7 +945,7 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     const result = data?.result;
     if (response.status === 403 || result?.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
-    if (result?.kind === 'unavailable') return { error: 'Books couldn’t verify this request.', fallback: true };
+    if (result?.kind === 'unavailable') return { error: unavailable(result), fallback: true };
     if (!result) {
         const unsupported = unsupportedOperationEnvelope.safeParse(raw);
         if (
@@ -912,7 +960,14 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     }
     if (request.expected && (!('operation' in result) || result.operation !== request.expected))
         return { error: 'Books couldn’t verify this request.' };
-    if (result.kind === 'choose') return { pending: result };
+    if (result.kind === 'choose') {
+        if ('operations' in result && result.operations.every((op) => noPicker.safeParse(op).success)) {
+            const field = result.operations.every((op) => op === codemodeQuery) ? 'plan' : 'scope';
+            return { error: startElsewhere[field], fallback: true };
+        }
+        return { pending: result };
+    }
+    if (result.kind === 'elsewhere') return { error: result.error, fallback: true };
     if ('card' in result && result.card === 'query_result') return { queryResult: result, elapsed: data.elapsed_ms };
     if (result.kind !== 'approval_required' && !('metrics' in result))
         return { error: 'Unexpected response from Books.' };
@@ -998,6 +1053,8 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
             message: actions.length === 1 ? { kind: 'operation', ...actions[0] } : { kind: 'batch', actions },
         }),
     });
+    const refused = refusalOf(response);
+    if (refused) return { error: refused };
     if (response.status >= 500) return { error: 'Books is temporarily unavailable.', retryable: true };
     const data = response.ok ? checkedActivity(await response.json(), request) : undefined;
     if (response.status === 403 || data?.result.kind === 'denied')
@@ -1096,24 +1153,35 @@ export async function previewDraftJournal(
     },
     signal?: AbortSignal,
 ): Promise<{ preview?: DraftJournalPreview; error?: string }> {
-    const response = await fetch(workspacePath(slug, '/assistant/draft-journal-preview'), {
-        method: 'POST',
-        signal,
-        headers: getJsonHeaders(),
-        cache: 'no-store',
-        body: JSON.stringify(payload),
-    });
-    if (!response.ok) {
-        if (response.status === 403) return { error: 'You are not permitted to preview draft journals.' };
-        if (response.status === 422) {
-            const text = await response.text().catch(() => '');
-            return { error: text || 'Draft journal preview failed validation.' };
+    try {
+        const response = await fetch(workspacePath(slug, '/assistant/draft-journal-preview'), {
+            method: 'POST',
+            signal,
+            headers: getJsonHeaders(),
+            cache: 'no-store',
+            body: JSON.stringify(payload),
+        });
+        const refused = refusalOf(response);
+        if (refused) return { error: refused };
+        if (!response.ok) {
+            if (response.status === 403) return { error: 'You are not permitted to preview draft journals.' };
+            if (response.status === 422) {
+                const text = await response.text().catch(() => '');
+                return { error: extractErrorMessage(text, 'Draft journal preview failed validation.') };
+            }
+            return { error: 'Books could not validate this draft journal preview.' };
         }
-        return { error: 'Books could not validate this draft journal preview.' };
+        const parsed = draftJournalPreviewSchema.safeParse(await response.json());
+        if (!parsed.success) return { error: 'Books returned an unexpected draft preview response.' };
+        return { preview: parsed.data };
+    } catch {
+        return { error: connectionLost };
     }
-    const parsed = draftJournalPreviewSchema.safeParse(await response.json());
-    if (!parsed.success) return { error: 'Books returned an unexpected draft preview response.' };
-    return { preview: parsed.data };
+}
+
+/** The body of a refused request. A server error has no words for the user, so its body stays out. */
+async function refusalText(response: Response) {
+    return response.status >= 500 ? '' : response.text().catch(() => '');
 }
 
 export async function approveDraftJournalPreview(
@@ -1122,23 +1190,32 @@ export async function approveDraftJournalPreview(
     nonce: string,
     signal?: AbortSignal,
 ): Promise<{ receipt?: DraftJournalReceipt; error?: string }> {
-    const response = await fetch(workspacePath(slug, `/assistant/draft-journal-preview/${reviewId}/approve`), {
-        method: 'POST',
-        signal,
-        headers: getJsonHeaders(),
-        cache: 'no-store',
-        body: JSON.stringify({ nonce }),
-    });
-    if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        if (response.status === 403) return { error: text || 'Assistant draft writes are disabled or unauthorized.' };
-        if (response.status === 409)
-            return { error: text || 'Preview is stale or already consumed. Request a new preview.' };
-        return { error: text || 'Books could not create this draft journal.' };
+    try {
+        const response = await fetch(workspacePath(slug, `/assistant/draft-journal-preview/${reviewId}/approve`), {
+            method: 'POST',
+            signal,
+            headers: getJsonHeaders(),
+            cache: 'no-store',
+            body: JSON.stringify({ nonce }),
+        });
+        const refused = refusalOf(response);
+        if (refused) return { error: refused };
+        if (!response.ok) {
+            const text = await refusalText(response);
+            if (response.status === 403)
+                return { error: extractErrorMessage(text, 'Assistant draft writes are disabled or unauthorized.') };
+            if (response.status === 409)
+                return {
+                    error: extractErrorMessage(text, 'Preview is stale or already consumed. Request a new preview.'),
+                };
+            return { error: extractErrorMessage(text, 'Books could not create this draft journal.') };
+        }
+        const parsed = draftJournalReceiptSchema.safeParse(await response.json());
+        if (!parsed.success) return { error: 'Books returned an unexpected draft receipt response.' };
+        return { receipt: parsed.data };
+    } catch {
+        return { error: 'Connection lost. Press again to check; Books will not create it twice.' };
     }
-    const parsed = draftJournalReceiptSchema.safeParse(await response.json());
-    if (!parsed.success) return { error: 'Books returned an unexpected draft receipt response.' };
-    return { receipt: parsed.data };
 }
 
 export async function previewDiscardDraftJournal(
@@ -1146,23 +1223,30 @@ export async function previewDiscardDraftJournal(
     receiptId: string,
     signal?: AbortSignal,
 ): Promise<{ preview?: DraftJournalDiscardPreview; error?: string }> {
-    const response = await fetch(
-        workspacePath(slug, `/assistant/draft-journal-receipts/${receiptId}/discard-preview`),
-        {
-            method: 'POST',
-            signal,
-            headers: getJsonHeaders(),
-            cache: 'no-store',
-        },
-    );
-    if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        if (response.status === 409) return { error: text || 'Draft can no longer be discarded via assistant.' };
-        return { error: text || 'Books could not prepare a discard preview.' };
+    try {
+        const response = await fetch(
+            workspacePath(slug, `/assistant/draft-journal-receipts/${receiptId}/discard-preview`),
+            {
+                method: 'POST',
+                signal,
+                headers: getJsonHeaders(),
+                cache: 'no-store',
+            },
+        );
+        const refused = refusalOf(response);
+        if (refused) return { error: refused };
+        if (!response.ok) {
+            const text = await refusalText(response);
+            if (response.status === 409)
+                return { error: extractErrorMessage(text, 'Draft can no longer be discarded via assistant.') };
+            return { error: extractErrorMessage(text, 'Books could not prepare a discard preview.') };
+        }
+        const parsed = draftJournalDiscardPreviewSchema.safeParse(await response.json());
+        if (!parsed.success) return { error: 'Books returned an unexpected discard preview response.' };
+        return { preview: parsed.data };
+    } catch {
+        return { error: connectionLost };
     }
-    const parsed = draftJournalDiscardPreviewSchema.safeParse(await response.json());
-    if (!parsed.success) return { error: 'Books returned an unexpected discard preview response.' };
-    return { preview: parsed.data };
 }
 
 export async function approveDiscardDraftJournal(
@@ -1171,22 +1255,30 @@ export async function approveDiscardDraftJournal(
     nonce: string,
     signal?: AbortSignal,
 ): Promise<{ receipt?: DraftJournalReceipt; error?: string }> {
-    const response = await fetch(workspacePath(slug, `/assistant/draft-journal-discard/${reviewId}/approve`), {
-        method: 'POST',
-        signal,
-        headers: getJsonHeaders(),
-        cache: 'no-store',
-        body: JSON.stringify({ nonce }),
-    });
-    if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        if (response.status === 403) return { error: text || 'Assistant draft writes are disabled or unauthorized.' };
-        if (response.status === 409) return { error: text || 'Discard review is stale or draft was modified.' };
-        return { error: text || 'Books could not discard this draft journal.' };
+    try {
+        const response = await fetch(workspacePath(slug, `/assistant/draft-journal-discard/${reviewId}/approve`), {
+            method: 'POST',
+            signal,
+            headers: getJsonHeaders(),
+            cache: 'no-store',
+            body: JSON.stringify({ nonce }),
+        });
+        const refused = refusalOf(response);
+        if (refused) return { error: refused };
+        if (!response.ok) {
+            const text = await refusalText(response);
+            if (response.status === 403)
+                return { error: extractErrorMessage(text, 'Assistant draft writes are disabled or unauthorized.') };
+            if (response.status === 409)
+                return { error: extractErrorMessage(text, 'Discard review is stale or draft was modified.') };
+            return { error: extractErrorMessage(text, 'Books could not discard this draft journal.') };
+        }
+        const parsed = draftJournalReceiptSchema.safeParse(await response.json());
+        if (!parsed.success) return { error: 'Books returned an unexpected discard receipt response.' };
+        return { receipt: parsed.data };
+    } catch {
+        return { error: 'Connection lost. Press again to check; Books will not discard it twice.' };
     }
-    const parsed = draftJournalReceiptSchema.safeParse(await response.json());
-    if (!parsed.success) return { error: 'Books returned an unexpected discard receipt response.' };
-    return { receipt: parsed.data };
 }
 
 export function sourcePath(

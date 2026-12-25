@@ -19,7 +19,7 @@ else
 fi
 
 matches_any() {
-    printf '%s\n' "$changed" | grep -Eq "$1"
+    grep -Eq "$1" <<< "$changed"
 }
 
 has_label() {
@@ -29,12 +29,13 @@ has_label() {
 run=false
 tests=false
 cli=false
+routes=false
 reason="no relevant files changed"
 
 case "$area" in
     rust)
         rust_impacted=false
-        if matches_any '^(Cargo\.(toml|lock)|build\.rs|rustfmt\.toml|rust-toolchain(\.toml)?|\.cargo/|src/|database/|tests/|\.agents/skills/impeccable-rust/(cli/|impeccable-rust)|\.github/workflows/ci\.yml|scripts/ci/)'; then
+        if matches_any '^(resources/js/components/assistant/contract\.json|Cargo\.(toml|lock)|build\.rs|rustfmt\.toml|rust-toolchain(\.toml)?|\.cargo/|src/|database/|tests/|\.agents/skills/impeccable-rust/(cli/|impeccable-rust)|\.github/workflows/ci\.yml|scripts/ci/)'; then
             rust_impacted=true
         fi
         if matches_any '^\.agents/skills/impeccable-rust/(cli/|impeccable-rust)'; then
@@ -52,13 +53,22 @@ case "$area" in
         fi
 
         high_risk=false
-        if matches_any '^(database/|tests/|src/)'; then
+        # tests/assistant_page_contract.rs compares contract.json with the replies of the server...
+        if matches_any '^(database/|tests/|src/|resources/js/components/assistant/contract\.json)'; then
             high_risk=true
         fi
 
         if [[ "$run" == true ]]; then
             if [[ "$event_name" == push && "$ref_name" == main ]] || has_label "ci: full" || has_label "ci: rust-tests" || [[ "$high_risk" == true ]]; then
                 tests=true
+            fi
+        fi
+
+        # tests/frontend_routes.rs compares the addresses in resources/js with the routes...
+        if [[ "$tests" == false ]] && matches_any '^resources/js/'; then
+            routes=true
+            if [[ "$run" == false ]]; then
+                reason="only the front-end route test is needed"
             fi
         fi
         ;;
@@ -86,6 +96,7 @@ esac
     echo "run=$run"
     echo "tests=$tests"
     echo "cli=$cli"
+    echo "routes=$routes"
     echo "reason=$reason"
 } >> "${GITHUB_OUTPUT:-/dev/stdout}"
 

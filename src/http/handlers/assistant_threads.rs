@@ -1,6 +1,7 @@
 use laravel::auth::{Auth, Authorizable};
 use laravel::http::{Request, Response};
 use laravel::prelude::Params;
+use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::json;
@@ -49,6 +50,11 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
 
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let (actor, current) = authorize(&auth, &request).await?;
+    rate_limit::attempt(
+        &format!("assistant:threads:{}:{actor}", current.workspace.id),
+        Limit::per_minute(30),
+    )
+    .await??;
     let body: CreateThreadBody = parse_json(&request)?;
     let thread = threads::create_thread(current.workspace.id, actor, current.role, &body.title).await?;
     Ok(private_json(json!({ "thread": thread })))

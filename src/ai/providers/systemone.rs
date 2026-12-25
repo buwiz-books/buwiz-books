@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 use typesafe_sdk::wire::{Answer, Question, SystemOneRequest, SystemOneResponse};
 
-use super::{ProviderDecisionReply, ProviderModel, ProviderTarget, endpoint, json_body, send, token_count};
+use super::{
+    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderDecisionReply, ProviderModel, ProviderTarget, endpoint, json_body,
+    send, token_count,
+};
 use crate::ai::decision::{DecisionImage, DecisionRequest};
 use crate::ai::errors::AiError;
 use crate::ai::request::Part;
@@ -160,7 +163,7 @@ async fn decide_with_transport(
         }
     };
 
-    let response = send(target, pending, request.timeout).await?;
+    let response = send(target, pending, request.timeout, MAX_REPLY_BYTES).await?;
     let payload = json_body(&response)?;
     let tokens_in = token_count(&payload["usage"]["input_tokens"]);
     let tokens_out = token_count(&payload["usage"]["output_tokens"]);
@@ -359,6 +362,7 @@ pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderMode
         target,
         client::get(endpoint).token(target.api_key).accept_json(),
         std::time::Duration::from_secs(20),
+        MAX_MODEL_LIST_BYTES,
     )
     .await?;
     let payload = json_body(&response)?;

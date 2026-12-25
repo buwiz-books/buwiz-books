@@ -474,23 +474,29 @@ fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
 }
 
 fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
+    let cause = match error {
+        AiError::KeyUnreadable => "the server could not read the stored key",
+        AiError::Truncated => "the reply was cut off",
+        AiError::Refused => "the model declined",
+        other => other.class(),
+    };
     (
         match error {
             AiError::Unconfigured(_) => "ai_unconfigured",
             AiError::Budget => "budget_exhausted",
             AiError::Auth => "provider_auth",
+            AiError::KeyUnreadable => "provider_key_unreadable",
             AiError::RateLimited => "provider_rate_limited",
             AiError::Timeout => "provider_timeout",
             AiError::Unreachable => "provider_unreachable",
             AiError::BlockedUrl(_) => "provider_blocked_url",
             AiError::SchemaInvalid => "schema_invalid",
+            AiError::Truncated => "reply_cut_off",
+            AiError::Refused => "reply_refused",
             AiError::Unsupported => "unsupported_provider",
             AiError::Provider(_) => "provider_error",
         },
-        format!(
-            "AI classification is unavailable ({}); validation remains unchanged.",
-            error.class()
-        ),
+        format!("AI classification is unavailable ({cause}); validation remains unchanged."),
     )
 }
 

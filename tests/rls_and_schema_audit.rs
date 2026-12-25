@@ -219,3 +219,44 @@ async fn app_runtime_enforces_strict_tenant_isolation_and_zero_null_bypass(_app:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_workspace_context_refuses_to_open_inside_another_one(_app: Application) -> laravel::Result<()> {
+    let user_id: i64 = db::query!(
+        "INSERT INTO users (name, email, password, created_at, updated_at)
+         VALUES ('Nested Tester', 'nested@example.com', 'unused', now(), now())
+         RETURNING id"
+    )
+    .insert_returning_id()
+    .await?
+    .expect("inserted user id");
+    let ws_id = str::uuid();
+    db::query!(
+        "INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by)
+         VALUES ({ws_id}, 'Nested Workspace', 'nested-context', 'PHP', 'Asia/Manila', {user_id})"
+    )
+    .insert()
+    .await?;
+
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+        let nested = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async |_ctx| Ok(())).await;
+        assert_eq!(
+            nested.unwrap_err().to_string(),
+            "A workspace context is already open. Call the _in_context variant."
+        );
+
+        let role: Option<String> = db::query!("SELECT current_user::text").scalar().await?;
+        assert_eq!(role.as_deref(), Some("app_runtime"));
+        let account_id = str::uuid();
+        db::query!(
+            "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance)
+             VALUES ({account_id}, {ws_id}, 'NESTED-1', 'Petty cash', 'asset', 'debit')"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    Ok(())
+}

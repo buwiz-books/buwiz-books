@@ -3,10 +3,17 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use app::accounting::{CreateJournalInput, JournalService, SugarLine, TransactionKind};
 use app::mail::EmailVerificationMailable;
+use app::models::{User, WorkspaceRole};
+use app::tenancy::{with_admin_context, with_workspace_context};
 use laravel::mail;
-use laravel::str;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::testing::TestCommandResult;
 use laravel::testing::prelude::*;
+use laravel::time::civil::Date;
+use serde_json::Value;
 
 #[path = "support/external_database.rs"]
 mod external_database;
@@ -34,6 +41,17 @@ async fn create_documented_logins(suffix: &str, superuser_url: &str) -> laravel:
         format!("postgres://{login}:local-test@{host_and_database}"),
         format!("postgres://{admin}:local-test@{host_and_database}"),
     ))
+}
+
+/// The README's code for a migration login that isn't a superuser, from `first_words` on. It names the login
+/// `<migrator>`.
+fn documented_migrator_sql(first_words: &str) -> laravel::Result<String> {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))?;
+    let start = readme
+        .find(first_words)
+        .ok_or_else(|| laravel::Error::msg(format!("README does not say {first_words}")))?;
+    let sql = &readme[start..];
+    Ok(sql[..sql.find('`').unwrap()].to_string())
 }
 
 async fn drop_documented_logins(suffix: &str) -> laravel::Result<()> {
@@ -177,15 +195,101 @@ async fn name_after_failed_admin_work(app: &Application) -> laravel::Result<Opti
     .await
 }
 
-/// Uses the app with the README's logins, and returns the results of the two helpers above.
-async fn use_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<([u16; 4], Option<String>)> {
+/// Posts an expense of 75.00, asks the assistant for the expenses of that day, and returns the answer.
+async fn expenses_from_the_assistant(app: &Application) -> laravel::Result<Value> {
+    app.scope(async || {
+        let (user, ws_id) = with_admin_context(async || {
+            let user: User = laravel::db::query!("SELECT * FROM users WHERE email = 'founder@books.test'")
+                .select_one_as()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("the user did not sign up"))?;
+            let ws_id: Uuid = laravel::db::query!("SELECT id FROM workspaces WHERE slug = 'first-workspace'")
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg("the workspace was not created"))?;
+            Ok((user, ws_id))
+        })
+        .await?;
+
+        let actor = i64::try_from(user.id).unwrap();
+        with_workspace_context(ws_id, Some(actor), WorkspaceRole::Owner, async move |_| {
+            let account = async |account_type: &str| -> laravel::Result<Uuid> {
+                laravel::db::query!(
+                    "SELECT id FROM accounts WHERE account_type = {account_type} AND is_active
+                     ORDER BY account_number LIMIT 1"
+                )
+                .scalar()
+                .await?
+                .ok_or_else(|| laravel::Error::msg(format!("the workspace has no {account_type} account")))
+            };
+            let expense = SugarLine {
+                account_id: account("expense").await?,
+                amount: Decimal::from(75_i64),
+                description: None,
+                tax_code_id: None,
+                dimension_id: None,
+            };
+            let input = CreateJournalInput {
+                entry_date: Date::constant(2026, 12, 1),
+                transaction_type: TransactionKind::PayOut,
+                description: "Ink".to_string(),
+                reference: None,
+                currency_code: "PHP".to_string(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: None,
+                lines: JournalService::build_pay_out_lines(account("asset").await?, vec![expense], None)?,
+            };
+            JournalService::create_journal(ws_id, "PHP", actor, input, true).await
+        })
+        .await?;
+
+        let answer: Value = app
+            .post("/w/first-workspace/assistant/messages")
+            .acting_as(&user)
+            .json(json!({
+                "version": 2,
+                "thread": str::uuid(),
+                "turn": str::uuid(),
+                "message": {
+                    "kind": "operation",
+                    "operation": "codemode.query",
+                    "metric_version": 1,
+                    "fields": {
+                        "period": {"mode": "ranges", "ranges": [{"from": "2026-12-01", "to": "2026-12-01"}]},
+                        "plan": {
+                            "dataset": "posted_ledger_lines",
+                            "measure": "total_debit",
+                            "filters": {"account_types": ["expense"]}
+                        }
+                    }
+                }
+            }))
+            .await
+            .json();
+        Ok(answer["result"]["rows"][0]["measure_value"].clone())
+    })
+    .await
+}
+
+/// What the app did with the README's logins: the results of the three helpers above.
+struct DocumentedLoginsOutcome {
+    statuses: [u16; 4],
+    name: Option<String>,
+    expenses: laravel::Result<Value>,
+}
+
+async fn use_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<DocumentedLoginsOutcome> {
     let (login_url, admin_url) = create_documented_logins(suffix, superuser_url).await?;
     let app = app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([("DATABASE_URL", login_url), ("ADMIN_DATABASE_URL", admin_url)])
         .create();
-    let statuses = open_a_first_workspace(&app).await;
-    Ok((statuses, name_after_failed_admin_work(&app).await?))
+    Ok(DocumentedLoginsOutcome {
+        statuses: open_a_first_workspace(&app).await,
+        name: name_after_failed_admin_work(&app).await?,
+        expenses: expenses_from_the_assistant(&app).await,
+    })
 }
 
 #[laravel::test]
@@ -196,12 +300,68 @@ async fn the_documented_logins_create_and_open_a_workspace() -> laravel::Result<
 
     external_database::drop_database(database).await?;
     drop_documented_logins(&suffix).await?;
-    let (statuses, name) = outcome?;
-    assert_eq!(statuses, [201, 200, 201, 200], "sign up, confirm, create and open");
+    let outcome = outcome?;
     assert_eq!(
-        name.as_deref(),
+        outcome.statuses,
+        [201, 200, 201, 200],
+        "sign up, confirm, create and open"
+    );
+    assert_eq!(
+        outcome.name.as_deref(),
         Some("First Workspace"),
         "failed admin work is rolled back"
     );
+    assert_eq!(outcome.expenses?, "75.00", "the assistant reads the posted entries");
+    Ok(())
+}
+
+/// Migrates an empty database that belongs to a login that isn't a superuser. `memberships` follows the README's
+/// statements, and names the login `<migrator>` like they do.
+async fn migrate_as_documented_migrator(memberships: &str) -> laravel::Result<TestCommandResult> {
+    let suffix = str::uuid().simple().to_string();
+    let (login, database) = (format!("books_migrator_{suffix}"), format!("migrator_{suffix}"));
+    let rights = documented_migrator_sql("ALTER ROLE <migrator>")?;
+    external_database::admin_execute(
+        format!("CREATE ROLE <migrator> LOGIN PASSWORD 'local-test' NOSUPERUSER; {rights} {memberships}")
+            .replace("<migrator>", &login),
+    )
+    .await?;
+    external_database::admin_execute(format!("CREATE DATABASE {database} OWNER {login}")).await?;
+
+    let superuser_url = external_database::database_url(&database)?;
+    let (_, host_and_database) = superuser_url.rsplit_once('@').unwrap();
+    let url = format!("postgres://{login}:local-test@{host_and_database}");
+    let migrated = app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", url.clone()), ("ADMIN_DATABASE_URL", url)])
+        .create()
+        .command("migrate")
+        .await;
+
+    external_database::drop_database(database).await?;
+    external_database::admin_execute(format!("DROP OWNED BY {login}; DROP ROLE {login}")).await?;
+    Ok(migrated)
+}
+
+#[laravel::test]
+async fn a_migration_login_that_is_not_a_superuser_runs_every_migration(_app: Application) -> laravel::Result<()> {
+    // PostgreSQL gives a login that creates a role this membership in it, and here the roles already exist...
+    let creator = migrate_as_documented_migrator(
+        "GRANT app_runtime, app_assistant_view_owner, app_assistant_readonly TO <migrator>
+             WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+    )
+    .await?;
+    creator.assert_successful();
+
+    let without_the_role = migrate_as_documented_migrator("").await?;
+    without_the_role
+        .assert_failed()
+        .assert_error_output_contains("Run as a superuser: GRANT app_assistant_view_owner TO books_migrator_")
+        .assert_error_output_contains(" WITH SET TRUE, INHERIT TRUE;");
+
+    // A NOINHERIT login uses the rights of a role only when the GRANT says so...
+    let grant = documented_migrator_sql("GRANT app_assistant_view_owner TO <migrator>")?;
+    let with_the_role = migrate_as_documented_migrator(&format!("ALTER ROLE <migrator> NOINHERIT; {grant}")).await?;
+    with_the_role.assert_successful();
     Ok(())
 }

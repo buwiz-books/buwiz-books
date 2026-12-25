@@ -6,7 +6,6 @@ use serde_json::json;
 use super::workspaces::current_workspace;
 use crate::assistant::periods::Calendar;
 use crate::assistant::tmp::{Operation, TokenKind, books_registry, needs_approval};
-use crate::assistant::tokens::range_limit;
 use crate::models::{User, WorkspacePolicy};
 
 #[derive(Serialize)]
@@ -31,7 +30,7 @@ impl<'a> From<&'a Operation> for OperationPreview<'a> {
                 };
                 let mut config=json!({"control":control,"min":u8::from(p.required),"max":1,"repeatable":false});
                 if p.kind==TokenKind::Period{
-                    config["period"]=json!({"modes":["month","quarter","date","ranges"],"max_ranges":range_limit(&operation.id),"max_days":operation.limits.max_days});
+                    config["period"]=json!({"modes":["month","quarter","date","ranges"],"max_ranges":operation.limits.max_ranges,"max_days":operation.limits.max_days});
                 }
                 (p.name.clone(),config)
             }).collect(),
@@ -55,7 +54,7 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
     }
 
     let operations: Vec<_> = books_registry()
-        .previews_for_role(current.role)
+        .fillable_for_role(current.role)
         .map(OperationPreview::from)
         .collect();
     Ok(Json(json!({

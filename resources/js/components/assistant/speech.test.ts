@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     clampVoiceRate,
     firstSpokenLine,
+    listAvailableVoices,
     listen,
     speakFirstLine,
     speechSupport,
     startConversation,
     stopAllSpeech,
+    voiceStatus,
     type Recognition,
 } from './speech';
 
@@ -126,6 +128,18 @@ describe('F12.2 conversation mode (auto-send, barge-in, stop always wins)', () =
         expect(onSend).toHaveBeenCalledWith('Show Cash in Bank for December');
     });
 
+    it('says whether the microphone is open, also right after a question was sent', () => {
+        const listening = { error: '', notice: '', listening: true, autoSend: true };
+        expect(voiceStatus(listening)).toContain('pauses auto-send');
+        expect(voiceStatus({ ...listening, autoSend: false })).toBe('Listening…');
+        expect(voiceStatus({ ...listening, notice: 'Sent to Books resolver.' })).toBe(
+            'Sent to Books resolver. Listening…',
+        );
+        const stopped = { ...listening, listening: false };
+        expect(voiceStatus({ ...stopped, notice: 'Sent to Books resolver.' })).toBe('Microphone off');
+        expect(voiceStatus({ ...stopped, error: 'Microphone blocked.' })).toBe('Microphone blocked.');
+    });
+
     it('enforces Stop always wins during pause countdown and ignores late speech', () => {
         vi.useFakeTimers();
         const { Speech, sessions } = createMockSpeechClass();
@@ -225,6 +239,48 @@ describe('F12.3 first-line read-aloud and voice/rate preferences', () => {
         expect(cancel).toHaveBeenCalled();
     });
 
+    it('ends the reading that another one replaces, and stops only its own', () => {
+        const cancel = vi.fn();
+        const speaker = {
+            getVoices: () => [{ voiceURI: 'local', lang: 'en-US', localService: true }],
+            cancel,
+            speak: vi.fn(),
+        } as unknown as SpeechSynthesis;
+        const read = (text: string, onEnd: () => void) =>
+            speakFirstLine(
+                text,
+                { voiceURI: '', rate: 1 },
+                {
+                    speaker,
+                    Utterance: class {} as unknown as new (text: string) => SpeechSynthesisUtterance,
+                    onEnd,
+                },
+            );
+        const first = vi.fn(),
+            second = vi.fn(),
+            third = vi.fn();
+        const a = read('Answer A', first);
+        const b = read('Answer B', second);
+        expect(first).toHaveBeenCalledTimes(1);
+
+        cancel.mockClear();
+        a.stop();
+        expect(cancel).not.toHaveBeenCalled();
+        expect(second).not.toHaveBeenCalled();
+
+        stopAllSpeech(speaker);
+        expect(second).toHaveBeenCalledTimes(1);
+        cancel.mockClear();
+        b.stop();
+        expect(cancel).not.toHaveBeenCalled();
+
+        read('Answer C', third).stop();
+        stopAllSpeech(speaker);
+        expect(third).not.toHaveBeenCalled();
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(second).toHaveBeenCalledTimes(1);
+    });
+
     it('never falls back to a remote voice when Default local voice is selected', () => {
         const speak = vi.fn();
         const remoteVoice = {
@@ -256,6 +312,37 @@ describe('F12.3 first-line read-aloud and voice/rate preferences', () => {
         );
         expect(speak).not.toHaveBeenCalled();
         expect(handle.spoken).toBe('');
+        expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers and uses only voices on this device', () => {
+        const voice = (voiceURI: string, lang: string, localService: boolean) =>
+            ({ voiceURI, name: voiceURI, lang, localService }) as SpeechSynthesisVoice;
+        const online = voice('online', 'en-US', false);
+        const spanish = voice('spanish', 'es-ES', true);
+        const english = voice('english', 'en-US', true);
+        const speak = vi.fn();
+        const speakerWith = (voices: SpeechSynthesisVoice[]) =>
+            ({ getVoices: () => voices, cancel: vi.fn(), speak }) as unknown as SpeechSynthesis;
+        expect(listAvailableVoices(speakerWith([online, spanish, english]))).toEqual([english, spanish]);
+
+        const onError = vi.fn();
+        const read = (voices: SpeechSynthesisVoice[]) =>
+            speakFirstLine(
+                'Cash: PHP 10.00',
+                { voiceURI: 'online', rate: 1 },
+                {
+                    speaker: speakerWith(voices),
+                    Utterance: class {} as unknown as new (text: string) => SpeechSynthesisUtterance,
+                    onError,
+                },
+            );
+        read([online, english]);
+        expect(speak.mock.lastCall?.[0].voice).toBe(english);
+        expect(onError).not.toHaveBeenCalled();
+        speak.mockClear();
+        read([online]);
+        expect(speak).not.toHaveBeenCalled();
         expect(onError).toHaveBeenCalledTimes(1);
     });
 
