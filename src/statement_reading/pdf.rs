@@ -989,7 +989,13 @@ mod tests {
         }
         std::fs::rename(&scratch, &path).unwrap();
         // macOS checks a new program on its first run, which can outlast the time limit of the command under test.
-        let _ = std::process::Command::new(&path).output();
+        // Linux refuses the start while a process that another test is starting still holds the new file open.
+        while std::process::Command::new(&path)
+            .output()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::ExecutableFileBusy)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         path.to_string_lossy().into_owned()
     }
 
