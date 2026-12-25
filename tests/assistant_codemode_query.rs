@@ -383,6 +383,20 @@ async fn codemode_query_validates_currency_mode_period_cap_and_rejects_raw_sql_f
         .await;
     resp.assert_status(422);
 
+    // A change in balance by month must name account types that increase on the same side (422)
+    let mixed_balances_plan = json!({
+        "dataset": "posted_ledger_lines",
+        "measure": "balance_change",
+        "group_by": ["month"],
+        "limit": 10
+    });
+    let resp_mixed = app
+        .post(ACTIVITY_PATH)
+        .acting_as(&user)
+        .json(operation_payload(period.clone(), mixed_balances_plan))
+        .await;
+    resp_mixed.assert_status(422);
+
     // Period > 366 days must fail closed (422)
     let huge_period = json!({"mode": "ranges", "ranges": [{"from": "2024-01-01", "to": "2026-12-31"}]});
     let ok_plan = json!({

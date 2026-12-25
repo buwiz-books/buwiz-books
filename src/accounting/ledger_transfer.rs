@@ -2018,9 +2018,7 @@ impl LedgerTransferService {
         }
 
         // Two imports of one file run one after the other, so the second one finds the entries of the first.
-        let _: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
-            .scalar()
-            .await?;
+        lock_workspace_no_key_update(ws_id).await?;
 
         let lookups = WorkspaceLookups::load(ws_id).await?;
         let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));

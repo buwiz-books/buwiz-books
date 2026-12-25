@@ -1738,8 +1738,8 @@ fn lines_named(descriptions: &[&str]) -> Vec<ExtractedLine> {
 
 const HELD_FOR_WATER: &str = "Another read of this file already added a line with this date and amount to \
                               Reconciliation Bridge Bank, 2025-11-01 to 2025-11-30: \"Water bill\". It was not added \
-                              again. If this is a different line, add it with Import Statement CSV on the page of the \
-                              reconciliation.";
+                              again. If this is a different line, open the reconciliation that you \
+                              are adding lines to and add it there with Import Statement CSV.";
 
 #[laravel::test]
 async fn a_line_that_two_reads_spell_differently_is_added_once(app: Application) -> laravel::Result<()> {

@@ -100,6 +100,29 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
         let saved = send("accounts", account.clone()).await;
         saved.assert_status(201);
         let saved = saved.json()["account"]["id"].as_str().expect("an account").to_string();
+        let comments = format!("accounts/{saved}/comments");
+        for (path, body, status, message) in [
+            (
+                "periods/reopen".to_string(),
+                json!({ "reason": "Late bill" }),
+                422,
+                "No period is currently closed",
+            ),
+            (
+                format!("accounts/{id}/comments"),
+                json!({ "body": "Paid in cash" }),
+                404,
+                "Category not found",
+            ),
+        ] {
+            let refused = send(&path, body).await;
+            assert_eq!(refused.status(), status, "{path}: {}", refused.text());
+            assert_eq!(refused.json()["message"], message);
+            refused.assert_nothing_reported();
+        }
+        send("periods/close", json!({ "closed_through": "2026-01-31" }))
+            .await
+            .assert_status(200);
         let change =
             async |path: &str, body: Value| app.put(format!("/w/carwash/{path}")).acting_as(&owner).json(body).await;
         for (field, value, message) in [
@@ -127,6 +150,27 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
         }
 
         let mut answers = Vec::new();
+        database
+            .batch(
+                "CREATE FUNCTION refuse_rule() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RAISE EXCEPTION 'duplicate key' USING ERRCODE = 'unique_violation'; END $$;
+                 CREATE TRIGGER refuse_rule BEFORE INSERT ON business_rules
+                 FOR EACH ROW EXECUTE FUNCTION refuse_rule()",
+            )
+            .await?;
+        let rule = json!({
+            "name": "Soap",
+            "priority": 10,
+            "ast": {
+                "schema_version": 1,
+                "evaluator_version": 1,
+                "normalizer_version": 1,
+                "condition": { "all": [{ "field": "direction", "op": "eq", "value": "outflow" }] },
+                "actions": [{ "family": "assign_category", "target_account_id": saved }],
+            },
+            "idempotency_key": "rule-1",
+        });
+        answers.push(("rules", send("rules", rule).await));
         // The import looks at the parent after it has read the other accounts, so only this column goes away.
         let under_a_parent = json!({ "rows": [{ "account_number": "60960", "name": "Brush", "account_type": "expense",
                                                "parent_id": saved }] });
@@ -145,6 +189,9 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
             "category_mappings",
             "ingestion_envelopes",
             "ingestion_compatibility_modes",
+            "account_comments",
+            "activity_logs",
+            "rule_feedback_events",
         ] {
             database
                 .batch(&format!("ALTER TABLE {table} RENAME TO {table}_away"))
@@ -187,6 +234,9 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
             ("ingestion/reconciliation-commits", staged_reconciliation),
             (&upload_account, json!({ "financial_account_id": id })),
             ("ingestion/compatibility/mode", json!({ "mode": "shadow_staging" })),
+            ("periods/close", json!({ "closed_through": "2026-02-28" })),
+            ("periods/reopen", json!({ "reason": "Late bill" })),
+            (&comments, json!({ "body": "Paid in cash" })),
         ] {
             answers.push((path, send(path, body).await));
         }
@@ -206,6 +256,19 @@ async fn a_database_failure_is_a_server_error_and_a_refusal_keeps_its_reason(_ap
             .acting_as(&owner)
             .await;
         answers.push(("a deleted account", deleted));
+        let deleted = app
+            .delete(format!("/w/carwash/{comments}/{id}"))
+            .acting_as(&owner)
+            .await;
+        answers.push(("a deleted comment", deleted));
+        for path in [&comments, &format!("rule-feedback-groups/{}", "a".repeat(64))] {
+            let read = app
+                .get(format!("/w/carwash/{path}"))
+                .acting_as(&owner)
+                .header("Accept", "application/json")
+                .await;
+            answers.push(("a read", read));
+        }
         let exported = app
             .get("/w/carwash/transactions/export.csv")
             .acting_as(&owner)

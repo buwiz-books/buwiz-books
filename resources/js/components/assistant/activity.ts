@@ -247,7 +247,15 @@ export type BreakdownMetric = Extract<Metric, { operation: typeof breakdown }>;
 export type RankingMetric = Extract<Metric, { operation: typeof largestExpense | typeof largestJournal }>;
 export type StandardMetric = Extract<Metric, { operation: typeof account | typeof category | typeof profitAndLoss }>;
 
-export const queryPlanMeasure = z.enum(['net_activity', 'total_debit', 'total_credit', 'line_count', 'journal_count']);
+export const queryPlanMeasure = z.enum([
+    'net_income',
+    'balance_change',
+    'net_activity',
+    'total_debit',
+    'total_credit',
+    'line_count',
+    'journal_count',
+]);
 export type QueryPlanMeasure = z.infer<typeof queryPlanMeasure>;
 
 export const queryPlanDimension = z.enum([

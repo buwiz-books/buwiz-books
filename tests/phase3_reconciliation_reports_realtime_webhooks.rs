@@ -12,10 +12,10 @@ use laravel::time::{Timestamp, civil::Date};
 use serde_json::json;
 
 use app::accounting::{
-    CanonicalSubtype, CoaPreset, CreateFinancialAccountInput, CreateJournalInput, CreateReconciliationInput,
-    FinancialAccountService, JournalLineInput, JournalService, ReconciliationService, ReportService,
-    StatementLineInput, TaxExportService, TransactionKind, UpdateFinancialAccountInput, apply_coa_preset,
-    seed_ph_bir_tax_codes,
+    AmendJournalInput, CanonicalSubtype, CoaPreset, CreateFinancialAccountInput, CreateJournalInput,
+    CreateReconciliationInput, FinancialAccountService, JournalLineInput, JournalService, ReconciliationService,
+    ReportService, StatementLineInput, TaxExportService, TransactionKind, UpdateFinancialAccountInput,
+    apply_coa_preset, seed_ph_bir_tax_codes,
 };
 use app::events::JournalPosted;
 use app::jobs::DeliverWebhookJob;
@@ -350,6 +350,63 @@ async fn reconciliation_clearing_exclusivity_split_sign_guard_ignore_and_finaliz
         // Reopen reconciliation -> allows voiding/amending again
         let reopened = ReconciliationService::reopen(ws_id, user_id, rec.id, "Fix duplicate entry").await?;
         assert_eq!(reopened.status, "in_progress");
+
+        let other_income_id = account_id_by_number(ws_id, "40200").await?;
+        JournalService::void_journal(ws_id, user_id, j1.header.id).await?;
+        let line = |account_id, debit: &str, credit: &str| JournalLineInput {
+            account_id,
+            description: None,
+            debit: d(debit),
+            credit: d(credit),
+            party_id: None,
+            tax_code_id: None,
+            dimension_id: None,
+        };
+        let amended = JournalService::amend_journal(
+            ws_id,
+            "PHP",
+            user_id,
+            j2.header.id,
+            AmendJournalInput {
+                amendment_date: dt("2026-02-05"),
+                reason: "Wrong category".into(),
+                replacement: Some(CreateJournalInput {
+                    entry_date: dt("2026-02-05"),
+                    transaction_type: TransactionKind::Journal,
+                    description: "Deposit 2a".into(),
+                    reference: None,
+                    currency_code: "PHP".into(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines: vec![line(bank_id, "600", "0"), line(other_income_id, "0", "600")],
+                }),
+            },
+        )
+        .await?;
+        let replacement = amended.replacement.expect("a replacement");
+
+        // The voided entry no longer counts, and the amended one is still cleared through its replacement.
+        let detail = ReconciliationService::get_detail(ws_id, rec.id).await?;
+        assert_eq!(detail.cleared_balance, d("1000"));
+        assert_eq!(detail.uncleared_total, d("-200"));
+        let split: std::collections::HashSet<Uuid> = detail
+            .matches
+            .iter()
+            .filter(|m| m.statement_line_id == stmt_lines[1].id)
+            .map(|m| m.journal_line_id)
+            .collect();
+        assert_eq!(split, [replacement.lines[0].id, jl3].into());
+        assert!(ReconciliationService::finalize(ws_id, user_id, rec.id).await.is_err());
+
+        let right = post_bank(dt("2026-02-02"), "Deposit 1".into(), d("1000"), d("0"), sales_id).await?;
+        ReconciliationService::match_statement_line(ws_id, user_id, rec.id, stmt_lines[0].id, vec![right.lines[0].id])
+            .await?;
+        let finished = ReconciliationService::finalize(ws_id, user_id, rec.id).await?;
+        assert_eq!(finished.cleared_balance, Some(d("2000")));
+        assert_eq!(finished.uncleared_total, Some(d("-200")));
+        let void_replacement = JournalService::void_journal(ws_id, user_id, replacement.header.id).await;
+        assert!(void_replacement.is_err(), "the replacement is cleared in the finalized reconciliation");
 
         Ok(())
     })

@@ -18,10 +18,9 @@ use crate::accounting::{
     TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput, parse_csv_strings, parse_csv_uuids,
     parse_optional_date, parse_optional_decimal as parse_query_decimal, parse_strict_decimal,
 };
-use crate::batch_item;
 use crate::http::handlers::ledger_batch::MAX_BATCH_TRANSACTIONS;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
-use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
+use crate::http::json::{is_inertia, refused, saved, wants_inertia_or_html};
 use crate::models::{Account, Dimension, Party, TaxCode, User, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 
@@ -1123,7 +1122,11 @@ fn map_domain_err<T>(res: laravel::Result<T>) -> laravel::Result<T> {
     match res {
         Ok(v) => Ok(v),
         Err(err) => {
-            let msg = batch_item::refusal_message(err)?;
+            let err = refused(err);
+            if err.status() != StatusCode::UNPROCESSABLE_ENTITY {
+                return Err(err);
+            }
+            let msg = err.to_string();
             if msg.contains("not found") {
                 laravel::abort!(404, "{msg}");
             }
@@ -1133,7 +1136,7 @@ fn map_domain_err<T>(res: laravel::Result<T>) -> laravel::Result<T> {
             {
                 laravel::abort!(409, "{msg}");
             }
-            laravel::abort!(422, "{msg}");
+            Err(err)
         }
     }
 }

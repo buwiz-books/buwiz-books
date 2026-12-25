@@ -1,9 +1,12 @@
+use laravel::db::DatabaseError;
 use laravel::errors::Errors;
 use laravel::http::{IntoResponse, Redirect, Request, Response, StatusCode, header};
 use laravel::rate_limit::TooManyAttempts;
 use laravel::validation::InvalidInput;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use crate::batch_item::refusal_message;
 
 pub(crate) const JSON_CONTENT_TYPE_MESSAGE: &str = "JSON request bodies require Content-Type: application/json";
 
@@ -100,6 +103,17 @@ pub(crate) fn return_refused_saves_to_form(errors: &mut Errors) {
             .with_errors(InvalidInput::new().with("form", refusal(error)))
             .into_response()
     });
+}
+
+/// The answer to a refused request. An error that already has a status keeps it, such as the freeze of a migration.
+pub(crate) fn refused(error: laravel::Error) -> laravel::Error {
+    if error.status() != StatusCode::INTERNAL_SERVER_ERROR && !error.is::<DatabaseError>() {
+        return error;
+    }
+    match refusal_message(error) {
+        Ok(message) => laravel::abort_with(StatusCode::UNPROCESSABLE_ENTITY, message),
+        Err(failure) => failure,
+    }
 }
 
 fn refusal(error: &laravel::Error) -> String {

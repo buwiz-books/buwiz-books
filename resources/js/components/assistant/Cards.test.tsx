@@ -5,6 +5,7 @@ import {
     cardActionRequest,
     cardForMetric,
     metric,
+    queryResultSchema,
     workflowPlanRequest,
     workflowResult,
     type QueryResult,
@@ -671,6 +672,21 @@ describe('Human review', () => {
         expect(html.match(/258,500\.00/g)).toHaveLength(2);
         expect(html).toContain('JE-000010');
         expect(html).toContain(`/w/manila-trading/transactions/${jId}`);
+
+        const row = {
+            group_keys: ['1'],
+            group_labels: ['Makati'],
+            measure_value: '-1234.50',
+            total_debit: '1234.50',
+            total_credit: '0.00',
+            net_activity: '1234.50',
+            line_count: 1,
+            journal_count: 1,
+        };
+        for (const measure of ['net_income', 'balance_change'] as const) {
+            expect(render({ measure, rows: [row] })).toContain('-₱1,234.50');
+            expect(queryResultSchema.shape.measure.parse(measure)).toBe(measure);
+        }
 
         const none = { account_types: [], transaction_types: [], account_filter_count: 0, dimension_filter_count: 0 };
         expect(html).not.toContain('Filters');

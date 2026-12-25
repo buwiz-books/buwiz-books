@@ -170,6 +170,45 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     taxes: 'Taxes',
 };
 
+/** The subtypes that the templates, the reports and the demo use beside the ones to choose from. */
+export const TEMPLATE_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
+    // Asset
+    cash: 'Cash',
+    petty_cash: 'Petty Cash',
+    cash_and_bank: 'Cash & Bank',
+    cash_equivalents: 'Cash Equivalents',
+    e_wallet: 'E-Wallet',
+    bank: 'Bank',
+    checking: 'Checking Account',
+    savings: 'Savings Account',
+    money_market: 'Money Market Account',
+    accounts_receivable: 'Accounts Receivable',
+    prepaid_expense: 'Prepaid Expense',
+    fixed_asset: 'Fixed Asset',
+    accumulated_depreciation: 'Accumulated Depreciation',
+    intangible_asset: 'Intangible Asset',
+    investment: 'Investment',
+    // Liability
+    credit_card: 'Credit Card',
+    short_term_loan: 'Short-Term Loan',
+    // Equity
+    owner_equity: 'Owner Equity',
+    owner_draw: "Owner's Draw",
+    // Income
+    sales: 'Sales',
+    service_revenue: 'Service Revenue',
+    exempt_sales: 'VAT-Exempt Sales',
+    interest_income: 'Interest Income',
+    fx_gain: 'Foreign Exchange Gain',
+    // Expenses
+    cogs: 'Cost of Goods Sold',
+    operating_expense: 'Operating Expense',
+    rent: 'Rent',
+    utilities: 'Utilities',
+    depreciation: 'Depreciation',
+    fx_loss: 'Foreign Exchange Loss',
+};
+
 export interface SubtypeOption {
     value: AccountSubtype;
     label: string;
@@ -179,9 +218,17 @@ export function subtypeOptionsForType(type: AccountType): SubtypeOption[] {
     return SUBTYPES_BY_TYPE[type].map((value) => ({ value, label: SUBTYPE_LABELS[value] }));
 }
 
+/** An import can bring a subtype of its own, which is shown in words. */
 export function subtypeLabel(subtype: string | null | undefined): string {
     if (!subtype) return '';
-    return SUBTYPE_LABELS[subtype as AccountSubtype] ?? subtype;
+    return (
+        SUBTYPE_LABELS[subtype as AccountSubtype] ??
+        TEMPLATE_SUBTYPE_LABELS[subtype] ??
+        subtype
+            .split('_')
+            .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+            .join(' ')
+    );
 }
 
 export const SUBTYPE_OPTIONS_BY_TYPE: Record<AccountType, SubtypeOption[]> = Object.fromEntries(

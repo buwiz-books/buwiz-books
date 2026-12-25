@@ -38,7 +38,7 @@ describe('editing a category', () => {
         expect(tag(html, nameInput)).not.toContain('disabled=""');
         expect(tag(html, deactivateButton)).not.toContain('disabled=""');
         expect(html).toContain('Parent Category');
-        expect(html).toContain('>utilities<');
+        expect(html).toContain('>Utilities<');
     });
 
     it('keeps the name and the parent of a system category', () => {

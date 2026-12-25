@@ -370,6 +370,33 @@ describe('Assistant', () => {
         ]);
     });
 
+    it('offers the change in balance only by account or account type', async () => {
+        await open();
+        await press('Explore ledger');
+        const select = (label: string) => document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
+        const offered = (label: string) =>
+            [...select(label).options].filter((option) => !option.disabled).map((option) => option.value);
+        const choose = (label: string, value: string) =>
+            act(async () => {
+                select(label).value = value;
+                select(label).dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        const everyGroup = offered('Query group by');
+        expect(everyGroup).toContain('month');
+
+        await choose('Query group by', 'month');
+        expect(offered('Query measure')).not.toContain('balance_change');
+        for (const group of ['account', 'account_type']) {
+            await choose('Query group by', group);
+            expect(offered('Query measure')).toContain('balance_change');
+        }
+
+        await choose('Query measure', 'balance_change');
+        expect(offered('Query group by')).toEqual(['account_type', 'account']);
+        await choose('Query measure', 'net_activity');
+        expect(offered('Query group by')).toEqual(everyGroup);
+    });
+
     it('offers no Check Books when no released read can start from a picker', async () => {
         const operations = contract.released.operations.filter((op) => op.id === 'analysis.compare');
         await open({ released: { ...contract.released, operations } });

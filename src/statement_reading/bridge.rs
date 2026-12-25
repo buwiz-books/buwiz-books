@@ -836,8 +836,8 @@ impl OtherImport {
             }
             Some(text) => format!(
                 "Another read of this file already added a line with this date and amount to {place}: \"{text}\". \
-                 It was not added again. If this is a different line, add it with Import Statement CSV on the page of \
-                 the reconciliation."
+                 It was not added again. If this is a different line, open the reconciliation that you are adding \
+                 lines to and add it there with Import Statement CSV."
             ),
         }
     }

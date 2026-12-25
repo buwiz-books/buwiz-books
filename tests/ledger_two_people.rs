@@ -478,6 +478,38 @@ async fn a_category_is_mapped_while_a_colleague_changes_the_accounts_of_the_busi
 }
 
 #[laravel::test]
+async fn journals_are_imported_while_a_colleague_adds_a_party(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |mut books| {
+        let ws_id = books.ws_id;
+        let add_party = format!(
+            "BEGIN;
+             INSERT INTO parties (id, workspace_id, name, party_type)
+             VALUES (gen_random_uuid(), '{ws_id}', 'Meralco', 'vendor')"
+        );
+        books.colleague.batch(&add_party).await?;
+        let row = |number: i32, category: &str, debit: &str, credit: &str| {
+            json!({
+                "row": number, "reference_number": "J-1", "date": "2026-12-01", "category_number": category,
+                "debit": debit, "credit": credit, "memo": "Electric bill",
+            })
+        };
+        let rows = [row(1, "60400", "2500", "0"), row(2, "10200", "0", "2500")];
+        let import = books
+            .app
+            .post("/w/two-people-co/transactions/import/journals/commit")
+            .acting_as(&books.owner)
+            .json(json!({ "date_format": "YYYY-MM-DD", "post": true, "rows": rows }));
+        let imported = tokio::time::timeout(std::time::Duration::from_secs(20), async { import.await }).await;
+        books.colleague.batch("COMMIT").await?;
+        let imported = imported.expect("the import does not wait for the colleague");
+        imported.assert_status(200);
+        assert_eq!(imported.json()["imported"], 1, "{}", imported.text());
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
 async fn accounts_added_during_a_change_of_the_functional_currency_follow_it(_app: Application) -> laravel::Result<()> {
     in_own_database(async |mut books| {
         let ws_id = books.ws_id;

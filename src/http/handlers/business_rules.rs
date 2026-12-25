@@ -1,5 +1,5 @@
 use laravel::auth::{Auth, Authorizable};
-use laravel::db;
+use laravel::db::{self, DatabaseError};
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
@@ -717,6 +717,10 @@ fn simulation_freshness_str(freshness: SimulationFreshness) -> &'static str {
 }
 
 pub(super) fn business_rule_error_response(err: laravel::Error) -> laravel::Result<Response> {
+    // A database error quotes the SQL. As a 500, it goes to the log and its text stays out of the response.
+    if err.is::<DatabaseError>() {
+        return Err(err);
+    }
     let message = err.to_string();
     let mapped = if message.contains("forbidden") {
         Some((StatusCode::FORBIDDEN, "business_rule_forbidden"))

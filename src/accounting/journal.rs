@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::accounting::exchange_rate::ExchangeRateService;
 use crate::accounting::money::{MONEY_SCALE, normalize_currency};
 use crate::accounting::period_close::PeriodCloseService;
+use crate::accounting::reconciliation::ReconciliationService;
 use crate::accounting::sequences::NumberSequenceService;
 use crate::lock_order;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
@@ -1148,7 +1149,8 @@ impl JournalService {
 
     /// Atomic amend-by-reversal: keeps the original posted, creates & posts an exact reversing
     /// journal (`reverses_journal_id = original.id`), links `original.reversed_by_journal_id`,
-    /// and optionally creates & posts a replacement journal (`replaces_journal_id = original.id`).
+    /// and optionally creates & posts a replacement journal (`replaces_journal_id = original.id`), which takes over
+    /// the matches of the original.
     pub async fn amend_journal(
         workspace_id: Uuid,
         functional_currency: &str,
@@ -1358,10 +1360,13 @@ impl JournalService {
 
             let rep_lines = Self::insert_lines(workspace_id, rep_id, &resolved_rep).await?;
             let rep_header = Self::transition_draft_to_posted(workspace_id, rep_id, actor_user_id).await?;
-            Some(JournalWithLines {
+            let replacement = JournalWithLines {
                 header: rep_header,
                 lines: rep_lines,
-            })
+            };
+            ReconciliationService::move_matches_to_replacement(workspace_id, actor_user_id, &orig_lines, &replacement)
+                .await?;
+            Some(replacement)
         } else {
             None
         };

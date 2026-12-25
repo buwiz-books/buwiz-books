@@ -7,13 +7,14 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::accounting::journal::JournalWithLines;
 use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
 use crate::batch_item;
 use crate::events::{ReconciliationFinalized, ReconciliationUpdated, now_iso8601};
 use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
-use crate::models::{FinancialAccount, Reconciliation, ReconciliationMatch, StatementLine};
+use crate::models::{FinancialAccount, JournalLine, Reconciliation, ReconciliationMatch, StatementLine};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateFinancialAccountInput {
@@ -215,6 +216,35 @@ struct LinkedAccountInfo {
 }
 
 #[derive(db::FromRow)]
+struct MatchToMove {
+    id: Uuid,
+    reconciliation_id: Uuid,
+    statement_line_id: Uuid,
+    journal_line_id: Uuid,
+    statement_end_date: Date,
+    in_foreign_currency: bool,
+    account_id: Uuid,
+    currency_code: String,
+    debit: Decimal,
+    credit: Decimal,
+    foreign_debit: Decimal,
+    foreign_credit: Decimal,
+}
+
+impl MatchToMove {
+    fn fits(&self, line: &JournalLine) -> bool {
+        let same_amount = if self.in_foreign_currency {
+            line.currency_code == self.currency_code
+                && line.foreign_debit == self.foreign_debit
+                && line.foreign_credit == self.foreign_credit
+        } else {
+            line.debit == self.debit && line.credit == self.credit
+        };
+        line.account_id == self.account_id && same_amount
+    }
+}
+
+#[derive(db::FromRow)]
 struct CandidateJournalLine {
     id: Uuid,
     account_id: Uuid,
@@ -225,6 +255,7 @@ struct CandidateJournalLine {
     foreign_credit: Decimal,
     entry_date: Date,
     status: String,
+    is_replaced: bool,
 }
 
 #[derive(db::FromRow)]
@@ -1060,6 +1091,14 @@ impl ReconciliationService {
             ));
         }
 
+        Self::lock_matched_entries(
+            workspace_id,
+            reconciliation_id,
+            Some(statement_line_id),
+            &journal_line_ids,
+        )
+        .await?;
+
         // Release any previous matches on this statement line so re-matching is atomic.
         let replaced_journal_line_ids: Vec<Uuid> = db::query!(
             "DELETE FROM reconciliation_matches
@@ -1082,7 +1121,12 @@ impl ReconciliationService {
         for jl_id in &journal_line_ids {
             let jl: Option<CandidateJournalLine> = db::query!(
                 "SELECT jl.id, jl.account_id, jl.currency_code, jl.debit, jl.credit,
-                        jl.foreign_debit, jl.foreign_credit, jh.entry_date, jh.status
+                        jl.foreign_debit, jl.foreign_credit, jh.entry_date, jh.status,
+                        EXISTS (
+                            SELECT 1 FROM journal_headers successor
+                            WHERE successor.workspace_id = jh.workspace_id
+                              AND successor.replaces_journal_id IN (jh.id, jh.reverses_journal_id)
+                        ) AS is_replaced
                  FROM journal_lines jl
                  INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
                  WHERE jl.id = {jl_id} AND jl.workspace_id = {workspace_id}"
@@ -1097,6 +1141,11 @@ impl ReconciliationService {
             };
             if jl.status != "posted" {
                 return Err(laravel::Error::msg("Only posted journal lines can be reconciled"));
+            }
+            if jl.is_replaced {
+                return Err(laravel::Error::msg(
+                    "This entry was corrected. Match the entry that replaced it.",
+                ));
             }
             if jl.entry_date > rec.statement_end_date {
                 return Err(laravel::Error::msg(format!(
@@ -1191,6 +1240,145 @@ impl ReconciliationService {
         Ok((replaced_journal_line_ids, created))
     }
 
+    /// Locks the entries of these lines in the order of their IDs, so that none is voided or amended before the
+    /// matches are saved.
+    async fn lock_entries(workspace_id: Uuid, journal_line_ids: &[Uuid]) -> laravel::Result<()> {
+        if journal_line_ids.is_empty() {
+            return Ok(());
+        }
+        db::query!(
+            "SELECT id
+             FROM journal_headers
+             WHERE workspace_id = {workspace_id}
+               AND id IN (
+                   SELECT journal_header_id
+                   FROM journal_lines
+                   WHERE workspace_id = {workspace_id} AND id IN ({...journal_line_ids})
+               )
+             ORDER BY id
+             FOR SHARE"
+        )
+        .statement()
+        .await?;
+        Ok(())
+    }
+
+    /// Locks the entries that the reconciliation, or one statement line of it, is matched to, and those of the new lines
+    /// that a match is about to use. The caller holds the lock of the reconciliation, so only a
+    /// correction can still change a match: it moves it to another entry. When that happened during the wait, the locks
+    /// are given back and the entries of now are locked, so that all are locked in the order of their IDs.
+    async fn lock_matched_entries(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        statement_line_id: Option<Uuid>,
+        new_line_ids: &[Uuid],
+    ) -> laravel::Result<()> {
+        let matched_lines = async || -> laravel::Result<Vec<Uuid>> {
+            db::query!(
+                "SELECT journal_line_id
+                 FROM reconciliation_matches
+                 WHERE workspace_id = {workspace_id}
+                   AND reconciliation_id = {reconciliation_id}
+                   AND statement_line_id = COALESCE({statement_line_id}, statement_line_id)
+                 ORDER BY id"
+            )
+            .select_as()
+            .await
+        };
+        for _ in 0..3 {
+            let mut savepoint = db::begin().await?;
+            let unchanged = savepoint
+                .scope(async |_| {
+                    let matched = matched_lines().await?;
+                    Self::lock_entries(workspace_id, &[&matched, new_line_ids].concat()).await?;
+                    Ok(matched_lines().await? == matched)
+                })
+                .await?;
+            if unchanged {
+                return savepoint.commit().await;
+            }
+            savepoint.rollback().await?;
+        }
+        laravel::abort!(
+            409,
+            "Someone else is correcting a matched entry at the same moment. Try again."
+        )
+    }
+
+    /// Moves the matches of an entry to the entry that replaces it. The caller holds the lock of the original entry,
+    /// so no match of it can appear or be released.
+    pub(crate) async fn move_matches_to_replacement(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        original_lines: &[JournalLine],
+        replacement: &JournalWithLines,
+    ) -> laravel::Result<()> {
+        let original_line_ids: Vec<Uuid> = original_lines.iter().map(|line| line.id).collect();
+        let matches: Vec<MatchToMove> = db::query!(
+            "SELECT rm.id, rm.reconciliation_id, rm.statement_line_id, rm.journal_line_id,
+                    r.statement_end_date,
+                    fa.currency_code <> w.functional_currency AS in_foreign_currency,
+                    jl.account_id, jl.currency_code, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
+             FROM reconciliation_matches rm
+             INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
+             INNER JOIN reconciliations r ON r.id = rm.reconciliation_id
+             INNER JOIN financial_accounts fa ON fa.id = r.financial_account_id
+             INNER JOIN workspaces w ON w.id = rm.workspace_id
+             WHERE rm.workspace_id = {workspace_id} AND jl.id IN ({...original_line_ids})
+             ORDER BY jl.line_number"
+        )
+        .select_as()
+        .await?;
+
+        // The second of several equal lines moves to the second equal one. Only then do the others take what is left.
+        let same_lines: Vec<Option<&JournalLine>> = matches
+            .iter()
+            .map(|matched| {
+                let mut equal_lines = original_lines.iter().filter(|line| matched.fits(line));
+                let rank = equal_lines.position(|line| line.id == matched.journal_line_id)?;
+                replacement.lines.iter().filter(|line| matched.fits(line)).nth(rank)
+            })
+            .collect();
+        let mut free_lines: Vec<&JournalLine> = replacement
+            .lines
+            .iter()
+            .filter(|line| !same_lines.iter().flatten().any(|taken| taken.id == line.id))
+            .collect();
+        for (matched, same_line) in matches.into_iter().zip(same_lines) {
+            let fitting = same_line.or_else(|| {
+                let position = free_lines.iter().position(|line| matched.fits(line))?;
+                Some(free_lines.remove(position))
+            });
+            let Some(new_line) = fitting.filter(|_| replacement.header.entry_date <= matched.statement_end_date) else {
+                return Err(laravel::Error::msg(
+                    "This entry is matched in an open reconciliation. Unmatch it first.",
+                ));
+            };
+            let (match_id, new_line_id) = (matched.id, new_line.id);
+            db::query!(
+                "UPDATE reconciliation_matches SET journal_line_id = {new_line_id}
+                 WHERE id = {match_id} AND workspace_id = {workspace_id}"
+            )
+            .update()
+            .await?;
+            Self::log_activity(
+                workspace_id,
+                actor_user_id,
+                matched.reconciliation_id,
+                "reconciliation.match_moved",
+                json!({
+                    "statement_line_id": matched.statement_line_id,
+                    "from_journal_line_id": matched.journal_line_id,
+                    "to_journal_line_id": new_line_id,
+                }),
+            )
+            .await?;
+            let rec = Self::fetch_reconciliation(workspace_id, matched.reconciliation_id).await?;
+            Self::announce_update(&rec, "match_moved").await?;
+        }
+        Ok(())
+    }
+
     pub async fn unmatch_statement_line(
         workspace_id: Uuid,
         actor_user_id: i64,
@@ -1203,6 +1391,7 @@ impl ReconciliationService {
             return Err(laravel::Error::msg("Only in-progress reconciliations can be unmatched"));
         }
 
+        Self::lock_matched_entries(workspace_id, reconciliation_id, Some(statement_line_id), &[]).await?;
         let removed = db::query!(
             "DELETE FROM reconciliation_matches
              WHERE workspace_id = {workspace_id}
@@ -1253,6 +1442,7 @@ impl ReconciliationService {
         }
 
         let removed_matches = if ignored {
+            Self::lock_matched_entries(workspace_id, reconciliation_id, Some(statement_line_id), &[]).await?;
             db::query!(
                 "DELETE FROM reconciliation_matches
                  WHERE workspace_id = {workspace_id}
@@ -1376,6 +1566,27 @@ impl ReconciliationService {
         let acct = Self::fetch_linked_account_info(workspace_id, fa.account_id).await?;
         let ws_currency = Self::fetch_workspace_functional_currency(workspace_id).await?;
         let use_foreign = fa.currency_code != ws_currency;
+
+        Self::lock_matched_entries(workspace_id, reconciliation_id, None, &[]).await?;
+        let end = rec.statement_end_date;
+        let late_entry: Option<(String, Date)> = db::query!(
+            "SELECT jh.entry_number, jh.entry_date
+             FROM reconciliation_matches rm
+             JOIN journal_lines jl ON jl.id = rm.journal_line_id
+             JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             WHERE rm.workspace_id = {workspace_id}
+               AND rm.reconciliation_id = {reconciliation_id}
+               AND jh.entry_date > {end}
+             ORDER BY jh.entry_date, jh.entry_number
+             LIMIT 1"
+        )
+        .select_one_as()
+        .await?;
+        if let Some((number, date)) = late_entry {
+            return Err(laravel::Error::msg(format!(
+                "Entry {number} is dated {date}, after the end of the statement ({end}). Unmatch it first."
+            )));
+        }
 
         let cleared_delta = Self::compute_cleared_delta(
             workspace_id,
@@ -1629,37 +1840,20 @@ impl ReconciliationService {
         fa: &FinancialAccount,
         normal_balance: &str,
         use_foreign: bool,
-        lock_journals: bool,
+        finalizing: bool,
     ) -> laravel::Result<Decimal> {
-        let rows: Vec<ClearedLineRow> = if lock_journals {
-            db::query!(
-                "SELECT jl.account_id, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit, jh.status
-                 FROM reconciliation_matches rm
-                 INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
-                 INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
-                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-                 WHERE rm.workspace_id = {workspace_id}
-                   AND rm.reconciliation_id = {reconciliation_id}
-                   AND sl.is_ignored = FALSE
-                 ORDER BY jh.id
-                 FOR UPDATE OF jh"
-            )
-            .select_as()
-            .await?
-        } else {
-            db::query!(
-                "SELECT jl.account_id, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit, jh.status
-                 FROM reconciliation_matches rm
-                 INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
-                 INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
-                 INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
-                 WHERE rm.workspace_id = {workspace_id}
-                   AND rm.reconciliation_id = {reconciliation_id}
-                   AND sl.is_ignored = FALSE"
-            )
-            .select_as()
-            .await?
-        };
+        let rows: Vec<ClearedLineRow> = db::query!(
+            "SELECT jl.account_id, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit, jh.status
+             FROM reconciliation_matches rm
+             INNER JOIN statement_lines sl ON sl.id = rm.statement_line_id
+             INNER JOIN journal_lines jl ON jl.id = rm.journal_line_id
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             WHERE rm.workspace_id = {workspace_id}
+               AND rm.reconciliation_id = {reconciliation_id}
+               AND sl.is_ignored = FALSE"
+        )
+        .select_as()
+        .await?;
 
         let mut total = Decimal::from(0);
         for row in rows {
@@ -1669,7 +1863,7 @@ impl ReconciliationService {
                 ));
             }
             if row.status != "posted" {
-                if !lock_journals {
+                if !finalizing {
                     continue;
                 }
                 return Err(laravel::Error::msg(
@@ -1712,7 +1906,15 @@ impl ReconciliationService {
                    AND jl.currency_code = {ccy}
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {as_of}
-                   AND rm.id IS NULL"
+                   AND rm.id IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.reverses_journal_id
+                   )"
             )
             .select_as()
             .await?
@@ -1726,7 +1928,15 @@ impl ReconciliationService {
                    AND jl.account_id = {account_id}
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {as_of}
-                   AND rm.id IS NULL"
+                   AND rm.id IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.reverses_journal_id
+                   )"
             )
             .select_as()
             .await?
@@ -2216,6 +2426,7 @@ impl ReconciliationService {
         PeriodCloseService::assert_date_open(workspace_id, new_start).await?;
         PeriodCloseService::assert_date_open(workspace_id, new_end).await?;
 
+        Self::lock_matched_entries(workspace_id, reconciliation_id, None, &[]).await?;
         let later_matches: i64 = db::query!(
             "SELECT COUNT(*)::bigint
              FROM reconciliation_matches rm
@@ -2690,6 +2901,9 @@ impl ReconciliationService {
                 .map(|s| (s.statement_line_id, s.journal_line_id))
                 .collect()
         };
+
+        let target_line_ids: Vec<Uuid> = target_pairs.iter().map(|(_, journal_id)| *journal_id).collect();
+        Self::lock_entries(workspace_id, &target_line_ids).await?;
 
         let mut created_matches = Vec::new();
         let mut skipped_count = 0usize;
