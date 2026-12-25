@@ -1527,7 +1527,13 @@ impl ReferenceResolver {
                 } else {
                     (Vec::new(), exact, BTreeSet::new())
                 };
-                let name = if path.is_empty() { similar } else { path.clone() };
+                // "6110 Insurance" can be the last part of 6110, also when another account is called "Insurance".
+                let last_part_only = !numbers.is_empty() && !key.contains(':');
+                let name = if path.is_empty() || last_part_only {
+                    similar
+                } else {
+                    path.clone()
+                };
                 if let Some(account) = numbered {
                     for ids in numbers.into_iter().chain([name]) {
                         if !ids.contains(&account) {
@@ -1592,7 +1598,10 @@ impl ReferenceResolver {
     fn accounts_named(&self, matches: impl Fn(&str) -> bool) -> BTreeSet<Uuid> {
         self.account_names
             .iter()
-            .filter(|(name, _)| matches(&name.split(':').map(str::trim).collect::<Vec<_>>().join(":")))
+            .filter(|(name, _)| {
+                let parts = name.split(':').map(|part| self.without_account_number(part.trim()).1);
+                matches(&parts.collect::<Vec<_>>().join(":"))
+            })
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect()
     }
@@ -4022,6 +4031,58 @@ mod tests {
             json!({"account": "6210 Utilities:6110 Electric"}),
             json!({"account": "100 Main Street:Rent"}),
             json!({"account": "6110", "account_name": "Shop:Electric"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_chart_can_write_the_numbers_in_its_names() {
+        let [utilities, electric, water] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[
+            (utilities, "6100", "6100 · Utilities"),
+            (electric, "6110", "6100 · Utilities:6110 · Electric"),
+            (water, "6120", "6100 · Utilities:6120 · Water"),
+        ]);
+        for (fields, target) in [
+            (json!({"account": "6100 · Utilities:6110 · Electric"}), electric),
+            (json!({"account": "6110 · Electric"}), electric),
+            (json!({"account": "Utilities:Water"}), water),
+            (json!({"account": "Utilities"}), utilities),
+            (json!({"account_number": "6110", "account": "Electric"}), electric),
+        ] {
+            assert_eq!(account_of(&resolver, fields.clone()), Ok(Some(target)), "{fields}");
+        }
+        for fields in [
+            json!({"account_number": "6110", "account": "Utilities:Water"}),
+            json!({"account_number": "6110", "account": "Water"}),
+            json!({"account": "6110 · Water"}),
+            json!({"account": "Electric"}),
+        ] {
+            assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_last_part_is_not_the_account_with_that_full_name() {
+        let [insurance, auto] = std::array::from_fn(|_| str::uuid());
+        let resolver = resolver(&[(insurance, "6300", "Insurance"), (auto, "6110", "Auto:Insurance")]);
+        for (account, target) in [
+            ("6110 · Insurance", auto),
+            ("6300 · Insurance", insurance),
+            ("Insurance", insurance),
+            ("Auto:Insurance", auto),
+        ] {
+            assert_eq!(
+                account_of(&resolver, json!({"account": account})),
+                Ok(Some(target)),
+                "{account}"
+            );
+        }
+        for fields in [
+            json!({"account": "6300 Auto:Insurance"}),
+            json!({"account_number": "6300", "account": "Auto:Insurance"}),
+            json!({"account_number": "6110", "account": "Insurance"}),
         ] {
             assert!(account_of(&resolver, fields.clone()).is_err(), "{fields}");
         }
