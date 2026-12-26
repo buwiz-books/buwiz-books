@@ -1,6 +1,6 @@
 use app::ai::providers::{self, ProviderTarget};
 use app::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, AiTool, AiToolCall, DecisionRequest, RequestBudget};
-use app::models::{AiCapabilities, AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
+use app::models::{AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
 use app::statement_reading::STATEMENT_EXTRACTION;
 use app::tenancy::with_admin_context;
 use laravel::db;
@@ -865,6 +865,7 @@ async fn systemone_service_prefixes_build_versioned_decision_and_model_endpoints
             supports_json_schema: true,
             max_http_attempts: 3,
             budget: None,
+            attempts: Default::default(),
         };
         let pattern_prefix = base_url.trim_start_matches("https://");
         let decision_pattern = format!("{pattern_prefix}/v1/systemone");
@@ -1210,6 +1211,7 @@ async fn a_gemini_key_refused_as_a_bad_request_counts_as_a_bad_key(app: Applicat
             supports_json_schema: true,
             max_http_attempts: 1,
             budget: Some(&budget),
+            attempts: Default::default(),
         };
         let reply = providers::complete(&target, &AiRequest::new("Plan.").text("Hi")).await;
         assert_eq!(reply.unwrap_err().class(), error);
@@ -1271,11 +1273,9 @@ async fn a_model_is_only_chosen_for_work_its_provider_can_do(app: Application) -
 
     let ai = Ai::for_workspace(ws_id, None);
     assert!(ai.has_candidate(STATEMENT_EXTRACTION).await?);
-    assert!(AiCapabilities::for_workspace(ws_id).await?.vision);
     set_default(ws_id, "vision", &[snap]).await?;
     assert!(!ai.has_candidate(STATEMENT_EXTRACTION).await?);
-    assert!(!AiCapabilities::for_workspace(ws_id).await?.vision);
     set_default(ws_id, "vision", &[snap, savant]).await?;
-    assert!(AiCapabilities::for_workspace(ws_id).await?.vision);
+    assert!(ai.has_candidate(STATEMENT_EXTRACTION).await?);
     Ok(())
 }

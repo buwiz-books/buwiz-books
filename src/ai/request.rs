@@ -2,7 +2,13 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+/// A short name for one version of a prompt.
+pub(crate) fn fingerprint(prompt: &str) -> String {
+    hex::encode(&Sha256::digest(prompt)[..8])
+}
 
 #[derive(Clone, Debug)]
 pub enum Part {
@@ -187,6 +193,17 @@ impl AiRequest {
             }),
             _ => false,
         })
+    }
+
+    /// Changes with our own prompt, output schema and tools, and with nothing that a user wrote.
+    pub(crate) fn fingerprint(&self) -> String {
+        let schema = self.schema.as_ref().map(|schema| (&schema.name, &schema.schema));
+        let tools: Vec<_> = self
+            .tools
+            .iter()
+            .map(|tool| (&tool.name, &tool.description, &tool.parameters))
+            .collect();
+        fingerprint(&json!([self.system, schema, tools]).to_string())
     }
 
     /// The system prompt with the schema spelled out, for providers or servers without native

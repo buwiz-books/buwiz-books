@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use laravel::config::app::Environment;
+use laravel::db;
 use laravel::http::client::{self, Backoff, PendingRequest, Response, StreamedResponse};
 use laravel::prelude::*;
 use laravel::stream::StreamExt;
@@ -102,6 +103,35 @@ impl RequestBudget {
     }
 }
 
+/// Counts the HTTP requests of one call, and stops it at what is left of the monthly request cap.
+/// Clones share the count, so it is still there when the call is dropped at its deadline.
+#[derive(Clone, Debug, Default)]
+pub struct HttpAttempts {
+    sent: Arc<AtomicU32>,
+    limit: Option<u32>,
+}
+
+impl HttpAttempts {
+    pub fn up_to(limit: Option<u32>) -> Self {
+        Self {
+            sent: Arc::default(),
+            limit,
+        }
+    }
+
+    pub fn sent(&self) -> u32 {
+        self.sent.load(Ordering::Acquire)
+    }
+
+    fn may_send(&self) -> bool {
+        self.limit.is_none_or(|limit| self.sent() < limit)
+    }
+
+    fn record(&self) {
+        self.sent.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 /// Everything an adapter needs for one call. The caller decrypts the key before the call.
 pub struct ProviderTarget<'a> {
     pub kind: AiProviderKind,
@@ -113,6 +143,7 @@ pub struct ProviderTarget<'a> {
     pub max_http_attempts: u32,
     /// Optional shared attempt + deadline budget across retries, schema fallback, repair, and model fallback.
     pub budget: Option<&'a RequestBudget>,
+    pub attempts: HttpAttempts,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -315,25 +346,37 @@ pub(crate) async fn send(
     timeout: std::time::Duration,
     max_bytes: usize,
 ) -> Result<Vec<u8>, AiError> {
+    // The reply can take minutes, and an open transaction would keep its locks for that long.
+    if matches!(db::in_transaction(), Ok(true)) {
+        laravel::report(laravel::Error::msg(
+            "an AI provider call was refused because a database transaction is open",
+        ));
+        return Err(AiError::InTransaction);
+    }
     let request = match guard_base_url(target).await? {
         Some(checked) => pin_to_checked_addrs(request, &checked),
         None => request,
     };
+    if !target.attempts.may_send() {
+        return Err(AiError::Budget);
+    }
     let max_attempts = target.max_http_attempts;
     let failed_attempts = Arc::new(AtomicU32::new(0));
     let (request, limit) = if let Some(budget) = target.budget {
         let remaining = budget.try_consume_http_attempt()?;
         let limit = timeout.min(remaining);
-        // Bounded retries belong to the gateway: each send needs a fresh usage reservation.
+        // Bounded retries belong to the gateway, which reserves a call for each send.
         (request.timeout(limit).ensure_successful(), limit)
     } else {
         let failed_attempts = Arc::clone(&failed_attempts);
+        let attempts = target.attempts.clone();
         let request = request
             .timeout(timeout)
             .retry(max_attempts, Backoff::exponential(250.milliseconds()))
             .retry_when(move |error, _attempt| {
                 let attempts_left = failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 < max_attempts;
-                attempts_left
+                let again = attempts_left
+                    && attempts.may_send()
                     && match error {
                         client::Error::Connection(_) => true,
                         client::Error::Status(response) => {
@@ -341,7 +384,11 @@ pub(crate) async fn send(
                             status == 429 || status >= 500
                         }
                         _ => false,
-                    }
+                    };
+                if again {
+                    attempts.record();
+                }
+                again
             });
         (request, timeout * 2)
     };
@@ -351,12 +398,14 @@ pub(crate) async fn send(
     let exchange = tokio::time::timeout_at(deadline.into(), async {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
+            target.attempts.record();
             let response = request.clone().total_timeout(remaining).stream().await?;
             let body = read_body(response, max_bytes).await;
             let broke_off = matches!(body, Err(AiError::Unreachable | AiError::Timeout));
             if !broke_off
                 || target.budget.is_some()
                 || failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 >= max_attempts
+                || !target.attempts.may_send()
             {
                 return Ok::<_, client::Error>(body);
             }

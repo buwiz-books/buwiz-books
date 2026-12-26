@@ -78,6 +78,16 @@ export function aiErrorText(error: string | null | undefined, from: 'connection-
     return AI_ERROR_MESSAGES[error ?? 'provider'] ?? AI_ERROR_MESSAGES.provider;
 }
 
+export function monthUsageText({ requests, known_cost_usd, calls_without_cost }: AiSettingsPayload['usage']): string {
+    const cost = Number(known_cost_usd).toLocaleString('en-US', {
+        style: 'currency',
+        currency: 'USD',
+        maximumFractionDigits: 4,
+    });
+    const count = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
+    return `This month: ${count(requests, 'request')}. Known cost: ${cost}. No known cost: ${count(calls_without_cost, 'call')}.`;
+}
+
 /** Whether the provider of this model can do the work. The server refuses a chain with a model that can't. */
 function serves(model: AiModelItem | undefined, capability: AiCapability): boolean {
     return model?.servable_capabilities?.includes(capability) ?? true;
@@ -793,7 +803,10 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 description="Optional. AI calls stop for the rest of the month once a limit is hit."
             >
                 <form onSubmit={(event) => void saveBudget(event)} className="grid gap-4 px-6 py-4 sm:grid-cols-3">
-                    <Field label="Budget (USD)" hint="Only models with prices count toward this.">
+                    <Field
+                        label="Budget (USD)"
+                        hint="While a budget is set, Books does not call a model without both token prices."
+                    >
                         <input
                             className={INPUT}
                             inputMode="decimal"
@@ -802,7 +815,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                             onChange={(event) => setBudget({ ...budget, usd: event.target.value })}
                         />
                     </Field>
-                    <Field label="Request cap" hint="Every call counts, including failed ones.">
+                    <Field label="Request cap" hint="Every try counts, including failed ones.">
                         <input
                             className={INPUT}
                             inputMode="numeric"
@@ -816,6 +829,9 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                             Save limits
                         </button>
                     </div>
+                    <p className="text-xs text-slate-500 sm:col-span-3 dark:text-slate-400">
+                        {monthUsageText(settings.usage)}
+                    </p>
                 </form>
             </Card>
 

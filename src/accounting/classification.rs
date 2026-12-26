@@ -20,6 +20,10 @@ pub const BANK_IMPORT_CLASSIFICATION_STRUCTURED: AiTask = AiTask {
     capability: AiCapability::Text,
 };
 pub const MAX_ROWS_PER_DECISION: usize = 25;
+/// How large one decision request may get. Each row repeats the whole chart of accounts: 25 rows were 73 KB with 22
+/// accounts, 0.6 MB with 200 and 1.4 MB with 500. This is about 64,000 tokens at 4 bytes for a token, which leaves room
+/// for the answer in a context of 128,000 tokens.
+const MAX_DECISION_BYTES: usize = 256 * 1024;
 pub const CONFIDENCE_THRESHOLD: f64 = 0.90;
 pub const MINIMUM_TOP_TWO_MARGIN: f64 = 0.10;
 pub const NO_CONFIDENT_MATCH: &str = "no_confident_match";
@@ -205,12 +209,34 @@ fn question_name(row: usize) -> String {
     format!("row_{row}")
 }
 
+const DECISION_QUESTION: &str = "Choose the offset account for bank import row {row}. This is a {direction}; the chosen account is the {side} counterpart. Use no_confident_match unless the evidence is clear.";
+
+/// How many of the next rows go into one decision request.
+fn rows_in_decision(
+    rows: &[BankImportClassificationRow],
+    criteria: &[(String, Option<typesafe_sdk::JsonContent>)],
+) -> usize {
+    let most = rows.len().min(MAX_ROWS_PER_DECISION);
+    let sizes = rows[..most].iter().map(|row| {
+        let request = decision_request(std::slice::from_ref(row), criteria);
+        json!([request.state, request.questions]).to_string().len()
+    });
+    let mut total = 0;
+    let fitting = sizes
+        .take_while(|size| {
+            total += size;
+            total <= MAX_DECISION_BYTES
+        })
+        .count();
+    fitting.max(1)
+}
+
 fn decision_request(
     rows: &[BankImportClassificationRow],
     criteria: &[(String, Option<typesafe_sdk::JsonContent>)],
 ) -> DecisionRequest {
     let state = rows.iter().map(row_state).collect::<Vec<_>>();
-    let mut request = DecisionRequest::new(state);
+    let mut request = DecisionRequest::new(state).prompt(DECISION_QUESTION);
     for row in rows {
         let (direction, side) = if row.is_inflow {
             ("bank inflow", "credit")
@@ -220,10 +246,10 @@ fn decision_request(
         request = request.question(
             question_name(row.row),
             Question::choice(
-                format!(
-                    "Choose the offset account for bank import row {}. This is a {direction}; the chosen account is the {side} counterpart. Use no_confident_match unless the evidence is clear.",
-                    row.row
-                ),
+                DECISION_QUESTION
+                    .replace("{row}", &row.row.to_string())
+                    .replace("{direction}", direction)
+                    .replace("{side}", side),
                 criteria.iter().cloned(),
             ),
         );
@@ -503,7 +529,7 @@ fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
     BankImportCategorySuggestion::unavailable(reason, message)
 }
 
-/// One way to ask the AI for the chunks of a file. A missing model or a switch that is off stops it at once. A refused
+/// One way to ask the AI for the chunks of a file. A missing model, a missing price or a switch that is off stops it at once. A refused
 /// key can belong to a fallback model that only one chunk needed, so it must be refused for two chunks in a row.
 #[derive(Default)]
 struct AskPath {
@@ -518,7 +544,12 @@ impl AskPath {
         } else {
             0
         };
-        if self.refused_in_a_row >= 2 || matches!(error, Some(AiError::Unconfigured(_) | AiError::TurnedOff)) {
+        if self.refused_in_a_row >= 2
+            || matches!(
+                error,
+                Some(AiError::Unconfigured(_) | AiError::TurnedOff | AiError::NoPrice)
+            )
+        {
             self.stopped = error.cloned();
         }
     }
@@ -530,6 +561,7 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
         AiError::KeyUnreadable => "the server could not read the stored key",
         AiError::Truncated => "the reply was cut off",
         AiError::Refused => "the model declined",
+        AiError::NoPrice => "a money limit is set and the models have no prices",
         other => other.class(),
     };
     (
@@ -537,6 +569,7 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
             AiError::Unconfigured(_) => "ai_unconfigured",
             AiError::TurnedOff => "ai_turned_off",
             AiError::Budget => "budget_exhausted",
+            AiError::NoPrice => "ai_no_price",
             AiError::Auth => "provider_auth",
             AiError::KeyUnreadable => "provider_key_unreadable",
             AiError::RateLimited => "provider_rate_limited",
@@ -547,7 +580,7 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
             AiError::Truncated => "reply_cut_off",
             AiError::Refused => "reply_refused",
             AiError::Unsupported => "unsupported_provider",
-            AiError::Provider(_) => "provider_error",
+            AiError::Provider(_) | AiError::InTransaction => "provider_error",
         },
         format!("AI classification is unavailable ({cause}); validation remains unchanged."),
     )
@@ -595,7 +628,15 @@ pub async fn classify_bank_import_rows(
     let mut decision_path = AskPath::default();
     let mut structured_path = AskPath::default();
 
-    for chunk in rows.chunks(MAX_ROWS_PER_DECISION) {
+    let mut waiting = rows;
+    while !waiting.is_empty() {
+        let count = if decision_path.stopped.is_some() {
+            waiting.len().min(MAX_ROWS_PER_DECISION)
+        } else {
+            rows_in_decision(waiting, &criteria)
+        };
+        let (chunk, rest) = waiting.split_at(count);
+        waiting = rest;
         if ai.out_of_time() {
             suggestions.extend(chunk.iter().map(|row| (row.row, out_of_time_suggestion())));
             continue;
@@ -681,4 +722,39 @@ pub async fn classify_bank_import_rows(
     }
 
     suggestions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_chart_of_accounts_gets_fewer_rows_in_one_request() {
+        let rows: Vec<_> = (1..=30)
+            .map(|row| BankImportClassificationRow {
+                row,
+                entry_date: "2026-12-10".to_string(),
+                amount: "1250.00".to_string(),
+                is_inflow: false,
+                description: "Card payment to a supplier of office goods".to_string(),
+                reference: Some("CHK-2041".to_string()),
+                party: None,
+            })
+            .collect();
+        let size = |rows: &[BankImportClassificationRow], criteria: &[_]| {
+            let request = decision_request(rows, criteria);
+            json!([request.state, request.questions]).to_string().len()
+        };
+        for (accounts, expected) in [(22, 25), (200, 11), (500, 4), (5000, 1)] {
+            let criteria: Vec<_> = (1..=accounts)
+                .map(|number| {
+                    let text = format!("{number} · Office supplies and expenses — type expense, subtype operating_expense, normal balance debit");
+                    (format!("acct_{number:03}"), Some(text.into()))
+                })
+                .collect();
+            let count = rows_in_decision(&rows, &criteria);
+            assert_eq!(count, expected);
+            assert!(count == 1 || size(&rows[..count], &criteria) <= MAX_DECISION_BYTES);
+        }
+    }
 }
