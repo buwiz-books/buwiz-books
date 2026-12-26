@@ -237,12 +237,11 @@ fn read_currency(printed: &[Option<&str>]) -> StatementExtraction {
 fn a_currency_is_read_from_its_code_or_from_a_sign_that_only_it_has() {
     for (printed, code) in [
         (" php ", "PHP"),
-        ("PHP - Philippine Peso", "PHP"),
-        ("USD (US Dollar)", "USD"),
+        ("PHP (₱)", "PHP"),
         ("USD $", "USD"),
         ("US$", "USD"),
-        ("Php (Philippine Peso)", "PHP"),
-        ("TRY - Turkish Lira", "TRY"),
+        ("Php", "PHP"),
+        ("TRY", "TRY"),
         ("₱", "PHP"),
         ("€", "EUR"),
     ] {
@@ -276,7 +275,10 @@ fn an_unclear_currency_is_left_to_the_person() {
         "TRY / USD",
         "Usd / PHP",
         "Philippine Peso / USD",
-        "USD (US Dollar) and Euro",
+        "PHP - Philippine Peso",
+        "PHP - US Dollar",
+        "USD (US Dollar) or Euro",
+        "USD (₱)",
         "ALL ACCOUNTS",
     ] {
         let result = read_currency(&[Some(printed)]);

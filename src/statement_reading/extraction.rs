@@ -439,39 +439,23 @@ const CURRENCY_SIGNS: [(char, &str); 6] = [
     ('฿', "THB"),
 ];
 
-/// The currency of a text that names exactly one: an ISO code, also with its name or sign after it, "US$", or a sign
-/// that only one currency has. Any other text gives none, and the person chooses.
+/// The currency of a text that is an ISO code, a sign that only one currency has, or both. Any other text, also one with
+/// a name, can mean another or a second currency, so it gives none and the person chooses.
 fn currency_code_in(printed: &str) -> Option<String> {
     if let Ok(code) = normalize_currency(printed) {
         return Some(code);
     }
-    if printed == "US$" {
+    if ["US$", "USD $", "USD ($)"].contains(&printed) {
         return Some("USD".to_string());
     }
-    let own_sign = |code: &str| {
-        CURRENCY_SIGNS
-            .iter()
-            .find(|(_, own)| *own == code)
-            .map(|(sign, _)| *sign)
-    };
-    if let Some((_, code)) = CURRENCY_SIGNS.iter().find(|(sign, _)| printed == sign.to_string()) {
-        return Some(code.to_string());
-    }
-
-    let (word, rest) = printed.split_at_checked(3)?;
-    let code = normalize_currency(word)
-        .ok()
-        .filter(|code| word == code || word == "Php")?;
-    let rest = rest.trim();
-    // "ALL ACCOUNTS" starts with a code too, but goes on with a word.
-    let describes_code = rest.starts_with(|c: char| !c.is_alphanumeric())
-        && rest.chars().all(|c| {
-            c.is_alphabetic() || " ()-–".contains(c) || Some(c) == own_sign(&code) || (c == '$' && code == "USD")
+    CURRENCY_SIGNS
+        .iter()
+        .find(|(sign, code)| {
+            [format!("{sign}"), format!("{code} {sign}"), format!("{code} ({sign})")]
+                .iter()
+                .any(|text| text == printed)
         })
-        && !rest
-            .split(|c: char| !c.is_alphabetic())
-            .any(|word| normalize_currency(word).is_ok() || word.eq_ignore_ascii_case("and"));
-    describes_code.then_some(code)
+        .map(|(_, code)| code.to_string())
 }
 
 fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Date)>) {
