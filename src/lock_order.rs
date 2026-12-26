@@ -27,6 +27,9 @@
 //! the meantime, and closing the books waits. An import that posts its entries takes both of their number sequences
 //! before its first row, so only what needs a number of the same kind waits for it.
 //!
+//! The reservation of an AI call takes the token `ai-usage:{workspace}` after the connection and the model, in a short
+//! transaction of its own that locks nothing else. No other writer takes it.
+//!
 //! Rows of `reconciliation_matches` come after the entries they refer to: every writer that adds, moves or deletes them
 //! locks those entries first, in the order of their IDs. A match, its release and the ignoring of a statement line do so
 //! `FOR SHARE`, after the reconciliation (a match also after its statement line). So do the finalization of a

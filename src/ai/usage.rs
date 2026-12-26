@@ -37,7 +37,7 @@ pub enum ReservationOutcome {
     Busy,
 }
 
-/// How long a reservation waits for a lock. A normal reservation holds the workspace for a few milliseconds.
+/// How long a reservation waits for a lock. A normal reservation holds the `ai-usage` token for a few milliseconds.
 const LOCK_WAIT: &str = "3s";
 
 fn waited_too_long(error: &laravel::Error) -> bool {
@@ -51,8 +51,9 @@ fn waited_too_long(error: &laravel::Error) -> bool {
 /// is already at the workspace's request cap or dollar budget. The cap counts HTTP requests, so
 /// a call that was sent three times uses three.
 ///
-/// The workspace row is locked only for the short count-and-insert transaction. Provider calls
-/// happen after that transaction commits; a `reserved` row left behind by cancellation or process
+/// Reservations of one workspace wait for each other with the `ai-usage` token, only for the short
+/// count-and-insert transaction. They do not lock the workspace row, so an import that holds it does not hold
+/// them up. Provider calls happen after that transaction commits; a `reserved` row left behind by cancellation or process
 /// failure remains counted, because recovery cannot prove the provider was not called.
 pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<ReservationOutcome> {
     let id = str::uuid();
@@ -90,8 +91,9 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         let (Some(kind), Some(model_name)) = (kind, model_name) else {
             return Ok(ReservationOutcome::ModelGone);
         };
-        let _workspace: Option<Uuid> = db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR UPDATE")
-            .scalar()
+        let lock_key = format!("ai-usage:{workspace_id}");
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+            .statement()
             .await?;
         let reserved_at: String = db::query!("SELECT clock_timestamp()::text")
             .scalar()
