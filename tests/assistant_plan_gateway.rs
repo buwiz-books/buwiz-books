@@ -207,7 +207,7 @@ async fn assistant_plan_uses_strict_schema_task_override_and_records_usage(app: 
     let default_model = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
     let planner_model = model(ws_id, conn, "gpt-4.1-nano", json!(["text"])).await?;
     set_default(ws_id, "text", &[default_model]).await?;
-    set_task_override(ws_id, ASSISTANT_PLAN.name, &[planner_model]).await?;
+    set_task_override(ws_id, ASSISTANT_PLAN.name.as_str(), &[planner_model]).await?;
 
     let http = client::fake()
         .with("api.openai.com/v1/chat/completions", openai_reply(valid_propose_json()))
@@ -260,7 +260,7 @@ async fn savant_plans_partial_inputs_with_low_effort_and_the_same_schema_budget(
     let ws_id = workspace(&app, "plan-savant").await?;
     let conn = connection(ws_id, "subq", None, true).await?;
     let savant = model(ws_id, conn, "subq-savant-1.4", json!(["text"])).await?;
-    set_task_override(ws_id, ASSISTANT_PLAN.name, &[savant]).await?;
+    set_task_override(ws_id, ASSISTANT_PLAN.name.as_str(), &[savant]).await?;
     let partial = r#"{"kind":"propose","operation":"ledger.account_activity","hints":[{"field":"account","source":"question","text":"Cash in Bank"}],"unused":[]}"#;
     let http = client::fake()
         .with("api.subq.ai/v1/chat/completions", openai_reply(partial))

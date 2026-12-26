@@ -2,7 +2,7 @@ use super::{
     BusinessRuleVersion, EvaluationContext, RuleOrigin, RuleRowInput, RuleVersion, SimulationItemRow, evaluate_rules,
     output_effect_json, parse_origin, parse_rule_ast, simulation_input_row_json,
 };
-use crate::ai::{Ai, AiRequest, AiTask};
+use crate::ai::{Ai, AiRequest, AiTask, AiTaskName};
 use crate::models::AiCapability;
 use crate::models::Workspace;
 use laravel::db;
@@ -94,7 +94,7 @@ pub fn explanation_request(snapshot: &Value) -> AiRequest {
 
 pub async fn explain(ws: Uuid, actor: i64, snapshot: &Value) -> laravel::Result<Value> {
     let task = AiTask {
-        name: "rule_scan",
+        name: AiTaskName::RuleScan,
         capability: AiCapability::Text,
     };
     let result = Ai::for_workspace(ws, Some(actor))

@@ -19,6 +19,15 @@ const model = (id: string, servable?: AiCapability[]): AiModelItem => ({
     enabled: true,
 });
 const settings: AiSettingsPayload = {
+    switches: [
+        {
+            name: 'chat',
+            on: true,
+            models: { first: ['Main · writer'], fallbacks: ['Main · second'] },
+            picture_models: { first: [], fallbacks: [] },
+        },
+        { name: 'statements', on: true, models: { first: [], fallbacks: [] } },
+    ],
     connections: [
         {
             id: 'conn',
@@ -143,5 +152,50 @@ describe('A model whose provider cannot do the work', () => {
             ['/w/demo/ai/defaults/embeddings', { model_ids: ['embedder'] }],
             ['/w/demo/ai/tasks/assistant_plan', { model_ids: ['writer'] }],
         ]);
+    });
+});
+
+describe('What AI may do', () => {
+    const control = (id: string) => document.querySelector(`[role="switch"][aria-labelledby="ai-switch-${id}"]`)!;
+    const detail = (id: string) => document.getElementById(control(id).getAttribute('aria-describedby')!)!.textContent;
+
+    it('says what each job sends and to which models', () => {
+        expect(document.getElementById('ai-switch-chat')!.textContent).toBe('Chat');
+        expect(detail('chat')).toContain('To: Main · writer. If that fails: Main · second');
+        expect(detail('chat')).toContain('No model is set for pictures.');
+        expect(detail('statements')).toContain('No model is set, so Books sends nothing yet.');
+    });
+
+    it('saves on flip, takes one change at a time and keeps what was saved', async () => {
+        const saving = Promise.withResolvers<Response>();
+        vi.mocked(fetch).mockReturnValueOnce(saving.promise);
+        await press(control('chat'));
+        expect(control('chat').getAttribute('aria-checked')).toBe('false');
+        expect(detail('chat')).toBe('Off. Books sends nothing for this job.');
+        expect(vi.mocked(fetch).mock.lastCall).toMatchObject([
+            '/w/demo/ai/switches/chat',
+            { method: 'PUT', body: '{"on":false}' },
+        ]);
+
+        const calls = vi.mocked(fetch).mock.calls.length;
+        await press(control('statements'));
+        expect(control('statements').getAttribute('aria-checked')).toBe('true');
+        expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
+
+        const switches = settings.switches.map((item) => ({ ...item, on: item.name !== 'chat' }));
+        await act(async () => saving.resolve(Response.json({ ...settings, switches })));
+        expect(control('chat').getAttribute('aria-checked')).toBe('false');
+        expect(control('chat').getAttribute('aria-disabled')).toBe('false');
+    });
+
+    it('goes back when the change is not saved', async () => {
+        for (const failure of [
+            () => Promise.resolve(Response.json({ message: 'No access.' }, { status: 403 })),
+            () => Promise.reject(new TypeError('offline')),
+        ]) {
+            vi.mocked(fetch).mockImplementationOnce(failure);
+            await press(control('chat'));
+            expect(control('chat').getAttribute('aria-checked')).toBe('true');
+        }
     });
 });

@@ -538,6 +538,7 @@ describe('Thread ownership', () => {
     const general = 'The AI provider could not answer. Try again.';
     it.each([
         ['unconfigured', 'Ask an admin to set a default text model in AI settings.'],
+        ['turned_off', 'AI chat is turned off for this workspace. Guided chat still works.'],
         ['auth', 'Ask an admin to check the AI connection.'],
         [
             'key_unreadable',
@@ -557,7 +558,14 @@ describe('Thread ownership', () => {
         using post = vi.spyOn(globalThis, 'fetch');
         post.mockResolvedValueOnce(Response.json({ error }));
         const asked = enqueue({ ...newThread(1), draft: 'Hi' }, available);
-        expect(await ask('demo', asked, new AbortController().signal)).toEqual({ error: text });
+        const off = error === 'turned_off';
+        const reply = await ask('demo', asked, new AbortController().signal);
+        const setup = { unconfigured: 'text', turned_off: 'turned_off' }[error];
+        expect(reply).toEqual({ error: text, setup, fallback: off || undefined });
+        const done = finish(asked, asked.queue[0], reply);
+        expect(readControl(done, done.messages[0], ['ledger.account_activity'])).toBe(
+            off ? 'Use guided chat' : undefined,
+        );
     });
 
     it('marks every free chat answer as not verified, and no Books answer', () => {

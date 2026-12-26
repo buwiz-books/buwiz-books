@@ -39,7 +39,7 @@ pub async fn update(
         laravel::abort!(422, "Choose at most 10 models for a task override.");
     }
     let ws_id = admin.ws_id;
-    let task_name = spec.name;
+    let task_name = spec.name.as_str();
     let capability = spec.capability;
 
     let payload = admin

@@ -1276,12 +1276,15 @@ export interface StatementExtractionResponse {
     status: StatementExtractionStatus;
     reconciliation_id: string | null;
     extraction: StatementExtraction | null;
+    error?: string | null;
 }
 
 export interface SmartUploadProbeResult {
     extraction_id: string | null;
     extraction: StatementExtraction | null;
     extraction_reused: boolean;
+    /** Why AI does not read this file, as an AI error class. */
+    extraction_error?: string | null;
     detected_financial_account_id: string | null;
     detected_financial_account_name: string | null;
     detected_year: number | null;

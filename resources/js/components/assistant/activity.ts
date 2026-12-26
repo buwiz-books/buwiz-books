@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { workspacePath } from '@/types/books';
 import { getJsonHeaders } from '@/lib/csrf';
 import { extractErrorMessage } from '@/lib/errorMessage';
-import { aiRefusal, refusal as refusalOf } from './api';
+import { aiRefusal, aiSetup, refusal as refusalOf } from './api';
 import { appliedValues, maxActions, type AppliedView, type GuidedAction, type GuidedDraft, type Tag } from './tokens';
 import { evidenceKind, fittingEntries, type TmpOperation } from './operations';
 
@@ -955,7 +955,8 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     const result = data?.result;
     if (response.status === 403 || result?.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
-    if (result?.kind === 'unavailable') return { error: unavailable(result), fallback: true };
+    if (result?.kind === 'unavailable')
+        return { error: unavailable(result), fallback: true, setup: aiSetup(result.reason ?? '') };
     if (!result) {
         const unsupported = unsupportedOperationEnvelope.safeParse(raw);
         if (

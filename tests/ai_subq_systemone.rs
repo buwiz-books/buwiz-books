@@ -1,5 +1,5 @@
 use app::ai::providers::{self, ProviderTarget};
-use app::ai::{Ai, AiError, AiRequest, AiTask, AiTool, AiToolCall, DecisionRequest, RequestBudget};
+use app::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, AiTool, AiToolCall, DecisionRequest, RequestBudget};
 use app::models::{AiCapabilities, AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
 use app::statement_reading::STATEMENT_EXTRACTION;
 use app::tenancy::with_admin_context;
@@ -15,11 +15,11 @@ use typesafe_sdk::Question;
 
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 const TEXT_TASK: AiTask = AiTask {
-    name: "assistant_tools",
+    name: AiTaskName::WorkspaceAssistant,
     capability: AiCapability::Text,
 };
 const DECIDE_TASK: AiTask = AiTask {
-    name: "transaction_decision",
+    name: AiTaskName::BankImportClassification,
     capability: AiCapability::Decision,
 };
 

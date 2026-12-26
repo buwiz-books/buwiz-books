@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScanLine } from 'lucide-react';
 import { postWorkspaceJson } from '@/components/review/api';
+import { AiModelMissing, AiTurnedOff } from '@/components/shared/AiNotice';
 import { formatMoney } from '@/lib/money';
 import { button, field, listText, muted, nameOf, surface } from './presentation';
 import type { RuleIndexResponse } from './types';
@@ -268,9 +269,16 @@ export function Scan({ slug, data }: Props) {
                             )}
                             {ai?.error && (
                                 <p>
-                                    {ai.error === 'unconfigured'
-                                        ? 'Choose a text model in AI settings first.'
-                                        : `AI explanation unavailable (${ai.error.replaceAll('_', ' ')}). The rule result above still applies.`}
+                                    {ai.error === 'unconfigured' ? (
+                                        <AiModelMissing />
+                                    ) : ai.error === 'turned_off' ? (
+                                        <AiTurnedOff>
+                                            AI notes are turned off for this workspace. The rule result above still
+                                            applies.
+                                        </AiTurnedOff>
+                                    ) : (
+                                        `AI explanation unavailable (${ai.error.replaceAll('_', ' ')}). The rule result above still applies.`
+                                    )}
                                 </p>
                             )}
                         </div>
