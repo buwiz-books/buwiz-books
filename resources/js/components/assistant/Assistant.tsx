@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
 import { periodLabel } from '@/lib/businessYear';
-import { canDraftJournals, workspacePath, type WorkspaceRole } from '@/types/books';
+import { canDraftJournals, canManageWorkspace, workspacePath, type WorkspaceRole } from '@/types/books';
 import { BooksCard, RememberCard, ReviewCard, WorkflowChecklist } from './Cards';
 import {
     approveMemory,
@@ -60,6 +60,7 @@ import {
     type SavedThreadSummary,
 } from './persistence';
 import { draftApproval } from './catalog';
+import { AiModelMissing, AiTurnedOff } from '@/components/shared/AiNotice';
 import {
     changed,
     editableField,
@@ -117,6 +118,7 @@ import {
     queryReply,
     questionLimit,
     readControl,
+    shownError,
     readStatus,
     removeSaved,
     reopenRead,
@@ -397,7 +399,17 @@ function Conversation({
                         )}
                         {message.workflow && <WorkflowChecklist workflow={message.workflow} />}
                         {message.error ? (
-                            <p className="text-amber-700 dark:text-amber-300">{message.error}</p>
+                            <p className="text-amber-700 dark:text-amber-300">
+                                {message.setup === 'turned_off' ? (
+                                    <AiTurnedOff onOpen={navigate}>
+                                        {shownError(message, catalog.runnable, false)}
+                                    </AiTurnedOff>
+                                ) : message.setup ? (
+                                    <AiModelMissing model={message.setup} onOpen={navigate} />
+                                ) : (
+                                    message.error
+                                )}
+                            </p>
                         ) : message.queryResult ? (
                             <BooksCard
                                 card={{ type: 'QueryResult', result: message.queryResult }}
@@ -854,7 +866,8 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const stale = thread.items.find((item) => changed(item, available.get(item.id)));
     const picked = thread.items.find((item) => item.id === inspected);
     const latest = available.get(inspected);
-    const lastError = thread.messages.at(-1)?.error;
+    const last = thread.messages.at(-1);
+    const lastError = last && shownError(last, runnable, canManageWorkspace(role));
 
     useLayoutEffect(() => {
         if (!expanded) input.current?.scrollTo(0, 0);

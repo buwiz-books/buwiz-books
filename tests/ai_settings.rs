@@ -1389,7 +1389,7 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
         .await
         .assert_status(200);
     let assistant_vision = app::ai::AiTask {
-        name: "workspace_assistant",
+        name: app::ai::AiTaskName::WorkspaceAssistant,
         capability: app::models::AiCapability::Vision,
     };
     assert!(

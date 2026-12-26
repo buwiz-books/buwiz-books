@@ -1,7 +1,18 @@
 import { parseReply, withoutUnfinishedCard, type Card } from './catalog';
 import { getJsonHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
-import { aiRefusal, aiFailed, changed, editableField, refusal, snapshot, type ContextItem, type Snapshot } from './api';
+import {
+    aiRefusal,
+    aiFailed,
+    aiSetup,
+    changed,
+    editableField,
+    refusal,
+    snapshot,
+    type AiSetup,
+    type ContextItem,
+    type Snapshot,
+} from './api';
 import { startsFromPicker, type Calendar, type TmpOperation } from './operations';
 import type { AppliedView, GuidedDraft, Tag } from './tokens';
 import {
@@ -103,6 +114,7 @@ interface Reply {
     decision?: string;
     model?: string;
     error?: string;
+    setup?: AiSetup;
 }
 
 export interface Thread {
@@ -568,9 +580,14 @@ export function cancelWorkflowTurn(thread: Thread, turn: Turn): Thread {
     });
 }
 
+/** Why a message has no answer, for this person: with the way on that they really have. */
+export function shownError({ error, setup }: Message, runnable: string[], managesAi: boolean) {
+    if (setup === 'turned_off') return runnable.length ? `${error} Guided chat still works.` : error;
+    return setup && managesAi ? `Choose a ${setup} model in AI settings.` : error;
+}
+
 export function readControl(thread: Thread, message: Message, runnable: string[]) {
     if (
-        !thread.reference ||
         !thread.messages.includes(message) ||
         !runnable.length ||
         thread.queue.length ||
@@ -581,7 +598,8 @@ export function readControl(thread: Thread, message: Message, runnable: string[]
     )
         return;
     const { activity, request, readings } = message;
-    if ((activity ?? request)?.thread !== thread.reference) return;
+    const asked = (activity ?? request)?.thread;
+    if (asked ? asked !== thread.reference : !message.fallback) return;
     if (readings?.length && readings.every((r) => editRead(r) !== undefined && runnable.includes(r.operation)))
         return 'Edit';
     if (activity && !activity.draft.actions.every((a) => runnable.includes(a.operation))) return;
@@ -754,5 +772,10 @@ export async function ask(slug: string, thread: Thread, signal: AbortSignal): Pr
     const reply = await response.json();
     if (typeof reply.answer === 'string' && reply.answer.trim())
         return { answer: reply.answer, model: reply.model, truncated: reply.truncated === true };
-    return { error: aiRefusal(reply.error, images.length ? 'vision' : 'text') ?? aiFailed };
+    const model = images.length ? 'vision' : 'text';
+    return {
+        error: aiRefusal(reply.error, model) ?? aiFailed,
+        setup: aiSetup(reply.error, model),
+        fallback: reply.error === 'turned_off' || undefined,
+    };
 }

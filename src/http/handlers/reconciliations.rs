@@ -2489,10 +2489,15 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
     };
 
     if !commit {
-        let pdf_vision_available = content_type == "application/pdf"
-            && crate::ai::Ai::for_workspace(ws_id, None)
-                .has_candidate(crate::statement_reading::STATEMENT_EXTRACTION)
-                .await?;
+        let reading_unavailable = if matches!(content_type, "application/pdf" | "image/png" | "image/jpeg") {
+            crate::ai::Ai::for_workspace(ws_id, None)
+                .ready(crate::statement_reading::STATEMENT_EXTRACTION)
+                .await?
+                .err()
+        } else {
+            None
+        };
+        let pdf_vision_available = content_type == "application/pdf" && reading_unavailable.is_none();
         let prepared_pdf = if pdf_vision_available {
             Some(map_domain_err(prepare_pdf(&bytes).await)?)
         } else {
@@ -2574,6 +2579,7 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
             "extraction_id": extraction_id,
             "extraction": extraction,
             "extraction_reused": extraction_reused,
+            "extraction_error": reading_unavailable.map(|error| error.class()),
             "detected_financial_account_id": detection.detected_financial_account_id,
             "detected_financial_account_name": detection.detected_financial_account_name,
             "detected_year": detection.detected_year,

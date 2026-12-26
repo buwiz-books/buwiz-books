@@ -23,6 +23,7 @@ pub struct WorkspaceExtractionParam {
 struct ExtractionRow {
     status: String,
     result: Option<DbJson<StatementExtraction>>,
+    error: Option<String>,
     reconciliation_id: Option<Uuid>,
 }
 
@@ -43,7 +44,7 @@ pub async fn show(
     let extraction_id = params.id;
     let row = with_workspace_context(ws_id, actor_id, role, async move |_ctx| {
         let row: Option<ExtractionRow> = db::query!(
-            "SELECT status, result, reconciliation_id
+            "SELECT status, result, error, reconciliation_id
              FROM statement_extractions
              WHERE workspace_id = {ws_id} AND id = {extraction_id}"
         )
@@ -63,6 +64,7 @@ pub async fn show(
             "extraction_id": extraction_id,
             "status": row.status,
             "reconciliation_id": row.reconciliation_id,
+            "error": row.error,
             "extraction": row.result.map(|DbJson(extraction)| extraction),
         })),
     ))

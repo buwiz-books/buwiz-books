@@ -22,6 +22,7 @@ import {
     putBack,
     queryReply,
     readControl,
+    shownError,
     readStatus,
     removeSaved,
     replyToRead,
@@ -538,6 +539,7 @@ describe('Thread ownership', () => {
     const general = 'The AI provider could not answer. Try again.';
     it.each([
         ['unconfigured', 'Ask an admin to set a default text model in AI settings.'],
+        ['turned_off', 'AI chat is turned off for this workspace.'],
         ['auth', 'Ask an admin to check the AI connection.'],
         [
             'key_unreadable',
@@ -557,7 +559,35 @@ describe('Thread ownership', () => {
         using post = vi.spyOn(globalThis, 'fetch');
         post.mockResolvedValueOnce(Response.json({ error }));
         const asked = enqueue({ ...newThread(1), draft: 'Hi' }, available);
-        expect(await ask('demo', asked, new AbortController().signal)).toEqual({ error: text });
+        const off = error === 'turned_off';
+        const reply = await ask('demo', asked, new AbortController().signal);
+        const setup = { unconfigured: 'text', turned_off: 'turned_off' }[error];
+        expect(reply).toEqual({ error: text, setup, fallback: off || undefined });
+        const done = finish(asked, asked.queue[0], reply);
+        expect(readControl(done, done.messages[0], ['ledger.account_activity'])).toBe(
+            off ? 'Use guided chat' : undefined,
+        );
+    });
+
+    it('names guided chat only to a person who has it', async () => {
+        using post = vi.spyOn(globalThis, 'fetch');
+        const asked = enqueue({ ...newThread(1), draft: 'Hi' }, available);
+        const refused = async (error: string) => {
+            post.mockResolvedValueOnce(Response.json({ error }));
+            const done = finish(asked, asked.queue[0], await ask('demo', asked, new AbortController().signal));
+            return { done, message: done.messages[0] };
+        };
+        const { done, message } = await refused('turned_off');
+        const off = 'AI chat is turned off for this workspace.';
+        for (const managesAi of [true, false]) {
+            expect(shownError(message, ['ledger.account_activity'], managesAi)).toBe(`${off} Guided chat still works.`);
+            expect(shownError(message, [], managesAi)).toBe(off);
+        }
+        expect(readControl(done, message, [])).toBeUndefined();
+
+        const missing = (await refused('unconfigured')).message;
+        expect(shownError(missing, [], true)).toBe('Choose a text model in AI settings.');
+        expect(shownError(missing, [], false)).toBe('Ask an admin to set a default text model in AI settings.');
     });
 
     it('marks every free chat answer as not verified, and no Books answer', () => {

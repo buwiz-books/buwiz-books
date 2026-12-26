@@ -23,16 +23,16 @@ use super::codemode_query::{
 };
 use super::periods::{Calendar, MAX_DAYS, Period, Range};
 use super::tmp::{Effect, Operation, OutputMode, Parameter, TokenKind, books_registry};
-use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, RequestBudget, parse_json_strict};
 use crate::config::services::Assistant;
 use crate::models::{AiCapability, WorkspaceRole};
 
 pub const ASSISTANT_PLAN: AiTask = AiTask {
-    name: "assistant_plan",
+    name: AiTaskName::AssistantPlan,
     capability: AiCapability::Text,
 };
 pub const ASSISTANT_QUERY_PLAN: AiTask = AiTask {
-    name: "assistant_query_plan",
+    name: AiTaskName::AssistantQueryPlan,
     capability: AiCapability::Text,
 };
 pub const PLAN_MAX_HTTP_ATTEMPTS: u32 = 2;

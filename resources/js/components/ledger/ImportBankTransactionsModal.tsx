@@ -13,7 +13,8 @@ import {
     RefreshCw,
     Upload,
 } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AiModelMissing, AiTurnedOff } from '@/components/shared/AiNotice';
 import { Combobox } from '@/components/ui/Combobox';
 import { Modal } from '@/components/ui/Modal';
 import { getJsonHeaders } from '@/lib/csrf';
@@ -166,10 +167,19 @@ const DATE_FORMATS = [
 ];
 
 /** What to do when the AI cannot suggest a category for any row. */
-const AI_STOPPED: Record<string, string> = {
+const AI_STOPPED: Record<string, ReactNode> = {
     provider_auth:
         'The AI provider refused the API key. Suggestions come back when an admin saves a working key in the AI settings.',
-    ai_unconfigured: 'No AI model is set up for suggestions. An admin can add one in the AI settings.',
+    ai_unconfigured: (
+        <>
+            No AI model is set up for suggestions. <AiModelMissing />
+        </>
+    ),
+    ai_turned_off: (
+        <AiTurnedOff>
+            AI suggestions for categories are turned off for this workspace. The import works as usual.
+        </AiTurnedOff>
+    ),
 };
 
 const SAMPLE_BANK_CSV = [
@@ -467,7 +477,7 @@ function CategorySuggestionCell({
         );
     }
 
-    if (!suggestion) {
+    if (!suggestion || suggestion.reason === 'ai_turned_off') {
         return (
             <div className="min-w-[140px] space-y-0.5">
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -939,12 +949,15 @@ export default function ImportBankTransactionsModal({
         for (const row of editableRows) {
             if (row.aiSuggestionApplied) applied += 1;
             else if (row.aiSuggestion?.status === 'suggested') pending += 1;
-            else if (row.aiSuggestion) explanatory += 1;
+            else if (row.aiSuggestion && row.aiSuggestion.reason !== 'ai_turned_off') explanatory += 1;
         }
         return { pending, applied, explanatory };
     }, [editableRows]);
 
     const aiStopped = editableRows.map((r) => AI_STOPPED[r.aiSuggestion?.reason ?? '']).find(Boolean);
+    const suggestionsOff =
+        editableRows.some((r) => r.aiSuggestion?.reason === 'ai_turned_off') &&
+        aiReviewCounts.pending + aiReviewCounts.applied === 0;
 
     const visibleReviewRows = useMemo(() => {
         if (reviewTab === 'valid') return editableRows.filter((r) => r.valid);
@@ -1395,9 +1408,13 @@ export default function ImportBankTransactionsModal({
                         <div className="flex items-start gap-2 rounded-lg border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-[11px] text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
                             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <p>
-                                AI category suggestions are advisory only. Apply them row by row; unapplied rows keep
-                                the default offset category.
-                                {aiStopped && <span className="mt-1 block font-medium">{aiStopped}</span>}
+                                {!suggestionsOff && (
+                                    <span className="mb-1 block">
+                                        AI category suggestions are advisory only. Apply them row by row; unapplied rows
+                                        keep the default offset category.
+                                    </span>
+                                )}
+                                {aiStopped && <span className="block font-medium">{aiStopped}</span>}
                             </p>
                         </div>
 

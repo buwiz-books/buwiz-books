@@ -24,7 +24,7 @@ use self::extraction::{
 };
 use self::pdf::{PdfText, normalized_bbox, read_text_layer};
 use crate::accounting::reconciliation::FinancialAccountService;
-use crate::ai::{Ai, AiError, AiRequest, AiTask};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName};
 use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
@@ -34,7 +34,7 @@ use crate::models::{AiCapability, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 pub const STATEMENT_EXTRACTION: AiTask = AiTask {
-    name: "statement_extraction",
+    name: AiTaskName::StatementExtraction,
     capability: AiCapability::Vision,
 };
 pub const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
@@ -476,7 +476,13 @@ impl StatementReading {
                         break;
                     }
                 }
-                Err(error @ (AiError::Unconfigured(_) | AiError::Budget | AiError::Auth | AiError::KeyUnreadable)) => {
+                Err(
+                    error @ (AiError::Unconfigured(_)
+                    | AiError::TurnedOff
+                    | AiError::Budget
+                    | AiError::Auth
+                    | AiError::KeyUnreadable),
+                ) => {
                     let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
                     Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
                     return Ok(failed);
