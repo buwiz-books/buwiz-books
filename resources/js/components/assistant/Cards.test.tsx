@@ -39,7 +39,7 @@ describe('Books catalog', () => {
             'Travel',
             'Expenses',
             'This category only',
-            '2026-12-31',
+            'December 2026',
             'Draft journals',
             review.expires_at,
             'Approve',

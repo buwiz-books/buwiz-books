@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { workspacePath } from '@/types/books';
+import { periodLabel } from '@/lib/businessYear';
 import { getJsonHeaders } from '@/lib/csrf';
 import { extractErrorMessage } from '@/lib/errorMessage';
 import { aiRefusal, refusal as refusalOf } from './api';
@@ -593,7 +594,7 @@ export function includeDraftsDraft(result: Metric): GuidedDraft | undefined {
     if (targetOp !== account || !('record' in result) || !result.record) return;
     if (!('status' in result.filter) || result.filter.status !== 'posted') return;
     const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
-    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const label = ranges.map(({ from, to }) => periodLabel(from, to)).join(', ');
     const baseTags: Tag[] = [
         { name: 'account', label: result.record.label, value: { id: result.record.id } },
         { name: 'period', label, value: { mode: 'ranges', ranges }, ranges },
@@ -686,7 +687,7 @@ function pendingReview(card: ServerReview) {
 export function editRead(result: Metric): GuidedAction | undefined {
     if (result.operation === compare || result.operation === breakdown) return;
     const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
-    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const label = ranges.map(({ from, to }) => periodLabel(from, to)).join(', ');
     const periodTag: Tag = { name: 'period', label, value: { mode: 'ranges', ranges }, ranges };
     if (result.operation === account) {
         return {

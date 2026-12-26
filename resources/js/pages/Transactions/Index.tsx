@@ -38,7 +38,9 @@ import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
 import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import { useSidebar } from '@/components/SidebarContext';
+import { computePreset } from '@/components/smart-date-filter/presets';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
+import { useBusinessCalendar } from '@/hooks/useBusinessCalendar';
 import { useEscapeKeyWithRestore, useFocusTrap } from '@/hooks/useOverlayBehavior';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
@@ -50,18 +52,6 @@ import { parseContentDispositionFilename, triggerBlobDownload } from '@/lib/csv'
 import { formatMoney } from '@/lib/money';
 import type { LedgerAccountGroup, LedgerIndexPageProps, LedgerRowData, SharedProps } from '@/types/books';
 import { canClosePeriod, canDraftJournals, canPostJournals, workspacePath } from '@/types/books';
-
-function currentMonthRange(): { from: string; to: string } {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = now.getMonth();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const lastDay = new Date(y, m + 1, 0).getDate();
-    return {
-        from: `${y}-${pad(m + 1)}-01`,
-        to: `${y}-${pad(m + 1)}-${pad(lastDay)}`,
-    };
-}
 
 function readCsvParam(params: URLSearchParams, key: string): string[] {
     const raw = params.get(key);
@@ -95,7 +85,8 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
         return new URLSearchParams(window.location.search);
     }, []);
 
-    const defaultRange = useMemo(() => props.date_range ?? currentMonthRange(), [props.date_range]);
+    const calendar = useBusinessCalendar();
+    const defaultRange = props.date_range ?? computePreset('this_month', calendar);
 
     const [selectedAccountId, setSelectedAccountId] = useState<string | null>(
         () => initialUrl.get('account_id') || null,

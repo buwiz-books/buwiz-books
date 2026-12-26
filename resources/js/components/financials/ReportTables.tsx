@@ -247,7 +247,7 @@ export function BalanceSheetView({ report, currency }: { report: BalanceSheetRep
                   {
                       account_id: '__current_net_income',
                       code: 'NI',
-                      name: 'Net income, this fiscal year',
+                      name: `Net income for ${report.year_label}`,
                       account_type: 'equity' as const,
                       amount: report.current_period_net_income,
                   },

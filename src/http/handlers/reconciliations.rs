@@ -7,7 +7,7 @@ use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
-use laravel::time::{Timestamp, civil::Date};
+use laravel::time::civil::Date;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use crate::accounting::reconciliation::{round_to_minor_units, statement_line_amo
 use crate::accounting::{
     CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput, FinancialAccountService,
     ImportedStatementLines, LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput,
-    StatementDocumentInput, StatementLineInput, UpdateFinancialAccountInput, compute_exceptions,
+    StatementDocumentInput, StatementLineInput, UpdateFinancialAccountInput, business_year, compute_exceptions,
     compute_match_suggestions, date_in_timezone, detect_statement_metadata, parse_strict_decimal,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
@@ -311,8 +311,11 @@ pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> lara
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::view, &current.workspace).await?;
 
-    let requested_year = parse_query_year(request.uri().query())
-        .unwrap_or_else(|| i32::from(date_in_timezone(Timestamp::now(), &current.workspace.timezone).year()));
+    // The calendar year in which the shown business year starts.
+    let requested_year = parse_query_year(request.uri().query()).unwrap_or_else(|| {
+        let today = date_in_timezone(laravel::now().timestamp(), &current.workspace.timezone);
+        i32::from(business_year(today, current.workspace.year_start_month()).0.year())
+    });
     let is_inertia = wants_inertia_or_html(&request);
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);

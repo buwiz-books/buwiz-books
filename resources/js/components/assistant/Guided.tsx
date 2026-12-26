@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ChevronUp, Plus, X } from 'lucide-react';
+import { periodLabel } from '@/lib/businessYear';
 import { startsFromPicker, type Calendar, type Field, type TmpOperation } from './operations';
 import { PeriodPicker } from './PeriodPicker';
 import { TokenOptions, type PickerOption } from './TokenOptions';
@@ -42,14 +43,7 @@ function message(error: unknown) {
 function preview(operation: string, tags: Tag[]) {
     const value = (name: string) => tags.find((t) => t.name === name);
     const dates = value('period')
-        ?.ranges?.map(({ from, to }) => {
-            if (from === to) return from;
-            const next = new Date(to);
-            next.setUTCDate(next.getUTCDate() + 1);
-            if (from.endsWith('-01') && from.slice(0, 7) === to.slice(0, 7) && next.getUTCDate() === 1)
-                return new Date(from).toLocaleDateString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' });
-            return `${from} – ${to}`;
-        })
+        ?.ranges?.map(({ from, to }) => periodLabel(from, to))
         .join(', ');
     if (operation === 'ledger.account_activity')
         return [value('account')?.label, dates, value('status')?.value === 'draft' ? 'Draft' : 'Posted'].join(' · ');
@@ -243,7 +237,7 @@ export function Guided({
             if (value === undefined || !Number.isFinite(rank(fieldLabel(field), query))) continue;
             const detail =
                 typeof value === 'object' && 'mode' in value && value.mode === 'ranges'
-                    ? `${value.ranges[0].from} – ${value.ranges[0].to}`
+                    ? periodLabel(value.ranges[0].from, value.ranges[0].to)
                     : typeof value === 'object'
                       ? `Current ${field.name}`
                       : String(value);

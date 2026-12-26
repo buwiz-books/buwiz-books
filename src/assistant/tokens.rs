@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::attachments::{Snapshot, decode_images, validate_snapshots};
 use super::periods::{Calendar, Period, Range, valid_ranges};
 use super::tmp::{Operation, Parameter, Registry, TokenKind};
-use crate::accounting::{LedgerQueryFilter, PHILIPPINES};
+use crate::accounting::{LedgerQueryFilter, PHILIPPINES, period_label};
 use crate::models::WorkspaceRole;
 use crate::tenancy::WorkspaceContext;
 
@@ -233,8 +233,7 @@ impl TokenResolver for Resolver<'_> {
                     check_range_count(ranges.len(), binding.operation(self.registry, self.context.role)?)?;
                 }
                 let label = match ranges.as_slice() {
-                    [r] if r.from == r.to => r.from.to_string(),
-                    [r] => format!("{} – {}", r.from, r.to),
+                    [r] => period_label(r.from, r.to, self.calendar.fiscal_start),
                     _ => format!("{} ranges", ranges.len()),
                 };
                 return Ok(Resolution::Resolved {

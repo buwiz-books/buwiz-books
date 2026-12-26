@@ -1,4 +1,5 @@
 import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
+import type { DateRange } from '@/lib/businessYear';
 import { getCurrencyMeta, minorUnitsToMoney, parseDecimalInput } from '@/lib/money';
 import type {
     ReconciliationDetail,
@@ -85,10 +86,11 @@ export function findReconciliationForPeriod(
         );
 }
 
-/** Counts the finalized statements that end in `year`. */
-export function countFinalizedInYear(reconciliations: ReconciliationSummary[], year: number): number {
-    return reconciliations.filter((r) => r.status === 'completed' && r.statement_end_date.startsWith(String(year)))
-        .length;
+/** Counts the finalized statements that end in the business year `from` to `to`. */
+export function countFinalizedInYear(reconciliations: ReconciliationSummary[], { from, to }: DateRange): number {
+    return reconciliations.filter(
+        (r) => r.status === 'completed' && from <= r.statement_end_date && r.statement_end_date <= to,
+    ).length;
 }
 
 /** The statement lines with a voided entry. The server does not count that entry, so the line needs another one. */
