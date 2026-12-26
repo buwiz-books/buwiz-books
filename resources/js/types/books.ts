@@ -23,6 +23,8 @@ export interface WorkspaceSummary {
     functional_currency: string;
     country_code: string | null;
     timezone: string;
+    /** The month in which the business year starts, 1 to 12. */
+    fiscal_year_start_month: number;
     role: WorkspaceRole;
     closed_through: string | null;
     has_accounts: boolean;
@@ -1032,7 +1034,8 @@ export interface JournalLineItem {
 
 export interface JournalEntrySummary {
     id: string;
-    entry_number: string;
+    /** Null for a draft: an entry gets its number when it is posted. */
+    entry_number: string | null;
     entry_date: string;
     transaction_type: TransactionType;
     status: JournalStatus;
@@ -1277,12 +1280,15 @@ export interface StatementExtractionResponse {
     status: StatementExtractionStatus;
     reconciliation_id: string | null;
     extraction: StatementExtraction | null;
+    error?: string | null;
 }
 
 export interface SmartUploadProbeResult {
     extraction_id: string | null;
     extraction: StatementExtraction | null;
     extraction_reused: boolean;
+    /** Why AI does not read this file, as an AI error class. */
+    extraction_error?: string | null;
     detected_financial_account_id: string | null;
     detected_financial_account_name: string | null;
     detected_year: number | null;
@@ -1404,6 +1410,8 @@ export interface BalanceSheetReport {
     liabilities: ReportAccountLine[];
     total_liabilities: string;
     equity: ReportAccountLine[];
+    /** The business year that holds `as_of`, such as "Jul 2026 to Jun 2027". */
+    year_label: string;
     retained_earnings?: string;
     current_period_net_income?: string;
     total_equity: string;
@@ -1455,7 +1463,7 @@ export interface CashFlowReport {
 
 export interface DashboardRecentTransaction {
     id: string;
-    entry_number: string;
+    entry_number: string | null;
     entry_date: string;
     description: string;
     type: TransactionType;
@@ -1672,7 +1680,7 @@ export interface CategoryDetailPageProps {
 export interface LedgerRowData {
     id: string;
     line_id?: string | null;
-    entry_number: string;
+    entry_number: string | null;
     reference: string | null;
     entry_date: string;
     transaction_type: string;

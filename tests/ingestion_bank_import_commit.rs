@@ -197,7 +197,7 @@ async fn import_from_transactions_page(
             "default_category_id": category_id,
             "date_format": "YYYY-MM-DD",
             "positive_is_inflow": true,
-            "post": false,
+            "post": true,
             "rows": rows,
         }))
         .await;
@@ -589,7 +589,7 @@ async fn staged_bank_import_commit_creates_links_events_and_exactly_replays(app:
     assert_eq!(link.commit_state, "journal_draft_committed");
     assert_eq!(link.committed_journal_id, Some(journal_id));
     assert_eq!(link.committed_journal_status.as_deref(), Some("draft"));
-    assert!(link.committed_entry_number.is_some());
+    assert_eq!(link.committed_entry_number, None);
     assert_eq!(link.commit_idempotency_key.map(|key| key.len()), Some(64));
     assert_eq!(link.commit_source.as_deref(), Some("staged_bridge"));
 
@@ -711,7 +711,8 @@ async fn direct_sql_journal_lifecycle_requires_posted_metadata_and_post_before_v
     let terminal_void_link = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         db::query!(
             "UPDATE journal_headers
-             SET status = 'posted', posted_at = now(), posted_by = {user_id}, updated_at = now()
+             SET status = 'posted', entry_number = 'PI-DIRECT', posted_at = now(), posted_by = {user_id},
+                 updated_at = now()
              WHERE workspace_id = {ws} AND id = {journal_id}"
         )
         .update()
@@ -727,6 +728,7 @@ async fn direct_sql_journal_lifecycle_requires_posted_metadata_and_post_before_v
             "UPDATE ingestion_items
              SET commit_state = 'journal_post_committed',
                  committed_journal_status = 'void',
+                 committed_entry_number = 'PI-DIRECT',
                  commit_applied_at = now(), updated_at = now()
              WHERE workspace_id = {ws} AND id = {item_id}"
         )
@@ -749,13 +751,12 @@ async fn direct_sql_journal_lifecycle_requires_posted_metadata_and_post_before_v
     assert_eq!(final_status.as_deref(), Some("draft"));
 
     let never_posted_journal_id = str::uuid();
-    let never_posted_entry = "JE-NEVER-POSTED";
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status,
+             id, workspace_id, entry_date, transaction_type, status,
              description, currency_code, created_by
          )
-         VALUES ({never_posted_journal_id}, {ws}, {never_posted_entry}, DATE '2026-11-05', 'journal', 'draft',
+         VALUES ({never_posted_journal_id}, {ws}, DATE '2026-11-05', 'journal', 'draft',
                  'never posted lifecycle probe', 'PHP', {user_id})"
     )
     .insert()
@@ -791,7 +792,7 @@ async fn direct_sql_journal_lifecycle_requires_posted_metadata_and_post_before_v
              SET commit_state = 'journal_post_committed',
                  committed_journal_id = {never_posted_journal_id},
                  committed_journal_status = 'void',
-                 committed_entry_number = {never_posted_entry},
+                 committed_entry_number = 'JE-NEVER-POSTED',
                  commit_applied_at = now(),
                  commit_source = 'staged_bridge',
                  updated_at = now()
@@ -856,6 +857,11 @@ async fn staged_bank_import_commit_posts_and_later_posting_links_back(app: Appli
             .scalar()
             .await?;
     assert_eq!(status.as_deref(), Some("posted"));
+    let number: Option<String> =
+        db::query!("SELECT committed_entry_number FROM ingestion_items WHERE workspace_id = {ws} AND id = {item_id}")
+            .scalar()
+            .await?;
+    assert_eq!(number.as_deref(), Some("PI-000001"));
     Ok(())
 }
 
@@ -2039,11 +2045,6 @@ async fn direct_sql_cannot_forge_committed_journal_linkage(app: Application) -> 
             .contains("untruthful_committed_journal_linkage")
     );
 
-    let actual_entry: Option<String> =
-        db::query!("SELECT entry_number FROM journal_headers WHERE workspace_id = {ws} AND id = {journal_id}")
-            .scalar()
-            .await?;
-    let wrong_entry_base = actual_entry.clone().expect("entry");
     let wrong_entry = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         db::query!(
             "UPDATE ingestion_items SET commit_state = 'commit_in_progress'
@@ -2052,7 +2053,7 @@ async fn direct_sql_cannot_forge_committed_journal_linkage(app: Application) -> 
         .update()
         .await?;
         let draft = "draft";
-        let forged_entry = format!("{}-FORGED", wrong_entry_base);
+        let forged_entry = "FORGED-ENTRY";
         let source = "staged_bridge";
         db::query!(
             "UPDATE ingestion_items
@@ -2075,16 +2076,13 @@ async fn direct_sql_cannot_forge_committed_journal_linkage(app: Application) -> 
             .contains("untruthful_committed_journal_linkage")
     );
 
-    let nonterminal_entry = actual_entry.clone().expect("entry");
     let nonterminal_linkage = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         let draft = "draft";
-        let entry = nonterminal_entry;
         let source = "staged_bridge";
         db::query!(
             "UPDATE ingestion_items
              SET committed_journal_id = {journal_id},
                  committed_journal_status = {draft},
-                 committed_entry_number = {entry},
                  commit_source = {source}
              WHERE workspace_id = {ws} AND id = {item_id}"
         )
@@ -2100,7 +2098,6 @@ async fn direct_sql_cannot_forge_committed_journal_linkage(app: Application) -> 
             .contains("incoherent_ingestion_commit_linkage")
     );
 
-    let failure_entry = actual_entry.clone().expect("entry");
     let failure_linkage = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         db::query!(
             "UPDATE ingestion_items SET commit_state = 'commit_in_progress'
@@ -2109,7 +2106,6 @@ async fn direct_sql_cannot_forge_committed_journal_linkage(app: Application) -> 
         .update()
         .await?;
         let draft = "draft";
-        let entry = failure_entry;
         let source = "staged_bridge";
         let reason = "forged failure linkage";
         db::query!(
@@ -2117,7 +2113,6 @@ async fn direct_sql_cannot_forge_committed_journal_linkage(app: Application) -> 
              SET commit_state = 'commit_failed',
                  committed_journal_id = {journal_id},
                  committed_journal_status = {draft},
-                 committed_entry_number = {entry},
                  commit_failure_reason = {reason},
                  commit_source = {source}
              WHERE workspace_id = {ws} AND id = {item_id}"

@@ -9,11 +9,13 @@ import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import { formatRangeLabel } from '@/components/smart-date-filter/presets';
 import { SmartDateFilter } from '@/components/smart-date-filter/SmartDateFilter';
 import type { DatePreset } from '@/components/smart-date-filter/types';
+import { useBusinessCalendar } from '@/hooks/useBusinessCalendar';
 import { useWorkspaceRealtime } from '@/hooks/useWorkspaceRealtime';
 import { AppLayout } from '@/layouts/AppLayout';
 import { type EntityDetailBack, EntityDetailLayout, EntityDetailNotFound } from '@/layouts/EntityDetailLayout';
 import { buildCategoryDetailDateQuery } from '@/pages/Accounts/categoryDetailQuery';
 import { shouldShowCategoryDetailTabBar } from '@/pages/Accounts/categoryDetailTabs';
+import { businessYearFrom, businessYearNumber, periodLabel } from '@/lib/businessYear';
 import { formatMoney, getCurrencyMeta, minorUnitsToMoney, moneyToMinorUnits } from '@/lib/money';
 import {
     type CategoryDetailPageProps,
@@ -115,15 +117,17 @@ export default function CategoryDetailPage({
         });
     };
 
-    const startYear = dateFrom ? Number(dateFrom.slice(0, 4)) : new Date().getFullYear();
-    const endYear = dateTo ? Number(dateTo.slice(0, 4)) : startYear;
-    const yearDisplay = startYear === endYear ? String(endYear) : `${startYear} – ${endYear}`;
+    const { today, startMonth } = useBusinessCalendar();
+    const startYear = businessYearNumber(dateFrom || today, startMonth);
+    const endYear = businessYearNumber(dateTo || dateFrom || today, startMonth);
+    const yearsLabel = (first: number, last = first) =>
+        periodLabel(businessYearFrom(first, startMonth).from, businessYearFrom(last, startMonth).to, startMonth);
 
-    // Group transactions by year using exact BigInt minor-unit summation
+    // Group transactions by business year using exact BigInt minor-unit summation
     const transactionsByYear = useMemo(() => {
         const groups = new Map<number, { transactions: CategoryTransactionRow[]; totalMinor: bigint }>();
         for (const tx of transactions) {
-            const yr = Number(tx.entry_date.slice(0, 4)) || endYear;
+            const yr = businessYearNumber(tx.entry_date, startMonth);
             const entry = groups.get(yr) ?? { transactions: [], totalMinor: 0n };
             entry.transactions.push(tx);
             entry.totalMinor += safeMinorUnits(tx.total_amount, minorUnits);
@@ -136,7 +140,7 @@ export default function CategoryDetailPage({
                 transactions: data.transactions,
                 total: minorUnitsToMoney(data.totalMinor, minorUnits),
             }));
-    }, [transactions, minorUnits, endYear]);
+    }, [transactions, minorUnits, startMonth]);
 
     const noActivityRanges = useMemo(() => {
         const activeYears = new Set(transactionsByYear.map((g) => g.year));
@@ -208,7 +212,7 @@ export default function CategoryDetailPage({
                                 className="flex items-center justify-between bg-[#f1f5f9] px-5 py-3 dark:bg-slate-800/50"
                             >
                                 <span className="text-sm font-bold text-[#475569] dark:text-slate-400">
-                                    {item.from === item.to ? item.from : `${item.to} - ${item.from}`}
+                                    {yearsLabel(item.from, item.to)}
                                 </span>
                                 <span className="text-xs font-medium uppercase tracking-wide text-[#94a3b8]">
                                     No activity for {item.count} year{item.count !== 1 ? 's' : ''}
@@ -221,7 +225,9 @@ export default function CategoryDetailPage({
                         <div key={item.year}>
                             {/* Year header */}
                             <div className="flex items-center justify-between border-b border-[#f1f5f9] px-5 py-3 dark:border-slate-800">
-                                <span className="text-base font-bold text-[#1e293b] dark:text-white">{item.year}</span>
+                                <span className="text-base font-bold text-[#1e293b] dark:text-white">
+                                    {yearsLabel(item.year)}
+                                </span>
                                 <div className="text-right">
                                     <span className="tabular-figures text-sm font-semibold text-[#1e293b] dark:text-white">
                                         {formatMoney(item.total, currency)}
@@ -369,7 +375,7 @@ export default function CategoryDetailPage({
                                     value={{
                                         from: dateFrom,
                                         to: dateTo,
-                                        label: formatRangeLabel(dateFrom, dateTo),
+                                        label: formatRangeLabel(dateFrom, dateTo, startMonth),
                                         preset: selectedPreset,
                                     }}
                                     onChange={(next) => handleDateChange(next.from, next.to, next.preset)}
@@ -408,7 +414,7 @@ export default function CategoryDetailPage({
                                     {category.name}
                                 </h2>
                                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                                    {yearDisplay}
+                                    {yearsLabel(startYear, endYear)}
                                     {!include_children && childTree.length > 0 && ' · This category only'}
                                 </p>
                             </div>

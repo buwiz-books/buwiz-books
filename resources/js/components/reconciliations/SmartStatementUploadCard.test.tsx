@@ -8,6 +8,10 @@ vi.mock('react', async (original) => ({
     ...(await import('./testMount')).testHooks,
 }));
 vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast: vi.fn() }) }));
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<object>()),
+    usePage: () => ({ props: { workspace: { slug: 'acme', role: 'owner' } } }),
+}));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -76,4 +80,13 @@ it('says to wait when there were too many uploads', async () => {
     card.click('Upload & auto-match');
     await vi.waitFor(() => expect(card.text()).toContain(wait));
     expect(card.text()).not.toContain('Too Many Attempts.');
+});
+
+it('opens the manual form with one line when reading by AI is turned off', async () => {
+    const card = await upload(
+        Response.json({ extraction_id: null, extraction: null, extraction_error: 'turned_off', reasons: [] }),
+        'Reading statements by AI is turned off',
+    );
+    expect(card.find((props) => props.id === 'smart-upload-account')).toBeTruthy();
+    expect(card.text()).not.toContain('Automatic extraction');
 });

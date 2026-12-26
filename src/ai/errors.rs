@@ -4,6 +4,8 @@ use laravel::http::client;
 pub enum AiError {
     #[error("No AI model is set up for {0}")]
     Unconfigured(&'static str),
+    #[error("This use of AI is turned off for this workspace")]
+    TurnedOff,
     #[error("The provider rejected the API key")]
     Auth,
     #[error("The server could not read the stored API key")]
@@ -34,6 +36,7 @@ impl AiError {
     pub fn class(&self) -> &'static str {
         match self {
             Self::Unconfigured(_) => "unconfigured",
+            Self::TurnedOff => "turned_off",
             Self::Auth => "auth",
             Self::KeyUnreadable => "key_unreadable",
             Self::RateLimited => "rate_limited",
@@ -51,7 +54,7 @@ impl AiError {
 
     /// Whether the next model in the fallback chain is worth trying.
     pub fn falls_back(&self) -> bool {
-        !matches!(self, Self::Unconfigured(_) | Self::Budget)
+        !matches!(self, Self::Unconfigured(_) | Self::TurnedOff | Self::Budget)
     }
 
     pub(crate) fn from_status(status: u16) -> Self {

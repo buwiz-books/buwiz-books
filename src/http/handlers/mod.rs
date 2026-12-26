@@ -6,6 +6,7 @@ pub mod ai_defaults;
 pub mod ai_model_verifications;
 pub mod ai_models;
 pub mod ai_settings;
+pub mod ai_switches;
 pub mod ai_task_overrides;
 pub mod assistant;
 pub mod assistant_draft_preview;

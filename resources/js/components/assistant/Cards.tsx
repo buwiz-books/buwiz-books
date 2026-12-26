@@ -41,6 +41,7 @@ import {
 } from './activity';
 import { Link, router } from '@inertiajs/react';
 import { TYPE_LABELS } from '@/components/transactions/constants';
+import { periodLabel } from '@/lib/businessYear';
 import { ACCOUNT_TYPE_LABELS } from '@/lib/coa';
 import { formatMoney } from '@/lib/money';
 import type { Snapshot } from './api';
@@ -127,7 +128,7 @@ function JournalEvidence({
     sliceIndex: number;
     count: number;
     omitted: number;
-    journals: { id: string; number: string; date: string }[];
+    journals: { id: string; number: string | null; date: string }[];
 }) {
     if (count === 0) return null;
     return (
@@ -149,7 +150,7 @@ function JournalEvidence({
                         });
                     }}
                 >
-                    {j.number}
+                    {j.number ?? 'Draft'}
                     <span>{j.date}</span>
                 </Link>
             ))}
@@ -391,13 +392,7 @@ export function ReviewCard({
                     <dd>
                         {review.ranges.map(({ from, to }, i) => (
                             <span className="block" key={i}>
-                                <time className="whitespace-nowrap">{from}</time>
-                                {from !== to && (
-                                    <>
-                                        {' '}
-                                        – <time className="whitespace-nowrap">{to}</time>
-                                    </>
-                                )}
+                                {periodLabel(from, to)}
                             </span>
                         ))}
                     </dd>
@@ -517,10 +512,7 @@ function MetricCard({ result }: { result: StandardMetric }) {
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
                     <div className="flex flex-wrap items-center justify-between gap-x-3">
-                        <span>
-                            {m.from}
-                            {m.to !== m.from && ` – ${m.to}`}
-                        </span>
+                        <span>{periodLabel(m.from, m.to)}</span>
                         {result.metrics.length > 1 && (
                             <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
                                 Open source
@@ -667,17 +659,11 @@ function ComparisonCard({ result }: { result: ComparisonMetric }) {
                     </div>
                     <dl>
                         <div>
-                            <dt>
-                                Current ({m.from}
-                                {m.to !== m.from ? ` – ${m.to}` : ''})
-                            </dt>
+                            <dt>Current ({periodLabel(m.from, m.to)})</dt>
                             <dd>{value(m.current.net)}</dd>
                         </div>
                         <div>
-                            <dt>
-                                Prior ({m.prior_from}
-                                {m.prior_to !== m.prior_from ? ` – ${m.prior_to}` : ''})
-                            </dt>
+                            <dt>Prior ({periodLabel(m.prior_from, m.prior_to)})</dt>
                             <dd>{value(m.previous.net)}</dd>
                         </div>
                         {'debit_delta' in m && (
@@ -749,10 +735,7 @@ function BreakdownCard({ result }: { result: BreakdownMetric }) {
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
                     <div className="flex flex-wrap items-center justify-between gap-x-3">
-                        <span>
-                            {m.from}
-                            {m.to !== m.from && ` – ${m.to}`}
-                        </span>
+                        <span>{periodLabel(m.from, m.to)}</span>
                         {result.metrics.length > 1 && (
                             <Link className="ba-card-btn" href={sourcePath(slug, result, i)} onClick={navigate}>
                                 Open source
@@ -817,10 +800,7 @@ function RankingCard({ result }: { result: RankingMetric }) {
             {result.metrics.map((m, i) => (
                 <div key={m.from} className="mb-2">
                     <div className="flex flex-wrap items-center justify-between gap-x-3">
-                        <span>
-                            {m.from}
-                            {m.to !== m.from && ` – ${m.to}`}
-                        </span>
+                        <span>{periodLabel(m.from, m.to)}</span>
                         <span className="flex items-center gap-2">
                             {m.tied && <small className="font-medium">Tied · {m.count} entries</small>}
                             {result.metrics.length > 1 && (
@@ -962,7 +942,7 @@ function QueryResultCard({ result }: { result: QueryResult }) {
                 </span>
             </div>
             <p className="ba-note">
-                Posted only · {result.from} to {result.to} ·{' '}
+                Posted only · {periodLabel(result.from, result.to)} ·{' '}
                 {result.currency_mode === 'functional'
                     ? `Functional (${result.functional_currency})`
                     : 'Original currency'}
@@ -1153,7 +1133,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
     const badge = discardReceipt
         ? `Draft discarded · ${formatMoney(discardReceipt.posted_impact, discardReceipt.currency)} posted impact`
         : receipt
-          ? `Draft created · ${receipt.entry_number}`
+          ? 'Draft created'
           : preview.writes_enabled
             ? 'Approval required · Draft only'
             : 'Preview only · Writes disabled';
@@ -1233,20 +1213,20 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
             )}
             {discardReceipt ? (
                 <p className="ba-note">
-                    Discarded draft <strong>{discardReceipt.entry_number}</strong> · Posted impact:{' '}
+                    Discarded draft · Posted impact:{' '}
                     <strong>{formatMoney(discardReceipt.posted_impact, discardReceipt.currency)}</strong> · Receipt{' '}
                     <code className="font-mono text-[11px]">{discardReceipt.receipt_id.slice(0, 12)}</code>
                 </p>
             ) : receipt ? (
                 <div className="space-y-1.5 pt-1">
                     <p className="ba-note">
-                        Created draft{' '}
+                        Created{' '}
                         <Link
                             href={receipt.href}
                             onClick={navigate}
                             className="font-medium text-[var(--color-app-header-teal)] hover:underline"
                         >
-                            {receipt.entry_number}
+                            draft
                         </Link>{' '}
                         · Posted impact: <strong>{formatMoney(receipt.posted_impact, receipt.currency)}</strong> ·
                         Receipt <code className="font-mono text-[11px]">{receipt.receipt_id.slice(0, 12)}</code>
@@ -1259,7 +1239,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
                                 disabled={busy}
                                 onClick={handleConfirmDiscard}
                             >
-                                {busy ? 'Discarding…' : `Confirm discard ${discardPreview.entry_number}`}
+                                {busy ? 'Discarding…' : 'Confirm discard'}
                             </button>
                             <button
                                 type="button"

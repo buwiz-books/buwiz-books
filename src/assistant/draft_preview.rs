@@ -108,7 +108,6 @@ pub struct DraftJournalReceiptDto {
     pub receipt_id: Uuid,
     pub review_id: Uuid,
     pub journal_id: Uuid,
-    pub entry_number: String,
     pub posted_impact: String,
     pub currency: String,
     pub replayed: bool,
@@ -124,7 +123,6 @@ pub struct DraftJournalDiscardPreviewDto {
     pub execution_status: &'static str,
     pub receipt_id: Uuid,
     pub journal_id: Uuid,
-    pub entry_number: String,
     pub entry_date: Date,
     pub description: String,
     pub posted_impact: &'static str,
@@ -159,7 +157,6 @@ struct WriteReceiptRow {
     review_id: Uuid,
     operation: String,
     journal_id: Uuid,
-    entry_number: String,
     status: String,
     posted_impact: String,
     snapshot_hash: String,
@@ -185,7 +182,6 @@ struct StoredCreateDraftPayload {
 struct StoredDiscardDraftPayload {
     receipt_id: Uuid,
     journal_id: Uuid,
-    entry_number: String,
     snapshot_hash: String,
 }
 
@@ -290,7 +286,6 @@ fn compute_discard_binding_hash(
         "books_closed_through": workspace.books_closed_through,
         "receipt_id": payload.receipt_id,
         "journal_id": payload.journal_id,
-        "entry_number": payload.entry_number,
         "snapshot_hash": payload.snapshot_hash,
     });
     Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
@@ -301,7 +296,6 @@ fn compute_journal_snapshot_hash(header: &JournalHeader, lines: &[JournalLine]) 
     sorted.sort_by_key(|l| (l.line_number, l.id));
     let canonical = json!({
         "id": header.id,
-        "entry_number": header.entry_number,
         "entry_date": header.entry_date,
         "transaction_type": header.transaction_type,
         "status": header.status,
@@ -649,7 +643,7 @@ pub async fn approve_create_draft(
 
             // Lost-response / double-click idempotency: return existing authorized receipt if already committed.
             let existing: Option<WriteReceiptRow> = db::query!(
-                "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
+                "SELECT receipt_id, review_id, operation, journal_id, status, posted_impact, snapshot_hash
                  FROM assistant_write_receipts
                  WHERE workspace_id = {workspace_id}
                    AND actor_id = {actor_id}
@@ -667,7 +661,6 @@ pub async fn approve_create_draft(
                     receipt_id: existing.receipt_id,
                     review_id: existing.review_id,
                     journal_id: existing.journal_id,
-                    entry_number: existing.entry_number,
                     posted_impact: existing.posted_impact,
                     currency: ws_fresh.functional_currency,
                     replayed: true,
@@ -791,12 +784,11 @@ pub async fn approve_create_draft(
                 let status = "created_draft";
                 let posted_impact = "0.00";
                 let journal_id = created.header.id;
-                let entry_number = created.header.entry_number.clone();
 
                 db::query!(
                     "INSERT INTO assistant_write_receipts
-                     (receipt_id, review_id, workspace_id, actor_id, operation, nonce_hash, binding_hash, journal_id, entry_number, status, posted_impact, snapshot_hash)
-                     VALUES ({receipt_id}, {review_id}, {workspace_id}, {actor_id}, {operation}, {nonce_hash}, {recomputed}, {journal_id}, {entry_number}, {status}, {posted_impact}, {snapshot_hash})"
+                     (receipt_id, review_id, workspace_id, actor_id, operation, nonce_hash, binding_hash, journal_id, status, posted_impact, snapshot_hash)
+                     VALUES ({receipt_id}, {review_id}, {workspace_id}, {actor_id}, {operation}, {nonce_hash}, {recomputed}, {journal_id}, {status}, {posted_impact}, {snapshot_hash})"
                 )
                 .insert()
                 .await?;
@@ -808,7 +800,6 @@ pub async fn approve_create_draft(
                     receipt_id,
                     review_id,
                     journal_id,
-                    entry_number: created.header.entry_number,
                     posted_impact: posted_impact.to_string(),
                     currency: ws_fresh.functional_currency,
                     replayed: false,
@@ -830,7 +821,6 @@ pub async fn approve_create_draft(
                     json!({
                         "receipt_id": dto.receipt_id,
                         "journal_id": dto.journal_id,
-                        "entry_number": dto.entry_number,
                     }),
                 )
                 .await?;
@@ -933,7 +923,7 @@ pub async fn preview_discard_draft(
         let ws_fresh = fetch_workspace_fresh(workspace_id).await?;
 
         let receipt: Option<WriteReceiptRow> = db::query!(
-            "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
+            "SELECT receipt_id, review_id, operation, journal_id, status, posted_impact, snapshot_hash
              FROM assistant_write_receipts
              WHERE receipt_id = {receipt_id}
                AND workspace_id = {workspace_id}
@@ -978,7 +968,6 @@ pub async fn preview_discard_draft(
         let stored_payload = StoredDiscardDraftPayload {
             receipt_id: receipt.receipt_id,
             journal_id: header.id,
-            entry_number: header.entry_number.clone(),
             snapshot_hash: live_snapshot_hash,
         };
         let binding_hash = compute_discard_binding_hash(&ws_fresh, actor_id, &member, &stored_payload)?;
@@ -1029,7 +1018,6 @@ pub async fn preview_discard_draft(
                 },
                 receipt_id: receipt.receipt_id,
                 journal_id: header.id,
-                entry_number: header.entry_number,
                 entry_date: header.entry_date,
                 description: header.description,
                 posted_impact: "0.00",
@@ -1102,7 +1090,7 @@ pub async fn approve_discard_draft(
             let ws_fresh = fetch_workspace_fresh(workspace_id).await?;
 
             let existing: Option<WriteReceiptRow> = db::query!(
-                "SELECT receipt_id, review_id, operation, journal_id, entry_number, status, posted_impact, snapshot_hash
+                "SELECT receipt_id, review_id, operation, journal_id, status, posted_impact, snapshot_hash
                  FROM assistant_write_receipts
                  WHERE workspace_id = {workspace_id}
                    AND actor_id = {actor_id}
@@ -1120,7 +1108,6 @@ pub async fn approve_discard_draft(
                     receipt_id: existing.receipt_id,
                     review_id: existing.review_id,
                     journal_id: existing.journal_id,
-                    entry_number: existing.entry_number,
                     posted_impact: existing.posted_impact,
                     currency: ws_fresh.functional_currency,
                     replayed: true,
@@ -1211,12 +1198,11 @@ pub async fn approve_discard_draft(
                 let status = "discarded_draft";
                 let posted_impact = "0.00";
                 let journal_id = header.id;
-                let entry_number = header.entry_number.clone();
 
                 db::query!(
                     "INSERT INTO assistant_write_receipts
-                     (receipt_id, review_id, workspace_id, actor_id, operation, nonce_hash, binding_hash, journal_id, entry_number, status, posted_impact, snapshot_hash)
-                     VALUES ({receipt_id}, {review_id}, {workspace_id}, {actor_id}, {operation}, {nonce_hash}, {recomputed}, {journal_id}, {entry_number}, {status}, {posted_impact}, {live_snapshot_hash})"
+                     (receipt_id, review_id, workspace_id, actor_id, operation, nonce_hash, binding_hash, journal_id, status, posted_impact, snapshot_hash)
+                     VALUES ({receipt_id}, {review_id}, {workspace_id}, {actor_id}, {operation}, {nonce_hash}, {recomputed}, {journal_id}, {status}, {posted_impact}, {live_snapshot_hash})"
                 )
                 .insert()
                 .await?;
@@ -1228,7 +1214,6 @@ pub async fn approve_discard_draft(
                     receipt_id,
                     review_id,
                     journal_id,
-                    entry_number: header.entry_number,
                     posted_impact: posted_impact.to_string(),
                     currency: ws_fresh.functional_currency,
                     replayed: false,
@@ -1250,7 +1235,6 @@ pub async fn approve_discard_draft(
                     json!({
                         "receipt_id": dto.receipt_id,
                         "journal_id": dto.journal_id,
-                        "entry_number": dto.entry_number,
                     }),
                 )
                 .await?;

@@ -17,7 +17,7 @@ use crate::accounting::{
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::{refused, wants_inertia_or_html};
-use crate::models::{Account, User, WorkspacePolicy, WorkspaceRole};
+use crate::models::{Account, User, Workspace, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 
 #[derive(Deserialize)]
@@ -56,8 +56,8 @@ fn parse_query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-fn parse_date_range(request: &Request, tz_name: &str) -> (Date, Date) {
-    let (default_from, default_to) = default_category_date_range(tz_name);
+fn parse_date_range(request: &Request, workspace: &Workspace) -> (Date, Date) {
+    let (default_from, default_to) = default_category_date_range(workspace);
     let query = request.uri().query().unwrap_or("");
     let parsed_from = parse_query_param(query, "from").and_then(|s| s.parse::<Date>().ok());
     let parsed_to = parse_query_param(query, "to").and_then(|s| s.parse::<Date>().ok());
@@ -93,7 +93,7 @@ pub async fn show(
     let ws_id = current.workspace.id;
     let can_manage_coa = current.role.can_manage_coa();
     let can_comment = can_manage_coa;
-    let (from, to) = parse_date_range(&request, &current.workspace.timezone);
+    let (from, to) = parse_date_range(&request, &current.workspace);
     let date_range = CategoryDateRange {
         from: from.to_string(),
         to: to.to_string(),

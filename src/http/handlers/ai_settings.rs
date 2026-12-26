@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ai::{AiError, ROUTABLE_TASKS, providers};
+use crate::http::handlers::ai_switches::switches_payload;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{
     AiCapability, AiCapabilityDefault, AiConnection, AiModel, AiProviderKind, User, WorkspacePolicy, WorkspaceRole,
@@ -178,7 +179,7 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         .map(|spec| {
             let ids: Vec<Uuid> = task_override_rows
                 .iter()
-                .find(|row| row.task == spec.name)
+                .find(|row| row.task == spec.name.as_str())
                 .map(|row| {
                     row.model_ids
                         .0
@@ -188,11 +189,12 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
                         .collect()
                 })
                 .unwrap_or_default();
-            (spec.name.to_string(), json!(ids))
+            (spec.name.as_str().to_string(), json!(ids))
         })
         .collect();
 
     Ok(json!({
+        "switches": switches_payload(ws_id).await?,
         "connections": connections,
         "models": model_items,
         "defaults": defaults,
@@ -200,7 +202,7 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         "tasks": ROUTABLE_TASKS
             .iter()
             .map(|spec| json!({
-                "name": spec.name,
+                "name": spec.name.as_str(),
                 "capability": spec.capability.as_str(),
                 "label": spec.label,
                 "hint": spec.hint,

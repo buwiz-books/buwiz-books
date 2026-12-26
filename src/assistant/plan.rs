@@ -23,16 +23,16 @@ use super::codemode_query::{
 };
 use super::periods::{Calendar, MAX_DAYS, Period, Range};
 use super::tmp::{Effect, Operation, OutputMode, Parameter, TokenKind, books_registry};
-use crate::ai::{Ai, AiError, AiRequest, AiTask, RequestBudget, parse_json_strict};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, RequestBudget, parse_json_strict};
 use crate::config::services::Assistant;
 use crate::models::{AiCapability, WorkspaceRole};
 
 pub const ASSISTANT_PLAN: AiTask = AiTask {
-    name: "assistant_plan",
+    name: AiTaskName::AssistantPlan,
     capability: AiCapability::Text,
 };
 pub const ASSISTANT_QUERY_PLAN: AiTask = AiTask {
-    name: "assistant_query_plan",
+    name: AiTaskName::AssistantQueryPlan,
     capability: AiCapability::Text,
 };
 pub const PLAN_MAX_HTTP_ATTEMPTS: u32 = 2;
@@ -934,21 +934,17 @@ pub fn parse_period_hint(text: &str, calendar: Calendar) -> Option<Period> {
         }
         "this quarter" | "current quarter" | "qtd" | "quarter to date" => Period::ThisQuarter {},
         "last quarter" | "previous quarter" => {
-            let current_q = (calendar.today.month() - calendar.fiscal_start).rem_euclid(12) / 3 + 1;
-            let (year, quarter) = if current_q == 1 {
-                (calendar.fiscal_year().checked_sub(1)?, 4)
-            } else {
-                (calendar.fiscal_year(), current_q - 1)
-            };
-            Period::Quarter { year, quarter }
+            let this_quarter = calendar.quarter(calendar.today);
+            one_range(calendar.quarter(this_quarter.from.yesterday().ok()?))
         }
-        "this year" | "current year" | "ytd" | "year to date" => Period::Ranges {
-            ranges: vec![Range {
-                from: calendar.today.first_of_year(),
-                to: calendar.today,
-            }],
-        },
-        "last year" | "previous year" => calendar_year(calendar.today.year().checked_sub(1)?)?,
+        "this year" | "current year" | "ytd" | "year to date" => one_range(Range {
+            from: calendar.year(calendar.today).from,
+            to: calendar.today,
+        }),
+        "last year" | "previous year" => {
+            let this_year = calendar.year(calendar.today);
+            one_range(calendar.year(this_year.from.yesterday().ok()?))
+        }
         "today" => Period::Date { date: calendar.today },
         "yesterday" => Period::Date {
             date: calendar.today.yesterday().ok()?,
@@ -970,9 +966,7 @@ fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> 
         if let Some((left, right)) = trimmed.split_once(sep)
             && let (Ok(from), Ok(to)) = (left.trim().parse::<Date>(), right.trim().parse::<Date>())
         {
-            return Some(Period::Ranges {
-                ranges: vec![Range { from, to }],
-            });
+            return Some(one_range(Range { from, to }));
         }
     }
 
@@ -983,17 +977,15 @@ fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> 
         .and_then(|days| days.parse::<i32>().ok())
         .filter(|days| (1..=MAX_DAYS).contains(days))
     {
-        return Some(Period::Ranges {
-            ranges: vec![Range {
-                from: calendar.today.checked_sub((days - 1).days()).ok()?,
-                to: calendar.today,
-            }],
-        });
+        return Some(one_range(Range {
+            from: calendar.today.checked_sub((days - 1).days()).ok()?,
+            to: calendar.today,
+        }));
     }
 
-    // Calendar year: YYYY
+    // Year: YYYY, the business year that starts in it
     if let Some(year) = parse_year_token(trimmed) {
-        return calendar_year(year);
+        return calendar.year_from(year).map(one_range);
     }
 
     // ISO month: YYYY-MM
@@ -1008,9 +1000,8 @@ fn parse_structured_period(trimmed: &str, calendar: Calendar) -> Option<Period> 
 
     // Quarter forms: "q1", "q1 2026", "2026 q1", "q1-2026", "2026-q1"
     if let Some(quarter) = parse_quarter_token(trimmed) {
-        return latest_started(calendar, calendar.fiscal_year(), |year| Period::Quarter {
-            year,
-            quarter,
+        return latest_started(calendar, calendar.year(calendar.today).from.year(), |year| {
+            Period::Quarter { year, quarter }
         });
     }
     let parts: Vec<&str> = trimmed
@@ -1050,14 +1041,8 @@ fn latest_started(calendar: Calendar, year: i16, period: impl Fn(i16) -> Period)
     Some(this_year)
 }
 
-fn calendar_year(year: i16) -> Option<Period> {
-    let from = Date::new(year, 1, 1).ok()?;
-    Some(Period::Ranges {
-        ranges: vec![Range {
-            from,
-            to: from.last_of_year(),
-        }],
-    })
+fn one_range(range: Range) -> Period {
+    Period::Ranges { ranges: vec![range] }
 }
 
 fn parse_quarter_token(token: &str) -> Option<i8> {

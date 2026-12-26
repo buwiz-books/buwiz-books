@@ -12,6 +12,7 @@ import {
 } from '@/components/smart-date-filter/presets';
 import type { DatePreset, DateRangeValue } from '@/components/smart-date-filter/types';
 import { DayPicker } from '@/components/ui/DayPicker';
+import { useBusinessCalendar } from '@/hooks/useBusinessCalendar';
 
 export interface SmartDateFilterProps {
     value: DateRangeValue;
@@ -37,6 +38,8 @@ export function SmartDateFilter({
     const popoverRef = useRef<HTMLDivElement>(null);
 
     const isHeader = variant === 'header';
+    const calendar = useBusinessCalendar();
+    const rangeLabel = (from: string, to: string) => formatRangeLabel(from, to, calendar.startMonth);
 
     const updatePosition = () => {
         const el = containerRef.current;
@@ -92,26 +95,26 @@ export function SmartDateFilter({
         };
     }, [open, isHeader]);
 
-    const presets = getPresetList();
+    const presets = getPresetList(calendar);
 
     const applyPreset = (preset: DatePreset) => {
-        const computed = computePreset(preset);
-        onChange({ from: computed.from, to: computed.to, label: computed.label, preset });
+        const { from, to } = computePreset(preset, calendar);
+        onChange({ from, to, label: rangeLabel(from, to), preset });
         setOpen(false);
     };
 
-    const prevDisabled = isHeader && isPrevDisabled(value.from, value.to, value.preset);
-    const nextDisabled = isHeader && isNextDisabled(value.from, value.to, value.preset);
+    const prevDisabled = isHeader && isPrevDisabled(value.from, value.to, calendar, value.preset);
+    const nextDisabled = isHeader && isNextDisabled(value.from, value.to, calendar, value.preset);
 
     const handleStep = (direction: -1 | 1) => {
         const stepped =
             direction === -1
-                ? computePrevRange(value.from, value.to, value.preset)
-                : computeNextRange(value.from, value.to, value.preset);
+                ? computePrevRange(value.from, value.to, calendar, value.preset)
+                : computeNextRange(value.from, value.to, calendar, value.preset);
         onChange({
             from: stepped.from,
             to: stepped.to,
-            label: formatRangeLabel(stepped.from, stepped.to),
+            label: rangeLabel(stepped.from, stepped.to),
             preset: 'custom',
         });
     };
@@ -128,11 +131,11 @@ export function SmartDateFilter({
             setDraftTo(date);
             setActiveField('from');
             setOpen(false);
-            onChange({ from: nextFrom, to: date, label: formatRangeLabel(nextFrom, date), preset: 'custom' });
+            onChange({ from: nextFrom, to: date, label: rangeLabel(nextFrom, date), preset: 'custom' });
         }
     };
 
-    const displayLabel = value.label ?? formatRangeLabel(value.from, value.to);
+    const displayLabel = value.label ?? rangeLabel(value.from, value.to);
 
     const popover =
         open && popoverPos ? (
@@ -163,6 +166,11 @@ export function SmartDateFilter({
                                 }`}
                             >
                                 {preset.label}
+                                {preset.months && (
+                                    <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                        {preset.months}
+                                    </span>
+                                )}
                             </button>
                         ))}
                     </div>

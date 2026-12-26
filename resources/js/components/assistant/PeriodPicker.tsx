@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { businessQuarter, businessYearFrom, businessYearNumber, monthStart, periodLabel } from '@/lib/businessYear';
 import type { Calendar, Control } from './operations';
 import { rangeError, rank, type Period } from './tokens';
 
@@ -8,11 +9,17 @@ const modes = { month: 'Monthly', quarter: 'Quarterly', date: 'Date', ranges: 'C
 type Mode = Period['mode'];
 const blank = () => ({ from: '', to: '' });
 
-export function periodChoices(year: number, mode: Mode, query: string) {
+function quarterMonths(year: number, quarter: number, startMonth: number) {
+    const { from, to } = businessQuarter(monthStart(businessYearFrom(year, startMonth).from, quarter * 3), startMonth);
+    return periodLabel(from, to);
+}
+
+export function periodChoices(year: number, mode: Mode, query: string, startMonth: number) {
     const labels = mode === 'month' ? months : mode === 'quarter' ? ['Q1', 'Q2', 'Q3', 'Q4'] : [];
     return labels
         .map((label, i) => ({
             label,
+            detail: mode === 'quarter' ? quarterMonths(year, i, startMonth) : '',
             score: rank(label, query),
             value:
                 mode === 'month'
@@ -23,10 +30,9 @@ export function periodChoices(year: number, mode: Mode, query: string) {
         .sort((a, b) => a.score - b.score);
 }
 
-/** Books names a fiscal year by the calendar year in which it starts. */
+/** A quarter belongs to the business year that starts in the shown year. */
 export function defaultYear({ today, fiscal_start }: Calendar, mode: Mode) {
-    const [year, month] = today.split('-').map(Number);
-    return mode === 'quarter' && month < fiscal_start ? year - 1 : year;
+    return businessYearNumber(today, mode === 'quarter' ? fiscal_start : 1);
 }
 
 interface Props {
@@ -54,9 +60,10 @@ export function PeriodPicker({ calendar, limits, initial, query, index, reset, p
         return edited === defaultYear(calendar, mode) ? undefined : edited;
     });
     const year = chosenYear ?? defaultYear(calendar, mode);
+    const shownYear = businessYearFrom(year, calendar.fiscal_start);
     const [date, setDate] = useState(initial?.mode === 'date' ? initial.date : '');
     const [ranges, setRanges] = useState(initial?.mode === 'ranges' ? initial.ranges : [blank()]);
-    const choices = periodChoices(year, mode, query);
+    const choices = periodChoices(year, mode, query, calendar.fiscal_start);
     const initialOffset =
         !query && initial && initial.mode === mode && 'year' in initial && initial.year === year
             ? initial.mode === 'month'
@@ -107,14 +114,10 @@ export function PeriodPicker({ calendar, limits, initial, query, index, reset, p
                     </button>
                 ))}
             </div>
-            {mode === 'quarter' && (
-                <small>
-                    Fiscal year starting {months[calendar.fiscal_start - 1]} {year}
-                </small>
-            )}
+            {mode === 'quarter' && <small>Year: {periodLabel(shownYear.from, shownYear.to)}</small>}
             {(mode === 'month' || mode === 'quarter') && (
                 <div className="ba-strip" role="listbox" aria-label={modes[mode]}>
-                    {choices.map(({ label, value }, i) => (
+                    {choices.map(({ label, detail, value }, i) => (
                         <button
                             key={label}
                             role="option"
@@ -124,6 +127,7 @@ export function PeriodPicker({ calendar, limits, initial, query, index, reset, p
                             onClick={() => pick(value)}
                         >
                             {label}
+                            {detail && <small className="ml-1">{detail}</small>}
                         </button>
                     ))}
                     {!choices.length && <small>No matches</small>}

@@ -61,7 +61,7 @@ Handled by a dedicated sub-resource handler module `src/http/handlers/account_ac
 export type TimeGranularity = 'day' | 'week' | 'month' | 'quarter';
 
 export interface CategorySummaryBucket {
-  label: string;            // e.g. "Mon", "Week 1", "Nov" / "Nov 2026", "Q1 2026"
+  label: string;            // e.g. "Mon", "Week 1", "Nov" / "Nov 2026", "Jan to Mar 2026"
   start: string;            // YYYY-MM-DD
   end: string;              // YYYY-MM-DD
   value: string;            // exact decimal string (signed normal balance)
@@ -146,7 +146,7 @@ Let `span_days = (to - from).days`:
 | `span_days <= 14` | `'day'` | Short weekday (`Mon`, `Tue`, …) |
 | `15 <= span_days <= 90` | `'week'` | `Week 1`, `Week 2`, … (7-day windows from `from`) |
 | `91 <= span_days <= 730` | `'month'` | `Jan`, `Feb`, … (or `Jan 2025` when `from.year != to.year`) |
-| `span_days > 730` | `'quarter'` | `Q1 2025`, `Q2 2025`, … |
+| `span_days > 730` | `'quarter'` | `Jan to Mar 2025`, `Apr to Jun 2025`, … (three-month blocks from the start month of the business year) |
 
 Ranges that cross a calendar year always emit server buckets across the full span (fixing the old-app bug where `yearlyData` was hard-coded empty).
 

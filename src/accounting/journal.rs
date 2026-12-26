@@ -468,8 +468,7 @@ impl JournalService {
         )
         .await?;
 
-        let (seq_key, prefix) = input.transaction_type.sequence_key_and_prefix();
-        let entry_number = NumberSequenceService::next_number(workspace_id, seq_key, prefix).await?;
+        let sequence = input.transaction_type.sequence_key_and_prefix();
         let currency = normalize_currency(&input.currency_code)?;
         let header_id = str::uuid();
         let tx_type = input.transaction_type.as_str().to_string();
@@ -484,11 +483,11 @@ impl JournalService {
         let idem_key = input.idempotency_key.clone();
         let header: JournalHeader = db::query!(
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, reference, currency_code, party_id, idempotency_key, created_by, source
              )
              VALUES (
-                 {header_id}, {workspace_id}, {entry_number}, {entry_date}, {tx_type}, 'draft',
+                 {header_id}, {workspace_id}, {entry_date}, {tx_type}, 'draft',
                  {description}, {reference}, {currency}, {party_id}, {idem_key}, {actor_user_id}, {source}
              )
              RETURNING id, workspace_id, entry_number, entry_date, transaction_type, status,
@@ -505,16 +504,9 @@ impl JournalService {
         let lines = Self::insert_lines(workspace_id, header.id, &resolved_lines).await?;
 
         let final_header = if post_immediately {
-            Self::transition_draft_to_posted(workspace_id, header.id, actor_user_id).await?
+            Self::transition_draft_to_posted(workspace_id, header.id, actor_user_id, sequence).await?
         } else {
-            Self::log_activity(
-                workspace_id,
-                actor_user_id,
-                "journal.drafted",
-                header.id,
-                json!({ "entry_number": header.entry_number }),
-            )
-            .await?;
+            Self::log_activity(workspace_id, actor_user_id, "journal.drafted", header.id, json!({})).await?;
             header
         };
 
@@ -641,7 +633,6 @@ impl JournalService {
             "journal.draft_updated",
             journal_id,
             json!({
-                "entry_number": updated.entry_number,
                 "changes": changed_values([
                     ("entry_date", json!(existing.entry_date), json!(updated.entry_date)),
                     ("description", json!(existing.description), json!(updated.description)),
@@ -703,7 +694,6 @@ impl JournalService {
             "journal.draft_deleted",
             journal_id,
             json!({
-                "entry_number": existing.entry_number,
                 "entry_date": existing.entry_date,
                 "description": existing.description,
                 "reference": existing.reference,
@@ -767,8 +757,6 @@ impl JournalService {
         Self::assert_lines_balanced(&lines)?;
         Self::assert_line_accounts_active(workspace_id, &lines).await?;
 
-        let header = Self::transition_draft_to_posted(workspace_id, journal_id, actor_user_id).await?;
-
         #[derive(db::FromRow)]
         struct StagedCommitLinkRow {
             id: Uuid,
@@ -786,6 +774,11 @@ impl JournalService {
         )
         .select_as()
         .await?;
+
+        let kind: TransactionKind = existing.transaction_type.parse().map_err(laravel::Error::msg)?;
+        let sequence = kind.sequence_key_and_prefix();
+        let header = Self::transition_draft_to_posted(workspace_id, journal_id, actor_user_id, sequence).await?;
+
         for row in linked_rows {
             let source = match row.commit_source.as_deref() {
                 Some("staged_bridge") => crate::ingestion::CommitSource::StagedBridge,
@@ -890,12 +883,13 @@ impl JournalService {
         .await?
         .ok_or_else(|| laravel::Error::msg("Posted journal not found"))?;
 
+        let entry_number = header.posted_number()?;
         let ingestion_actor = crate::ingestion::IngestionActor::user(actor_user_id, laravel::str::uuid());
         let synced_item_ids = if let Some(authority) = migration_authority {
             crate::ingestion::IngestionService::sync_voided_journal_commits_with_migration_authority(
                 workspace_id,
                 journal_id,
-                &header.entry_number,
+                entry_number,
                 ingestion_actor,
                 authority,
             )
@@ -904,7 +898,7 @@ impl JournalService {
             crate::ingestion::IngestionService::sync_voided_journal_commits(
                 workspace_id,
                 journal_id,
-                &header.entry_number,
+                entry_number,
                 ingestion_actor,
             )
             .await?
@@ -918,7 +912,7 @@ impl JournalService {
             "journal.voided",
             journal_id,
             json!({
-                "entry_number": header.entry_number,
+                "entry_number": entry_number,
                 "synced_ingestion_item_ids": synced_item_ids,
             }),
         )
@@ -927,7 +921,7 @@ impl JournalService {
         crate::events::JournalVoided {
             workspace_id,
             journal_id: header.id,
-            entry_number: header.entry_number.clone(),
+            entry_number: entry_number.to_string(),
             occurred_at: crate::events::now_iso8601(),
         }
         .dispatch()
@@ -1236,12 +1230,12 @@ impl JournalService {
             return Err(laravel::Error::msg("Original journal has fewer than two lines"));
         }
 
-        let rev_entry_number = NumberSequenceService::next_number(workspace_id, "reversal", "REV-").await?;
         let rev_id = str::uuid();
+        let original_number = original.posted_number()?.to_string();
         let rev_description = reversal_description
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| format!("Reversal of {}: {}", original.entry_number, original.description));
+            .unwrap_or_else(|| format!("Reversal of {original_number}: {}", original.description));
 
         let amend_date = input.amendment_date;
         let orig_tx_type = original.transaction_type;
@@ -1251,12 +1245,12 @@ impl JournalService {
         let orig_party_id = original.party_id;
         db::query!(
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, reference, currency_code, party_id,
                  reverses_journal_id, amendment_reason, created_by, source
              )
              VALUES (
-                 {rev_id}, {workspace_id}, {rev_entry_number}, {amend_date}, {orig_tx_type}, 'draft',
+                 {rev_id}, {workspace_id}, {amend_date}, {orig_tx_type}, 'draft',
                  {rev_description}, {rev_reference}, {orig_currency}, {orig_party_id},
                  {original_id}, {reason}, {actor_user_id}, {source}
              )"
@@ -1305,7 +1299,8 @@ impl JournalService {
                 .await?;
             }
         }
-        let rev_header = Self::transition_draft_to_posted(workspace_id, rev_id, actor_user_id).await?;
+        let rev_header =
+            Self::transition_draft_to_posted(workspace_id, rev_id, actor_user_id, ("reversal", "REV-")).await?;
 
         db::query!(
             "UPDATE journal_headers
@@ -1330,8 +1325,7 @@ impl JournalService {
             )
             .await?;
 
-            let (seq_key, prefix) = rep_input.transaction_type.sequence_key_and_prefix();
-            let rep_number = NumberSequenceService::next_number(workspace_id, seq_key, prefix).await?;
+            let sequence = rep_input.transaction_type.sequence_key_and_prefix();
             let rep_currency = normalize_currency(&rep_input.currency_code)?;
             let rep_id = str::uuid();
             let rep_tx_type = rep_input.transaction_type.as_str().to_string();
@@ -1345,12 +1339,12 @@ impl JournalService {
             let rep_party_id = rep_input.party_id;
             db::query!(
                 "INSERT INTO journal_headers (
-                     id, workspace_id, entry_number, entry_date, transaction_type, status,
+                     id, workspace_id, entry_date, transaction_type, status,
                      description, reference, currency_code, party_id,
                      replaces_journal_id, amendment_reason, created_by, source
                  )
                  VALUES (
-                     {rep_id}, {workspace_id}, {rep_number}, {rep_entry_date}, {rep_tx_type}, 'draft',
+                     {rep_id}, {workspace_id}, {rep_entry_date}, {rep_tx_type}, 'draft',
                      {rep_desc}, {rep_reference}, {rep_currency}, {rep_party_id},
                      {original_id}, {reason}, {actor_user_id}, {source}
                  )"
@@ -1359,7 +1353,7 @@ impl JournalService {
             .await?;
 
             let rep_lines = Self::insert_lines(workspace_id, rep_id, &resolved_rep).await?;
-            let rep_header = Self::transition_draft_to_posted(workspace_id, rep_id, actor_user_id).await?;
+            let rep_header = Self::transition_draft_to_posted(workspace_id, rep_id, actor_user_id, sequence).await?;
             let replacement = JournalWithLines {
                 header: rep_header,
                 lines: rep_lines,
@@ -1377,7 +1371,7 @@ impl JournalService {
             "journal.amended",
             original_id,
             json!({
-                "original_entry_number": original.entry_number,
+                "original_entry_number": original_number,
                 "reversal_id": rev_header.id,
                 "replacement_id": replacement.as_ref().map(|r| r.header.id),
                 "reason": reason,
@@ -1604,14 +1598,19 @@ impl JournalService {
         Ok(inserted)
     }
 
+    /// Posts the draft with the next number of `sequence`, a sequence key with its prefix. Only here does an entry
+    /// take a number. The number belongs to the transaction, so it is free again if the post fails.
     async fn transition_draft_to_posted(
         workspace_id: Uuid,
         journal_id: Uuid,
         actor_user_id: i64,
+        (sequence_key, prefix): (&str, &str),
     ) -> laravel::Result<JournalHeader> {
+        let entry_number = NumberSequenceService::next_number(workspace_id, sequence_key, prefix).await?;
         let header: JournalHeader = db::query!(
             "UPDATE journal_headers
-             SET status = 'posted', posted_at = now(), posted_by = {actor_user_id}, updated_at = now()
+             SET status = 'posted', entry_number = {entry_number}, posted_at = now(), posted_by = {actor_user_id},
+                 updated_at = now()
              WHERE id = {journal_id} AND workspace_id = {workspace_id} AND status = 'draft'
              RETURNING id, workspace_id, entry_number, entry_date, transaction_type, status,
                        description, reference, currency_code, party_id,
@@ -1629,14 +1628,14 @@ impl JournalService {
             actor_user_id,
             "journal.posted",
             journal_id,
-            json!({ "entry_number": header.entry_number }),
+            json!({ "entry_number": entry_number }),
         )
         .await?;
 
         crate::events::JournalPosted {
             workspace_id,
             journal_id: header.id,
-            entry_number: header.entry_number.clone(),
+            entry_number,
             entry_date: header.entry_date.to_string(),
             transaction_type: header.transaction_type.clone(),
             occurred_at: crate::events::now_iso8601(),

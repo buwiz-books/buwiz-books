@@ -17,10 +17,19 @@ import SmartStatementUploadCard from '@/components/reconciliations/SmartStatemen
 import { ManageCloseModal } from '@/components/shared/ManageCloseModal';
 import { AmountInput } from '@/components/transactions/AmountInput';
 import { inputClass, labelClass } from '@/components/transactions/constants';
-import { safeMoneyToMinorUnits, todayInTimezone } from '@/components/transactions/helpers';
+import { safeMoneyToMinorUnits } from '@/components/transactions/helpers';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
+import { useBusinessCalendar } from '@/hooks/useBusinessCalendar';
 import { AppLayout } from '@/layouts/AppLayout';
+import {
+    businessYearFrom,
+    businessYearNumber,
+    monthEnd,
+    monthStart,
+    periodLabel,
+    shortMonth,
+} from '@/lib/businessYear';
 import { getCsrfHeaders } from '@/lib/csrf';
 import { CURRENCY_MAP, formatMoney, getCurrencyMeta, parseDecimalInput } from '@/lib/money';
 import { readMachineJson, requestErrorMessage } from '@/lib/requestError';
@@ -47,7 +56,6 @@ interface ReconciliationsIndexProps {
 const EMPTY_RECONS: ReconciliationSummary[] = [];
 const EMPTY_ACCOUNTS: FinancialAccountOption[] = [];
 const EMPTY_COA_ACCOUNTS: AccountItem[] = [];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const CURRENCY_OPTIONS = Object.values(CURRENCY_MAP);
 const ACCOUNT_KINDS: Array<{ value: FinancialAccountKind; label: string }> = [
     { value: 'bank', label: 'Bank Account' },
@@ -72,8 +80,11 @@ export default function ReconciliationsIndex({
     const allowClosePeriod = canClosePeriod(workspace?.role);
     const allowManageAccounts = canManageAccounts(workspace?.role);
 
-    const today = todayInTimezone(workspace?.timezone);
-    const activeYear = year ?? Number.parseInt(today.slice(0, 4), 10);
+    const { today, startMonth } = useBusinessCalendar();
+    const activeYear = year ?? businessYearNumber(today, startMonth);
+    const yearRange = businessYearFrom(activeYear, startMonth);
+    const yearLabel = periodLabel(yearRange.from, yearRange.to, startMonth);
+    const months = Array.from({ length: 12 }, (_, i) => monthStart(yearRange.from, i));
 
     const [startOpen, setStartOpen] = useState(false);
     const [closeModalOpen, setCloseModalOpen] = useState(false);
@@ -228,17 +239,15 @@ export default function ReconciliationsIndex({
     };
 
     const matrixByAccount = useMemo(() => {
-        const map = new Map<string, Map<number, ReconciliationSummary>>();
+        const map = new Map<string, Map<string, ReconciliationSummary>>();
         for (const r of reconciliations) {
-            if (r.status === 'cancelled' || !r.statement_end_date.startsWith(String(activeYear))) continue;
-            const monthIdx = Number.parseInt(r.statement_end_date.slice(5, 7), 10) - 1;
-            if (monthIdx < 0 || monthIdx > 11) continue;
-            const row = map.get(r.financial_account_id) ?? new Map<number, ReconciliationSummary>();
-            row.set(monthIdx, r);
+            if (r.status === 'cancelled') continue;
+            const row = map.get(r.financial_account_id) ?? new Map<string, ReconciliationSummary>();
+            row.set(monthStart(r.statement_end_date), r);
             map.set(r.financial_account_id, row);
         }
         return map;
-    }, [reconciliations, activeYear]);
+    }, [reconciliations]);
 
     const statementEndingBalance = parseDecimalInput(endingBalance, { allowNegative: true });
 
@@ -291,12 +300,10 @@ export default function ReconciliationsIndex({
         );
     };
 
-    const openStartForAccountMonth = (faId: string, monthIndex: number) => {
-        const monthStr = String(monthIndex + 1).padStart(2, '0');
-        const lastDay = new Date(activeYear, monthIndex + 1, 0).getDate();
+    const openStartForAccountMonth = (faId: string, month: string) => {
         setAccountId(faId);
-        setStartDate(`${activeYear}-${monthStr}-01`);
-        setEndDate(`${activeYear}-${monthStr}-${String(lastDay).padStart(2, '0')}`);
+        setStartDate(month);
+        setEndDate(monthEnd(month));
         setEndingBalance('');
         setStartOpen(true);
     };
@@ -325,8 +332,9 @@ export default function ReconciliationsIndex({
         </>
     );
 
-    const renderMatrixAction = (acct: FinancialAccountOption, month: string, monthIndex: number) => {
-        const cell = matrixByAccount.get(acct.id)?.get(monthIndex);
+    const renderMatrixAction = (acct: FinancialAccountOption, month: string) => {
+        const cell = matrixByAccount.get(acct.id)?.get(month);
+        const monthLabel = `${shortMonth(month)} ${month.slice(0, 4)}`;
         const matchedLines = cell?.matched_line_count ?? cell?.matched_count ?? 0;
         const totalLines = cell?.statement_line_count ?? 0;
         const unmatchedLines = cell?.unmatched_line_count ?? Math.max(0, totalLines - matchedLines);
@@ -337,10 +345,10 @@ export default function ReconciliationsIndex({
                     href={workspacePath(slug, `/reconciliations/${cell.id}`)}
                     title={
                         totalLines > 0
-                            ? `${month} ${activeYear} — ${RECON_STATUS_LABELS[cell.status]} (${matchedLines}/${totalLines} matched${
+                            ? `${monthLabel} — ${RECON_STATUS_LABELS[cell.status]} (${matchedLines}/${totalLines} matched${
                                   unmatchedLines > 0 ? `, ${unmatchedLines} left` : ''
                               }${cell.has_statement_document ? ', statement attached' : ''})`
-                            : `${month} ${activeYear} — ${RECON_STATUS_LABELS[cell.status]}`
+                            : `${monthLabel} — ${RECON_STATUS_LABELS[cell.status]}`
                     }
                     className={`mx-auto inline-flex min-h-11 min-w-11 flex-col items-center justify-center rounded-lg px-1.5 py-1 transition-transform hover:scale-105 ${
                         cell.status === 'completed'
@@ -369,9 +377,9 @@ export default function ReconciliationsIndex({
             return (
                 <button
                     type="button"
-                    onClick={() => openStartForAccountMonth(acct.id, monthIndex)}
-                    title={`Start ${month} ${activeYear} reconciliation for ${acct.name}`}
-                    aria-label={`Start ${month} ${activeYear} reconciliation for ${acct.name}`}
+                    onClick={() => openStartForAccountMonth(acct.id, month)}
+                    title={`Start ${monthLabel} reconciliation for ${acct.name}`}
+                    aria-label={`Start ${monthLabel} reconciliation for ${acct.name}`}
                     className="mx-auto inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-slate-300 transition-colors hover:bg-slate-100 hover:text-[var(--color-app-header-teal)] dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-teal-300"
                 >
                     <Plus className="h-3 w-3" />
@@ -382,7 +390,7 @@ export default function ReconciliationsIndex({
         return <span className="inline-block h-2 w-2 rounded-full bg-slate-200 dark:bg-slate-700" />;
     };
 
-    const completedCount = countFinalizedInYear(reconciliations, activeYear);
+    const completedCount = countFinalizedInYear(reconciliations, yearRange);
     const inProgressCount = reconciliations.filter((r) => r.status === 'in_progress').length;
 
     return (
@@ -397,7 +405,7 @@ export default function ReconciliationsIndex({
                                 Bank &amp; Account Reconciliations
                             </h1>
                             <p className="text-xs text-slate-600 dark:text-slate-400">
-                                {workspace?.name ?? 'Workspace'} · {activeYear} reconciliation matrix
+                                {workspace?.name ?? 'Workspace'} · {yearLabel} reconciliation matrix
                                 {workspace?.closed_through ? ` · Books closed through ${workspace.closed_through}` : ''}
                             </p>
                         </div>
@@ -459,7 +467,7 @@ export default function ReconciliationsIndex({
                         <div className="rounded-2xl border border-slate-200/80 bg-[var(--color-app-card)] p-4 shadow-xs dark:border-slate-700">
                             <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                                 <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                                Finalized ({activeYear})
+                                Finalized ({yearLabel})
                             </div>
                             <div className="tabular-figures mt-1.5 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
                                 {completedCount}
@@ -479,12 +487,10 @@ export default function ReconciliationsIndex({
                     {/* 12-Month Matrix Card */}
                     <div className="overflow-hidden rounded-2xl bg-[var(--color-app-card)] shadow-[0_4px_24px_rgba(0,0,0,0.08)]">
                         <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--color-app-header-teal)] px-5 py-3.5 text-white">
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <div className="flex items-center gap-2">
                                     <Scale className="h-4 w-4" />
-                                    <span className="text-sm font-semibold">
-                                        {activeYear} Monthly Reconciliation Status
-                                    </span>
+                                    <span className="text-sm font-semibold">Monthly Reconciliation Status</span>
                                 </div>
                                 <div
                                     data-recon-year-switcher
@@ -498,7 +504,9 @@ export default function ReconciliationsIndex({
                                     >
                                         <ChevronLeft className="h-3.5 w-3.5" />
                                     </button>
-                                    <span className="tabular-figures px-1.5 font-mono">{activeYear}</span>
+                                    <span className="tabular-figures px-1.5 font-mono whitespace-nowrap">
+                                        {yearLabel}
+                                    </span>
                                     <button
                                         type="button"
                                         onClick={() => handleYearChange(activeYear + 1)}
@@ -533,12 +541,12 @@ export default function ReconciliationsIndex({
                                         <div className="px-4 pt-3">{renderAccountIdentity(acct)}</div>
                                         <div className="scroll-x-shadow overflow-x-auto px-3 pt-2 pb-3">
                                             <div className="grid min-w-[620px] grid-cols-12 gap-1">
-                                                {MONTHS.map((m, idx) => (
+                                                {months.map((m) => (
                                                     <div key={m} className="flex min-w-11 flex-col items-center gap-1">
                                                         <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-                                                            {m}
+                                                            {shortMonth(m)}
                                                         </span>
-                                                        {renderMatrixAction(acct, m, idx)}
+                                                        {renderMatrixAction(acct, m)}
                                                     </div>
                                                 ))}
                                             </div>
@@ -555,9 +563,9 @@ export default function ReconciliationsIndex({
                                         <th className="sticky left-0 z-10 bg-slate-50 px-4 py-2.5 text-left dark:bg-slate-800">
                                             Account
                                         </th>
-                                        {MONTHS.map((m) => (
+                                        {months.map((m) => (
                                             <th key={m} className="px-2 py-2.5 text-center">
-                                                {m}
+                                                {shortMonth(m)}
                                             </th>
                                         ))}
                                     </tr>
@@ -602,10 +610,10 @@ export default function ReconciliationsIndex({
                                                             {acct.currency_code}
                                                         </div>
                                                     </td>
-                                                    {MONTHS.map((m, idx) => {
+                                                    {months.map((m) => {
                                                         return (
                                                             <td key={m} className="px-1.5 py-2.5 text-center">
-                                                                {renderMatrixAction(acct, m, idx)}
+                                                                {renderMatrixAction(acct, m)}
                                                             </td>
                                                         );
                                                     })}

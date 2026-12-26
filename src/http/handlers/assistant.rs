@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspaces::current_workspace;
-use crate::ai::{Ai, AiRequest, AiTask};
+use crate::ai::{Ai, AiRequest, AiTask, AiTaskName};
 use crate::assistant::activity;
 use crate::assistant::attachments::{Snapshot, decode_images, validate_snapshots};
 use crate::assistant::plan::TURN_TIME_LIMIT;
@@ -74,7 +74,7 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
     let prompt = build_request(message)?;
     crate::assistant::limit_inference(current.workspace.id, user.id as i64).await?;
     let task = AiTask {
-        name: "workspace_assistant",
+        name: AiTaskName::WorkspaceAssistant,
         capability: if prompt.has_images() {
             AiCapability::Vision
         } else {

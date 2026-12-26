@@ -130,7 +130,7 @@ pub async fn finalize(finalization: Finalization<'_>) -> laravel::Result<Uuid> {
     } = finalization;
     let status = match finalization.error {
         None => "ok",
-        Some(AiError::Budget | AiError::Unconfigured(_)) => "rejected",
+        Some(AiError::Budget | AiError::Unconfigured(_) | AiError::TurnedOff) => "rejected",
         Some(_) => "error",
     }
     .to_string();

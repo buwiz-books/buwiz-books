@@ -1580,8 +1580,8 @@ async fn migration_import_rejects_existing_operational_writes(app: Application) 
             .expect("account");
     let journal_id = laravel::str::uuid();
     db::query!(
-        "INSERT INTO journal_headers (id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code, created_by)
-         VALUES ({journal_id}, {ws}, 'JE-BLOCK-1', DATE '2026-11-01', 'journal', 'draft', 'existing', 'PHP', {user_id})"
+        "INSERT INTO journal_headers (id, workspace_id, entry_date, transaction_type, status, description, currency_code, created_by)
+         VALUES ({journal_id}, {ws}, DATE '2026-11-01', 'journal', 'draft', 'existing', 'PHP', {user_id})"
     )
     .insert()
     .await?;

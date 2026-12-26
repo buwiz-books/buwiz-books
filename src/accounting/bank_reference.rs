@@ -108,7 +108,7 @@ fn is_monotone_sequence(bytes: &[u8]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankReferenceExisting {
     pub journal_id: Uuid,
-    pub entry_number: String,
+    pub entry_number: Option<String>,
     pub status: String,
 }
 
@@ -126,7 +126,7 @@ pub enum BankReferenceMatch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PossibleDuplicate {
     pub journal_id: Uuid,
-    pub entry_number: String,
+    pub entry_number: Option<String>,
     pub status: String,
     pub description: String,
 }
@@ -143,7 +143,7 @@ pub struct RepeatCandidate {
 #[derive(Debug, FromRow)]
 struct ExistingBankEntryRow {
     id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     status: String,
     entry_date: Date,
     description: String,
@@ -190,7 +190,7 @@ pub async fn find_possible_duplicates_except(
            AND jh.reverses_journal_id IS NULL
            AND jh.entry_date = ANY(string_to_array({dates_csv}, ',')::date[])
          GROUP BY jh.id
-         ORDER BY jh.entry_date ASC, jh.created_at ASC, jh.entry_number ASC"
+         ORDER BY jh.entry_date ASC, jh.created_at ASC, jh.entry_number ASC, jh.id ASC"
     )
     .select_as()
     .await?;
@@ -244,7 +244,7 @@ pub struct JournalRepeatCandidate {
 #[derive(Debug, FromRow)]
 struct ExistingJournalRow {
     id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     status: String,
     entry_date: Date,
     description: String,
@@ -278,7 +278,7 @@ pub async fn find_possible_journal_duplicates(
            AND BTRIM(jh.reference, {blanks}) IN (SELECT jsonb_array_elements_text({references}::jsonb))
            AND jh.entry_date = ANY(string_to_array({dates_csv}, ',')::date[])
          GROUP BY jh.id
-         ORDER BY jh.created_at ASC, jh.entry_number ASC"
+         ORDER BY jh.created_at ASC, jh.entry_number ASC, jh.id ASC"
     )
     .select_as()
     .await?;
@@ -320,7 +320,7 @@ fn same_text(a: &str, b: &str) -> bool {
 #[derive(Debug, FromRow)]
 struct ReferenceHeaderRow {
     id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     entry_date: Date,
     transaction_type: String,
     status: String,
@@ -358,7 +358,7 @@ pub async fn find_bank_reference_match(
            AND reverses_journal_id IS NULL
            AND reference IS NOT NULL
            AND lower(regexp_replace(reference, '[^A-Za-z0-9]', '', 'g')) = {strong_reference}
-         ORDER BY created_at ASC, entry_number ASC"
+         ORDER BY created_at ASC, entry_number ASC, id ASC"
     )
     .select_as()
     .await?;

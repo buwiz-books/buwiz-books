@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::attachments::{Snapshot, decode_images, validate_snapshots};
 use super::periods::{Calendar, Period, Range, valid_ranges};
 use super::tmp::{Operation, Parameter, Registry, TokenKind};
-use crate::accounting::{LedgerQueryFilter, PHILIPPINES};
+use crate::accounting::{LedgerQueryFilter, PHILIPPINES, period_label};
 use crate::models::WorkspaceRole;
 use crate::tenancy::WorkspaceContext;
 
@@ -233,8 +233,7 @@ impl TokenResolver for Resolver<'_> {
                     check_range_count(ranges.len(), binding.operation(self.registry, self.context.role)?)?;
                 }
                 let label = match ranges.as_slice() {
-                    [r] if r.from == r.to => r.from.to_string(),
-                    [r] => format!("{} – {}", r.from, r.to),
+                    [r] => period_label(r.from, r.to, self.calendar.fiscal_start),
                     _ => format!("{} ranges", ranges.len()),
                 };
                 return Ok(Resolution::Resolved {
@@ -353,7 +352,8 @@ impl Resolver<'_> {
                 SELECT id,name,code,updated_at,concat_ws(' · ',code,CASE WHEN NOT is_active THEN 'Inactive' END)
                 FROM dimensions WHERE workspace_id={ws} AND dimension_type={source} AND {source} IN ('department','location')
                 UNION ALL
-                SELECT id,entry_number,NULL,updated_at,concat_ws(' · ',entry_date,status)
+                SELECT id,COALESCE(entry_number,'Draft'),CASE WHEN entry_number IS NULL THEN description END,
+                       updated_at,concat_ws(' · ',entry_date,status)
                 FROM journal_headers WHERE workspace_id={ws} AND {source}='journal'
             )
             SELECT id::text AS value, name AS label, detail, updated_at::text AS version

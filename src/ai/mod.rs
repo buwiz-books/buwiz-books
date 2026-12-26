@@ -7,6 +7,7 @@ pub mod errors;
 pub mod mask;
 pub mod providers;
 pub mod request;
+pub mod switches;
 pub mod usage;
 
 use std::time::Instant;
@@ -20,22 +21,59 @@ pub use decision::DecisionRequest;
 pub use errors::AiError;
 pub use providers::RequestBudget;
 pub use request::{AiMessage, AiRequest, AiTool, AiToolCall, OutputSchema, Part};
+pub use switches::AiSwitch;
 
 use crate::models::{AiCapability, AiProviderKind};
 use crate::tenancy::with_admin_context;
 use providers::{ProviderDecisionReply, ProviderReply, ProviderTarget};
 
-/// A named use of AI in the app. The name keys task overrides and telemetry.
+/// Every use of AI in the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiTaskName {
+    AssistantPlan,
+    AssistantQueryPlan,
+    WorkspaceAssistant,
+    RuleScan,
+    StatementExtraction,
+    BankImportClassification,
+    BankImportClassificationStructured,
+}
+
+impl AiTaskName {
+    /// The key of task overrides and telemetry.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AssistantPlan => "assistant_plan",
+            Self::AssistantQueryPlan => "assistant_query_plan",
+            Self::WorkspaceAssistant => "workspace_assistant",
+            Self::RuleScan => "rule_scan",
+            Self::StatementExtraction => "statement_extraction",
+            Self::BankImportClassification => "bank_import_classification",
+            Self::BankImportClassificationStructured => "bank_import_classification_structured",
+        }
+    }
+
+    /// The switch that people turn this task off with.
+    pub fn switch(self) -> AiSwitch {
+        match self {
+            Self::AssistantPlan | Self::AssistantQueryPlan | Self::WorkspaceAssistant => AiSwitch::Chat,
+            Self::StatementExtraction => AiSwitch::Statements,
+            Self::BankImportClassification | Self::BankImportClassificationStructured => AiSwitch::BankCategories,
+            Self::RuleScan => AiSwitch::RuleNotes,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AiTask {
-    pub name: &'static str,
+    pub name: AiTaskName,
     pub capability: AiCapability,
 }
 
 /// Metadata for an AI task that workspace admins can route to a specific model chain.
 #[derive(Clone, Copy, Debug)]
 pub struct AiTaskSpec {
-    pub name: &'static str,
+    pub name: AiTaskName,
     pub capability: AiCapability,
     pub label: &'static str,
     pub hint: &'static str,
@@ -43,43 +81,43 @@ pub struct AiTaskSpec {
 
 pub const ROUTABLE_TASKS: &[AiTaskSpec] = &[
     AiTaskSpec {
-        name: "assistant_plan",
+        name: AiTaskName::AssistantPlan,
         capability: AiCapability::Text,
         label: "Assistant routing & planning",
         hint: "Fast non-reasoning model recommended for Books AI intent routing and single-pass planning.",
     },
     AiTaskSpec {
-        name: "assistant_query_plan",
+        name: AiTaskName::AssistantQueryPlan,
         capability: AiCapability::Text,
         label: "Assistant ledger query planning",
         hint: "Builds typed read-only ledger queries (codemode.query) when planning runs in two steps.",
     },
     AiTaskSpec {
-        name: "workspace_assistant",
+        name: AiTaskName::WorkspaceAssistant,
         capability: AiCapability::Text,
         label: "Assistant chat",
         hint: "General Books assistant replies and explanations.",
     },
     AiTaskSpec {
-        name: "rule_scan",
+        name: AiTaskName::RuleScan,
         capability: AiCapability::Text,
         label: "Business rule scan notes",
         hint: "Explains suggested accounting rule matches during scans.",
     },
     AiTaskSpec {
-        name: "statement_extraction",
+        name: AiTaskName::StatementExtraction,
         capability: AiCapability::Vision,
         label: "Statement OCR & extraction",
         hint: "Reads uploaded bank statement scans and PDFs.",
     },
     AiTaskSpec {
-        name: "bank_import_classification",
+        name: AiTaskName::BankImportClassification,
         capability: AiCapability::Decision,
         label: "Bank import classification",
         hint: "Fast category decisions for imported bank lines.",
     },
     AiTaskSpec {
-        name: "bank_import_classification_structured",
+        name: AiTaskName::BankImportClassificationStructured,
         capability: AiCapability::Text,
         label: "Bank import structured fallback",
         hint: "Structured text fallback when no decision model is configured.",
@@ -87,7 +125,7 @@ pub const ROUTABLE_TASKS: &[AiTaskSpec] = &[
 ];
 
 pub fn find_routable_task(name: &str) -> Option<&'static AiTaskSpec> {
-    ROUTABLE_TASKS.iter().find(|spec| spec.name == name)
+    ROUTABLE_TASKS.iter().find(|spec| spec.name.as_str() == name)
 }
 
 #[derive(Debug)]
@@ -226,16 +264,20 @@ impl Ai {
             .unwrap_or(Ok(Err(AiError::Timeout)))
     }
 
-    /// Returns true when `task` resolves to at least one usable model candidate via either its
-    /// task-specific override or its capability default.
+    /// Whether `task` can run now, or why it cannot: its switch is off, or neither its override nor
+    /// its capability default has a usable model.
+    pub async fn ready(&self, task: AiTask) -> laravel::Result<Result<(), AiError>> {
+        Ok(self.chain(task, &[task.capability]).await?.map(|_| ()))
+    }
+
     pub async fn has_candidate(&self, task: AiTask) -> laravel::Result<bool> {
-        Ok(!self.chain(task, &[task.capability]).await?.is_empty())
+        Ok(self.ready(task).await?.is_ok())
     }
 
     /// Returns true when the resolved candidate chain for `task` contains any
     /// mandatory-reasoning model (e.g. SubQ Savant, OpenAI o1/o3/o4/gpt-5).
     pub async fn has_reasoning_candidate(&self, task: AiTask) -> laravel::Result<bool> {
-        let candidates = self.chain(task, &[task.capability]).await?;
+        let candidates = self.chain(task, &[task.capability]).await?.unwrap_or_default();
         Ok(candidates.iter().any(|candidate| {
             AiProviderKind::parse(&candidate.kind)
                 .is_some_and(|kind| providers::is_reasoning_model(kind, &candidate.model_id))
@@ -269,10 +311,10 @@ impl Ai {
         }
 
         let capability = task.capability;
-        let candidates = self.chain(task, &[capability]).await?;
-        if candidates.is_empty() {
-            return Ok(Err(AiError::Unconfigured(capability.as_str())));
-        }
+        let candidates = match self.chain(task, &[capability]).await? {
+            Ok(candidates) => candidates,
+            Err(error) => return Ok(Err(error)),
+        };
 
         let mut last_error = AiError::Timeout;
         let mut with_keys = Vec::with_capacity(candidates.len());
@@ -438,10 +480,10 @@ impl Ai {
         } else {
             task.capability
         };
-        let candidates = self.chain(task, &[capability]).await?;
-        if candidates.is_empty() {
-            return Ok(Err(AiError::Unconfigured(capability.as_str())));
-        }
+        let candidates = match self.chain(task, &[capability]).await? {
+            Ok(candidates) => candidates,
+            Err(error) => return Ok(Err(error)),
+        };
 
         let mut last_error = AiError::Unconfigured(capability.as_str());
         for candidate in &candidates {
@@ -536,10 +578,10 @@ impl Ai {
             required.push(AiCapability::Vision);
         }
         let capability = AiCapability::Decision;
-        let candidates = self.chain(task, &required).await?;
-        if candidates.is_empty() {
-            return Ok(Err(AiError::Unconfigured(capability.as_str())));
-        }
+        let candidates = match self.chain(task, &required).await? {
+            Ok(candidates) => candidates,
+            Err(error) => return Ok(Err(error)),
+        };
 
         let mut last_error = AiError::Unconfigured(capability.as_str());
         for candidate in &candidates {
@@ -660,69 +702,28 @@ impl Ai {
         Ok(providers::decide(&target, request).await)
     }
 
-    /// The task override's usable models if one exists and yields at least one usable candidate
-    /// for `capabilities`, else the capability default's usable models, in order.
-    async fn chain(&self, task: AiTask, capabilities: &[AiCapability]) -> laravel::Result<Vec<CandidateRow>> {
-        let Some(capability) = capabilities.first().copied() else {
-            return Ok(Vec::new());
-        };
+    /// The models to ask for `task`, in order. Every call gets its models here, so a switch that is
+    /// off stops the task whatever its override or fallbacks are.
+    async fn chain(
+        &self,
+        task: AiTask,
+        capabilities: &[AiCapability],
+    ) -> laravel::Result<Result<Vec<CandidateRow>, AiError>> {
         let workspace_id = self.workspace_id;
-        let task_name = task.name.to_string();
-        let capability_name = capability.as_str().to_string();
-        let chains: Vec<Vec<Uuid>> = with_admin_context(async move || {
-            let rows: Vec<ChainRow> = db::query!(
-                "SELECT model_ids FROM (
-                     SELECT model_ids, 0 AS rank FROM ai_task_overrides
-                     WHERE workspace_id = {workspace_id} AND task = {task_name}
-                       AND jsonb_array_length(model_ids) > 0
-                     UNION ALL
-                     SELECT model_ids, 1 AS rank FROM ai_capability_defaults
-                     WHERE workspace_id = {workspace_id} AND capability = {capability_name}
-                 ) chains
-                 ORDER BY rank"
-            )
-            .select_as()
-            .await?;
-            Ok(rows.into_iter().map(|row| row.model_ids.0).collect())
+        let capabilities = capabilities.to_vec();
+        with_admin_context(async move || {
+            if !task.name.switch().is_on(workspace_id).await? {
+                return Ok(Err(AiError::TurnedOff));
+            }
+            let candidates = candidates(workspace_id, task.name, &capabilities).await?;
+            if candidates.is_empty() {
+                return Ok(Err(AiError::Unconfigured(
+                    capabilities.first().map_or("", |c| c.as_str()),
+                )));
+            }
+            Ok(Ok(candidates))
         })
-        .await?;
-
-        for model_ids in chains {
-            if model_ids.is_empty() {
-                continue;
-            }
-            let ids_json = serde_json::to_string(&model_ids).map_err(|e| laravel::Error::msg(e.to_string()))?;
-            let rows: Vec<CandidateRow> = with_admin_context(async move || {
-                db::query!(
-                    "SELECT m.id AS model_row_id, m.model_id, m.display_name AS model_name, m.capabilities,
-                            m.enabled, c.id AS connection_id, c.label AS connection_label, c.kind, c.base_url,
-                            c.api_key_encrypted, c.supports_json_schema, c.revoked_at
-                     FROM ai_models m
-                     INNER JOIN ai_connections c
-                         ON c.workspace_id = m.workspace_id AND c.id = m.connection_id
-                     WHERE m.workspace_id = {workspace_id}
-                       AND {ids_json}::jsonb @> jsonb_build_array(m.id::text)"
-                )
-                .select_as()
-                .await
-            })
-            .await?;
-
-            let mut ordered: Vec<CandidateRow> = Vec::new();
-            let mut rows = rows;
-            for id in model_ids {
-                if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
-                    let row = rows.swap_remove(index);
-                    if row.usable_for(capabilities) && row.serves(capability) {
-                        ordered.push(row);
-                    }
-                }
-            }
-            if !ordered.is_empty() {
-                return Ok(ordered);
-            }
-        }
-        Ok(Vec::new())
+        .await
     }
 
     async fn reserve(
@@ -731,10 +732,15 @@ impl Ai {
         capability: AiCapability,
         candidate: &CandidateRow,
     ) -> laravel::Result<Result<Uuid, AiError>> {
+        // A second request or a fallback can come minutes after the chain was read.
+        let workspace_id = self.workspace_id;
+        if !with_admin_context(async move || task.name.switch().is_on(workspace_id).await).await? {
+            return Ok(Err(AiError::TurnedOff));
+        }
         let outcome = usage::reserve(usage::Reservation {
-            workspace_id: self.workspace_id,
+            workspace_id,
             user_id: self.user_id,
-            task: task.name,
+            task: task.name.as_str(),
             capability: capability.as_str(),
             connection_id: Some(candidate.connection_id),
             model_id: Some(candidate.model_row_id),
@@ -764,6 +770,81 @@ impl Ai {
         })
         .await
     }
+}
+
+/// The task override's usable models if one exists and yields at least one usable candidate for
+/// `capabilities`, else the capability default's usable models, in order. Reads in the caller's
+/// transaction.
+async fn candidates(
+    workspace_id: Uuid,
+    task: AiTaskName,
+    capabilities: &[AiCapability],
+) -> laravel::Result<Vec<CandidateRow>> {
+    let Some(capability) = capabilities.first().copied() else {
+        return Ok(Vec::new());
+    };
+    let task_name = task.as_str();
+    let capability_name = capability.as_str();
+    let chains: Vec<ChainRow> = db::query!(
+        "SELECT model_ids FROM (
+             SELECT model_ids, 0 AS rank FROM ai_task_overrides
+             WHERE workspace_id = {workspace_id} AND task = {task_name}
+               AND jsonb_array_length(model_ids) > 0
+             UNION ALL
+             SELECT model_ids, 1 AS rank FROM ai_capability_defaults
+             WHERE workspace_id = {workspace_id} AND capability = {capability_name}
+         ) chains
+         ORDER BY rank"
+    )
+    .select_as()
+    .await?;
+
+    for ChainRow {
+        model_ids: Json(model_ids),
+    } in chains
+    {
+        if model_ids.is_empty() {
+            continue;
+        }
+        let ids_json = serde_json::to_string(&model_ids).map_err(|e| laravel::Error::msg(e.to_string()))?;
+        let mut rows: Vec<CandidateRow> = db::query!(
+            "SELECT m.id AS model_row_id, m.model_id, m.display_name AS model_name, m.capabilities,
+                    m.enabled, c.id AS connection_id, c.label AS connection_label, c.kind, c.base_url,
+                    c.api_key_encrypted, c.supports_json_schema, c.revoked_at
+             FROM ai_models m
+             INNER JOIN ai_connections c
+                 ON c.workspace_id = m.workspace_id AND c.id = m.connection_id
+             WHERE m.workspace_id = {workspace_id}
+               AND {ids_json}::jsonb @> jsonb_build_array(m.id::text)"
+        )
+        .select_as()
+        .await?;
+
+        let mut ordered: Vec<CandidateRow> = Vec::new();
+        for id in model_ids {
+            if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
+                let row = rows.swap_remove(index);
+                if row.usable_for(capabilities) && row.serves(capability) {
+                    ordered.push(row);
+                }
+            }
+        }
+        if !ordered.is_empty() {
+            return Ok(ordered);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The names of the models that `task` asks for `capability` now, in order. Reads in the caller's
+/// transaction.
+pub async fn model_labels(
+    workspace_id: Uuid,
+    task: AiTaskName,
+    capability: AiCapability,
+) -> laravel::Result<Vec<String>> {
+    let candidates = candidates(workspace_id, task, &[capability]).await?;
+    Ok(candidates.iter().map(CandidateRow::label).collect())
 }
 
 async fn mark_connection_invalid(workspace_id: Uuid, connection_id: Uuid) -> laravel::Result<()> {

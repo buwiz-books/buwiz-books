@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScanLine } from 'lucide-react';
 import { postWorkspaceJson } from '@/components/review/api';
+import { AiModelMissing, AiTurnedOff } from '@/components/shared/AiNotice';
 import { formatMoney } from '@/lib/money';
 import { button, field, listText, muted, nameOf, surface } from './presentation';
 import type { RuleIndexResponse } from './types';
@@ -258,19 +259,26 @@ export function Scan({ slug, data }: Props) {
                             <ScanLine size={17} />
                             {busy ? 'Scanning…' : 'Explain with AI'}
                         </button>
-                        <div aria-live="polite">
+                        <div aria-live="polite" className="text-sm">
                             {ai?.note && (
                                 <>
-                                    <p className="mb-1 text-sm font-semibold">AI suggestion · {ai.model}</p>
+                                    <p className="mb-1 font-semibold">AI suggestion · {ai.model}</p>
                                     <q>{ai.note.evidence}</q>
                                     <p>{ai.note.explanation}</p>
                                 </>
                             )}
                             {ai?.error && (
                                 <p>
-                                    {ai.error === 'unconfigured'
-                                        ? 'Choose a text model in AI settings first.'
-                                        : `AI explanation unavailable (${ai.error.replaceAll('_', ' ')}). The rule result above still applies.`}
+                                    {ai.error === 'unconfigured' ? (
+                                        <AiModelMissing />
+                                    ) : ai.error === 'turned_off' ? (
+                                        <AiTurnedOff>
+                                            AI notes are turned off for this workspace. The rule result above still
+                                            applies.
+                                        </AiTurnedOff>
+                                    ) : (
+                                        `AI explanation unavailable (${ai.error.replaceAll('_', ' ')}). The rule result above still applies.`
+                                    )}
                                 </p>
                             )}
                         </div>

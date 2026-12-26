@@ -39,7 +39,7 @@ describe('Books catalog', () => {
             'Travel',
             'Expenses',
             'This category only',
-            '2026-12-31',
+            'December 2026',
             'Draft journals',
             review.expires_at,
             'Approve',
@@ -126,6 +126,9 @@ describe('Books catalog', () => {
         expect(html).toContain('<dt>Operating income</dt><dd>₱40,000.00</dd>');
         expect(html).toContain('<dt>Other income</dt><dd>₱0.00</dd>');
         expect(html).toContain('<dt>Other expenses</dt><dd>₱15,000.00</dd>');
+        expect(html).toContain('JE-000010');
+        const draft = report({ journals: [{ ...journals[0], number: null }] });
+        expect(draft).toMatch(/Draft<span>2026-12-10/);
         const gain = report({
             other_income: '15000.00',
             other_expenses: '0',

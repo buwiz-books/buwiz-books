@@ -1615,12 +1615,11 @@ async fn operational_write_bypass_is_critical_drift_incident(app: Application) -
     )
     .await?;
     let journal_id = str::uuid();
-    let entry_number = format!("MANUAL-{}", str::uuid().simple());
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code
+             id, workspace_id, entry_date, transaction_type, status, description, currency_code
          ) VALUES (
-             {journal_id}, {workspace_id}, {entry_number}, '2026-11-02', 'journal', 'draft', 'direct bypass incident fixture', 'PHP'
+             {journal_id}, {workspace_id}, '2026-11-02', 'journal', 'draft', 'direct bypass incident fixture', 'PHP'
          )"
     )
     .insert()
@@ -6531,12 +6530,11 @@ async fn pr31_direct_sql_resolved_unclosable_incident_cannot_pass_prefreeze(app:
     )
     .await?;
     let journal_id = str::uuid();
-    let direct_entry_number = format!("DIRECT-SQL-{}", str::uuid().simple());
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code
+             id, workspace_id, entry_date, transaction_type, status, description, currency_code
          ) VALUES (
-             {journal_id}, {workspace_id}, {direct_entry_number}, '2026-11-02', 'journal', 'draft',
+             {journal_id}, {workspace_id}, '2026-11-02', 'journal', 'draft',
              'Direct operational write', 'PHP'
          )"
     )
@@ -6650,12 +6648,11 @@ async fn pr31_unresolved_or_operational_evidence_cannot_resolve_prior_proof_fail
     )
     .await?;
     let journal_id = str::uuid();
-    let entry_number = format!("NON-EVALUABLE-{}", str::uuid().simple());
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code
+             id, workspace_id, entry_date, transaction_type, status, description, currency_code
          ) VALUES (
-             {journal_id}, {workspace_id}, {entry_number}, '2026-11-02', 'journal', 'draft',
+             {journal_id}, {workspace_id}, '2026-11-02', 'journal', 'draft',
              'Operational write before comparison', 'PHP'
          )"
     )

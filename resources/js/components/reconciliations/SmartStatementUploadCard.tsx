@@ -2,6 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { AlertCircle, ArrowRight, CheckCircle2, FileUp, Loader2, RefreshCw, Upload, X } from 'lucide-react';
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { refusal } from '@/components/assistant/api';
+import { AiModelMissing, AiTurnedOff } from '@/components/shared/AiNotice';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { useToast } from '@/components/ui/Toast';
 import { getCsrfHeaders, getJsonHeaders } from '@/lib/csrf';
@@ -391,6 +392,7 @@ export default function SmartStatementUploadCard({
     const extractionDetail = extractionState?.extraction ?? null;
     const extractionFlaggedLineCount = extractionDetail?.lines.filter((line) => line.flags.length > 0).length ?? 0;
     const hasExtraction = Boolean(extractionState?.extraction_id);
+    const readingOff = (extractionState?.error ?? probe?.extraction_error) === 'turned_off';
     const extractionReused = Boolean(probe?.extraction_reused && extractionState?.extraction_id);
     const canReReadCachedExtraction = extractionReused && extractionStatus === 'completed' && Boolean(file);
     const useExtractionCommit =
@@ -451,11 +453,13 @@ export default function SmartStatementUploadCard({
               ? manualFallback
                   ? 'Statement extraction was rejected. Manual entry remains selected.'
                   : 'Statement extraction rejected this file.'
-              : extractionStatus === 'failed'
-                ? 'Statement extraction failed. Manual entry is available.'
-                : !hasExtraction
-                  ? 'Automatic extraction is unavailable. Manual entry is available.'
-                  : '';
+              : readingOff
+                ? 'Reading statements by AI is turned off. Manual entry is available.'
+                : extractionStatus === 'failed'
+                  ? 'Statement extraction failed. Manual entry is available.'
+                  : !hasExtraction
+                    ? 'Automatic extraction is unavailable. Manual entry is available.'
+                    : '';
     const extractionAccessibleMessage =
         extractionReused && extractionLiveMessage
             ? `${extractionLiveMessage} Reusing the saved extraction for this exact file; no new AI call was made.`
@@ -1090,7 +1094,7 @@ export default function SmartStatementUploadCard({
                         </div>
                     )}
 
-                    {probe && extractionStatus === 'failed' && !manualFallback && (
+                    {probe && extractionStatus === 'failed' && !manualFallback && !readingOff && (
                         <div
                             data-smart-upload-extraction-failed
                             role="alert"
@@ -1107,7 +1111,23 @@ export default function SmartStatementUploadCard({
                         </div>
                     )}
 
-                    {probe && !hasExtraction && (
+                    {probe && readingOff && (
+                        <div
+                            data-smart-upload-reading-off
+                            role="status"
+                            className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300"
+                        >
+                            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <p>
+                                <AiTurnedOff>
+                                    Reading statements by AI is turned off for this workspace. Enter the statement
+                                    details below.
+                                </AiTurnedOff>
+                            </p>
+                        </div>
+                    )}
+
+                    {probe && !hasExtraction && !readingOff && (
                         <div
                             data-smart-upload-extraction-unavailable
                             data-smart-upload-unreadable-notice
@@ -1124,6 +1144,11 @@ export default function SmartStatementUploadCard({
                                           'Automatic PDF extraction is unavailable for this file or workspace; use the detected fields or enter them manually.')
                                         : 'Automatic extraction currently applies to readable PDF, PNG, and JPEG statements when vision extraction is configured. Enter or confirm the fields manually.'}
                                 </p>
+                                {probe.extraction_error === 'unconfigured' && (
+                                    <p className="text-[11px]">
+                                        <AiModelMissing model="vision" />
+                                    </p>
+                                )}
                             </div>
                         </div>
                     )}

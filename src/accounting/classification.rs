@@ -8,15 +8,15 @@ use serde_json::{Value, json};
 use typesafe_sdk::{Answer, Question};
 
 use crate::ai::mask::long_numbers;
-use crate::ai::{Ai, AiError, AiRequest, AiTask, DecisionRequest};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, DecisionRequest};
 use crate::models::{Account, AiCapability};
 
 pub const BANK_IMPORT_CLASSIFICATION: AiTask = AiTask {
-    name: "bank_import_classification",
+    name: AiTaskName::BankImportClassification,
     capability: AiCapability::Decision,
 };
 pub const BANK_IMPORT_CLASSIFICATION_STRUCTURED: AiTask = AiTask {
-    name: "bank_import_classification_structured",
+    name: AiTaskName::BankImportClassificationStructured,
     capability: AiCapability::Text,
 };
 pub const MAX_ROWS_PER_DECISION: usize = 25;
@@ -503,8 +503,8 @@ fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
     BankImportCategorySuggestion::unavailable(reason, message)
 }
 
-/// One way to ask the AI for the chunks of a file. A missing model stays the same for every chunk. A refused key can
-/// belong to a fallback model that only one chunk needed, so it must be refused for two chunks in a row.
+/// One way to ask the AI for the chunks of a file. A missing model or a switch that is off stops it at once. A refused
+/// key can belong to a fallback model that only one chunk needed, so it must be refused for two chunks in a row.
 #[derive(Default)]
 struct AskPath {
     refused_in_a_row: usize,
@@ -518,7 +518,7 @@ impl AskPath {
         } else {
             0
         };
-        if self.refused_in_a_row >= 2 || matches!(error, Some(AiError::Unconfigured(_))) {
+        if self.refused_in_a_row >= 2 || matches!(error, Some(AiError::Unconfigured(_) | AiError::TurnedOff)) {
             self.stopped = error.cloned();
         }
     }
@@ -526,6 +526,7 @@ impl AskPath {
 
 fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
     let cause = match error {
+        AiError::TurnedOff => "it is turned off for this workspace",
         AiError::KeyUnreadable => "the server could not read the stored key",
         AiError::Truncated => "the reply was cut off",
         AiError::Refused => "the model declined",
@@ -534,6 +535,7 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
     (
         match error {
             AiError::Unconfigured(_) => "ai_unconfigured",
+            AiError::TurnedOff => "ai_turned_off",
             AiError::Budget => "budget_exhausted",
             AiError::Auth => "provider_auth",
             AiError::KeyUnreadable => "provider_key_unreadable",
@@ -623,7 +625,7 @@ pub async fn classify_bank_import_rows(
             }
             Ok(Err(native_error)) => {
                 decision_path.record(Some(&native_error));
-                if native_error == AiError::Budget {
+                if matches!(native_error, AiError::Budget | AiError::TurnedOff) {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));
                     }

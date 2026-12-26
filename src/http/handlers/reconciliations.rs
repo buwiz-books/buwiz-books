@@ -7,7 +7,7 @@ use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
-use laravel::time::{Timestamp, civil::Date};
+use laravel::time::civil::Date;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use crate::accounting::reconciliation::{StatementPageImage, round_to_minor_units
 use crate::accounting::{
     CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput, FinancialAccountService,
     ImportedStatementLines, LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput,
-    StatementDocumentInput, StatementLineInput, UpdateFinancialAccountInput, compute_exceptions,
+    StatementDocumentInput, StatementLineInput, UpdateFinancialAccountInput, business_year, compute_exceptions,
     compute_match_suggestions, date_in_timezone, detect_statement_metadata, parse_strict_decimal,
 };
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
@@ -311,8 +311,11 @@ pub async fn index(auth: Auth<User>, inertia: Inertia, request: Request) -> lara
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::view, &current.workspace).await?;
 
-    let requested_year = parse_query_year(request.uri().query())
-        .unwrap_or_else(|| i32::from(date_in_timezone(Timestamp::now(), &current.workspace.timezone).year()));
+    // The calendar year in which the shown business year starts.
+    let requested_year = parse_query_year(request.uri().query()).unwrap_or_else(|| {
+        let today = date_in_timezone(laravel::now().timestamp(), &current.workspace.timezone);
+        i32::from(business_year(today, current.workspace.year_start_month()).0.year())
+    });
     let is_inertia = wants_inertia_or_html(&request);
     let ws_id = current.workspace.id;
     let actor_id = Some(user.id as i64);
@@ -2519,10 +2522,15 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
     };
 
     if !commit {
-        let pdf_vision_available = content_type == "application/pdf"
-            && crate::ai::Ai::for_workspace(ws_id, None)
-                .has_candidate(crate::statement_reading::STATEMENT_EXTRACTION)
-                .await?;
+        let reading_unavailable = if matches!(content_type, "application/pdf" | "image/png" | "image/jpeg") {
+            crate::ai::Ai::for_workspace(ws_id, None)
+                .ready(crate::statement_reading::STATEMENT_EXTRACTION)
+                .await?
+                .err()
+        } else {
+            None
+        };
+        let pdf_vision_available = content_type == "application/pdf" && reading_unavailable.is_none();
         let prepared_pdf = if pdf_vision_available {
             Some(map_domain_err(prepare_pdf(&bytes).await)?)
         } else {
@@ -2604,6 +2612,7 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
             "extraction_id": extraction_id,
             "extraction": extraction,
             "extraction_reused": extraction_reused,
+            "extraction_error": reading_unavailable.map(|error| error.class()),
             "detected_financial_account_id": detection.detected_financial_account_id,
             "detected_financial_account_name": detection.detected_financial_account_name,
             "detected_year": detection.detected_year,

@@ -127,6 +127,14 @@ describe('the entry page', () => {
         expect(page.showToast).toHaveBeenCalledWith('Line 2 has no account. Complete the line.', { icon: 'error' });
     });
 
+    it('shows a number only for an entry that has one', () => {
+        expect(show({ status: 'posted' })).toContain('JV-0001');
+
+        const draft = show({ entry_number: null });
+        expect(draft).toContain('Draft');
+        expect(draft).not.toMatch(/null|font-mono text-base font-bold/);
+    });
+
     it('offers no change of a reversal or of a reversed entry', () => {
         expect(show({ status: 'posted' })).toContain('Reverse / Amend');
         for (const link of [{ reverses_journal_id: 'original' }, { reversed_by_journal_id: 'reversal' }]) {

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use app::ai::providers::{self, ProviderTarget};
-use app::ai::{Ai, AiError, AiRequest, AiTask, DecisionRequest, RequestBudget, usage};
+use app::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, DecisionRequest, RequestBudget, usage};
 use app::models::{AiCapability, AiProviderKind, User, encrypt_api_key, mask_api_key};
 use app::tenancy::with_admin_context;
 use laravel::db;
@@ -21,11 +21,11 @@ use typesafe_sdk::Question;
 
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 const CATEGORIZE: AiTask = AiTask {
-    name: "transaction_category",
+    name: AiTaskName::BankImportClassificationStructured,
     capability: AiCapability::Text,
 };
 const DECIDE: AiTask = AiTask {
-    name: "transaction_decision",
+    name: AiTaskName::BankImportClassification,
     capability: AiCapability::Decision,
 };
 

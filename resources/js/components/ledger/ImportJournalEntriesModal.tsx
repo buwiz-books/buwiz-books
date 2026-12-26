@@ -49,7 +49,12 @@ interface ValidatedJournalGroup {
     total_credit: string;
     errors: string[];
     warnings?: string[];
-    possible_duplicate?: { journal_id: string; entry_number: string; status: string; description: string } | null;
+    possible_duplicate?: {
+        journal_id: string;
+        entry_number: string | null;
+        status: string;
+        description: string;
+    } | null;
     lines: ValidatedJournalLine[];
 }
 
@@ -697,7 +702,7 @@ export default function ImportJournalEntriesModal({
                                                     rel="noreferrer"
                                                     className="font-medium underline underline-offset-2"
                                                 >
-                                                    {g.possible_duplicate.entry_number}
+                                                    {g.possible_duplicate.entry_number ?? 'an entry'}
                                                     <span className="sr-only"> (opens in a new tab)</span>
                                                 </a>{' '}
                                                 ({g.possible_duplicate.status})
@@ -820,7 +825,7 @@ export default function ImportJournalEntriesModal({
                                                         href={workspacePath(slug, `/transactions/${res.journal_id}`)}
                                                         className="font-medium text-[var(--color-app-header-teal,#1a6b3c)] hover:underline"
                                                     >
-                                                        {res.entry_number}
+                                                        {res.entry_number ?? 'Draft'}
                                                     </Link>
                                                 ) : res.success ? (
                                                     res.entry_number || 'Created'

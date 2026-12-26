@@ -259,6 +259,7 @@ pub fn shared_workspace_props(current: &CurrentWorkspace) -> (Value, Value) {
         "functional_currency": current.workspace.functional_currency,
         "country_code": current.workspace.country_code,
         "timezone": current.workspace.timezone,
+        "fiscal_year_start_month": current.workspace.fiscal_year_start_month,
         "role": current.role,
         "closed_through": current.workspace.books_closed_through,
         "has_accounts": true,

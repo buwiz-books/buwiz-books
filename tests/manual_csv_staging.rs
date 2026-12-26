@@ -524,10 +524,10 @@ async fn strong_reference_journal_matches_are_metadata_not_commit_behavior(app: 
         let journal_id = str::uuid();
         db::query!(
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status, description,
+                 id, workspace_id, entry_date, transaction_type, status, description,
                  reference, currency_code, created_by
              ) VALUES (
-                 {journal_id}, {ws_id}, 'PI-000001', DATE '2026-12-01', 'pay_in', 'draft', 'Existing bank receipt',
+                 {journal_id}, {ws_id}, DATE '2026-12-01', 'pay_in', 'draft', 'Existing bank receipt',
                  'AB-123XY', 'PHP', {owner_id}
              )"
         )
@@ -588,7 +588,7 @@ async fn strong_reference_journal_matches_are_metadata_not_commit_behavior(app: 
         );
         assert_eq!(
             row.duplicate_metadata["existing_journal_match"]["entry_number"],
-            "PI-000001"
+            Value::Null
         );
 
         let conflict_amount = "700.00".parse::<Decimal>().expect("decimal");
@@ -599,7 +599,7 @@ async fn strong_reference_journal_matches_are_metadata_not_commit_behavior(app: 
                  foreign_debit = CASE WHEN line_number = 1 THEN {conflict_amount} ELSE foreign_debit END,
                  foreign_credit = CASE WHEN line_number = 2 THEN {conflict_amount} ELSE foreign_credit END
              WHERE workspace_id = {ws_id} AND journal_header_id IN (
-                 SELECT id FROM journal_headers WHERE workspace_id = {ws_id} AND entry_number = 'PI-000001'
+                 SELECT id FROM journal_headers WHERE workspace_id = {ws_id} AND reference = 'AB-123XY'
              )"
         )
         .update()

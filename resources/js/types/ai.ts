@@ -41,7 +41,23 @@ export interface AiTaskSpec {
     hint: string;
 }
 
+export type AiSwitchName = 'chat' | 'statements' | 'bank_categories' | 'rule_notes';
+
+/** The names of the models that are asked first, and of the ones that are asked when those fail. */
+export interface AiSwitchModels {
+    first: string[];
+    fallbacks: string[];
+}
+
+export interface AiSwitchItem {
+    name: AiSwitchName;
+    on: boolean;
+    models: AiSwitchModels;
+    picture_models?: AiSwitchModels;
+}
+
 export interface AiSettingsPayload {
+    switches: AiSwitchItem[];
     connections: AiConnectionItem[];
     models: AiModelItem[];
     defaults: Record<AiCapability, string[]>;
@@ -75,6 +91,16 @@ export const AI_PROVIDER_LABELS: Record<AiProviderKind, string> = {
     systemone_compatible: 'System One-compatible',
 };
 
+export const AI_SWITCH_META: Record<AiSwitchName, { label: string; sends: string }> = {
+    chat: { label: 'Chat', sends: 'Your question, the last chat replies, and anything you attach' },
+    statements: { label: 'Reading bank statements', sends: 'Pictures of the statement pages' },
+    bank_categories: {
+        label: 'Suggesting categories for bank lines',
+        sends: 'Date, amount, description, reference, name and your account names',
+    },
+    rule_notes: { label: 'Notes on rule results', sends: 'Description and reference of the bank line' },
+};
+
 export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: string; verifiable: boolean }> = {
     text: { label: 'Text', hint: 'Writing and structured answers', verifiable: true },
     vision: { label: 'Vision / OCR', hint: 'Reads statement images and scans', verifiable: true },
@@ -85,6 +111,7 @@ export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: str
 
 export const AI_ERROR_MESSAGES: Record<string, string> = {
     unconfigured: 'No AI model is set up for this.',
+    turned_off: 'This use of AI is turned off for this workspace.',
     auth: 'The provider rejected the API key.',
     key_unreadable: 'Books can’t read the saved API key of this connection. Enter the key again.',
     unreachable: 'The provider could not be reached.',

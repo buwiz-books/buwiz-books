@@ -78,7 +78,7 @@ describe('downloaded CSV file', () => {
 });
 
 describe('balance sheet CSV', () => {
-    it('has the profit of this fiscal year and of the earlier years', () => {
+    it('has the profit of this business year and of the earlier years', () => {
         const balanceSheet = {
             as_of: '2027-01-31',
             assets: [line('10200', 'Cash in Bank', 'asset', '1315.00')],
@@ -86,6 +86,7 @@ describe('balance sheet CSV', () => {
             liabilities: [],
             total_liabilities: '0.00',
             equity: [],
+            year_label: 'Jul 2026 to Jun 2027',
             retained_earnings: '1300.00',
             current_period_net_income: '15.00',
             total_equity: '1315.00',
@@ -95,7 +96,7 @@ describe('balance sheet CSV', () => {
         expect(buildReportCsv({ tab: 'balance-sheet', balanceSheet })).toContain(
             [
                 'Equity,,"Retained earnings, earlier years",1300.00',
-                'Equity,,"Net income, this fiscal year",15.00',
+                'Equity,,Net income for Jul 2026 to Jun 2027,15.00',
                 'Total Equity,,,1315.00',
             ].join('\r\n'),
         );

@@ -196,8 +196,12 @@ export default function DashboardIndex({ summary = EMPTY_SUMMARY }: DashboardPag
                                                 </div>
                                                 <div className="mt-0.5 flex items-center gap-2 font-mono text-xs text-slate-500 dark:text-slate-400">
                                                     <span>{tx.entry_date}</span>
-                                                    <span>·</span>
-                                                    <span>{tx.entry_number}</span>
+                                                    {tx.entry_number && (
+                                                        <>
+                                                            <span>·</span>
+                                                            <span>{tx.entry_number}</span>
+                                                        </>
+                                                    )}
                                                 </div>
                                             </div>
                                             <div className="tabular-figures shrink-0 text-right font-mono">

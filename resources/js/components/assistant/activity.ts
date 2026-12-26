@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { workspacePath } from '@/types/books';
+import { periodLabel } from '@/lib/businessYear';
 import { getJsonHeaders } from '@/lib/csrf';
 import { extractErrorMessage } from '@/lib/errorMessage';
-import { aiRefusal, refusal as refusalOf } from './api';
+import { aiRefusal, aiSetup, refusal as refusalOf } from './api';
 import { appliedValues, maxActions, type AppliedView, type GuidedAction, type GuidedDraft, type Tag } from './tokens';
 import { evidenceKind, fittingEntries, type TmpOperation } from './operations';
 
@@ -58,7 +59,7 @@ export function runnableOperations(payload: unknown, listed: TmpOperation[]) {
 }
 
 const amount = z.string().regex(/^-?\d{1,48}(?:\.\d{1,8})?$/);
-const journal = z.strictObject({ id: z.uuid(), number: z.string().min(1), date: z.iso.date() });
+const journal = z.strictObject({ id: z.uuid(), number: z.string().min(1).nullable(), date: z.iso.date() });
 const recordSchema = z.strictObject({ id: z.uuid(), label: z.string().min(1), detail: z.string() });
 const baseSlice = z.strictObject({
     from: z.iso.date(),
@@ -593,7 +594,7 @@ export function includeDraftsDraft(result: Metric): GuidedDraft | undefined {
     if (targetOp !== account || !('record' in result) || !result.record) return;
     if (!('status' in result.filter) || result.filter.status !== 'posted') return;
     const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
-    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const label = ranges.map(({ from, to }) => periodLabel(from, to)).join(', ');
     const baseTags: Tag[] = [
         { name: 'account', label: result.record.label, value: { id: result.record.id } },
         { name: 'period', label, value: { mode: 'ranges', ranges }, ranges },
@@ -686,7 +687,7 @@ function pendingReview(card: ServerReview) {
 export function editRead(result: Metric): GuidedAction | undefined {
     if (result.operation === compare || result.operation === breakdown) return;
     const ranges = result.metrics.map(({ from, to }) => ({ from, to }));
-    const label = ranges.map(({ from, to }) => (from === to ? from : `${from} – ${to}`)).join(', ');
+    const label = ranges.map(({ from, to }) => periodLabel(from, to)).join(', ');
     const periodTag: Tag = { name: 'period', label, value: { mode: 'ranges', ranges }, ranges };
     if (result.operation === account) {
         return {
@@ -955,7 +956,8 @@ export async function readQuestion(slug: string, request: QuestionRequest, signa
     const result = data?.result;
     if (response.status === 403 || result?.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
-    if (result?.kind === 'unavailable') return { error: unavailable(result), fallback: true };
+    if (result?.kind === 'unavailable')
+        return { error: unavailable(result), fallback: true, setup: aiSetup(result.reason ?? '') };
     if (!result) {
         const unsupported = unsupportedOperationEnvelope.safeParse(raw);
         if (
@@ -1126,7 +1128,6 @@ export const draftJournalReceiptSchema = z.strictObject({
     receipt_id: z.string().uuid(),
     review_id: z.string().uuid(),
     journal_id: z.string().uuid(),
-    entry_number: z.string(),
     posted_impact: z.string(),
     currency: z.string(),
     replayed: z.boolean(),
@@ -1143,7 +1144,6 @@ export const draftJournalDiscardPreviewSchema = z.strictObject({
     execution_status: z.enum(['disabled_pending_write_authorization', 'approval_required']),
     receipt_id: z.string().uuid(),
     journal_id: z.string().uuid(),
-    entry_number: z.string(),
     entry_date: z.string(),
     description: z.string(),
     posted_impact: z.literal('0.00'),

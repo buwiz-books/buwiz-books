@@ -13,10 +13,13 @@ describe('TMP input controls', () => {
         expect(rank('Cat', 'cat')).toBeLessThan(rank('Category', 'cat'));
         expect(rank('Category', 'cat')).toBeLessThan(rank('Subcategory', 'cat'));
         expect(rank('Status', 'cat')).toBe(Infinity);
-        expect(periodChoices(2026, 'month', 'dec')[0].value).toEqual({ mode: 'month', year: 2026, month: 12 });
-        expect(periodChoices(2024, 'quarter', 'q3')[0].value).toEqual({ mode: 'quarter', year: 2024, quarter: 3 });
+        expect(periodChoices(2026, 'month', 'dec', 1)[0].value).toEqual({ mode: 'month', year: 2026, month: 12 });
+        expect(periodChoices(2024, 'quarter', 'q3', 7)[0]).toMatchObject({
+            detail: 'Jan to Mar 2025',
+            value: { mode: 'quarter', year: 2024, quarter: 3 },
+        });
     });
-    it('opens quarters on the fiscal year that has started, and the other modes on the calendar year', () => {
+    it('opens quarters on the business year that has started, and the other modes on the calendar year', () => {
         const calendar = { today: '2027-02-10', fiscal_start: 7 };
         expect(defaultYear(calendar, 'quarter')).toBe(2026);
         for (const mode of ['month', 'date', 'ranges'] as const) expect(defaultYear(calendar, mode)).toBe(2027);

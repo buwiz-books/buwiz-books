@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { BadgeCheck, ChevronDown, ChevronUp, Pencil, Plug, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { Modal } from '@/components/ui/Modal';
+import { Switch } from '@/components/ui/Switch';
 import { useToast } from '@/components/ui/Toast';
 import { getCsrfHeaders } from '@/lib/csrf';
 import { workspacePath } from '@/types/books';
@@ -10,6 +11,7 @@ import {
     AI_CAPABILITY_META,
     AI_ERROR_MESSAGES,
     AI_PROVIDER_LABELS,
+    AI_SWITCH_META,
     type AiCapability,
     type AiConnectionItem,
     type AiConnectionTestResult,
@@ -17,6 +19,9 @@ import {
     type AiModelItem,
     type AiProviderKind,
     type AiSettingsPayload,
+    type AiSwitchItem,
+    type AiSwitchModels,
+    type AiSwitchName,
     type AiTaskSpec,
 } from '@/types/ai';
 
@@ -219,6 +224,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
     const [modelForm, setModelForm] = useState<ModelForm | null>(null);
     const [modelToDelete, setModelToDelete] = useState<AiModelItem | null>(null);
     const [budget, setBudget] = useState({ usd: '', cap: '' });
+    const [flipping, setFlipping] = useState<{ name: AiSwitchName; on: boolean } | null>(null);
 
     const url = useCallback((path: string) => workspacePath(slug, `/ai${path}`), [slug]);
 
@@ -377,6 +383,18 @@ export function AiSettingsTab({ slug }: { slug: string }) {
         if (payload) apply(payload);
     };
 
+    const flipSwitch = async (name: AiSwitchName, on: boolean) => {
+        setFlipping({ name, on });
+        try {
+            apply(await aiRequest<AiSettingsPayload>('PUT', url(`/switches/${name}`), { on }));
+        } catch (error) {
+            const reason = error instanceof AiRequestError ? error.message : 'Check your connection and try again.';
+            showToast(`“${AI_SWITCH_META[name].label}” is still ${on ? 'off' : 'on'}. ${reason}`, { icon: 'error' });
+        } finally {
+            setFlipping(null);
+        }
+    };
+
     const saveBudget = async (event: FormEvent) => {
         event.preventDefault();
         const cap = budget.cap.trim() === '' ? null : Number(budget.cap);
@@ -432,6 +450,8 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                     images and transaction descriptions. That provider&apos;s data terms apply.
                 </p>
             </div>
+
+            <SwitchesCard switches={settings.switches} flipping={flipping} onFlip={flipSwitch} />
 
             <Card
                 title="Provider connections"
@@ -1114,6 +1134,71 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 }}
             />
         </section>
+    );
+}
+
+function goesTo({ first, fallbacks }: AiSwitchModels): string {
+    return first.join(', ') + (fallbacks.length ? `. If that fails: ${fallbacks.join(', ')}` : '');
+}
+
+function SwitchDetail({ item }: { item: AiSwitchItem }) {
+    if (!item.on) return <p>Off. Books sends nothing for this job.</p>;
+    const { models, picture_models: pictures } = item;
+    const apart = pictures && goesTo(pictures) !== goesTo(models);
+    return (
+        <>
+            <p>Sends: {AI_SWITCH_META[item.name].sends}</p>
+            <p>{models.first.length ? `To: ${goesTo(models)}` : 'No model is set, so Books sends nothing yet.'}</p>
+            {apart && (
+                <p>{pictures.first.length ? `Pictures go to: ${goesTo(pictures)}` : 'No model is set for pictures.'}</p>
+            )}
+        </>
+    );
+}
+
+function SwitchesCard({
+    switches,
+    flipping,
+    onFlip,
+}: {
+    switches: AiSwitchItem[];
+    flipping: { name: AiSwitchName; on: boolean } | null;
+    onFlip: (name: AiSwitchName, on: boolean) => void;
+}) {
+    return (
+        <Card
+            title="What AI may do"
+            description="Turn a job off and Books stops sending its data. The other jobs keep working."
+        >
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {switches.map((saved) => {
+                    const item = flipping?.name === saved.name ? { ...saved, on: flipping.on } : saved;
+                    const id = `ai-switch-${item.name}`;
+                    return (
+                        <li key={item.name} className="flex items-start justify-between gap-4 px-6 py-4">
+                            <div className="min-w-0 space-y-0.5">
+                                <p id={id} className="text-sm font-semibold text-slate-900 dark:text-white">
+                                    {AI_SWITCH_META[item.name].label}
+                                </p>
+                                <div
+                                    id={`${id}-detail`}
+                                    className="space-y-0.5 text-xs wrap-anywhere text-slate-500 dark:text-slate-400"
+                                >
+                                    <SwitchDetail item={item} />
+                                </div>
+                            </div>
+                            <Switch
+                                on={item.on}
+                                labelledBy={id}
+                                describedBy={`${id}-detail`}
+                                busy={flipping !== null}
+                                onChange={(on) => onFlip(item.name, on)}
+                            />
+                        </li>
+                    );
+                })}
+            </ul>
+        </Card>
     );
 }
 

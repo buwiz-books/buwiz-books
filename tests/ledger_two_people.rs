@@ -237,6 +237,40 @@ async fn two_opposite_confirmations_of_a_duplicate_keep_one_entry(_app: Applicat
 }
 
 #[laravel::test]
+async fn two_people_who_post_at_the_same_time_get_two_following_numbers(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |mut books| {
+        books.save_bill(true).await?;
+        let (one, other) = (books.save_bill(false).await?, books.save_bill(false).await?);
+        // Holds up whoever is about to number an entry.
+        books
+            .colleague
+            .batch("BEGIN; SELECT id FROM number_sequences FOR UPDATE")
+            .await?;
+        let post = |id: Uuid| {
+            books
+                .app
+                .post(format!("/w/two-people-co/transactions/{id}/post"))
+                .acting_as(&books.owner)
+                .json(json!({}))
+        };
+        let (one, other, released) = tokio::join!(
+            post(one),
+            post(other),
+            finish_once_waited_for(&mut books.colleague, 2, "")
+        );
+        released?;
+        let mut numbers = [one, other].map(|answer| {
+            answer.assert_status(200);
+            answer.json()["transaction"]["header"]["entry_number"].clone()
+        });
+        numbers.sort_by_key(Value::to_string);
+        assert_eq!(numbers, ["PO-000002", "PO-000003"]);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
 async fn two_creates_with_one_key_save_one_entry(_app: Application) -> laravel::Result<()> {
     in_own_database(async |mut books| {
         books.save_bill(true).await?;

@@ -729,6 +729,7 @@ describe('Books activity', () => {
     const general = 'The AI provider could not answer. Try again.';
     it.each([
         ['unconfigured', 'Ask an admin to set a default text model in AI settings.'],
+        ['turned_off', 'AI chat is turned off for this workspace.'],
         ['auth', 'Ask an admin to check the AI connection.'],
         [
             'key_unreadable',
@@ -756,7 +757,12 @@ describe('Books activity', () => {
         fetch.mockResolvedValueOnce(Response.json({ ...response, result: { kind: 'unavailable', reason, words } }));
         const message = { kind: 'question' as const, question: 'Approved activity' };
         const request = { thread: req.thread, turn: req.turn, message };
-        expect(await readQuestion('demo', request, new AbortController().signal)).toEqual({ error, fallback: true });
+        const setup = { unconfigured: 'text', turned_off: 'turned_off' }[reason];
+        expect(await readQuestion('demo', request, new AbortController().signal)).toEqual({
+            error,
+            fallback: true,
+            setup,
+        });
     });
 
     it('falls back cleanly when the server returns an unrendered future operation', async () => {
@@ -1102,7 +1108,6 @@ describe('Draft journals and ledger queries', () => {
             receipt_id: crypto.randomUUID(),
             review_id: review,
             journal_id: crypto.randomUUID(),
-            entry_number: 'JE-000010',
             posted_impact: '0.00',
             currency: 'PHP',
             replayed: true,

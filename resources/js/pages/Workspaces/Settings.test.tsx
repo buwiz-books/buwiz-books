@@ -157,3 +157,11 @@ it('says when a waiting delivery is tried again', () => {
     expect(paused.text).not.toContain('Next try');
     expect(paused).toMatchObject({ disabled: true, title: 'Resume endpoint before replaying deliveries' });
 });
+
+it('says which months this business year has', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-26T00:00:00Z') });
+    const settings = (month: number) => mount(<WorkspaceSettings countryCodes={['PH']} fiscalYearStartMonth={month} />);
+    expect(settings(7).text()).toContain('This year: Jul 2026 to Jun 2027');
+    expect(settings(1).text()).toContain('This year: 2026');
+    vi.useRealTimers();
+});
