@@ -10,16 +10,17 @@ use serde_json::{Value, json};
 
 use typesafe_sdk::Question;
 
-use crate::ai::providers::{self, ProviderTarget, REASONING_MIN_MAX_TOKENS};
-use crate::ai::{AiError, AiRequest, DecisionRequest, parse_json as parse_reply, usage};
+use crate::ai::providers::{self, HttpAttempts, ProviderTarget, REASONING_MIN_MAX_TOKENS};
+use crate::ai::{AiError, AiRequest, DecisionRequest, parse_json as parse_reply, request, usage};
 use crate::http::handlers::ai_connections::{AiResourceParam, find_connection};
 use crate::http::handlers::ai_models::find_model;
 use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload, wait_for_provider};
-use crate::models::{AiCapability, AiProviderKind, User};
+use crate::models::{AiCapability, User};
 
 const VISION_IMAGE: &[u8] = include_bytes!("../../../resources/ai/vision-check.png");
 const VISION_CODE: &str = "K7P3Q";
 const VISION_AMOUNTS: [&str; 3] = ["18500.00", "2199.00", "45000.00"];
+const DECISION_QUESTION: &str = "Classify this business transaction";
 const DECISION_EXAMPLES: [(&str, &str); 3] = [
     ("Meralco electricity bill for November", "utilities"),
     ("Grab ride to client meeting in Makati", "transport"),
@@ -31,10 +32,11 @@ struct VerifyPayload {
     capability: String,
 }
 
-/// A small fixed check that shows a model can really do what the user declared for it.
+/// A small fixed check that shows a model can really do what the user declared for it. Decisions have
+/// a check of their own, because only a decision request shows that a model can decide.
 struct Check {
     request: AiRequest,
-    passes: Box<dyn Fn(&str) -> bool + Send>,
+    passes: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 /// What the reply to a check shows about the model.
@@ -118,51 +120,7 @@ fn check_for(capability: AiCapability) -> Option<Check> {
                 }),
             })
         }
-        AiCapability::Decision => {
-            let items: Vec<String> = DECISION_EXAMPLES
-                .iter()
-                .enumerate()
-                .map(|(index, (description, _))| format!("{}. {description}", index + 1))
-                .collect();
-            let request = request
-                .text(format!(
-                    "Classify each transaction as one of: utilities, transport, payroll, rent. \
-                     Return the labels in order.\n{}",
-                    items.join("\n")
-                ))
-                .schema(
-                    "decision_check",
-                    json!({
-                        "type": "object",
-                        "properties": {
-                            "labels": {
-                                "type": "array",
-                                "items": { "type": "string", "enum": ["utilities", "transport", "payroll", "rent"] }
-                            }
-                        },
-                        "required": ["labels"],
-                        "additionalProperties": false
-                    }),
-                );
-            Some(Check {
-                request,
-                passes: Box::new(|reply| {
-                    let expected: Vec<&str> = DECISION_EXAMPLES.iter().map(|(_, label)| *label).collect();
-                    parse_reply::<Value>(reply)
-                        .and_then(|value| {
-                            value["labels"].as_array().map(|labels| {
-                                labels
-                                    .iter()
-                                    .map(|label| label.as_str().unwrap_or_default().trim().to_lowercase())
-                                    .collect::<Vec<_>>()
-                                    == expected
-                            })
-                        })
-                        .unwrap_or(false)
-                }),
-            })
-        }
-        AiCapability::ImageGeneration | AiCapability::Embeddings => None,
+        AiCapability::Decision | AiCapability::ImageGeneration | AiCapability::Embeddings => None,
     }
 }
 
@@ -172,10 +130,6 @@ fn normalize_amount(raw: &str) -> String {
         Ok(value) => format!("{value:.2}"),
         Err(_) => digits,
     }
-}
-
-fn uses_native_decisions(kind: AiProviderKind, model_id: &str) -> bool {
-    kind == AiProviderKind::SystemOneCompatible || (kind == AiProviderKind::SubQ && model_id.starts_with("subq-snap"))
 }
 
 fn native_decision_check() -> DecisionRequest {
@@ -189,14 +143,13 @@ fn native_decision_check() -> DecisionRequest {
         .iter()
         .map(|(description, _)| json!({ "description": description }))
         .collect::<Vec<Value>>();
-    let mut request = DecisionRequest::new(state).timeout(std::time::Duration::from_secs(30));
+    let mut request = DecisionRequest::new(state)
+        .prompt(DECISION_QUESTION)
+        .timeout(std::time::Duration::from_secs(30));
     for (index, (description, _)) in DECISION_EXAMPLES.iter().enumerate() {
         request = request.question(
             format!("transaction_{}", index + 1),
-            Question::choice(
-                format!("Classify this business transaction: {description}"),
-                criteria.clone(),
-            ),
+            Question::choice(format!("{DECISION_QUESTION}: {description}"), criteria.clone()),
         );
     }
     request
@@ -222,19 +175,20 @@ pub async fn store(
         laravel::abort!(422, "Unknown capability.");
     };
     let ws_id = admin.ws_id;
-    let (model, connection) = admin
+    let (model, connection, needs_price) = admin
         .read(async move || {
             let model = find_model(ws_id, id).await?;
             let connection = find_connection(ws_id, model.connection_id).await?;
-            Ok((model, connection))
+            Ok((model, connection, usage::has_money_limit(ws_id).await?))
         })
         .await?;
     if !model.declares(capability) {
         laravel::abort!(422, "Declare {capability} on this model before verifying it.");
     }
-    let Some(check) = check_for(capability) else {
+    let check = check_for(capability);
+    if check.is_none() && capability != AiCapability::Decision {
         laravel::abort!(422, "{capability} can't be verified yet.");
-    };
+    }
     let Some(kind) = connection.provider_kind() else {
         laravel::abort!(422, "Unknown provider kind.");
     };
@@ -260,66 +214,57 @@ pub async fn store(
         payload["verification"] = verification(false, Some(AiError::KeyUnreadable.class()));
         return Ok(Json(payload));
     };
+    if needs_price && (model.input_price_per_mtok.is_none() || model.output_price_per_mtok.is_none()) {
+        let mut payload = admin.read(async move || settings_payload(ws_id).await).await?;
+        payload["verification"] = verification(false, Some(AiError::NoPrice.class()));
+        return Ok(Json(payload));
+    }
     let base_url = connection
         .base_url
         .clone()
         .or_else(|| kind.default_base_url().map(str::to_string))
         .unwrap_or_default();
-    let target = ProviderTarget {
-        kind,
-        base_url: &base_url,
-        api_key: &api_key,
-        model_id: &model.model_id,
-        supports_json_schema: connection.supports_json_schema,
-        max_http_attempts: 3,
-        budget: None,
-    };
 
     let task = format!("verify_{capability}");
+    let decision = native_decision_check();
+    let fingerprint = check.as_ref().map_or_else(
+        || request::fingerprint(DECISION_QUESTION),
+        |check| check.request.fingerprint(),
+    );
     let outcome: Result<Answer, AiError> = match usage::reserve(usage::Reservation {
         workspace_id: ws_id,
         user_id: Some(admin.user_id),
         task: &task,
         capability: capability.as_str(),
-        connection_id: Some(connection.id),
-        model_id: Some(model.id),
+        connection_id: connection.id,
+        model_id: model.id,
+        prompt_fingerprint: Some(&fingerprint),
     })
     .await?
     {
         usage::ReservationOutcome::Rejected(_) => Err(AiError::Budget),
-        usage::ReservationOutcome::Reserved(invocation_id) => {
+        usage::ReservationOutcome::ModelGone => laravel::abort!(404, "AI model not found."),
+        usage::ReservationOutcome::Busy => Err(AiError::Timeout),
+        usage::ReservationOutcome::Reserved {
+            invocation_id,
+            requests_left,
+        } => {
+            let target = ProviderTarget {
+                kind,
+                base_url: &base_url,
+                api_key: &api_key,
+                model_id: &model.model_id,
+                supports_json_schema: connection.supports_json_schema,
+                max_http_attempts: 3,
+                budget: None,
+                attempts: HttpAttempts::up_to(requests_left),
+            };
             let started = Instant::now();
-            if capability == AiCapability::Decision && uses_native_decisions(kind, &model.model_id) {
-                let request = native_decision_check();
-                let reply = wait_for_provider(providers::decide(&target, &request)).await;
-                let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
-                let tokens_in = reply.as_ref().ok().and_then(|reply| reply.tokens_in);
-                let tokens_out = reply.as_ref().ok().and_then(|reply| reply.tokens_out);
-                let answer = reply.and_then(|reply| {
-                    if !providers::decision_answers_match(&request, &reply.response) {
-                        return Err(AiError::SchemaInvalid);
-                    }
-                    Ok(if native_decision_passes(&reply.response) {
-                        Answer::Right
-                    } else {
-                        Answer::Wrong
-                    })
-                });
-                usage::finalize(usage::Finalization {
-                    invocation_id,
-                    workspace_id: ws_id,
-                    error: answer.as_ref().err(),
-                    tokens_in,
-                    tokens_out,
-                    latency_ms: latency,
-                })
-                .await?;
-                answer
-            } else {
+            let (answer, tokens_in, tokens_out) = if let Some(check) = &check {
                 let reply = wait_for_provider(providers::complete(&target, &check.request)).await;
-                let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
-                let tokens_in = reply.as_ref().ok().and_then(|reply| reply.tokens_in);
-                let tokens_out = reply.as_ref().ok().and_then(|reply| reply.tokens_out);
+                let tokens = reply
+                    .as_ref()
+                    .map_or((None, None), |reply| (reply.tokens_in, reply.tokens_out));
                 let answer = reply.and_then(|reply| {
                     if reply.refused {
                         Err(AiError::Refused)
@@ -331,17 +276,35 @@ pub async fn store(
                         Ok(Answer::Wrong)
                     }
                 });
-                usage::finalize(usage::Finalization {
-                    invocation_id,
-                    workspace_id: ws_id,
-                    error: answer.as_ref().err(),
-                    tokens_in,
-                    tokens_out,
-                    latency_ms: latency,
-                })
-                .await?;
-                answer
-            }
+                (answer, tokens.0, tokens.1)
+            } else {
+                let reply = wait_for_provider(providers::decide(&target, &decision)).await;
+                let tokens = reply
+                    .as_ref()
+                    .map_or((None, None), |reply| (reply.tokens_in, reply.tokens_out));
+                let answer = reply.and_then(|reply| {
+                    if !providers::decision_answers_match(&decision, &reply.response) {
+                        return Err(AiError::SchemaInvalid);
+                    }
+                    Ok(if native_decision_passes(&reply.response) {
+                        Answer::Right
+                    } else {
+                        Answer::Wrong
+                    })
+                });
+                (answer, tokens.0, tokens.1)
+            };
+            usage::finalize(usage::Finalization {
+                invocation_id,
+                workspace_id: ws_id,
+                error: answer.as_ref().err(),
+                http_attempts: target.attempts.sent(),
+                tokens_in,
+                tokens_out,
+                latency_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            })
+            .await?;
+            answer
         }
     };
 
@@ -359,6 +322,7 @@ pub async fn store(
         Err(error) => Some(error.class()),
     };
     let checked_base_url = connection.base_url.clone();
+    let checked_key = connection.api_key_encrypted.clone();
     let name = capability.as_str().to_string();
     let mut payload = admin
         .run(async move || {
@@ -375,6 +339,7 @@ pub async fn store(
                            SELECT 1 FROM ai_connections c
                            WHERE c.id = ai_models.connection_id
                              AND c.base_url IS NOT DISTINCT FROM {checked_base_url}::text
+                             AND c.api_key_encrypted = {checked_key}
                        )"
                 )
                 .update()

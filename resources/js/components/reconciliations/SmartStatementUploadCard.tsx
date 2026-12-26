@@ -1161,6 +1161,11 @@ export default function SmartStatementUploadCard({
                                           'Automatic PDF extraction is unavailable for this file or workspace; use the detected fields or enter them manually.')
                                         : 'Automatic extraction currently applies to readable PDF, PNG, and JPEG statements when vision extraction is configured. Enter or confirm the fields manually.'}
                                 </p>
+                                {probe.extraction_error === 'no_price' && (
+                                    <p className="text-[11px]">
+                                        No AI model has a price yet. Ask an admin to add the prices in AI settings.
+                                    </p>
+                                )}
                                 {probe.extraction_error === 'unconfigured' && (
                                     <p className="text-[11px]">
                                         <AiModelMissing model="vision" />

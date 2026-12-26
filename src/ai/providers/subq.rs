@@ -67,6 +67,7 @@ mod tests {
                 supports_json_schema: true,
                 max_http_attempts: 2,
                 budget: Some(&budget),
+                attempts: Default::default(),
             };
             let req = AiRequest::new("sys").text("hi").max_tokens(256);
             let adjusted = prepare_reasoning_request(&target, &req).expect("reasoning request adjusted");

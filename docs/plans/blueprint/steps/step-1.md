@@ -637,7 +637,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | database/migrations/2027_02_11_000001_add_daily_ai_limit.rs | new | See below. |
 | src/config/services.rs | exists | BOOKS_AI_SERVER_DAILY_LIMIT_USD, 5 when missing. BOOKS_ASSISTANT_CHAT for the old chat: missing means on in local and testing, off everywhere else. |
 | src/ai/usage.rs | exists | reserve takes an estimate and checks the day of the business and the day of the server. The lock of the business comes first, then one short lock for the server. finalize puts the real cost in. |
-| src/ai/errors.rs | exists | Three words more: daily_limit, server_limit, no_price. Text: "The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow." |
+| src/ai/errors.rs | exists | Two words more: daily_limit and server_limit. The word no_price is there already: with a monthly money limit, a model without both token prices is not called. Text of the two new ones: "The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow." |
 | src/ai/mod.rs | exists | The estimate: letters divided by 3, plus 5,000 for each picture, plus the longest answer. The reason is passed on. |
 | src/http/handlers/ai_model_verifications.rs, src/http/handlers/ai_settings.rs | exists | The estimate. The new field and "used today". |
 | src/http/handlers/assistant.rs, src/http/middleware/handle_inertia_requests.rs, resources/js/components/assistant/AssistantLayout.tsx | exists | The switch for the old chat. |

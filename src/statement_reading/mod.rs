@@ -516,6 +516,7 @@ impl StatementReading {
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff
                     | AiError::Budget
+                    | AiError::NoPrice
                     | AiError::Auth
                     | AiError::KeyUnreadable),
                 ) => {

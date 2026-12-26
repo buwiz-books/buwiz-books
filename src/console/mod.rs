@@ -7,6 +7,7 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(crate::statement_reading::StatementReading::purge_expired)
         .hourly();
+    schedule.call(crate::ai::usage::close_abandoned).hourly();
     schedule.call(crate::models::EmailOtpCode::purge_expired).daily();
     schedule.call(crate::ingestion::uploads::purge_refused_uploads).daily();
     schedule

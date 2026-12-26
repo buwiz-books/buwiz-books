@@ -19,6 +19,11 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use typesafe_sdk::Question;
 
+#[path = "../database/migrations/2027_02_01_000042_keep_an_unknown_ai_cost_empty.rs"]
+mod keep_an_unknown_ai_cost_empty;
+#[path = "../database/migrations/2027_02_01_000041_keep_the_model_and_the_tries_of_an_ai_call.rs"]
+mod keep_the_model_and_the_tries;
+
 const FAKE_KEY: &str = "sk-test-0123456789abcdefWXYZ";
 const CATEGORIZE: AiTask = AiTask {
     name: AiTaskName::BankImportClassificationStructured,
@@ -692,8 +697,9 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
                             user_id: None,
                             task: "concurrency_boundary",
                             capability: "text",
-                            connection_id: Some(connection_id),
-                            model_id: Some(model_id),
+                            connection_id,
+                            model_id,
+                            prompt_fingerprint: None,
                         })
                         .await
                     });
@@ -737,7 +743,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
     assert_eq!(
         second_outcomes
             .iter()
-            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Reserved(_)))
+            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Reserved { .. }))
             .count(),
         1
     );
@@ -782,7 +788,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
     assert_eq!(
         first_outcomes
             .iter()
-            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Reserved(_)))
+            .filter(|outcome| matches!(outcome, usage::ReservationOutcome::Reserved { .. }))
             .count(),
         1
     );
@@ -817,13 +823,14 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
             user_id: None,
             task: "lifecycle",
             capability: "text",
-            connection_id: Some(conn),
-            model_id: Some(model_id),
+            connection_id: conn,
+            model_id,
+            prompt_fingerprint: None,
         })
     };
     let released_id = match reserve().await? {
-        usage::ReservationOutcome::Reserved(id) => id,
-        usage::ReservationOutcome::Rejected(_) => panic!("first reservation must succeed"),
+        usage::ReservationOutcome::Reserved { invocation_id: id, .. } => id,
+        _ => panic!("first reservation must succeed"),
     };
 
     // An interrupted or crashed attempt remains conservatively counted: recovery cannot prove
@@ -837,6 +844,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         invocation_id: released_id,
         workspace_id: ws_id,
         error: Some(&unconfigured),
+        http_attempts: 0,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 5,
@@ -845,13 +853,14 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
     usage::finalize(release).await?;
 
     let success_id = match reserve().await? {
-        usage::ReservationOutcome::Reserved(id) => id,
-        usage::ReservationOutcome::Rejected(_) => panic!("released reservation must free the monthly slot"),
+        usage::ReservationOutcome::Reserved { invocation_id: id, .. } => id,
+        _ => panic!("released reservation must free the monthly slot"),
     };
     let success = usage::Finalization {
         invocation_id: success_id,
         workspace_id: ws_id,
         error: None,
+        http_attempts: 1,
         tokens_in: Some(10),
         tokens_out: Some(20),
         latency_ms: 40,
@@ -885,13 +894,14 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
     })
     .await?;
     let error_id = match reserve().await? {
-        usage::ReservationOutcome::Reserved(id) => id,
-        usage::ReservationOutcome::Rejected(_) => panic!("raised cap must admit one more reservation"),
+        usage::ReservationOutcome::Reserved { invocation_id: id, .. } => id,
+        _ => panic!("raised cap must admit one more reservation"),
     };
     usage::finalize(usage::Finalization {
         invocation_id: error_id,
         workspace_id: ws_id,
         error: Some(&AiError::Timeout),
+        http_attempts: 1,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 30,
@@ -931,6 +941,7 @@ fn local_provider(base_url: &str) -> ProviderTarget<'_> {
         supports_json_schema: true,
         max_http_attempts: 1,
         budget: None,
+        attempts: Default::default(),
     }
 }
 
@@ -1700,5 +1711,480 @@ async fn a_redirect_from_a_provider_is_not_followed(_app: Application) -> larave
     assert_eq!(reply.unwrap_err(), AiError::Provider(307));
     let visitor = tokio::time::timeout(Duration::from_millis(200), elsewhere.accept()).await;
     assert!(visitor.is_err());
+    Ok(())
+}
+
+async fn set_limits(ws_id: Uuid, budget_usd: Option<&str>, request_cap: Option<i32>) -> laravel::Result<()> {
+    let budget_usd = budget_usd.map(str::to_string);
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE workspaces SET ai_monthly_budget_usd = {budget_usd}::numeric, ai_monthly_request_cap = {request_cap}
+             WHERE id = {ws_id}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Status, error class and number of HTTP requests of each call, in order.
+async fn tries(ws_id: Uuid) -> laravel::Result<Vec<String>> {
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT concat_ws(' ', status, error_class, http_attempts) FROM ai_invocations
+             WHERE workspace_id = {ws_id} ORDER BY created_at, id"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_call_has_one_row_with_all_its_tries_and_stops_at_the_request_cap(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-tries").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text]).await?;
+    let ai = Ai::for_workspace(ws_id, None);
+    let ask = async || ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await;
+    let good = openai_reply(r#"{"category":"Meals"}"#);
+
+    let http = client::fake()
+        .with(
+            "api.openai.com/*",
+            client::sequence().push(503).push(503).push(good.clone()),
+        )
+        .prevent_stray_requests();
+    ask().await?.expect("third try");
+    http.assert_sent_count(3);
+
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(400).push(good))
+        .prevent_stray_requests();
+    ask().await?.expect("answer without the native schema");
+    http.assert_sent_count(2);
+    assert_eq!(tries(ws_id).await?, ["ok 3", "ok 2"]);
+
+    // Five are used, so this call may be sent twice.
+    set_limits(ws_id, None, Some(7)).await?;
+    let http = client::fake().with("api.openai.com/*", 503).prevent_stray_requests();
+    assert_eq!(ask().await?.unwrap_err(), AiError::Provider(503));
+    http.assert_sent_count(2);
+    assert_eq!(ask().await?.unwrap_err(), AiError::Budget);
+    http.assert_sent_count(2);
+
+    set_limits(ws_id, None, Some(8)).await?;
+    let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
+    assert_eq!(ask().await?.unwrap_err(), AiError::Budget);
+    http.assert_sent_count(1);
+    assert_eq!(
+        tries(ws_id).await?[2..],
+        ["error provider 2", "rejected budget 0", "error budget 1"]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_call_that_was_never_sent_does_not_count(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-unsent").await?;
+    let blocked = connection(ws_id, "openai_compatible", Some("https://169.254.169.254/v1"), false).await?;
+    let blocked = model(ws_id, blocked, "any", json!(["text"])).await?;
+    let openai = connection(ws_id, "openai", None, false).await?;
+    let openai = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[blocked, openai]).await?;
+    set_limits(ws_id, None, Some(1)).await?;
+
+    let _http = client::fake().with("api.openai.com/*", 422).prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    let refused = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+    assert_eq!(refused.unwrap_err(), AiError::Unsupported);
+    assert_eq!(tries(ws_id).await?, ["rejected blocked_url 0", "error unsupported 1"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reply_without_token_counts_has_an_unknown_cost(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-unknown-cost").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text]).await?;
+
+    let mut uncounted = openai_reply(r#"{"category":"Meals"}"#);
+    uncounted["usage"] = Value::Null;
+    let _http = client::fake()
+        .with(
+            "api.openai.com/*",
+            client::sequence()
+                .push(uncounted)
+                .push(openai_reply(r#"{"category":"Meals"}"#)),
+        )
+        .prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    for _ in 0..2 {
+        ai.json::<Suggestion>(CATEGORIZE, &suggestion_request())
+            .await?
+            .expect("answer");
+    }
+    let mut costs: Vec<_> = invocations(ws_id).await?.into_iter().map(|row| row.cost).collect();
+    costs.sort();
+    assert_eq!(costs, [None, Some("0.001200".to_string())]);
+
+    let month = with_admin_context(async move || usage::this_month(ws_id).await).await?;
+    assert_eq!(
+        (month.requests, month.known_cost_usd.as_str(), month.calls_without_cost),
+        (2, "0.001200", 1)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-no-price").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let unpriced = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let priced = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET output_price_per_mtok = NULL WHERE id = {unpriced}")
+            .update()
+            .await
+    })
+    .await?;
+    set_default(ws_id, "text", &[unpriced, priced]).await?;
+    set_limits(ws_id, Some("5"), None).await?;
+
+    let http = client::fake()
+        .with("api.openai.com/*", openai_reply(r#"{"category":"Meals"}"#))
+        .with(
+            "api.anthropic.com/*",
+            json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": "Fees" } }] }),
+        )
+        .prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    let outcome = ai
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("answer");
+    assert_eq!(outcome.value.category, "Fees");
+    http.assert_sent_count(1);
+
+    set_default(ws_id, "text", &[unpriced]).await?;
+    let error = ai
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .unwrap_err();
+    assert_eq!(error, AiError::NoPrice);
+    assert!(error.to_string().contains("Add them in the AI settings"));
+    http.assert_sent_count(1);
+
+    set_limits(ws_id, None, None).await?;
+    let outcome = ai
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("answer");
+    assert_eq!(outcome.value.category, "Meals");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_call_still_names_its_model_and_prompt_after_the_connection_is_deleted(
+    app: Application,
+) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-provenance").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text]).await?;
+    let _http = client::fake()
+        .with("api.openai.com/*", openai_reply(r#"{"category":"Meals"}"#))
+        .prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    let mut other_prompt = suggestion_request();
+    other_prompt.system.push_str(" Be brief.");
+    for request in [
+        suggestion_request(),
+        suggestion_request().text("Another line of the bank"),
+        other_prompt,
+    ] {
+        ai.json::<Suggestion>(CATEGORIZE, &request).await?.expect("answer");
+    }
+
+    type Call = (Option<Uuid>, Option<String>, Option<String>, String);
+    let rows: Vec<Call> = with_admin_context(async move || {
+        db::query!("DELETE FROM ai_connections WHERE id = {conn}")
+            .delete()
+            .await?;
+        db::query!(
+            "SELECT model_id, provider_kind, model_name, prompt_fingerprint FROM ai_invocations
+             WHERE workspace_id = {ws_id} ORDER BY created_at, id"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    for (model_id, kind, name, fingerprint) in &rows {
+        assert_eq!(*model_id, None);
+        assert_eq!(
+            (kind.as_deref(), name.as_deref()),
+            (Some("openai"), Some("gpt-4.1-mini"))
+        );
+        assert_eq!(fingerprint.len(), 16);
+    }
+    assert_eq!(rows[0].3, rows[1].3);
+    assert_ne!(rows[0].3, rows[2].3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_connection_with_a_refused_key_is_asked_last(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-refused-last").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let first = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let second = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[first, second]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_connections SET status = 'invalid' WHERE id = {openai}")
+            .update()
+            .await
+    })
+    .await?;
+
+    let http = client::fake()
+        .with("api.openai.com/*", 401)
+        .with(
+            "api.anthropic.com/*",
+            json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": "Fees" } }] }),
+        )
+        .prevent_stray_requests();
+    let ai = Ai::for_workspace(ws_id, None);
+    let outcome = ai
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("answer");
+    assert_eq!(outcome.value.category, "Fees");
+    http.assert_sent_count(1);
+
+    set_default(ws_id, "text", &[first]).await?;
+    let alone = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+    assert_eq!(alone.unwrap_err(), AiError::Auth);
+    Ok(())
+}
+
+/// Runs the database function `a_call_ends` each time a call is finalized.
+async fn watch_the_end_of_calls() -> laravel::Result<()> {
+    db::query!(
+        "CREATE TRIGGER a_call_ends AFTER UPDATE OF status ON ai_invocations
+         FOR EACH ROW EXECUTE FUNCTION a_call_ends()"
+    )
+    .statement()
+    .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_answer_is_returned_when_its_outcome_cannot_be_saved(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-unsaved-outcome").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text]).await?;
+    with_admin_context(async || {
+        db::query!(
+            "CREATE FUNCTION a_call_ends() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 RAISE EXCEPTION 'the disk is full';
+                 RETURN NEW;
+             END $$"
+        )
+        .statement()
+        .await?;
+        watch_the_end_of_calls().await
+    })
+    .await?;
+    let _http = client::fake()
+        .with("api.openai.com/*", openai_reply(r#"{"category":"Meals"}"#))
+        .prevent_stray_requests();
+
+    let outcome = Ai::for_workspace(ws_id, None)
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("answer");
+    assert_eq!(outcome.value.category, "Meals");
+    assert_eq!(tries(ws_id).await?, ["reserved 1"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_model_that_is_deleted_during_a_call_is_passed_over(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-model-gone").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let first = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let deleted = model(ws_id, openai, "gpt-deleted", json!(["text"])).await?;
+    let third = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[first, deleted, third]).await?;
+    with_admin_context(async || {
+        db::query!(
+            "CREATE FUNCTION a_call_ends() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 DELETE FROM ai_models WHERE model_id = 'gpt-deleted';
+                 RETURN NEW;
+             END $$"
+        )
+        .statement()
+        .await?;
+        watch_the_end_of_calls().await
+    })
+    .await?;
+
+    let http = client::fake()
+        .with("api.openai.com/*", 401)
+        .with(
+            "api.anthropic.com/*",
+            json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": "Fees" } }] }),
+        )
+        .prevent_stray_requests();
+    let outcome = Ai::for_workspace(ws_id, None)
+        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+        .await?
+        .expect("answer");
+    assert_eq!(outcome.value.category, "Fees");
+    http.assert_sent_count(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reservation_left_open_for_an_hour_is_closed_and_still_counts(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-abandoned").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, created_at)
+             VALUES (gen_random_uuid(), {ws_id}, 'old', 'text', 'reserved', now() - INTERVAL '61 minutes'),
+                    (gen_random_uuid(), {ws_id}, 'new', 'text', 'reserved', now() - INTERVAL '59 minutes')"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    usage::close_abandoned().await?;
+    assert_eq!(tries(ws_id).await?, ["error abandoned 1", "reserved 1"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_provider_is_called_while_a_transaction_is_open(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-in-transaction").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[text]).await?;
+    let http = client::fake().prevent_stray_requests();
+
+    let refused = with_admin_context(async move || {
+        Ai::for_workspace(ws_id, None)
+            .json::<Suggestion>(CATEGORIZE, &suggestion_request())
+            .await
+    })
+    .await?;
+    assert_eq!(refused.unwrap_err(), AiError::InTransaction);
+    http.assert_nothing_sent();
+    assert_eq!(tries(ws_id).await?, ["rejected in_transaction 0"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_locked_workspace_ends_the_wait_at_the_deadline_or_after_three_seconds(
+    _app: Application,
+) -> laravel::Result<()> {
+    let external_app = external_test_app().await?;
+    let (ws_id, _, model_id, user_id) = external_workspace_with_model(&external_app, "ai-locked").await?;
+    let waits = external_app
+        .scope(async move || {
+            set_default(ws_id, "text", &[model_id]).await?;
+            let http = client::fake().prevent_stray_requests();
+            let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let holder = laravel::task::spawn(async move {
+                with_admin_context(async move || {
+                    db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
+                        .statement()
+                        .await?;
+                    let _ = locked_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(())
+                })
+                .await
+            });
+            locked_rx.await.expect("workspace lock acquired");
+
+            let mut waits = Vec::new();
+            for deadline in [Some(Duration::from_secs(1)), None] {
+                let started = Instant::now();
+                let mut ai = Ai::for_workspace(ws_id, None);
+                if let Some(deadline) = deadline {
+                    ai = ai.until(started + deadline);
+                }
+                let result = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+                waits.push((result.unwrap_err(), started.elapsed()));
+            }
+            let _ = release_tx.send(());
+            holder.await.expect("lock holder")?;
+            http.assert_nothing_sent();
+            Ok::<_, laravel::Error>(waits)
+        })
+        .await;
+    cleanup_external_fixtures(&external_app, [(ws_id, user_id)]).await?;
+    let waits = waits?;
+    assert!(waits.iter().all(|(error, _)| *error == AiError::Timeout));
+    assert!(waits[0].1 < Duration::from_millis(2500), "{waits:?}");
+    assert!((3..10).contains(&waits[1].1.as_secs()), "{waits:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_migrations_name_old_calls_and_empty_the_unknown_costs(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-old-calls").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    let calls: Vec<String> = db::transaction(async |tx| {
+        db::query!(
+            tx,
+            "ALTER TABLE ai_invocations DROP COLUMN provider_kind, DROP COLUMN model_name,
+                 DROP COLUMN prompt_fingerprint, DROP COLUMN http_attempts"
+        )
+        .statement()
+        .await?;
+        db::query!(
+            tx,
+            "INSERT INTO ai_invocations
+                 (id, workspace_id, task, capability, connection_id, model_id, status, tokens_in, tokens_out, cost_usd)
+             VALUES
+                 (gen_random_uuid(), {ws_id}, 'a priced', 'text', {conn}, {text}, 'ok', 10, 5, 0.5),
+                 (gen_random_uuid(), {ws_id}, 'b free', 'text', {conn}, {text}, 'ok', 10, 5, 0),
+                 (gen_random_uuid(), {ws_id}, 'c uncounted', 'text', NULL, NULL, 'ok', NULL, NULL, 0),
+                 (gen_random_uuid(), {ws_id}, 'd refused', 'text', NULL, NULL, 'rejected', NULL, NULL, NULL)"
+        )
+        .insert()
+        .await?;
+        keep_the_model_and_the_tries::migrate(tx).await?;
+        keep_an_unknown_ai_cost_empty::migrate(tx).await?;
+        db::query!(
+            tx,
+            "SELECT concat_ws(' | ', task, coalesce(provider_kind, '-'), coalesce(model_name, '-'), http_attempts,
+                              coalesce(trim_scale(cost_usd)::text, '-'))
+             FROM ai_invocations WHERE workspace_id = {ws_id} ORDER BY task"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(
+        calls,
+        [
+            "a priced | openai | gpt-4.1-mini | 1 | 0.5",
+            "b free | openai | gpt-4.1-mini | 1 | 0",
+            "c uncounted | - | - | 1 | -",
+            "d refused | - | - | 0 | -",
+        ]
+    );
     Ok(())
 }

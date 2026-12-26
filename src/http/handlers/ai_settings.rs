@@ -8,7 +8,8 @@ use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ai::{AiError, ROUTABLE_TASKS, providers};
+use crate::ai::{AiError, ROUTABLE_TASKS, providers, usage};
+use crate::http::handlers::ai_models::sent;
 use crate::http::handlers::ai_switches::switches_payload;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{
@@ -212,6 +213,7 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
             "monthly_budget_usd": budget.budget_usd,
             "monthly_request_cap": budget.request_cap,
         },
+        "usage": usage::this_month(ws_id).await?,
         "provider_kinds": AiProviderKind::ALL
             .iter()
             .filter(|kind| **kind != AiProviderKind::Classifier)
@@ -233,34 +235,40 @@ pub async fn show(auth: Auth<User>, request: Request) -> laravel::Result<Json<Va
 
 #[derive(Deserialize)]
 struct UpdateBudgetPayload {
-    monthly_budget_usd: Option<String>,
-    monthly_request_cap: Option<i32>,
+    #[serde(default, deserialize_with = "sent")]
+    monthly_budget_usd: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent")]
+    monthly_request_cap: Option<Option<i32>>,
 }
 
-/// Replaces the workspace's monthly AI limits; `null` removes a limit.
+/// Changes the workspace's monthly AI limits. A limit that was left out stays as it is; `null` removes it.
 pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<Value>> {
     let admin = AiAdmin::from_request(&auth, &request).await?;
     let payload: UpdateBudgetPayload = parse_json(&request)?;
 
-    let budget = match payload.monthly_budget_usd.as_deref().map(str::trim) {
+    let changes_budget = payload.monthly_budget_usd.is_some();
+    let budget = match payload.monthly_budget_usd.flatten().as_deref().map(str::trim) {
         None | Some("") => None,
         Some(raw) => match raw.parse::<f64>() {
             Ok(value) if (0.0..10_000_000_000.0).contains(&value) => Some(raw.to_string()),
             _ => laravel::abort!(422, "Monthly budget must be a non-negative amount in USD."),
         },
     };
-    if payload.monthly_request_cap.is_some_and(|cap| cap < 0) {
+    let changes_cap = payload.monthly_request_cap.is_some();
+    let cap = payload.monthly_request_cap.flatten();
+    if cap.is_some_and(|cap| cap < 0) {
         laravel::abort!(422, "Monthly request cap must be zero or more.");
     }
-    let cap = payload.monthly_request_cap;
     let ws_id = admin.ws_id;
 
     let payload = admin
         .run(async move || {
             db::query!(
                 "UPDATE workspaces
-                 SET ai_monthly_budget_usd = round({budget}::numeric, 2),
-                     ai_monthly_request_cap = {cap},
+                 SET ai_monthly_budget_usd =
+                         CASE WHEN {changes_budget} THEN round({budget}::numeric, 2) ELSE ai_monthly_budget_usd END,
+                     ai_monthly_request_cap =
+                         CASE WHEN {changes_cap} THEN {cap}::integer ELSE ai_monthly_request_cap END,
                      updated_at = now()
                  WHERE id = {ws_id}"
             )

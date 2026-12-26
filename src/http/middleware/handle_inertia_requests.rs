@@ -7,7 +7,7 @@ use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
 use crate::migration;
-use crate::models::{AiCapabilities, User};
+use crate::models::User;
 use crate::tenancy::{CurrentWorkspace, with_admin_context};
 
 pub struct HandleInertiaRequests;
@@ -119,10 +119,6 @@ impl inertia::Middleware for HandleInertiaRequests {
                 .and_then(|w| w["id"].as_str())
                 .and_then(|id| id.parse::<Uuid>().ok())
         });
-        let ai_prop = match url_workspace_id {
-            Some(workspace_id) => Some(json!({ "capabilities": AiCapabilities::for_workspace(workspace_id).await? })),
-            None => None,
-        };
         let can_open_migration = match url_workspace_id {
             Some(workspace_id) => migration::can_open(workspace_id).await?,
             None => false,
@@ -135,7 +131,6 @@ impl inertia::Middleware for HandleInertiaRequests {
             workspaces => workspaces_prop,
             workspace => workspace_prop,
             realtime => realtime_prop,
-            ai => ai_prop,
             can_open_migration => can_open_migration,
         })
     }

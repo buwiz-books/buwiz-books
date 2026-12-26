@@ -110,6 +110,7 @@ impl BenchmarkProvider {
             supports_json_schema: self.supports_json_schema,
             max_http_attempts: self.retry_limit.saturating_add(1),
             budget: None,
+            attempts: Default::default(),
         }
     }
 

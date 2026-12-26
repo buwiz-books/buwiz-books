@@ -522,6 +522,31 @@ async fn unconfigured_and_budget_exhausted_ai_are_nonblocking(app: Application) 
     assert_eq!(body["rows"][0]["valid"], true);
     assert_eq!(body["rows"][0]["category_suggestion"]["status"], "unavailable");
     assert_eq!(body["rows"][0]["category_suggestion"]["reason"], "budget_exhausted");
+
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE workspaces SET ai_monthly_request_cap = NULL, ai_monthly_budget_usd = 5
+             WHERE id = {ws_id}"
+        )
+        .statement()
+        .await?;
+        db::query!(
+            "UPDATE ai_models SET input_price_per_mtok = NULL, output_price_per_mtok = NULL WHERE id = {model_id}"
+        )
+        .statement()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    let response = app
+        .post("/w/bank-ai-unconfigured/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(bank_id, expense_id, json!([row(1, "No price")])))
+        .await;
+    response.assert_status(200);
+    let body: Value = response.json();
+    assert_eq!(body["rows"][0]["valid"], true);
+    assert_eq!(body["rows"][0]["category_suggestion"]["reason"], "ai_no_price");
     Ok(())
 }
 

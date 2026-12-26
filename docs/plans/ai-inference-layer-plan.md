@@ -98,9 +98,9 @@ Rule for every consumer: **AI suggests, people post.** No journal is posted, mat
 
    A verified capability gets a badge. An unverified one still works, since it is the user's call.
 5. **Pick defaults per capability** (Vision, Text, Decision, Image generation) and an optional fallback order.
-6. Optional **monthly budget** (USD, or a request count for free keys) and an optional price per model for cost tracking. Unknown price → cost shown as "—".
+6. Optional **monthly budget** (USD, or a request count for free keys) and an optional price per model for cost tracking. Unknown price → the cost is unknown, and with a monthly budget the model is not called. The settings page shows the requests of this month, the known cost and the number of calls with no known cost.
 
-Nothing AI shows in the app until a capability has a default. Features check `ai.capabilities.vision` etc. and keep today's manual/deterministic behaviour otherwise.
+Nothing AI shows in the app until a capability has a default. Features ask the server, which answers with the reason when no model can do the work, and keep today's manual/deterministic behaviour otherwise.
 
 ### 3.3 Backend module layout (new domain `src/ai/`)
 
@@ -170,11 +170,6 @@ Confidence shown in the UI:
 ### 3.5 Shared contract (backend ↔ frontend)
 
 ```ts
-// Inertia shared prop, from HandleInertiaRequests (no keys, no URLs)
-export interface AiCapabilities {
-    text: boolean; vision: boolean; decision: boolean; image_generation: boolean; embeddings: boolean;
-}
-
 export interface AiSuggestion<T> {
     value: T;                                   // e.g. { account_id }, { party_id }
     confidence: 'high' | 'medium';
@@ -197,7 +192,7 @@ export interface AiSuggestion<T> {
 | `ai_models` | id, workspace_id, connection_id, model_id, display_name, capabilities TEXT[], verified_capabilities TEXT[], input_price_per_mtok NULL, output_price_per_mtok NULL, image_price NULL, enabled |
 | `ai_capability_defaults` | workspace_id, capability, model_ids UUID[] (ordered: primary then fallbacks), UNIQUE(workspace_id, capability) |
 | `ai_task_overrides` | workspace_id, task, model_ids UUID[] |
-| `ai_invocations` | id, workspace_id, user_id NULL, task, capability, connection_id, model_id, status, error_class, tokens_in, tokens_out, cost_usd NULL, latency_ms, created_at (no prompt or output stored) |
+| `ai_invocations` | id, workspace_id, user_id NULL, task, capability, connection_id, model_id, provider_kind, model_name, prompt_fingerprint, status, error_class, http_attempts, tokens_in, tokens_out, cost_usd NULL when unknown, latency_ms, created_at (no prompt or output stored) |
 | `ai_feedback` | id, workspace_id, invocation_id NULL, task, subject_type, subject_id, suggested JSONB, accepted BOOL, final JSONB |
 | `ai_history_vectors` | workspace_id, subject_type, subject_id, text_hash, embedding REAL[] (or pgvector if we add it later), label JSONB |
 | `workspaces` | + `ai_monthly_budget_usd NUMERIC NULL`, `ai_monthly_request_cap INT NULL` |
@@ -251,7 +246,7 @@ export interface AiSuggestion<T> {
 - **Data leaving the workspace:** the provider and model are chosen by the workspace owner. The AI tab states plainly that statement images and transaction descriptions are sent to that provider. For text tasks, account/card numbers are masked before sending (port `redact.ts`). Vision tasks cannot be redacted, which the UI says.
 - **Budget race:** the budget check plus the invocation insert happen in one transaction with `SELECT … FOR UPDATE` on a per-workspace usage row, so parallel jobs can't overshoot by much.
 - **Backwards compatibility:** with nothing configured, every endpoint and page behaves exactly as today. Feature tests assert this.
-- **Deleting a model in use:** blocked with a 409 listing the capabilities and tasks using it, or the user picks a replacement.
+- **Deleting a model in use:** it is deleted and leaves every chain. Its past calls keep the name of the model, the kind of provider and the fingerprint of our prompt.
 
 ---
 

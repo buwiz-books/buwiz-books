@@ -1,15 +1,12 @@
 use std::fmt;
 
 use laravel::crypt;
-use laravel::db::{self, Json};
+use laravel::db::Json;
 use laravel::model::model;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
-
-use crate::ai::providers;
-use crate::tenancy::with_admin_context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -186,8 +183,12 @@ pub struct AiInvocation {
     pub capability: String,
     pub connection_id: Option<Uuid>,
     pub model_id: Option<Uuid>,
+    pub provider_kind: Option<String>,
+    pub model_name: Option<String>,
+    pub prompt_fingerprint: Option<String>,
     pub status: String,
     pub error_class: Option<String>,
+    pub http_attempts: i32,
     pub tokens_in: Option<i32>,
     pub tokens_out: Option<i32>,
     pub cost_usd: Option<Decimal>,
@@ -210,63 +211,4 @@ pub fn mask_api_key(api_key: &str) -> String {
     let prefix: String = key[..prefix_len].iter().collect();
     let last4: String = key[key.len() - 4..].iter().collect();
     format!("{prefix}…{last4}")
-}
-
-/// Which capabilities a workspace can use right now. A capability counts only when a model of its
-/// default is enabled, declared for that capability, on a connection that is not revoked, and of a
-/// provider that can do that work.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct AiCapabilities {
-    pub text: bool,
-    pub vision: bool,
-    pub image_generation: bool,
-    pub decision: bool,
-    pub embeddings: bool,
-}
-
-#[derive(db::FromRow)]
-struct ReadyCapabilityRow {
-    capability: String,
-    kind: String,
-    model_id: String,
-}
-
-impl AiCapabilities {
-    pub async fn for_workspace(workspace_id: Uuid) -> laravel::Result<Self> {
-        let rows: Vec<ReadyCapabilityRow> = with_admin_context(async move || {
-            db::query!(
-                "SELECT DISTINCT d.capability, c.kind, m.model_id
-                 FROM ai_capability_defaults d
-                 INNER JOIN ai_models m
-                     ON m.workspace_id = d.workspace_id
-                    AND d.model_ids @> jsonb_build_array(m.id::text)
-                 INNER JOIN ai_connections c
-                     ON c.workspace_id = m.workspace_id
-                    AND c.id = m.connection_id
-                 WHERE d.workspace_id = {workspace_id}
-                   AND m.enabled
-                   AND m.capabilities @> jsonb_build_array(d.capability)
-                   AND c.revoked_at IS NULL"
-            )
-            .select_as()
-            .await
-        })
-        .await?;
-
-        let mut capabilities = Self::default();
-        for row in rows {
-            let served = AiCapability::parse(&row.capability).filter(|capability| {
-                AiProviderKind::parse(&row.kind).is_some_and(|kind| providers::serves(kind, &row.model_id, *capability))
-            });
-            match served {
-                Some(AiCapability::Text) => capabilities.text = true,
-                Some(AiCapability::Vision) => capabilities.vision = true,
-                Some(AiCapability::ImageGeneration) => capabilities.image_generation = true,
-                Some(AiCapability::Decision) => capabilities.decision = true,
-                Some(AiCapability::Embeddings) => capabilities.embeddings = true,
-                None => {}
-            }
-        }
-        Ok(capabilities)
-    }
 }
