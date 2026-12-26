@@ -59,7 +59,7 @@ export const aiFailed = 'The AI provider could not answer. Try again.';
 export function aiRefusal(error: string, model: 'text' | 'vision' = 'text') {
     const texts: Record<string, string> = {
         unconfigured: `Ask an admin to set a default ${model} model in AI settings.`,
-        turned_off: 'AI chat is turned off for this workspace. Guided chat still works.',
+        turned_off: 'AI chat is turned off for this workspace.',
         budget: 'The workspace AI budget is exhausted.',
         auth: 'Ask an admin to check the AI connection.',
         key_unreadable: 'Books can’t read the saved AI key. Ask an owner or admin to enter it again in AI settings.',

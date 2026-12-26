@@ -729,7 +729,7 @@ describe('Books activity', () => {
     const general = 'The AI provider could not answer. Try again.';
     it.each([
         ['unconfigured', 'Ask an admin to set a default text model in AI settings.'],
-        ['turned_off', 'AI chat is turned off for this workspace. Guided chat still works.'],
+        ['turned_off', 'AI chat is turned off for this workspace.'],
         ['auth', 'Ask an admin to check the AI connection.'],
         [
             'key_unreadable',

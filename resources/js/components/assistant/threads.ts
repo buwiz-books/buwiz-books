@@ -580,6 +580,12 @@ export function cancelWorkflowTurn(thread: Thread, turn: Turn): Thread {
     });
 }
 
+/** Why a message has no answer, for this person: with the way on that they really have. */
+export function shownError({ error, setup }: Message, runnable: string[], managesAi: boolean) {
+    if (setup === 'turned_off') return runnable.length ? `${error} Guided chat still works.` : error;
+    return setup && managesAi ? `Choose a ${setup} model in AI settings.` : error;
+}
+
 export function readControl(thread: Thread, message: Message, runnable: string[]) {
     if (
         !thread.messages.includes(message) ||

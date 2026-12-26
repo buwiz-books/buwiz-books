@@ -117,6 +117,7 @@ import {
     queryReply,
     questionLimit,
     readControl,
+    shownError,
     readStatus,
     removeSaved,
     reopenRead,
@@ -398,7 +399,9 @@ function Conversation({
                         {message.error ? (
                             <p className="text-amber-700 dark:text-amber-300">
                                 {message.setup === 'turned_off' ? (
-                                    <AiTurnedOff onOpen={navigate}>{message.error}</AiTurnedOff>
+                                    <AiTurnedOff onOpen={navigate}>
+                                        {shownError(message, catalog.runnable, false)}
+                                    </AiTurnedOff>
                                 ) : message.setup ? (
                                     <AiModelMissing model={message.setup} onOpen={navigate} />
                                 ) : (
@@ -862,8 +865,7 @@ export function Assistant({ sources, slug, role, slot }: Props) {
     const picked = thread.items.find((item) => item.id === inspected);
     const latest = available.get(inspected);
     const last = thread.messages.at(-1);
-    const chooseModel = last?.setup && last.setup !== 'turned_off' && canManageWorkspace(role);
-    const lastError = chooseModel ? `Choose a ${last.setup} model in AI settings.` : last?.error;
+    const lastError = last && shownError(last, runnable, canManageWorkspace(role));
 
     useLayoutEffect(() => {
         if (!expanded) input.current?.scrollTo(0, 0);
