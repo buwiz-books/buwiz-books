@@ -1065,7 +1065,12 @@ fn app_without_a_cache_table() -> Application {
 #[laravel::test(app = app_without_a_cache_table)]
 async fn validation_keeps_the_preview_when_the_ai_requests_cannot_be_counted(app: Application) -> laravel::Result<()> {
     let owner = make_user("bank-ai-uncounted@example.com").await;
+    // The limit for new businesses is counted in the cache too, so the table is missing only after that.
+    db::query!("CREATE TABLE missing_cache (LIKE cache INCLUDING ALL)")
+        .statement()
+        .await?;
     let ws_id = create_workspace(&app, &owner, "bank-ai-uncounted").await;
+    db::query!("DROP TABLE missing_cache").statement().await?;
     let owner_id = owner.id as i64;
     let bank_id = account_id(ws_id, owner_id, "10200").await;
     let expense_id = account_id(ws_id, owner_id, "60100").await;

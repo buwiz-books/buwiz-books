@@ -2288,7 +2288,7 @@ async fn cleanup_external_feedback_database(database: String) -> laravel::Result
 
 async fn external_feedback_fixture(app: &Application, slug: &str) -> laravel::Result<(String, Uuid, User, Uuid, Uuid)> {
     let fixture_app = app.clone();
-    let slug = format!("{slug}-{}", str::uuid().simple());
+    let slug = format!("{slug}-{}", &str::uuid().simple().to_string()[..12]);
     app.scope(async move || {
         let (ws, user) = workspace(&fixture_app, &slug).await;
         let user_id = user.id as i64;
@@ -2318,7 +2318,7 @@ async fn external_active_payload_race_fixture(
     slug: &str,
 ) -> laravel::Result<ActivePayloadRaceFixture> {
     let fixture_app = app.clone();
-    let slug = format!("{slug}-{}", str::uuid().simple());
+    let slug = format!("{slug}-{}", &str::uuid().simple().to_string()[..12]);
     app.scope(async move || {
         let (ws, user) = workspace(&fixture_app, &slug).await;
         let user_id = user.id as i64;
@@ -2848,7 +2848,7 @@ async fn two_connection_not_this_and_real_proposal_application_serialize_without
 ) -> laravel::Result<()> {
     let (external_app, external_database) = external_feedback_app().await?;
     let fixture_app = external_app.clone();
-    let slug = format!("feedback-lock-real-{}", str::uuid().simple());
+    let slug = format!("feedback-lock-real-{}", &str::uuid().simple().to_string()[..12]);
     let (slug, ws, user, item_id, current_account_id, submitted) = external_app
         .scope(async move || {
             let (ws, user) = workspace(&fixture_app, &slug).await;

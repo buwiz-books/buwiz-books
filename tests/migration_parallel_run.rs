@@ -8360,7 +8360,7 @@ async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_clo
 ) -> laravel::Result<()> {
     assert_conflicting_remediation_operation_identity_fails_closed(
         &app,
-        "pr118-reviewer-remediation-operation-valid-uuid-conflict",
+        "pr118-reviewer-remediation-operation-conflict",
         str::uuid().to_string(),
     )
     .await
