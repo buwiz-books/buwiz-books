@@ -24,4 +24,5 @@ export interface DateRangeValue {
 export interface PresetOption {
     value: DatePreset;
     label: string;
+    months?: string;
 }

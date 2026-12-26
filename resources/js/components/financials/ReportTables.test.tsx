@@ -40,6 +40,7 @@ const balanceSheet: BalanceSheetReport = {
         line('30200', 'Retained Earnings', 'equity', '40.00'),
     ],
     retained_earnings: '1300.00',
+    year_label: 'Jul 2026 to Jun 2027',
     current_period_net_income: '15.00',
     total_equity: '1415.00',
     total_liabilities_and_equity: '1415.00',
@@ -76,14 +77,14 @@ describe('Profit & Loss', () => {
 });
 
 describe('Balance Sheet', () => {
-    it('shows the profit of this fiscal year apart from earlier years and from the Retained Earnings account', () => {
+    it('shows the profit of this business year apart from earlier years and from the Retained Earnings account', () => {
         const page = texts(renderToStaticMarkup(<BalanceSheetView report={balanceSheet} currency="PHP" />));
 
         const equity = [
             'Owner&#x27;s Capital',
             'Retained Earnings',
             'Retained earnings, earlier years',
-            'Net income, this fiscal year',
+            'Net income for Jul 2026 to Jun 2027',
         ].map((name) => amountAfter(page, name));
         expect(equity).toEqual([60, 40, 1300, 15]);
         expect(equity.reduce((sum, amount) => sum + amount)).toBe(amountAfter(page, 'Total Equity'));

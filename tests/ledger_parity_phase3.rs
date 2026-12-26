@@ -866,7 +866,7 @@ async fn test_ledger_phase3_package_lists_posted_entries_only(app: Application) 
 }
 
 #[laravel::test]
-async fn test_ledger_phase3_package_splits_the_earnings_by_fiscal_year(app: Application) {
+async fn test_ledger_phase3_package_splits_the_earnings_by_business_year(app: Application) {
     let owner = create_user("p3-earnings-owner@example.com", "Earnings Owner").await;
     let slug = "ledger-p3-earnings";
     let ws_id = create_workspace(&app, &owner, "Ledger P3 Earnings Co", slug).await;
@@ -887,7 +887,7 @@ async fn test_ledger_phase3_package_splits_the_earnings_by_fiscal_year(app: Appl
         dec(&row.unwrap_or_else(|| panic!("{name}: {rows:?}"))["Amount"])
     };
     assert_eq!(amount("Retained earnings, earlier years"), dec("1000"));
-    assert_eq!(amount("Net income, this fiscal year"), dec("-300"));
+    assert_eq!(amount("Net income for 2026"), dec("-300"));
     let equity = rows.iter().filter(|row| row["Section"] == "Equity");
     let sum = equity.fold(dec("0"), |sum, row| sum + dec(&row["Amount"]));
     assert_eq!(sum, dec("5700"));

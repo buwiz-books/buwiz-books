@@ -203,10 +203,10 @@ async fn a_linked_money_account_is_cash_without_a_subtype(_app: Application) -> 
     .await
 }
 
-/// The profit before the first day of the fiscal year is retained earnings, and the profit from that day on is the net
+/// The profit before the first day of the business year is retained earnings, and the profit from that day on is the net
 /// income of the year. Both are the figures of the Profit & Loss for the same dates.
 #[laravel::test]
-async fn the_balance_sheet_shows_this_fiscal_year_apart_from_earlier_years(app: Application) -> laravel::Result<()> {
+async fn the_balance_sheet_shows_this_business_year_apart_from_earlier_years(app: Application) -> laravel::Result<()> {
     let (user, ws_id) = owner_and_workspace().await?;
     let user_id = i64::try_from(user.id).expect("user id fits i64");
     with_admin_context(async move || {
@@ -271,6 +271,7 @@ async fn the_balance_sheet_shows_this_fiscal_year_apart_from_earlier_years(app: 
     let amount = |field: &str| d(sheet[field].as_str().unwrap_or_else(|| panic!("{field}: {sheet}")));
     assert_eq!(amount("retained_earnings"), d("1300"));
     assert_eq!(amount("current_period_net_income"), d("15"));
+    assert_eq!(sheet["year_label"], "Jul 2026 to Jun 2027");
     assert_eq!(amount("total_equity"), d("1415"));
     Ok(())
 }

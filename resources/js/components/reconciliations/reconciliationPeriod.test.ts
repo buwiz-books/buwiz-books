@@ -22,8 +22,9 @@ it('counts the finalized statements of one year', () => {
         ...reconciliation('january', '2027-01-01', '2027-01-31'),
         status: 'in_progress',
     };
-    expect(countFinalizedInYear([finalized, open], 2026)).toBe(1);
-    expect(countFinalizedInYear([finalized, open], 2027)).toBe(0);
+    expect(countFinalizedInYear([finalized, open], { from: '2026-01-01', to: '2026-12-31' })).toBe(1);
+    expect(countFinalizedInYear([finalized, open], { from: '2026-07-01', to: '2027-06-30' })).toBe(1);
+    expect(countFinalizedInYear([finalized, open], { from: '2027-01-01', to: '2027-12-31' })).toBe(0);
 });
 
 const find = (all: ReconciliationSummary[], start: string, end: string) =>

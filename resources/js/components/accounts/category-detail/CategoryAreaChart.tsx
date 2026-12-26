@@ -69,8 +69,9 @@ export function CategoryAreaChart({ buckets, currency }: CategoryAreaChartProps)
     const toX = (i: number) => padL + (numericData.length > 1 ? (i / (numericData.length - 1)) * plotW : plotW / 2);
     const toY = (val: number) => padT + plotH - ((val - yMin) / yRange) * plotH;
 
-    const labelStep = numericData.length > 14 ? 3 : numericData.length > 8 ? 2 : 1;
-    const xLabels = numericData.filter((_, i) => i === 0 || i === numericData.length - 1 || i % labelStep === 0);
+    const labelStep = Math.ceil(numericData.length / 8);
+    const last = numericData.length - 1;
+    const xLabels = numericData.filter((_, i) => i === last || (i % labelStep === 0 && last - i >= labelStep));
 
     // Plot every bucket across the selected range (zeros included)
     const activePoints = numericData.map((d) => ({
@@ -117,7 +118,7 @@ export function CategoryAreaChart({ buckets, currency }: CategoryAreaChartProps)
                     key={d.index}
                     x={toX(d.index)}
                     y={chartH - 4}
-                    textAnchor="middle"
+                    textAnchor={d.index === last && last > 0 ? 'end' : 'middle'}
                     fontSize="9"
                     fill="#94a3b8"
                     fontWeight="500"

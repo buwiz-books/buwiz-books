@@ -145,6 +145,11 @@ impl Workspace {
     pub fn is_philippine(&self) -> bool {
         self.country_code.as_deref() == Some(PHILIPPINES)
     }
+
+    /// The month in which the business year starts. The database allows 1 to 12.
+    pub fn year_start_month(&self) -> i8 {
+        self.fiscal_year_start_month as i8
+    }
 }
 
 impl WorkspaceMember {
