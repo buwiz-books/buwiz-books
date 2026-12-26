@@ -139,7 +139,7 @@ function JournalLink({
             href={workspacePath(slug, `/transactions/${journalId}`)}
             className="inline-flex max-w-full items-center gap-1.5 rounded-md font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] focus:ring-2 focus:ring-[#2a9d8f] focus:outline-none dark:text-emerald-300 dark:hover:text-emerald-200"
         >
-            <span className="truncate">{entryNumber ?? journalId}</span>
+            <span className="truncate">{entryNumber ?? 'Entry'}</span>
             {status && (
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">({stateLabel(status)})</span>
             )}
@@ -169,7 +169,7 @@ function ReferenceOutcome({
                         <dd className="font-mono wrap-anywhere">{details.code}</dd>
                     </div>
                 )}
-                {details.existing_entry_number && (
+                {(details.existing_journal_id || details.existing_entry_number) && (
                     <div>
                         <dt className="font-semibold uppercase opacity-75">Existing journal</dt>
                         <dd>

@@ -128,7 +128,7 @@ function JournalEvidence({
     sliceIndex: number;
     count: number;
     omitted: number;
-    journals: { id: string; number: string; date: string }[];
+    journals: { id: string; number: string | null; date: string }[];
 }) {
     if (count === 0) return null;
     return (
@@ -150,7 +150,7 @@ function JournalEvidence({
                         });
                     }}
                 >
-                    {j.number}
+                    {j.number ?? 'Draft'}
                     <span>{j.date}</span>
                 </Link>
             ))}
@@ -1133,7 +1133,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
     const badge = discardReceipt
         ? `Draft discarded · ${formatMoney(discardReceipt.posted_impact, discardReceipt.currency)} posted impact`
         : receipt
-          ? `Draft created · ${receipt.entry_number}`
+          ? 'Draft created'
           : preview.writes_enabled
             ? 'Approval required · Draft only'
             : 'Preview only · Writes disabled';
@@ -1213,20 +1213,20 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
             )}
             {discardReceipt ? (
                 <p className="ba-note">
-                    Discarded draft <strong>{discardReceipt.entry_number}</strong> · Posted impact:{' '}
+                    Discarded draft · Posted impact:{' '}
                     <strong>{formatMoney(discardReceipt.posted_impact, discardReceipt.currency)}</strong> · Receipt{' '}
                     <code className="font-mono text-[11px]">{discardReceipt.receipt_id.slice(0, 12)}</code>
                 </p>
             ) : receipt ? (
                 <div className="space-y-1.5 pt-1">
                     <p className="ba-note">
-                        Created draft{' '}
+                        Created{' '}
                         <Link
                             href={receipt.href}
                             onClick={navigate}
                             className="font-medium text-[var(--color-app-header-teal)] hover:underline"
                         >
-                            {receipt.entry_number}
+                            draft
                         </Link>{' '}
                         · Posted impact: <strong>{formatMoney(receipt.posted_impact, receipt.currency)}</strong> ·
                         Receipt <code className="font-mono text-[11px]">{receipt.receipt_id.slice(0, 12)}</code>
@@ -1239,7 +1239,7 @@ function ApprovalPreviewCard({ preview }: { preview: DraftJournalPreview }) {
                                 disabled={busy}
                                 onClick={handleConfirmDiscard}
                             >
-                                {busy ? 'Discarding…' : `Confirm discard ${discardPreview.entry_number}`}
+                                {busy ? 'Discarding…' : 'Confirm discard'}
                             </button>
                             <button
                                 type="button"

@@ -42,7 +42,7 @@ interface BankImportReferenceDetails {
     message?: string;
     correction?: string;
     existing_journal_id?: string;
-    existing_entry_number?: string;
+    existing_entry_number?: string | null;
     existing_status?: string;
     mismatched_fields?: string[];
 }
@@ -77,7 +77,7 @@ interface BankImportCategorySuggestion {
 
 interface PossibleDuplicate {
     journal_id: string;
-    entry_number: string;
+    entry_number: string | null;
     status: string;
     description: string;
 }
@@ -244,8 +244,9 @@ function normalizeCommitRow(result: BankCommitRowResult): NormalizedCommitRow {
     let message: string;
     let correction = details?.correction ?? null;
     if (outcome === 'created') {
-        summary = warnings.length > 0 ? 'Created with warnings' : entryNumber ? `Created ${entryNumber}` : 'Created';
-        message = entryNumber ? `Journal created as ${entryNumber}.` : 'Journal created.';
+        const created = entryNumber ?? 'a draft';
+        summary = warnings.length > 0 ? 'Created with warnings' : `Created ${created}`;
+        message = `Journal created as ${created}.`;
     } else if (outcome === 'already_imported') {
         summary = 'Already imported — unchanged';
         message = `This row is an exact replay of ${entryNumber ?? 'an existing journal'}. No new journal was created.`;
@@ -1580,7 +1581,7 @@ export default function ImportBankTransactionsModal({
                                                                 rel="noreferrer"
                                                                 className="font-medium underline underline-offset-2"
                                                             >
-                                                                {r.possibleDuplicate.entry_number}
+                                                                {r.possibleDuplicate.entry_number ?? 'a draft'}
                                                                 <span className="sr-only"> (opens in a new tab)</span>
                                                             </a>{' '}
                                                             “{r.possibleDuplicate.description}”

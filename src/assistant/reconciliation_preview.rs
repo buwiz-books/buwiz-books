@@ -183,7 +183,7 @@ struct PostedClearedLineRow {
 struct CandidateJournalLineDetail {
     id: Uuid,
     journal_header_id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     header_description: String,
     line_description: Option<String>,
     account_id: Uuid,
@@ -543,9 +543,9 @@ async fn resolve_match_candidate(
         let Some(jl) = jl else {
             return Ok(Err((422, format!("Journal line {jl_id} not found in workspace"))));
         };
-        if jl.status != "posted" {
+        let (Some(entry_number), "posted") = (jl.entry_number, jl.status.as_str()) else {
             return Ok(Err((422, "Only posted journal lines can be reconciled".into())));
-        }
+        };
         if jl.is_replaced {
             return Ok(Err((
                 422,
@@ -613,7 +613,7 @@ async fn resolve_match_candidate(
         resolved_lines.push(ReconciliationJournalLinePreviewDto {
             journal_line_id: jl.id,
             journal_header_id: jl.journal_header_id,
-            entry_number: jl.entry_number,
+            entry_number,
             entry_date: jl.entry_date,
             description: jl.header_description,
             memo: jl.line_description,

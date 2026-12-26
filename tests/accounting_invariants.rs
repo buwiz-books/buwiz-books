@@ -357,10 +357,10 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
         db::query!(
             tx,
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, currency_code
              )
-             VALUES ({header_id}, {ws_id}, 'JE-UNBAL-1', {entry_date}, 'journal', 'draft', 'Bad', 'PHP')"
+             VALUES ({header_id}, {ws_id}, {entry_date}, 'journal', 'draft', 'Bad', 'PHP')"
         )
         .insert()
         .await?;
@@ -387,7 +387,7 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
 
         db::query!(
             tx,
-            "UPDATE journal_headers SET status = 'posted', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {header_id}"
+            "UPDATE journal_headers SET status = 'posted', entry_number = 'JE-UNBAL-1', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {header_id}"
         )
         .update()
         .await?;
@@ -407,10 +407,10 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
         db::query!(
             tx,
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, currency_code
              )
-             VALUES ({posted_header_id}, {ws_id}, 'JE-FX-1', {entry_date}, 'pay_in', 'draft', 'USD Sale', 'USD')"
+             VALUES ({posted_header_id}, {ws_id}, {entry_date}, 'pay_in', 'draft', 'USD Sale', 'USD')"
         )
         .insert()
         .await?;
@@ -436,7 +436,7 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
 
         db::query!(
             tx,
-            "UPDATE journal_headers SET status = 'posted', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {posted_header_id}"
+            "UPDATE journal_headers SET status = 'posted', entry_number = 'JE-FX-1', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {posted_header_id}"
         )
         .update()
         .await?;
@@ -496,10 +496,10 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
         db::query!(
             tx,
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, currency_code
              )
-             VALUES ({closed_period_header_id}, {ws_id}, 'JE-NOV-1', {prior_date}, 'pay_in', 'draft', 'Nov Sale', 'PHP')"
+             VALUES ({closed_period_header_id}, {ws_id}, {prior_date}, 'pay_in', 'draft', 'Nov Sale', 'PHP')"
         )
         .insert()
         .await?;
@@ -525,7 +525,7 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
 
         db::query!(
             tx,
-            "UPDATE journal_headers SET status = 'posted', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {closed_period_header_id}"
+            "UPDATE journal_headers SET status = 'posted', entry_number = 'JE-NOV-1', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {closed_period_header_id}"
         )
         .update()
         .await?;
@@ -542,16 +542,16 @@ async fn db_triggers_enforce_balance_immutability_void_guard_period_lock_and_mul
     let locked_id = str::uuid();
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status,
+             id, workspace_id, entry_date, transaction_type, status,
              description, currency_code
          )
-         VALUES ({locked_id}, {ws_id}, 'JE-LOCKED-1', {closed_date}, 'journal', 'draft', 'Locked', 'PHP')"
+         VALUES ({locked_id}, {ws_id}, {closed_date}, 'journal', 'draft', 'Locked', 'PHP')"
     )
     .insert()
     .await?;
     let locked_post = db::query!(
         "UPDATE journal_headers
-         SET status = 'posted', posted_at = now(),
+         SET status = 'posted', entry_number = 'JE-LOCKED-1', posted_at = now(),
              posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id)
          WHERE id = {locked_id}"
     )
@@ -603,10 +603,10 @@ async fn reconciliation_matches_enforces_journal_line_uniqueness(_app: Applicati
         db::query!(
             tx,
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, currency_code
              )
-             VALUES ({header_id}, {ws_id}, 'JE-REC-1', {entry_date}, 'pay_in', 'draft', 'Deposit', 'PHP')"
+             VALUES ({header_id}, {ws_id}, {entry_date}, 'pay_in', 'draft', 'Deposit', 'PHP')"
         )
         .insert()
         .await?;
@@ -626,7 +626,7 @@ async fn reconciliation_matches_enforces_journal_line_uniqueness(_app: Applicati
 
         db::query!(
             tx,
-            "UPDATE journal_headers SET status = 'posted', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {header_id}"
+            "UPDATE journal_headers SET status = 'posted', entry_number = 'JE-REC-1', posted_at = now(), posted_by = (SELECT created_by FROM workspaces WHERE workspaces.id = journal_headers.workspace_id) WHERE id = {header_id}"
         )
         .update()
         .await?;

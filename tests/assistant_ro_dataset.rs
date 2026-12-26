@@ -190,11 +190,11 @@ async fn assistant_ro_excludes_draft_and_void_journals(_app: Application) -> lar
 
         db::query!(
             "INSERT INTO journal_headers (
-                 id, workspace_id, entry_number, entry_date, transaction_type, status,
+                 id, workspace_id, entry_date, transaction_type, status,
                  description, currency_code, created_by, source
              )
              VALUES (
-                 {draft_header_id}, {ws_id}, 'DRAFT-RO-TEST-001', DATE '2026-12-10', 'journal', 'draft',
+                 {draft_header_id}, {ws_id}, DATE '2026-12-10', 'journal', 'draft',
                  'Sensitive draft memo', 'PHP', {uid}, 'manual'
              )"
         )

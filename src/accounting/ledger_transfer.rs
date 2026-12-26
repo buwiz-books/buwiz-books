@@ -131,7 +131,8 @@ pub struct BankImportReferenceDetails {
     pub message: String,
     pub correction: &'static str,
     pub existing_journal_id: Uuid,
-    pub existing_entry_number: String,
+    /// `None` for a draft.
+    pub existing_entry_number: Option<String>,
     pub existing_status: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mismatched_fields: Vec<String>,
@@ -180,7 +181,7 @@ pub struct BankImportCommitResult {
 #[derive(Debug)]
 struct BankImportRowSuccess {
     journal_id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     status: String,
     journal_reversed: bool,
     outcome: BankImportRowOutcome,
@@ -206,7 +207,7 @@ impl From<String> for BankImportRowFailure {
 fn duplicate_details(existing: crate::accounting::bank_reference::BankReferenceExisting) -> BankImportReferenceDetails {
     let message = format!(
         "Already imported as {}. The row was not imported again because workspace, bank account, direction, amount, date, and strong reference all match.",
-        existing.entry_number
+        existing.entry_number.as_deref().unwrap_or("a draft")
     );
     BankImportReferenceDetails {
         code: "strong_reference_duplicate",
@@ -226,7 +227,7 @@ fn conflict_details(
     let fields = mismatched_fields.join(", ");
     let message = format!(
         "Strong reference conflict with {}: mismatched {fields}. The row was not imported because duplicate resolution is not available yet.",
-        existing.entry_number
+        existing.entry_number.as_deref().unwrap_or("a draft")
     );
     BankImportReferenceDetails {
         code: "strong_reference_conflict",
@@ -345,7 +346,6 @@ pub struct JournalImportCommitResult {
 
 struct JournalImportSuccess {
     journal: JournalWithLines,
-    status: String,
     outcome: JournalImportOutcome,
     warnings: Vec<String>,
 }
@@ -1023,7 +1023,7 @@ impl LedgerTransferService {
             buf.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
                 csv_text(&row.entry_date),
-                csv_text(&row.entry_number),
+                csv_text(row.entry_number.as_deref().unwrap_or("")),
                 csv_text(&row.transaction_type),
                 csv_text(&row.status),
                 csv_text(&row.source),
@@ -1605,7 +1605,7 @@ impl LedgerTransferService {
                     .await
                     .map_err(batch_item::failure_message)?;
 
-                let (journal, row_outcome) = if let Some(existing) = exact_replay {
+                let (mut journal, row_outcome) = if let Some(existing) = exact_replay {
                     (existing, BankImportRowOutcome::AlreadyImported)
                 } else {
                     if let Some(reference) = strong_reference.as_deref() {
@@ -1652,7 +1652,6 @@ impl LedgerTransferService {
                     (created, BankImportRowOutcome::Created)
                 };
 
-                let mut final_status = journal.header.status.clone();
                 if row_outcome == BankImportRowOutcome::Created && journal.header.status == "draft" {
                     let jid = journal.header.id;
                     if let Some(lid) = loc_id {
@@ -1666,17 +1665,16 @@ impl LedgerTransferService {
                     }
 
                     if req.post {
-                        JournalService::post_draft(ws_id, actor_user_id, jid)
+                        journal = JournalService::post_draft(ws_id, actor_user_id, jid)
                             .await
                             .map_err(batch_item::failure_message)?;
-                        final_status = "posted".to_string();
                     }
                 }
 
                 Ok(BankImportRowSuccess {
                     journal_id: journal.header.id,
                     entry_number: journal.header.entry_number,
-                    status: final_status,
+                    status: journal.header.status,
                     journal_reversed: journal.header.reversed_by_journal_id.is_some(),
                     warnings: party_warning
                         .filter(|_| row_outcome == BankImportRowOutcome::Created)
@@ -1711,7 +1709,7 @@ impl LedgerTransferService {
                         row: row.row,
                         success: true,
                         outcome: success.outcome,
-                        entry_number: Some(success.entry_number),
+                        entry_number: success.entry_number,
                         journal_id: Some(success.journal_id),
                         journal_status: Some(success.status),
                         journal_reversed: success.journal_reversed,
@@ -1739,7 +1737,7 @@ impl LedgerTransferService {
                                 message,
                                 Some(details),
                                 BankImportRowOutcome::Conflict,
-                                Some(existing.entry_number),
+                                existing.entry_number,
                                 Some(existing.journal_id),
                                 Some(existing.status),
                             )
@@ -2164,21 +2162,19 @@ impl LedgerTransferService {
                     .map_err(batch_item::failure_message)?
                 {
                     return Ok(JournalImportSuccess {
-                        status: existing.header.status.clone(),
                         journal: existing,
                         outcome: JournalImportOutcome::AlreadyImported,
                         warnings: Vec::new(),
                     });
                 }
 
-                let created =
+                let mut journal =
                     JournalService::create_import_journal(ws_id, functional_currency, actor_user_id, input, false)
                         .await
                         .map_err(batch_item::failure_message)?;
 
-                let mut status = created.header.status.clone();
-                if created.header.status == "draft" {
-                    let jid = created.header.id;
+                if journal.header.status == "draft" {
+                    let jid = journal.header.id;
                     if line_locations.iter().any(Option::is_some) {
                         let inserted: Vec<LineIdNumberRow> = db::query!(
                             "SELECT id, line_number FROM journal_lines
@@ -2205,16 +2201,14 @@ impl LedgerTransferService {
                     }
 
                     if req.post {
-                        JournalService::post_draft(ws_id, actor_user_id, jid)
+                        journal = JournalService::post_draft(ws_id, actor_user_id, jid)
                             .await
                             .map_err(batch_item::failure_message)?;
-                        status = "posted".to_string();
                     }
                 }
 
                 Ok(JournalImportSuccess {
-                    journal: created,
-                    status,
+                    journal,
                     outcome: JournalImportOutcome::Created,
                     warnings,
                 })
@@ -2233,9 +2227,9 @@ impl LedgerTransferService {
                         reference_number: ref_num,
                         success: true,
                         outcome: success.outcome,
-                        entry_number: Some(header.entry_number),
+                        entry_number: header.entry_number,
                         journal_id: Some(header.id),
-                        journal_status: Some(success.status),
+                        journal_status: Some(header.status),
                         journal_reversed: header.reversed_by_journal_id.is_some(),
                         warnings: success.warnings,
                         error: None,

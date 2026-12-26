@@ -1102,7 +1102,6 @@ describe('Draft journals and ledger queries', () => {
             receipt_id: crypto.randomUUID(),
             review_id: review,
             journal_id: crypto.randomUUID(),
-            entry_number: 'JE-000010',
             posted_impact: '0.00',
             currency: 'PHP',
             replayed: true,

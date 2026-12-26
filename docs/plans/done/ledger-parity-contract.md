@@ -64,7 +64,7 @@ Inertia props (`Transactions/Index`):
 {
   id: string;                           // journal_header_id
   line_id: string | null;               // journal_line_id when scoped to an account/group
-  entry_number: string;
+  entry_number: string | null;          // null for a draft: an entry is numbered when it is posted
   reference: string | null;
   entry_date: string;                   // YYYY-MM-DD
   transaction_type: 'journal' | 'pay_in' | 'pay_out' | 'transfer';
@@ -188,7 +188,7 @@ Request:
   - Request: `{ date_format: string, rows: Array<{ row: number, reference_number: string, date: string, category_name?: string, category_number?: string, party?: string, department?: string, location?: string, debit?: string, credit?: string, memo?: string, description?: string }> }`
   - At most 5,000 rows for validate and for commit; more answer 422 with the limit.
   - Groups rows by `reference_number`, resolves accounts by number/name, checks exact `sum(debit) == sum(credit)` and open period.
-  - Returns `{ groups: Array<{ reference_number: string, entry_date: string | null, valid: boolean, total_debit: string, total_credit: string, errors: string[], warnings: string[], possible_duplicate?: { journal_id: string, entry_number: string, status: string, description: string }, lines: Array<{ row: number, account_id: string | null, account_number: string | null, account_name: string | null, debit: string, credit: string, description: string | null }> }>, valid_count: number, invalid_count: number }`. `possible_duplicate` is an active entry with the same reference, date and total.
+  - Returns `{ groups: Array<{ reference_number: string, entry_date: string | null, valid: boolean, total_debit: string, total_credit: string, errors: string[], warnings: string[], possible_duplicate?: { journal_id: string, entry_number: string | null, status: string, description: string }, lines: Array<{ row: number, account_id: string | null, account_number: string | null, account_name: string | null, debit: string, credit: string, description: string | null }> }>, valid_count: number, invalid_count: number }`. `possible_duplicate` is an active entry with the same reference, date and total.
 - `POST /w/{slug}/transactions/import/journals/commit`:
   - Same payload + `post?: boolean` (default `false`, creates drafts unless `post: true` & user has `post_journals`).
   - Commits valid balanced journal groups (`source: "import"`), returns `{ imported: number, already_imported: number, failed: number, total: number, results: Array<{ reference_number: string, success: boolean, outcome: "created" | "already_imported" | "failed", entry_number?: string, journal_id?: string, journal_status?: string, journal_reversed: boolean, warnings: string[], error?: string }> }`. `imported` counts new entries only.

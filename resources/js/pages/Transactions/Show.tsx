@@ -226,7 +226,7 @@ function EntryForm({
 
     return (
         <>
-            <Head title={`${entry.entry_number} · ${entry.description}`} />
+            <Head title={`${entry.entry_number ?? 'Draft'} · ${entry.description}`} />
             <div className="min-h-dvh bg-[linear-gradient(135deg,var(--color-app-bg-start)_0%,var(--color-app-bg-mid)_50%,var(--color-app-bg-end)_100%)] p-4 sm:p-6">
                 <div className="mx-auto max-w-5xl">
                     <div className="mb-4 flex items-center justify-between">
@@ -250,9 +250,11 @@ function EntryForm({
                         {/* Header */}
                         <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--color-app-header-teal)] px-5 py-4 text-white">
                             <div className="flex flex-wrap items-center gap-2.5">
-                                <span className="tabular-figures font-mono text-base font-bold">
-                                    {entry.entry_number}
-                                </span>
+                                {entry.entry_number && (
+                                    <span className="tabular-figures font-mono text-base font-bold">
+                                        {entry.entry_number}
+                                    </span>
+                                )}
                                 <span
                                     className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${TYPE_BADGE_STYLES[entry.transaction_type]}`}
                                 >

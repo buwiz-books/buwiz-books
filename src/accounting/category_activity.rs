@@ -459,7 +459,7 @@ impl CategoryActivityService {
                 if bucket.tx_ids.insert(row.journal_id) && journals.len() < limit {
                     journals.push(JournalRef {
                         id: row.journal_id,
-                        number: row.entry_number,
+                        number: Some(row.entry_number),
                         date: row.entry_date,
                     });
                 }

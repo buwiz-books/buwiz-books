@@ -504,7 +504,11 @@ async fn draft_and_reconciled_existing_journals_are_never_mutated(app: Applicati
         false,
     )
     .await;
-    let draft_entry = draft_first["results"][0]["entry_number"].as_str().unwrap().to_string();
+    let draft_id: Uuid = draft_first["results"][0]["journal_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let exact_draft_post_replay =
         commit_bank(&app, &owner, "bank-ref-safety", bank_id, expense_id, draft_rows, true).await;
     assert_eq!(exact_draft_post_replay["results"][0]["outcome"], "already_imported");
@@ -531,7 +535,9 @@ async fn draft_and_reconciled_existing_journals_are_never_mutated(app: Applicati
     )
     .await;
     assert_eq!(draft_dirty["results"][0]["outcome"], "duplicate");
-    assert_eq!(draft_dirty["results"][0]["entry_number"], draft_entry);
+    assert_eq!(draft_dirty["results"][0]["journal_id"], json!(draft_id));
+    let message = draft_dirty["results"][0]["duplicate"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Already imported as a draft."), "{message}");
 
     let posted_rows = json!([bank_row(
         1,
@@ -549,7 +555,7 @@ async fn draft_and_reconciled_existing_journals_are_never_mutated(app: Applicati
     let (draft_status, match_count): (String, i64) =
         with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
             let draft_status: String = db::query!(
-                "SELECT status FROM journal_headers WHERE workspace_id = {ws_id} AND entry_number = {draft_entry}"
+                "SELECT status FROM journal_headers WHERE workspace_id = {ws_id} AND id = {draft_id}"
             )
             .scalar()
             .await?

@@ -125,11 +125,11 @@ async fn tokens_distinguish_exact_ambiguous_missing_and_foreign_values(app: Appl
     let (party, dept, journal) = (str::uuid(), str::uuid(), str::uuid());
     db::query!("INSERT INTO parties(id,workspace_id,name,party_type,email) VALUES ({party},{ws},'Acme','vendor','omit@example.com')").insert().await?;
     db::query!("INSERT INTO dimensions(id,workspace_id,code,name,dimension_type) VALUES ({dept},{ws},'OPS','Operations','department')").insert().await?;
-    db::query!("INSERT INTO journal_headers(id,workspace_id,entry_number,entry_date,transaction_type,description) VALUES ({journal},{ws},'JE-1234','2026-01-01','journal','omit@example.com')").insert().await?;
+    db::query!("INSERT INTO journal_headers(id,workspace_id,entry_date,transaction_type,description) VALUES ({journal},{ws},'2026-01-01','journal','omit@example.com')").insert().await?;
     for (kind, value) in [
         ("party", "Acme"),
         ("department", "OPS"),
-        ("journal", "JE-1234"),
+        ("journal", "Draft"),
         ("report", "profit-loss"),
         ("account", "Facilities"),
     ] {
@@ -276,8 +276,8 @@ async fn activity_counts_journals_before_limiting_evidence_and_honors_children(
         let id = str::uuid();
         let number = format!("TEST-{n}");
         db::query!(
-            "INSERT INTO journal_headers(id,workspace_id,entry_number,entry_date,transaction_type,description)
-            VALUES ({id},{ws},{number},'2026-01-01','journal','Split')"
+            "INSERT INTO journal_headers(id,workspace_id,entry_date,transaction_type,description)
+            VALUES ({id},{ws},'2026-01-01','journal','Split')"
         )
         .insert()
         .await?;
@@ -290,7 +290,7 @@ async fn activity_counts_journals_before_limiting_evidence_and_honors_children(
         .insert()
         .await?;
         let actor = owner.id as i64;
-        db::query!("UPDATE journal_headers SET status='posted',posted_at=now(),posted_by={actor} WHERE id={id}")
+        db::query!("UPDATE journal_headers SET status='posted',entry_number={number},posted_at=now(),posted_by={actor} WHERE id={id}")
             .update()
             .await?;
     }

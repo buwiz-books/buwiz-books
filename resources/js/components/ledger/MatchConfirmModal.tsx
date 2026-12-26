@@ -159,11 +159,11 @@ export default function MatchConfirmModal({
                                         Transaction {index === 0 ? 'A' : 'B'} {selected ? '· canonical' : '· duplicate'}
                                     </span>
                                     <span className="mt-1 block truncate text-sm font-semibold text-slate-900 dark:text-white">
-                                        {tx.description || tx.party_name || tx.entry_number}
+                                        {tx.description || tx.party_name || tx.entry_number || 'Draft'}
                                     </span>
                                     <span className="mt-1 flex flex-wrap gap-x-2 text-xs text-slate-500">
                                         <span>{tx.entry_date}</span>
-                                        <span>{tx.entry_number}</span>
+                                        <span>{tx.entry_number ?? 'Draft'}</span>
                                         <span>{tx.party_name || 'Unknown Party'}</span>
                                         <span>{TYPE_LABELS[tx.transaction_type] ?? tx.transaction_type}</span>
                                     </span>
