@@ -10,6 +10,9 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(crate::models::EmailOtpCode::purge_expired).daily();
     schedule.call(crate::ingestion::uploads::purge_refused_uploads).daily();
     schedule
+        .call(crate::ingestion::uploads::purge_unconfirmed_statements)
+        .daily();
+    schedule
         .call(crate::assistant::threads::sweep_expired_threads_task)
         .hourly();
     schedule

@@ -30,6 +30,11 @@ impl ProofPages {
         (!self.all).then(|| self.pages.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
     }
 
+    /// The pages of a file with a line that became an entry. No reconciliation has the file.
+    pub(crate) async fn of_entries(workspace_id: Uuid, file_sha256: String) -> laravel::Result<ProofPages> {
+        Self::find(workspace_id, Uuid::nil(), Some(file_sha256), false).await
+    }
+
     /// A line is in the books when it is matched here, or when its staged line became an entry that still exists.
     async fn find(
         workspace_id: Uuid,
@@ -217,20 +222,26 @@ async fn delete_pictures_of_reads(
         }
         if let Some(envelope_id) = read.envelope_id {
             let actor = IngestionActor::user(actor_user_id, str::uuid());
-            withdraw_statement(workspace_id, envelope_id, proof, actor).await?;
+            withdraw_statement(workspace_id, envelope_id, proof, actor, "the statement was removed").await?;
         }
-        db::query!(
-            "DELETE FROM statement_extraction_pages
-             WHERE workspace_id = {workspace_id} AND extraction_id = {read_id}"
-        )
-        .delete()
-        .await?;
-        db::query!(
-            "UPDATE statement_extractions SET file_data = NULL, updated_at = now()
-             WHERE workspace_id = {workspace_id} AND id = {read_id} AND file_data IS NOT NULL"
-        )
-        .update()
-        .await?;
+        delete_read_pictures(workspace_id, read_id).await?;
     }
+    Ok(())
+}
+
+/// Deletes the file and the page pictures of one read. What was read stays. The caller holds the read.
+pub(crate) async fn delete_read_pictures(workspace_id: Uuid, read_id: Uuid) -> laravel::Result<()> {
+    db::query!(
+        "DELETE FROM statement_extraction_pages
+         WHERE workspace_id = {workspace_id} AND extraction_id = {read_id}"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "UPDATE statement_extractions SET file_data = NULL, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {read_id} AND file_data IS NOT NULL"
+    )
+    .update()
+    .await?;
     Ok(())
 }

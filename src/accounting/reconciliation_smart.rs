@@ -4,6 +4,7 @@ use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde::Serialize;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::accounting::money::parse_strict_decimal;
 use crate::accounting::reconciliation::round_to_minor_units;
@@ -108,8 +109,10 @@ pub fn last_day_of_month(year: i32, month: u8) -> u8 {
     }
 }
 
-fn normalize_text(s: &str) -> String {
-    s.chars()
+/// Banks print names without accents, so "Peña" and "PENA" give the same text.
+pub(super) fn normalize_text(s: &str) -> String {
+    s.nfkd()
+        .filter(|c| !is_combining_mark(*c))
         .map(|c| {
             if c.is_ascii_alphanumeric() {
                 c.to_ascii_lowercase()

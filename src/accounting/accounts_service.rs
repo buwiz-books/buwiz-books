@@ -4,8 +4,8 @@ use laravel::db::{self, DatabaseError};
 use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::PeriodCloseService;
 use crate::accounting::money::normalize_currency;
+use crate::accounting::{PeriodCloseService, is_cash_account};
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
 use crate::lock_order::lock_workspace_no_key_update;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
@@ -131,6 +131,38 @@ pub fn expected_account_type_for_mapping(mapping_type: &str, source_key: &str) -
 pub struct AccountService;
 
 impl AccountService {
+    /// Accounts whose lines record money in a bank, cash or card account, so they are never a category.
+    pub async fn money_account_ids(ws_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
+        #[derive(db::FromRow)]
+        struct AccountRow {
+            id: Uuid,
+            account_type: String,
+            subtype: Option<String>,
+            is_financial_account: bool,
+        }
+        let rows: Vec<AccountRow> = db::query!(
+            "SELECT a.id, a.account_type, a.subtype,
+                    EXISTS (
+                        SELECT 1 FROM financial_accounts fa
+                        WHERE fa.workspace_id = a.workspace_id AND fa.account_id = a.id
+                    ) AS is_financial_account
+             FROM accounts a
+             WHERE a.workspace_id = {ws_id}"
+        )
+        .select_as()
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|a| {
+                a.is_financial_account
+                    || is_cash_account(&a.account_type, a.subtype.as_deref())
+                    || (a.account_type == "liability"
+                        && matches!(a.subtype.as_deref(), Some("credit_card" | "credit_cards")))
+            })
+            .map(|a| a.id)
+            .collect())
+    }
+
     pub async fn list(workspace_id: Uuid) -> laravel::Result<Vec<Account>> {
         db::query!(
             "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype,

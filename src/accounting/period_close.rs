@@ -3,6 +3,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 use serde_json::json;
 
+use crate::accounting::date_in_timezone;
 use crate::events::{PeriodClosed, PeriodReopened, now_iso8601};
 use crate::migration::write_authority::assert_operational_write_allowed;
 
@@ -51,19 +52,33 @@ impl PeriodCloseService {
         Ok(())
     }
 
-    /// Advances `books_closed_through` forward to `closed_through` and writes an immutable audit log.
+    /// Advances `books_closed_through` forward to `closed_through`, at most to today in the timezone of the business, and
+    /// writes an immutable audit log.
     pub async fn close_period(workspace_id: Uuid, closed_through: Date, actor_user_id: i64) -> laravel::Result<Date> {
         assert_operational_write_allowed(workspace_id).await?;
-        let current: Option<Date> = db::query!(
-            "SELECT books_closed_through
+        #[derive(db::FromRow)]
+        struct LockedWorkspace {
+            books_closed_through: Option<Date>,
+            timezone: String,
+        }
+
+        let workspace: LockedWorkspace = db::query!(
+            "SELECT books_closed_through, timezone
              FROM workspaces
              WHERE id = {workspace_id}
              FOR UPDATE"
         )
-        .scalar()
+        .select_one_as()
         .await?
-        .flatten();
+        .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+        let current = workspace.books_closed_through;
 
+        let today = date_in_timezone(laravel::now().timestamp(), &workspace.timezone);
+        if closed_through > today {
+            return Err(laravel::Error::msg(format!(
+                "The books can be closed through today ({today}) at the latest"
+            )));
+        }
         if let Some(prev) = current
             && closed_through < prev
         {

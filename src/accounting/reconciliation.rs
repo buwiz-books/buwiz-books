@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::accounting::journal::JournalWithLines;
 use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
+use crate::accounting::reconciliation_smart::normalize_text;
 use crate::accounting::statement_pictures::{StatementEnd, delete_statement_pictures, lock_statement_reads};
 use crate::batch_item;
 use crate::events::{ReconciliationFinalized, ReconciliationUpdated, now_iso8601};
@@ -2804,34 +2805,8 @@ impl ReconciliationService {
 
         let mut history = crate::accounting::reconciliation_smart::PriorMatchHistory::default();
         for row in rows {
-            let norm_desc: String = row
-                .stmt_desc
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() {
-                        c.to_ascii_lowercase()
-                    } else {
-                        ' '
-                    }
-                })
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let norm_party: String = row
-                .party_name
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() {
-                        c.to_ascii_lowercase()
-                    } else {
-                        ' '
-                    }
-                })
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
+            let norm_desc = normalize_text(&row.stmt_desc);
+            let norm_party = normalize_text(&row.party_name);
             if !norm_desc.is_empty() {
                 if !norm_party.is_empty() {
                     history.party_stmt_pairs.insert((norm_party, norm_desc));

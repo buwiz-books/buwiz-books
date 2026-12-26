@@ -15,8 +15,8 @@ use crate::accounting::bank_reference::{
 };
 use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
 use crate::accounting::{
-    CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter, LedgerReadContext,
-    LedgerReadService, LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
+    AccountService, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
+    LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
 };
 use crate::batch_item;
 use crate::lock_order::lock_workspace_no_key_update;
@@ -821,6 +821,7 @@ impl NameIndex {
 
 struct WorkspaceLookups {
     accounts_by_id: HashMap<Uuid, Account>,
+    money_account_ids: HashSet<Uuid>,
     accounts_by_number: HashMap<String, Uuid>,
     accounts_by_name: HashMap<String, Option<Uuid>>,
     departments: NameIndex,
@@ -875,6 +876,7 @@ impl WorkspaceLookups {
 
         Ok(Self {
             accounts_by_id,
+            money_account_ids: AccountService::money_account_ids(ws_id).await?,
             accounts_by_number,
             accounts_by_name,
             departments,
@@ -937,6 +939,18 @@ impl WorkspaceLookups {
             return Err(format!("{label} '{}' is inactive", acct.name));
         }
         Ok(acct)
+    }
+
+    /// The account that the rows of a bank file go to. Only an account that holds money has a bank file.
+    fn validate_bank_account(&self, id: Uuid) -> Result<&Account, String> {
+        let account = self.validate_postable_account(id, "Bank account")?;
+        if !self.money_account_ids.contains(&id) {
+            return Err(format!(
+                "'{}' is not a bank, cash or card account. Choose another account, or change its subtype in the Category Manager.",
+                account.name
+            ));
+        }
+        Ok(account)
     }
 
     fn resolve_journal_account(
@@ -1290,7 +1304,7 @@ impl LedgerTransferService {
         let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let mut header_errors = Vec::new();
 
-        match lookups.validate_postable_account(req.bank_account_id, "Bank account") {
+        match lookups.validate_bank_account(req.bank_account_id) {
             Ok(account) => header_errors.extend(bank_currency_error(account, functional_currency).await?),
             Err(e) => header_errors.push(e),
         }
@@ -1450,7 +1464,7 @@ impl LedgerTransferService {
 
         let lookups = WorkspaceLookups::load(ws_id).await?;
         let bank_account = lookups
-            .validate_postable_account(req.bank_account_id, "Bank account")
+            .validate_bank_account(req.bank_account_id)
             .map_err(laravel::Error::msg)?;
         if let Some(message) = bank_currency_error(bank_account, functional_currency).await? {
             return Err(laravel::Error::msg(message));

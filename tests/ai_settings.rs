@@ -78,6 +78,7 @@ async fn add_model(app: &Application, owner: &User, slug: &str, connection_id: &
             "model_id": "gpt-4.1-mini",
             "capabilities": capabilities,
             "input_price_per_mtok": "0.40",
+            "output_price_per_mtok": "1.60",
         }))
         .await;
     resp.assert_status(201);
@@ -1007,8 +1008,8 @@ async fn a_model_update_changes_only_the_fields_it_names(app: Application) -> la
     assert_eq!(model, expected);
     assert_eq!(vision_default, json!([model_id]));
 
-    let (model, vision_default) = update(json!({ "input_price_per_mtok": null })).await;
-    expected["input_price_per_mtok"] = Value::Null;
+    let (model, vision_default) = update(json!({ "input_price_per_mtok": "0.50" })).await;
+    expected["input_price_per_mtok"] = json!("0.500000");
     assert_eq!(model, expected);
     assert_eq!(vision_default, json!([model_id]));
 
@@ -1570,5 +1571,57 @@ async fn the_activity_log_names_who_changed_a_connection_and_never_the_key(app: 
             ("ai_connection.updated", changed(true)),
         ]
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_model_has_both_token_prices_or_none(app: Application) -> laravel::Result<()> {
+    let slug = "ai-both-prices";
+    let owner = make_user("Owner", "owner@ai-both-prices.test").await?;
+    let ws_id = create_workspace(&app, &owner, slug).await;
+    let connection_id = add_openai(&app, &owner, slug).await;
+    let message = "Enter both token prices, or leave both empty. Use 0 for a side that is free.";
+    for one_price in [
+        json!({ "input_price_per_mtok": "0.40" }),
+        json!({ "input_price_per_mtok": "", "output_price_per_mtok": "1.60" }),
+    ] {
+        let mut body = json!({ "connection_id": connection_id, "model_id": "one-price", "capabilities": ["text"] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(one_price.as_object().unwrap().clone());
+        let refused = app
+            .post(format!("/w/{slug}/ai/models"))
+            .acting_as(&owner)
+            .json(body)
+            .await;
+        refused.assert_status(422);
+        assert_eq!(refused.json()["message"], message);
+    }
+
+    let model_id = add_model(&app, &owner, slug, &connection_id, json!(["text"])).await;
+    let update = async |body: Value| {
+        app.patch(format!("/w/{slug}/ai/models/{model_id}"))
+            .acting_as(&owner)
+            .json(body)
+            .await
+    };
+    let refused = update(json!({ "output_price_per_mtok": null })).await;
+    refused.assert_status(422);
+    assert_eq!(refused.json()["message"], message);
+    update(json!({ "input_price_per_mtok": null, "output_price_per_mtok": null }))
+        .await
+        .assert_status(200);
+    update(json!({ "input_price_per_mtok": "0.40", "output_price_per_mtok": "0" }))
+        .await
+        .assert_status(200);
+
+    // A model that was saved with one price can still be turned off.
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET output_price_per_mtok = NULL WHERE workspace_id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    update(json!({ "enabled": false })).await.assert_status(200);
     Ok(())
 }
