@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::accounting::journal::{CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+use crate::accounting::reconciliation::round_to_minor_units;
 use crate::assistant::codemode_query::assert_no_sensitive_keys;
 use crate::config::services::Assistant;
 use crate::models::{JournalHeader, JournalLine, Workspace, WorkspaceMember, WorkspaceRole};
@@ -22,7 +23,6 @@ pub const MAX_PREVIEW_LINES: usize = 50;
 pub const MAX_DESCRIPTION_LEN: usize = 240;
 pub const MAX_MEMO_LEN: usize = 240;
 const REVIEW_TTL: Duration = Duration::from_secs(300);
-const MONEY_SCALE: i64 = 8;
 const MAX_STORABLE_WHOLE: i64 = 1_000_000_000_000;
 
 pub fn assistant_draft_writes_enabled() -> bool {
@@ -398,10 +398,14 @@ pub async fn preview_draft_journal(
         if line.debit < zero || line.credit < zero {
             laravel::abort!(422, "Debit and credit amounts must be non-negative");
         }
-        let rounded_debit = line.debit.round(MONEY_SCALE);
-        let rounded_credit = line.credit.round(MONEY_SCALE);
-        if line.debit != rounded_debit || line.credit != rounded_credit {
-            laravel::abort!(422, "Amounts must have at most 8 decimal places");
+        let currency = &workspace.functional_currency;
+        let rounded_debit = round_to_minor_units(&line.debit, currency);
+        let rounded_credit = round_to_minor_units(&line.credit, currency);
+        for (amount, rounded) in [(&line.debit, &rounded_debit), (&line.credit, &rounded_credit)] {
+            if amount != rounded {
+                let amount = decimal_string(amount);
+                laravel::abort!(422, "{amount} has more decimals than {currency} allows.");
+            }
         }
         if rounded_debit >= max_storable || rounded_credit >= max_storable {
             laravel::abort!(422, "Amount exceeds storable ledger range");

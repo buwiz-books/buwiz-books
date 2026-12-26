@@ -861,3 +861,45 @@ async fn invite(books: &Books, token: &str, role: &'static str) -> Uuid {
     .expect("invitation");
     id
 }
+
+#[laravel::test]
+async fn a_save_that_meets_another_save_keeps_the_form_and_asks_to_try_again(app: Application) -> laravel::Result<()> {
+    let books = books(&app).await;
+    let message = "Someone else was saving at the same time. Try again.";
+    let page = path("/transactions/create");
+    for code in ["40P01", "40001"] {
+        db::default_connection()?
+            .query(db::AssertSqlSafe(format!(
+                "CREATE OR REPLACE FUNCTION meet_another_save() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RAISE EXCEPTION 'secret detail' USING ERRCODE = '{code}'; END $$"
+            )))
+            .statement()
+            .await?;
+        db::query!(
+            "CREATE OR REPLACE TRIGGER meet_another_save BEFORE INSERT ON journal_headers
+             FOR EACH ROW EXECUTE FUNCTION meet_another_save()"
+        )
+        .statement()
+        .await?;
+
+        let body = entry(&books, true, "800.00");
+        let saved = browser_save(
+            &app,
+            &books.owner,
+            Method::POST,
+            &page,
+            &path("/transactions"),
+            body.clone(),
+        )
+        .await;
+        saved.assert_redirect_to(&page);
+        saved.assert_invalid_messages(&[("form", message)]);
+        saved.assert_reported::<db::DatabaseError>();
+
+        let saved = app.post(path("/transactions")).acting_as(&books.owner).json(body).await;
+        saved.assert_status(409);
+        assert_eq!(saved.json(), json!({ "message": message }));
+    }
+    assert_eq!(journal_count().await, 0);
+    Ok(())
+}

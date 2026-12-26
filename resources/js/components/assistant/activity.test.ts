@@ -749,6 +749,7 @@ describe('Books activity', () => {
         ['not_released', 'This activity isn’t available here. Choose another one in guided chat.'],
         ['not_supported', 'Books can’t do this from a question. Ask for one total or report instead.'],
         ['not_understood', 'Books didn’t understand this question. Try asking it in another way.'],
+        ['too_slow', 'This took too long. Choose a shorter period.'],
         ['needs_result', 'Run an activity first, then press Compare or Break down on its card.'],
         ['not_covered', 'Books can’t use these words: “approved”. Ask again without them.'],
     ])('says what to do next when a typed question has no answer: %s', async (reason, error) => {
@@ -1048,6 +1049,14 @@ describe('Draft journals and ledger queries', () => {
                 fetch.mockResolvedValueOnce(Response.json({ ...response, result: refusal }));
                 expect(await send()).toEqual({ error });
             }
+        }
+    });
+    it('asks for a shorter period, without a retry, when a read was stopped at its limit', async () => {
+        using fetch = vi.spyOn(globalThis, 'fetch');
+        const stopped = { ...response, result: { kind: 'unavailable', reason: 'too_slow' } };
+        for (const send of [() => readActivity('demo', req, new AbortController().signal), explore]) {
+            fetch.mockResolvedValueOnce(Response.json(stopped));
+            expect(await send()).toEqual({ error: 'This took too long. Choose a shorter period.' });
         }
     });
     it('shows the reason that Books gives for a refusal as plain words', async () => {

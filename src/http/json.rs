@@ -1,12 +1,13 @@
 use laravel::db::DatabaseError;
 use laravel::errors::Errors;
-use laravel::http::{IntoResponse, Redirect, Request, Response, StatusCode, header};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
+use laravel::inertia::props;
 use laravel::rate_limit::TooManyAttempts;
 use laravel::validation::InvalidInput;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::batch_item::refusal_message;
+use crate::batch_item::{SAVED_AT_THE_SAME_TIME, met_another_save, refusal_message};
 
 pub(crate) const JSON_CONTENT_TYPE_MESSAGE: &str = "JSON request bodies require Content-Type: application/json";
 
@@ -85,6 +86,25 @@ pub(crate) fn saved(is_inertia: bool, next_page: Redirect, api_response: impl In
     }
 }
 
+/// Answers a request that met another save. The error itself stays a failure, so it still goes to the log.
+pub(crate) fn ask_to_save_again(errors: &mut Errors) {
+    errors.render(|error: &DatabaseError, request, _status| {
+        if !met_another_save(error) {
+            return None;
+        }
+        let status = StatusCode::CONFLICT;
+        let message = SAVED_AT_THE_SAME_TIME;
+        if !request.wants_json()
+            && let Some(inertia) = request.inertia()
+        {
+            let error = json!({ "status": status.as_u16(), "message": message });
+            let page = inertia.render("Error", props! { error => error });
+            return Some((status, page).into_response());
+        }
+        Some((status, Json(json!({ "message": message }))).into_response())
+    });
+}
+
 /// Returns a refused workspace save to its form with the reason under `errors.form`. The default
 /// error page would replace the form and lose what the user typed.
 pub(crate) fn return_refused_saves_to_form(errors: &mut Errors) {
@@ -117,6 +137,9 @@ pub(crate) fn refused(error: laravel::Error) -> laravel::Error {
 }
 
 fn refusal(error: &laravel::Error) -> String {
+    if error.downcast_ref().is_some_and(met_another_save) {
+        return SAVED_AT_THE_SAME_TIME.to_string();
+    }
     let Some(limit) = error.downcast_ref::<TooManyAttempts>() else {
         return error.to_string();
     };

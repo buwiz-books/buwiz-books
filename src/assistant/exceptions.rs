@@ -464,7 +464,8 @@ pub async fn run_operation_in_context(operation: &str, workspace: Uuid) -> larav
 
 /// Full read-only overview of all 4 exception categories (zero model calls on load). The total counts each item once.
 pub async fn overview(workspace: Uuid, actor: i64, role: WorkspaceRole) -> laravel::Result<ExceptionsOverview> {
-    with_workspace_context(workspace, Some(actor), role, async move |_| {
+    let overview = with_workspace_context(workspace, Some(actor), role, async move |_| {
+        super::limit_reads_in_context().await?;
         let r1 = unmatched_statement_lines_in_context(workspace).await?;
         let r2 = duplicate_ingestion_items_in_context(workspace).await?;
         let r3 = staged_missing_assignments_in_context(workspace).await?;
@@ -476,5 +477,12 @@ pub async fn overview(workspace: Uuid, actor: i64, role: WorkspaceRole) -> larav
             reports: vec![r1, r2, r3, r4],
         })
     })
-    .await
+    .await;
+    match overview {
+        Err(error) if super::took_too_long(&error) => {
+            tracing::warn!(%error, "the check for items to review was stopped at its limit");
+            laravel::abort!(503, "Looking for items to review took too long. Try again later.")
+        }
+        overview => overview,
+    }
 }

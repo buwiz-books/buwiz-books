@@ -156,6 +156,49 @@ async fn draft_journal_preview_rejects_unbalanced_closed_period_and_foreign_acco
         .await;
     assert_eq!(sub_scale.status().as_u16(), 422);
 
+    // The card shows an amount in the decimals of the currency, so it takes no more than those.
+    for (currency, amount, status) in [
+        ("PHP", "1250.505", 422),
+        ("PHP", "0.004", 422),
+        ("PHP", "1250.5000", 200),
+        ("JPY", "100.5", 422),
+        ("JPY", "100", 200),
+        ("KWD", "1.505", 200),
+    ] {
+        let ws = manila.id;
+        with_admin_context(async move || {
+            db::query!("UPDATE workspaces SET functional_currency = {currency} WHERE id = {ws}")
+                .update()
+                .await
+        })
+        .await?;
+        let previewed = app
+            .post(PREVIEW_PATH)
+            .acting_as(&user)
+            .json(json!({
+                "entry_date": "2026-12-20",
+                "description": "Decimals of the currency",
+                "lines": [
+                    { "account_id": acct_a, "debit": amount, "credit": "0.00" },
+                    { "account_id": acct_b, "debit": "0.00", "credit": amount }
+                ]
+            }))
+            .await;
+        assert_eq!(previewed.status(), status, "{currency} {amount}: {}", previewed.text());
+        if amount == "1250.505" {
+            assert_eq!(
+                previewed.json()["message"],
+                "1250.505 has more decimals than PHP allows."
+            );
+        }
+    }
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET functional_currency = 'PHP' WHERE id = {manila.id}")
+            .update()
+            .await
+    })
+    .await?;
+
     // Overflow beyond NUMERIC(20,8) range -> 422.
     let overflow = app
         .post(PREVIEW_PATH)
