@@ -399,11 +399,12 @@ async fn a_confirmation_that_meets_another_change_asks_to_try_again(_app: Applic
             finish_once_waited_for(&mut books.colleague, 1, &then_the_other),
         );
         changed?;
-        confirmed.assert_status(422);
+        confirmed.assert_status(409);
         assert_eq!(
-            confirmed.json()["message"],
-            "Someone else was changing it at the same moment. Try again."
+            confirmed.json(),
+            json!({ "message": "Someone else was saving at the same time. Try again." })
         );
+        confirmed.assert_reported::<db::DatabaseError>();
         Ok(())
     })
     .await

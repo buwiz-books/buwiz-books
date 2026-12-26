@@ -353,6 +353,9 @@ const queryEnvelope = z.strictObject({
 });
 
 const connectionLost = 'Connection lost. Try again.';
+const tooSlow = 'This took too long. Choose a shorter period.';
+const stoppedAtLimit = (result?: { kind: string; reason?: string }) =>
+    result?.kind === 'unavailable' && result.reason === 'too_slow';
 
 export async function runExploratoryQuery(
     slug: string,
@@ -399,6 +402,7 @@ export async function runExploratoryQuery(
     }
     const { result, elapsed_ms } = parsed.data;
     if (result.kind === 'denied') return { error: 'You do not have access to exploratory ledger queries.' };
+    if (stoppedAtLimit(result)) return { error: tooSlow };
     if (result.kind === 'unavailable' || !('card' in result))
         return { error: 'Exploratory ledger queries are currently unavailable.' };
     return { queryResult: result, elapsed: elapsed_ms };
@@ -786,6 +790,7 @@ const noAnswer: Record<string, string> = {
     planning_off: 'Books can’t work out this question here. Choose an activity in guided chat.',
     not_released: 'This activity isn’t available here. Choose another one in guided chat.',
     not_supported: 'Books can’t do this from a question. Ask for one total or report instead.',
+    too_slow: tooSlow,
     not_understood: 'Books didn’t understand this question. Try asking it in another way.',
 };
 function unavailable({ reason = '', words }: z.infer<typeof refusal>) {
@@ -894,7 +899,9 @@ export function cancelQuestion(slug: string, request: TurnRef, pending?: Pending
     void postQuestion(slug, request, message).catch(() => {});
 }
 
-const decisionEnvelope = envelope.extend({ result: z.union([metric, z.strictObject({ kind: z.literal('revoked') })]) });
+const decisionEnvelope = envelope.extend({
+    result: z.union([metric, refusal, z.strictObject({ kind: z.literal('revoked') })]),
+});
 
 export async function submitReview(
     slug: string,
@@ -915,10 +922,11 @@ export async function submitReview(
         if (!parsed.success || parsed.data.thread !== request.thread || parsed.data.turn !== request.turn)
             return failure;
         const { result, elapsed_ms } = parsed.data;
+        if (stoppedAtLimit(result)) return { error: tooSlow };
         if (kind === 'revoke')
             return result.kind === 'revoked' ? { decision: 'Denied. No activity was read.' } : failure;
         if (
-            result.kind === 'revoked' ||
+            !('operation' in result) ||
             result.operation !== card.operation ||
             !('record' in result) ||
             !result.record ||
@@ -1071,6 +1079,7 @@ export async function readActivity(slug: string, request: ActivityRequest, signa
     const data = response.ok ? checkedActivity(await response.json(), request) : undefined;
     if (response.status === 403 || data?.result.kind === 'denied')
         return { error: 'You no longer have access to this activity.' };
+    if (stoppedAtLimit(data?.result)) return { error: tooSlow };
     if (data?.result.kind === 'choose') return { error: 'Select the missing values in guided chat and try again.' };
     if (data?.result.kind === 'batch') return { readings: data.result.results, elapsed: data.elapsed_ms };
     if (data?.result.kind === 'approval_required') return pendingReview(data.result);

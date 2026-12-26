@@ -55,6 +55,7 @@ async fn lookup(auth: Auth<User>, request: Request, resolve: bool) -> laravel::R
         Some(user.id as i64),
         current.role,
         async move |context| {
+            crate::assistant::limit_reads_in_context().await?;
             let Ok(Input { binding, token }) = serde_json::from_value::<Input<Value>>(raw) else {
                 laravel::abort!(422, "Invalid token request")
             };

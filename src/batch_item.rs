@@ -18,10 +18,24 @@ pub fn run<T, E>(item: impl Future<Output = Result<T, E>>) -> impl Future<Output
     }
 }
 
+pub const SAVED_AT_THE_SAME_TIME: &str = "Someone else was saving at the same time. Try again.";
+
+/// Whether the database gave up this work because someone else was changing the same rows. It keeps nothing of the
+/// work, so the same request can be sent again.
+pub fn met_another_save(error: &DatabaseError) -> bool {
+    error
+        .as_server_error()
+        .is_some_and(|refusal| matches!(refusal.kind, ErrorKind::Deadlock | ErrorKind::SerializationFailure))
+}
+
 /// Say why an item failed. A database error quotes the SQL, so that goes to the log instead.
 pub fn failure_message(error: laravel::Error) -> String {
     refusal_message(error).unwrap_or_else(|failure| {
+        let retry = failure.downcast_ref().is_some_and(met_another_save);
         laravel::report(failure);
+        if retry {
+            return SAVED_AT_THE_SAME_TIME.to_string();
+        }
         "The database refused it. Whoever runs Books can find the reason in the server log.".to_string()
     })
 }
@@ -39,9 +53,6 @@ pub fn refusal_message(error: laravel::Error) -> laravel::Result<String> {
         // Our triggers name no constraint and write their own explanation.
         Some(refusal) if refusal.kind == ErrorKind::CheckViolation && refusal.constraint.is_none() => {
             Ok(refusal.message.clone())
-        }
-        Some(refusal) if refusal.kind == ErrorKind::Deadlock => {
-            Ok("Someone else was changing it at the same moment. Try again.".to_string())
         }
         Some(refusal) if refusal.code.as_deref() == Some("22003") => Ok("An amount is too large.".to_string()),
         _ => Err(error),

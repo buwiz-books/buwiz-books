@@ -1,5 +1,6 @@
 //! What the activity log records, and that the app can only add to it.
 
+use app::jobs::ProcessInboundWebhookJob;
 use app::models::{User, WorkspaceRole};
 use app::tenancy::with_workspace_context;
 use laravel::db;
@@ -113,6 +114,31 @@ async fn only_a_real_change_to_a_webhook_or_a_token_adds_an_entry(app: Applicati
             of_webhook("webhook_endpoint.resumed"),
         ]
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_entry_that_a_job_writes_names_the_job(_app: Application) -> laravel::Result<()> {
+    let owner_id = user("activity-job@example.com").await?;
+    let workspace_id = business(owner_id, "activity-job").await?;
+    let inbound_event_id = str::uuid();
+    db::query!(
+        "INSERT INTO inbound_webhook_events (id, provider, external_event_id, workspace_id, event_type, payload)
+         VALUES ({inbound_event_id}, 'forms', 'evt-1', {workspace_id}, 'tax.filed', '{{}}'::jsonb)"
+    )
+    .insert()
+    .await?;
+    ProcessInboundWebhookJob { inbound_event_id }.handle().await?;
+
+    let [entry] = &entries(workspace_id).await?[..] else {
+        panic!("one entry");
+    };
+    assert_eq!(
+        (entry.action.as_str(), entry.actor_user_id),
+        ("webhook.inbound_processed", None)
+    );
+    assert_eq!(entry.metadata["started_by"], "job");
+    assert_eq!(entry.metadata["job"], "process_inbound_webhook");
     Ok(())
 }
 

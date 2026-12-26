@@ -109,6 +109,7 @@ pub async fn batch_update(auth: Auth<User>, input: ValidRequest<BatchUpdatePaylo
 
     match res {
         Ok(result) => Ok(Json(result).into_response()),
+        Err(err) if err.downcast_ref().is_some_and(batch_item::met_another_save) => Err(err),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "message": batch_item::failure_message(err) })),
@@ -140,6 +141,7 @@ pub async fn batch_delete(auth: Auth<User>, input: ValidRequest<BatchDeletePaylo
 
     match res {
         Ok(result) => Ok(Json(result).into_response()),
+        Err(err) if err.downcast_ref().is_some_and(batch_item::met_another_save) => Err(err),
         Err(err) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "message": batch_item::failure_message(err) })),
@@ -241,6 +243,7 @@ pub async fn match_confirm(auth: Auth<User>, input: ValidRequest<MatchConfirmPay
 
     match res {
         Ok(result) => Ok(Json(result).into_response()),
+        Err(err) if err.downcast_ref().is_some_and(batch_item::met_another_save) => Err(err),
         Err(err) => {
             let msg = batch_item::failure_message(err);
             let status = if msg.contains("permission is required") {
