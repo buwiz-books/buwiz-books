@@ -29,6 +29,7 @@ interface ImportBankTransactionsModalProps {
     onClose: () => void;
     slug: string;
     accounts: AccountItem[];
+    moneyAccountIds: string[];
     canPost: boolean;
     onImported: () => void;
 }
@@ -656,6 +657,7 @@ export default function ImportBankTransactionsModal({
     onClose,
     slug,
     accounts,
+    moneyAccountIds,
     canPost,
     onImported,
 }: ImportBankTransactionsModalProps) {
@@ -692,13 +694,13 @@ export default function ImportBankTransactionsModal({
     const bankAccountOptions = useMemo(
         () =>
             activeAccounts
-                .filter((a) => a.account_type === 'asset' || a.account_type === 'liability')
+                .filter((a) => moneyAccountIds.includes(a.id))
                 .map((a) => ({
                     value: a.id,
                     label: a.account_number ? `${a.account_number} · ${a.name}` : a.name,
                     group: a.account_type,
                 })),
-        [activeAccounts],
+        [activeAccounts, moneyAccountIds],
     );
 
     const categoryOptions = useMemo(
@@ -1192,6 +1194,10 @@ export default function ImportBankTransactionsModal({
                                     ariaLabel="Bank or cash account"
                                     triggerClassName="h-9 text-xs"
                                 />
+                                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                    Bank, cash and card accounts only. If one is missing, change its subtype in the
+                                    Category Manager.
+                                </p>
                             </div>
                             <div>
                                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">

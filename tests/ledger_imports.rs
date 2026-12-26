@@ -181,7 +181,7 @@ async fn a_bank_import_books_only_into_an_account_in_the_books_currency(app: App
         ("10294", "PHP", None, false),
         ("10295", "USD", Some("PHP"), false),
     ] {
-        let account = json!({ "account_number": number, "name": format!("Bank {number}"), "account_type": "asset", "currency_code": currency });
+        let account = json!({ "account_number": number, "name": format!("Bank {number}"), "account_type": "asset", "subtype": "checking", "currency_code": currency });
         let created = books.create("accounts", account).await;
         let bank_id = created["account"]["id"].as_str().expect("account id");
         if let Some(currency_code) = linked_currency {
@@ -693,4 +693,32 @@ async fn a_journal_import_over_the_line_limit_is_refused_with_the_limit(app: App
             "This import has 5001 lines. The limit is 5000. Split the file between two entries and import each part."
         );
     }
+}
+
+#[laravel::test]
+async fn a_bank_file_goes_only_to_an_account_that_holds_money(app: Application) {
+    let books = Books::open(&app).await;
+    let rows = json!([bank_row(2, "2026-12-01", json!({}))]);
+    let receivable = books.account("11000");
+    let listed = books.get("transactions").await["money_account_ids"].clone();
+    let listed = listed.as_array().expect("money accounts");
+    assert!(listed.contains(&json!(books.account("10200"))));
+    assert!(!listed.contains(&json!(receivable)));
+
+    let message = "'Accounts Receivable' is not a bank, cash or card account. Choose another account, or change its subtype in the Category Manager.";
+    let (status, checked) = books.bank_step("validate", &receivable, "YYYY-MM-DD", &rows).await;
+    assert_eq!(status, 200, "{checked}");
+    assert_eq!(checked["rows"][0]["errors"], json!([message]), "{checked}");
+    let (status, refused) = books.bank_step("commit", &receivable, "YYYY-MM-DD", &rows).await;
+    assert_eq!((status, &refused["message"]), (422, &json!(message)));
+
+    // An account that is linked as a bank account holds money, whatever its subtype is.
+    books
+        .create(
+            "financial-accounts",
+            json!({ "account_id": receivable, "name": "Wallet", "account_kind": "bank", "currency_code": "PHP" }),
+        )
+        .await;
+    let (status, imported) = books.bank_step("commit", &receivable, "YYYY-MM-DD", &rows).await;
+    assert_eq!((status, &imported["created"]), (200, &json!(1)), "{imported}");
 }

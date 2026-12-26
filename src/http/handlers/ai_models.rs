@@ -83,6 +83,17 @@ fn price(raw: Option<String>) -> laravel::Result<Option<String>> {
     }
 }
 
+/// The cost of a call needs both token prices. With only one, the budget would count the other side as free.
+fn check_token_prices(input_price: Option<&str>, output_price: Option<&str>) -> laravel::Result<()> {
+    if input_price.is_some() != output_price.is_some() {
+        laravel::abort!(
+            422,
+            "Enter both token prices, or leave both empty. Use 0 for a side that is free."
+        );
+    }
+    Ok(())
+}
+
 pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(StatusCode, Json<Value>)> {
     let admin = AiAdmin::from_request(&auth, &request).await?;
     let payload: StoreModelPayload = parse_json(&request)?;
@@ -120,6 +131,7 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
             let enabled = enabled.unwrap_or(true);
             let input_price = input_price.flatten();
             let output_price = output_price.flatten();
+            check_token_prices(input_price.as_deref(), output_price.as_deref())?;
             let image_price = image_price.flatten();
             db::query!(
                 "INSERT INTO ai_models
@@ -159,9 +171,13 @@ pub async fn update(
             let display_name = display_name.unwrap_or(model.display_name);
             let capabilities = capabilities.unwrap_or(model.capabilities);
             let enabled = enabled.unwrap_or(model.enabled);
+            let changes_token_price = input_price.is_some() || output_price.is_some();
             let saved = |price: Option<Decimal>| price.map(|price| price.to_string());
             let input_price = input_price.unwrap_or_else(|| saved(model.input_price_per_mtok));
             let output_price = output_price.unwrap_or_else(|| saved(model.output_price_per_mtok));
+            if changes_token_price {
+                check_token_prices(input_price.as_deref(), output_price.as_deref())?;
+            }
             let image_price = image_price.unwrap_or_else(|| saved(model.image_price));
             let verified = DbJson(
                 model

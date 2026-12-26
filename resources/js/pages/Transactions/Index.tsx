@@ -1421,6 +1421,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                         onClose={() => setImportBankOpen(false)}
                         slug={slug}
                         accounts={accounts}
+                        moneyAccountIds={props.money_account_ids ?? []}
                         canPost={canPost}
                         onImported={() => router.reload()}
                     />

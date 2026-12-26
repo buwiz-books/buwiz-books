@@ -163,6 +163,7 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                                 type="date"
                                 value={closedThrough}
                                 min={currentClosedThrough ?? undefined}
+                                max={todayInTimezone(workspace?.timezone)}
                                 onChange={(e) => setClosedThrough(e.target.value)}
                                 required
                                 className={`${inputClass} tabular-figures font-mono`}

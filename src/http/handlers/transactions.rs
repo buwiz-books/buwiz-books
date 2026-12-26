@@ -390,7 +390,7 @@ pub async fn index(
             Some("general_ledger") => "general_ledger",
             _ => "ledger",
         };
-        let (accounts, parties, dimensions, ledger) =
+        let (accounts, money_account_ids, parties, dimensions, ledger) =
             with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
                 let (accounts, parties, _tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
                 let ledger = LedgerReadService::query(
@@ -405,7 +405,8 @@ pub async fn index(
                     &filter,
                 )
                 .await?;
-                Ok((accounts, parties, dimensions, ledger))
+                let money_account_ids = AccountService::money_account_ids(ws_id).await?;
+                Ok((accounts, money_account_ids, parties, dimensions, ledger))
             })
             .await?;
 
@@ -439,6 +440,7 @@ pub async fn index(
                     date_range => ledger.date_range,
                     applied_filter => applied_filter,
                     accounts => accounts,
+                    money_account_ids => money_account_ids,
                     parties => party_options,
                     departments => department_options,
                     locations => location_options,
@@ -452,7 +454,7 @@ pub async fn index(
             .into_response());
     }
 
-    let (accounts, parties, dimensions, ledger) =
+    let (accounts, money_account_ids, parties, dimensions, ledger) =
         with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
             let (accounts, parties, _tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
             let ledger = LedgerReadService::query(
@@ -467,7 +469,8 @@ pub async fn index(
                 &filter,
             )
             .await?;
-            Ok((accounts, parties, dimensions, ledger))
+            let money_account_ids = AccountService::money_account_ids(ws_id).await?;
+            Ok((accounts, money_account_ids, parties, dimensions, ledger))
         })
         .await?;
 
@@ -493,6 +496,7 @@ pub async fn index(
         "can_close_period": can_close_period,
         "date_range": ledger.date_range,
         "accounts": accounts,
+        "money_account_ids": money_account_ids,
         "parties": party_options,
         "departments": department_options,
         "locations": location_options,

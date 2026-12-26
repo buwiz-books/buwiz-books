@@ -1,6 +1,7 @@
 use app::accounting::{CreateReconciliationInput, ReconciliationService};
 use app::ingestion::compatibility::{CompatibilityMode, CompatibilityService};
 use app::ingestion::reconciliation_commit::{StagedReconciliationCommitInput, StagedReconciliationCommitService};
+use app::ingestion::uploads::purge_unconfirmed_statements;
 use app::ingestion::{CommitState, IngestionActor, IngestionService, ReviewState};
 use app::jobs::{ExtractStatementJob, NormalizeStatementExtractionJob};
 use app::models::{User, WorkspaceRole, encrypt_api_key, mask_api_key};
@@ -3390,5 +3391,104 @@ async fn expired_statement_extractions_are_purged(app: Application) -> laravel::
     .await?;
     assert_eq!(page_count, 0);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_statement_that_nobody_imports_loses_its_file_after_30_days(app: Application) -> laravel::Result<()> {
+    let slug = "statement-unconfirmed";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let days = |days: i32| days * 24 * 60;
+
+    // One read is staged, and one was never staged.
+    let staged = upload(ws_id, owner, &png(400, 500), false).await?;
+    StatementReading::run(ws_id, staged).await?;
+    stage(ws_id, staged).await?;
+    let unstaged = upload(ws_id, owner, &png(410, 500), false).await?;
+    StatementReading::run(ws_id, unstaged).await?;
+    let before = stored_pictures(ws_id).await?;
+    for read in [staged, unstaged] {
+        backdate_read(ws_id, read, days(29)).await?;
+    }
+    purge_unconfirmed_statements().await?;
+    assert_eq!(stored_pictures(ws_id).await?, before);
+
+    for read in [staged, unstaged] {
+        backdate_read(ws_id, read, days(30)).await?;
+    }
+    purge_unconfirmed_statements().await?;
+    let none = StoredPictures {
+        attached: 0,
+        read: 0,
+        staged: 0,
+    };
+    assert_eq!(stored_pictures(ws_id).await?, none);
+    assert_eq!(staged_states(ws_id).await?[&staged], ("removed".to_string(), 0));
+
+    // An imported statement keeps its file.
+    let imported = upload(ws_id, owner, &png(420, 500), false).await?;
+    StatementReading::run(ws_id, imported).await?;
+    stage(ws_id, imported).await?;
+    let sent = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&User::find_or_fail(owner as u64).await?)
+        .json(json!({ "extraction_id": imported, "commit": true, "auto_match": false }))
+        .await;
+    assert_eq!(sent.status(), 200, "body: {}", sent.text());
+    backdate_read(ws_id, imported, days(31)).await?;
+    let before = stored_pictures(ws_id).await?;
+    purge_unconfirmed_statements().await?;
+    assert_eq!(stored_pictures(ws_id).await?, before);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_statement_with_a_line_in_a_proposal_or_in_the_books_keeps_its_file(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-in-use").await?;
+    create_financial_account(ws_id, owner).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let read = upload(ws_id, owner, &png(400, 500), false).await?;
+    StatementReading::run(ws_id, read).await?;
+    stage(ws_id, read).await?;
+    backdate_read(ws_id, read, 40 * 24 * 60).await?;
+    let before = stored_pictures(ws_id).await?;
+    let set_first_line = async |review_state: &'static str, commit_state: &'static str| {
+        with_admin_context(async move || {
+            db::query!("ALTER TABLE ingestion_items DISABLE TRIGGER USER")
+                .statement()
+                .await?;
+            db::query!(
+                "UPDATE ingestion_items SET review_state = {review_state}, commit_state = {commit_state}
+                 WHERE id = (SELECT id FROM ingestion_items
+                             WHERE workspace_id = {ws_id} AND extraction_id = {read} ORDER BY row_index LIMIT 1)"
+            )
+            .update()
+            .await?;
+            db::query!("ALTER TABLE ingestion_items ENABLE TRIGGER USER")
+                .statement()
+                .await?;
+            Ok(())
+        })
+        .await
+    };
+    for (review_state, commit_state) in [("proposal_open", "not_ready"), ("ready", "commit_in_progress")] {
+        set_first_line(review_state, commit_state).await?;
+        purge_unconfirmed_statements().await?;
+        assert_eq!(stored_pictures(ws_id).await?, before, "{review_state} {commit_state}");
+    }
     Ok(())
 }

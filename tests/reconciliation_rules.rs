@@ -2941,3 +2941,56 @@ async fn a_cancellation_and_another_decision_at_the_same_moment_end_in_one_resul
     })
     .await
 }
+
+#[laravel::test]
+async fn a_payee_with_an_accent_matches_the_plain_name_on_the_statement(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "plain-names").await?;
+    let party = books
+        .post("parties", json!({ "name": "Peña", "party_type": "customer" }))
+        .await;
+    party.assert_status(201);
+    let party_id = id_of(&party.json()["party"]["id"]);
+    let (bank, offset) = (books.bank_account_id, books.offset_account_id);
+    let sent = books
+        .post(
+            "transactions",
+            json!({
+                "entry_date": "2026-11-05",
+                "transaction_type": "journal",
+                "description": "Deposit",
+                "party_id": party_id,
+                "post": true,
+                "lines": [
+                    { "account_id": bank, "debit": "900", "credit": "0" },
+                    { "account_id": offset, "debit": "0", "credit": "900" },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(sent.status(), 201, "body: {}", sent.text());
+
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "900").await?;
+    books
+        .run(async move |ws_id, _| {
+            let line = StatementLineInput {
+                transaction_date: dt("2026-11-07"),
+                description: "INSTAPAY PENA".into(),
+                reference: None,
+                amount: d("900"),
+                external_id: None,
+                bbox: None,
+                page: None,
+            };
+            ReconciliationService::add_statement_lines(ws_id, rec, vec![line]).await
+        })
+        .await?;
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    let suggestion = &page["match_suggestions"][0];
+    let reasons = suggestion["reasons"].as_array().expect("reasons");
+    assert!(
+        reasons.iter().any(|reason| reason["label"] == "Payee matches Peña"),
+        "{suggestion}"
+    );
+    assert_eq!(suggestion["exact_match"], true);
+    Ok(())
+}

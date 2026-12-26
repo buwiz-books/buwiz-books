@@ -1741,6 +1741,8 @@ export interface LedgerIndexPageProps {
     date_range?: { from: string; to: string };
     closed_through_date?: string | null;
     accounts?: AccountItem[];
+    /** The bank, cash and card accounts. */
+    money_account_ids?: string[];
     parties?: PartyItem[];
     departments?: DimensionItem[];
     locations?: DimensionItem[];

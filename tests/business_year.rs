@@ -125,3 +125,30 @@ async fn the_assistant_names_a_period_by_its_months(app: Application) -> laravel
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn the_books_close_through_today_at_the_latest_in_the_time_zone_of_the_business(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = owner_with_a_july_year(&app).await?;
+    // It is already 1 January in Manila.
+    app.travel_to("2026-12-31T16:00:00Z".parse::<Timestamp>()?);
+    let close = async |day: &str| {
+        app.post(format!("{WORKSPACE}/periods/close"))
+            .acting_as(&owner)
+            .json(json!({ "closed_through": day }))
+            .await
+    };
+    for day in ["2062-12-31", "2027-01-02"] {
+        let refused = close(day).await;
+        refused.assert_status(422);
+        assert_eq!(
+            refused.json()["message"],
+            "The books can be closed through today (2027-01-01) at the latest"
+        );
+    }
+    let closed = close("2027-01-01").await;
+    closed.assert_status(200);
+    assert_eq!(closed.json()["books_closed_through"], "2027-01-01");
+    Ok(())
+}

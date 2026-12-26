@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::accounting::{
-    AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
-    LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, PostedLineMetadataUpdate, TransactionKind,
-    UpdateDraftInput, UpdatePostedMetadataInput, is_cash_account,
+    AccountService, AmendJournalInput, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines,
+    LedgerQueryFilter, LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService,
+    PostedLineMetadataUpdate, TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput,
 };
 use crate::batch_item;
 use crate::migration::write_authority::assert_operational_write_allowed;
@@ -120,7 +120,7 @@ impl LedgerBatchService {
         JournalService::lock_journals(ws_id, &req.ids).await?;
         Self::validate_update_references(ws_id, &req.updates).await?;
 
-        let money_account_ids = Self::load_money_account_ids(ws_id).await?;
+        let money_account_ids = AccountService::money_account_ids(ws_id).await?;
 
         let sequence_keys = Self::load_sequence_keys(ws_id, &req.ids).await?;
         let mut seen = HashSet::new();
@@ -246,38 +246,6 @@ impl LedgerBatchService {
                 .select_as()
                 .await?;
         Ok(rows.into_iter().map(|r| r.id).collect())
-    }
-
-    /// Accounts whose lines record money in a bank, cash or card account, so they are never a category.
-    async fn load_money_account_ids(ws_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
-        #[derive(FromRow)]
-        struct AccountRow {
-            id: Uuid,
-            account_type: String,
-            subtype: Option<String>,
-            is_financial_account: bool,
-        }
-        let rows: Vec<AccountRow> = db::query!(
-            "SELECT a.id, a.account_type, a.subtype,
-                    EXISTS (
-                        SELECT 1 FROM financial_accounts fa
-                        WHERE fa.workspace_id = a.workspace_id AND fa.account_id = a.id
-                    ) AS is_financial_account
-             FROM accounts a
-             WHERE a.workspace_id = {ws_id}"
-        )
-        .select_as()
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|a| {
-                a.is_financial_account
-                    || is_cash_account(&a.account_type, a.subtype.as_deref())
-                    || (a.account_type == "liability"
-                        && matches!(a.subtype.as_deref(), Some("credit_card" | "credit_cards")))
-            })
-            .map(|a| a.id)
-            .collect())
     }
 
     /// Finds the lines that move to `new_account_id`. The ledger shows the other side of the entry as
