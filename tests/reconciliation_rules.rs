@@ -853,10 +853,10 @@ async fn a_match_in_another_currency_moves_when_only_the_rate_changes(app: Appli
 #[laravel::test(app = app_with_assistant_writes)]
 async fn only_the_live_entry_of_a_corrected_payment_can_be_matched(app: Application) -> laravel::Result<()> {
     let books = Books::open(&app, "live-entry").await?;
-    let day = "2026-11-05";
+    let days = ["2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08"];
     let mut originals = Vec::new();
     let mut live = Vec::new();
-    for _ in 0..4 {
+    for day in days {
         let payment = books.post_entry(day, "-500").await?;
         let changed = books.change_account(&[&payment], "60100", None).await?;
         assert_eq!(changed["updated_count"], 1, "body: {changed}");
@@ -874,7 +874,7 @@ async fn only_the_live_entry_of_a_corrected_payment_can_be_matched(app: Applicat
     assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("-2000"));
 
     for (amount, entry) in &originals[..2] {
-        let line = books.add_lines(rec, &[(day, amount)]).await?[0];
+        let line = books.add_lines(rec, &[(days[0], amount)]).await?[0];
         let preview = json!({
             "reconciliation_id": rec,
             "statement_line_id": line,
@@ -897,7 +897,7 @@ async fn only_the_live_entry_of_a_corrected_payment_can_be_matched(app: Applicat
             .assert_status(200);
     }
 
-    books.add_lines(rec, &[(day, "-500"); 4]).await?;
+    books.add_lines(rec, &days.map(|day| (day, "-500"))).await?;
     let matched = books
         .post(&format!("reconciliations/{rec}/auto-match"), json!({}))
         .await;
@@ -1511,21 +1511,16 @@ async fn card_statement_lines_are_stored_as_the_amount_owed(app: Application) ->
 async fn bank_lines_match_converted_entries_to_the_cent(app: Application) -> laravel::Result<()> {
     let books = Books::open(&app, "to-the-cent").await?;
     let mut entries = Vec::new();
-    for _ in 0..3 {
+    let days = ["2026-11-05", "2026-11-06", "2026-11-07"];
+    for day in days {
         // 123.45 x 56.785 is 7010.10825 in the ledger.
-        let entry = books
-            .post_entry_in("PHP", "USD", Some("56.785"), "2026-11-05", "123.45")
-            .await?;
+        let entry = books.post_entry_in("PHP", "USD", Some("56.785"), day, "123.45").await?;
         entries.push(entry);
     }
     let rec = books.start("2026-11-01", "2026-11-30", "0", "21030.33").await?;
-    let day = "2026-11-05";
-    let lines = books
-        .add_lines(
-            rec,
-            &[(day, "7010.11"), (day, "7010.11"), (day, "7010.11"), (day, "7010.12")],
-        )
-        .await?;
+    let mut statement = days.map(|day| (day, "7010.11")).to_vec();
+    statement.push((days[0], "7010.12"));
+    let lines = books.add_lines(rec, &statement).await?;
 
     let refused = books.match_line(rec, lines[3], &entries[0]).await;
     assert_eq!(refused.status(), 422, "body: {}", refused.text());

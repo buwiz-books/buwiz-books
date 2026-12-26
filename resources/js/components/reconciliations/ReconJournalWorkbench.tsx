@@ -134,10 +134,21 @@ export default function ReconJournalWorkbench({
         return filteredUnmatched.find((l) => l.journal_line_id === activeCandidateId) ?? null;
     }, [selectedStatementLine, activeCandidateId, filteredUnmatched]);
 
-    const otherUnmatched = useMemo(() => {
-        if (!highlightedCandidate) return filteredUnmatched;
-        return filteredUnmatched.filter((l) => l.journal_line_id !== highlightedCandidate.journal_line_id);
-    }, [filteredUnmatched, highlightedCandidate]);
+    // Every entry that fits the selected line, because more than one can fit equally well.
+    const suggestionByLedgerLineId = useMemo(
+        () =>
+            new Map(
+                matchSuggestions
+                    .filter((s) => activeSuggestion && s.statement_line_id === activeSuggestion.statement_line_id)
+                    .map((s) => [s.journal_line_id, s]),
+            ),
+        [matchSuggestions, activeSuggestion],
+    );
+    const isSuggestedLine = (line: ReconciliationLedgerLine) =>
+        line.journal_line_id === highlightedCandidate?.journal_line_id ||
+        suggestionByLedgerLineId.has(line.journal_line_id);
+    const otherSuggested = filteredUnmatched.filter((l) => l !== highlightedCandidate && isSuggestedLine(l));
+    const otherUnmatched = filteredUnmatched.filter((l) => !isSuggestedLine(l));
 
     const reconcileTargetLine = useMemo(
         () =>
@@ -152,7 +163,7 @@ export default function ReconJournalWorkbench({
         [matchSuggestions],
     );
     const highSuggestionCount = useMemo(
-        () => matchSuggestions.filter((s) => s.confidence === 'high').length,
+        () => matchSuggestions.filter((s) => s.confidence === 'high' && !s.tied).length,
         [matchSuggestions],
     );
 
@@ -163,10 +174,7 @@ export default function ReconJournalWorkbench({
         const isChosen = chosenLedgerLineId === line.journal_line_id;
         const isReconcileTarget = reconcileTargetLedgerId === line.journal_line_id;
         const isFlash = flashMatchedLedgerLineId === line.journal_line_id;
-        const rowSuggestion =
-            isSuggested && activeSuggestion && activeSuggestion.journal_line_id === line.journal_line_id
-                ? activeSuggestion
-                : null;
+        const rowSuggestion = isSuggested ? (suggestionByLedgerLineId.get(line.journal_line_id) ?? null) : null;
 
         return (
             <div
@@ -210,6 +218,11 @@ export default function ReconJournalWorkbench({
                                 <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
                                     <CheckCircle2 className="h-2.5 w-2.5" />
                                     Matched
+                                </span>
+                            )}
+                            {match?.match_source === 'automatic' && (
+                                <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    Automatic
                                 </span>
                             )}
                         </div>
@@ -430,6 +443,7 @@ export default function ReconJournalWorkbench({
                 {filterTab === 'unmatched' && (
                     <div>
                         {highlightedCandidate && <div>{renderLedgerRow(highlightedCandidate, true)}</div>}
+                        {otherSuggested.map((line) => renderLedgerRow(line, true))}
 
                         {otherUnmatched.length > 0 && (
                             <div>
@@ -499,15 +513,7 @@ export default function ReconJournalWorkbench({
                             </div>
                         ) : (
                             <>
-                                {filteredUnmatched.map((line) =>
-                                    renderLedgerRow(
-                                        line,
-                                        Boolean(
-                                            highlightedCandidate &&
-                                            line.journal_line_id === highlightedCandidate.journal_line_id,
-                                        ),
-                                    ),
-                                )}
+                                {filteredUnmatched.map((line) => renderLedgerRow(line, isSuggestedLine(line)))}
                                 {filteredMatched.map((line) => renderLedgerRow(line, false))}
                             </>
                         )}

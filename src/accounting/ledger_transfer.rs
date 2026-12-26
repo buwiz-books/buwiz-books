@@ -10,16 +10,18 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::accounting::bank_reference::{
-    BankReferenceMatch, JournalRepeatCandidate, PossibleDuplicate, RepeatCandidate, find_bank_reference_match,
-    find_possible_duplicates, find_possible_journal_duplicates, strong_bank_reference,
+    BankReferenceCandidate, BankReferenceMatch, JournalRepeatCandidate, PossibleDuplicate, RepeatCandidate,
+    find_bank_reference_match, find_bank_reference_matches, find_possible_duplicates, find_possible_journal_duplicates,
+    strong_bank_reference,
 };
 use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
+use crate::accounting::sequences::NumberSequenceService;
 use crate::accounting::{
     AccountService, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
     LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
 };
 use crate::batch_item;
-use crate::lock_order::lock_workspace_no_key_update;
+use crate::lock_order::{lock_bank_imports, lock_workspace_no_key_update};
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Dimension, Party, WorkspaceRole};
 
@@ -63,6 +65,9 @@ pub struct BankImportRowInput {
     pub location: Option<String>,
     #[serde(default)]
     pub reference: Option<String>,
+    /// The person confirmed that the row is another transaction than the entry with the same reference.
+    #[serde(default)]
+    pub import_anyway: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,8 +101,35 @@ pub struct BankImportRowValidation {
     /// An entry already in the bank account with the same date and amount. Advisory: the row can still be imported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub possible_duplicate: Option<PossibleDuplicate>,
+    /// Another transaction with the same reference. The row is only imported with `import_anyway`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_conflict: Option<BankImportReferenceConflict>,
     /// What the import leaves out of the row. The row can still be imported.
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BankImportReferenceConflict {
+    pub message: String,
+    pub mismatched_fields: Vec<&'static str>,
+    /// The entry in the books, or `None` for an earlier row of the same file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal_id: Option<Uuid>,
+}
+
+impl BankImportReferenceConflict {
+    fn new(other: &str, mismatched_fields: Vec<&'static str>, journal_id: Option<Uuid>) -> Self {
+        let fields = match mismatched_fields.as_slice() {
+            [first, last] => format!("{first} and {last}"),
+            [first, second, last] => format!("{first}, {second} and {last}"),
+            fields => fields.join(", "),
+        };
+        Self {
+            message: format!("{other} has the same reference with a different {fields}."),
+            mismatched_fields,
+            journal_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,18 +258,72 @@ fn conflict_details(
 ) -> BankImportReferenceDetails {
     let fields = mismatched_fields.join(", ");
     let message = format!(
-        "Strong reference conflict with {}: mismatched {fields}. The row was not imported because duplicate resolution is not available yet.",
+        "Strong reference conflict with {}: mismatched {fields}. The row was not imported.",
         existing.entry_number.as_deref().unwrap_or("a draft")
     );
     BankImportReferenceDetails {
         code: "strong_reference_conflict",
         message,
-        correction: "Review the existing journal and either correct it through the journal workflow or use a distinct bank reference for a legitimately different transaction.",
+        correction: "Review the existing entry. If this row is a different transaction, import the file again and tick Import anyway for this row.",
         existing_journal_id: existing.journal_id,
         existing_entry_number: existing.entry_number,
         existing_status: existing.status,
         mismatched_fields: mismatched_fields.iter().map(|field| (*field).to_string()).collect(),
     }
+}
+
+/// For each row, another transaction with the same reference: an entry in the books, or else an earlier row of the file.
+/// A row that repeats one of them exactly has no conflict; the import leaves it out as a duplicate.
+async fn reference_conflicts(
+    ws_id: Uuid,
+    req: &BankImportRequest,
+    candidates: &[Option<BankReferenceCandidate>],
+) -> laravel::Result<Vec<Option<BankImportReferenceConflict>>> {
+    let in_books = find_bank_reference_matches(ws_id, req.bank_account_id, candidates).await?;
+    let mut earlier: HashMap<&str, Vec<(usize, &BankReferenceCandidate)>> = HashMap::new();
+    let mut conflicts = Vec::with_capacity(candidates.len());
+    for ((row, candidate), in_books) in req.rows.iter().zip(candidates).zip(in_books) {
+        let Some(candidate) = candidate else {
+            conflicts.push(None);
+            continue;
+        };
+        let same_reference = earlier.entry(&candidate.strong_reference).or_default();
+        let mut in_file = same_reference
+            .iter()
+            .map(|(number, other)| {
+                let fields = candidate.mismatched_fields(other.entry_date, &other.amount, other.is_inflow);
+                (*number, fields)
+            })
+            .collect::<Vec<_>>();
+        same_reference.push((row.row, candidate));
+
+        let repeats_a_row = in_file.iter().any(|(_, fields)| fields.is_empty());
+        conflicts.push(match in_books {
+            BankReferenceMatch::Duplicate(_) => None,
+            _ if repeats_a_row => None,
+            BankReferenceMatch::Conflict {
+                existing,
+                mismatched_fields,
+            } => {
+                let other = match &existing.entry_number {
+                    Some(number) => format!("Entry {number}"),
+                    None => "A draft entry".to_string(),
+                };
+                Some(BankImportReferenceConflict::new(
+                    &other,
+                    mismatched_fields,
+                    Some(existing.journal_id),
+                ))
+            }
+            BankReferenceMatch::None if in_file.is_empty() => None,
+            BankReferenceMatch::None => {
+                let (number, fields) = in_file.swap_remove(0);
+                let other = format!("Row {number} of this file");
+                Some(BankImportReferenceConflict::new(&other, fields, None))
+            }
+        });
+    }
+    Ok(conflicts)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1318,6 +1404,7 @@ impl LedgerTransferService {
         let mut rows = Vec::with_capacity(req.rows.len());
         let mut classification_rows = Vec::new();
         let mut repeat_candidates = Vec::with_capacity(req.rows.len());
+        let mut reference_candidates = Vec::with_capacity(req.rows.len());
         let mut valid_count = 0usize;
         let mut invalid_count = 0usize;
 
@@ -1390,6 +1477,20 @@ impl LedgerTransferService {
                 }),
                 _ => None,
             });
+            reference_candidates.push(match (valid, parsed_date, &signed_amount) {
+                (true, Some(entry_date), Some(signed)) => {
+                    row.reference
+                        .as_deref()
+                        .and_then(strong_bank_reference)
+                        .map(|strong_reference| BankReferenceCandidate {
+                            entry_date,
+                            amount: signed.abs(),
+                            is_inflow: *signed > Decimal::from(0),
+                            strong_reference,
+                        })
+                }
+                _ => None,
+            });
 
             if valid
                 && row.category_id.is_none()
@@ -1426,6 +1527,7 @@ impl LedgerTransferService {
                 errors,
                 category_suggestion: None,
                 possible_duplicate: None,
+                reference_conflict: None,
                 warnings: party_warning.into_iter().collect(),
             });
         }
@@ -1433,6 +1535,10 @@ impl LedgerTransferService {
         let repeats = find_possible_duplicates(ws_id, req.bank_account_id, &repeat_candidates).await?;
         for (row, repeat) in rows.iter_mut().zip(repeats) {
             row.possible_duplicate = repeat;
+        }
+        let conflicts = reference_conflicts(ws_id, req, &reference_candidates).await?;
+        for (row, conflict) in rows.iter_mut().zip(conflicts) {
+            row.reference_conflict = conflict;
         }
 
         let accounts = lookups.accounts_by_id.values().cloned().collect();
@@ -1479,9 +1585,16 @@ impl LedgerTransferService {
         }
 
         // Serialize bank-import commits in a workspace so concurrent strong-reference
-        // checks cannot both pass before either journal insert becomes visible. The staged commit
-        // already has the envelope here, and a review of another row can refer to the workspace.
-        lock_workspace_no_key_update(ws_id).await?;
+        // checks cannot both pass before either journal insert becomes visible.
+        lock_bank_imports(ws_id).await?;
+        PeriodCloseService::lock_workspace_for_share(ws_id).await?;
+        if req.post {
+            NumberSequenceService::lock_sequences(
+                ws_id,
+                [TransactionKind::PayIn, TransactionKind::PayOut].map(TransactionKind::sequence_key_and_prefix),
+            )
+            .await?;
+        }
 
         let date_format = resolve_import_date_format(&req.date_format, req.rows.iter().map(|row| row.date.as_str()));
         let mut results = Vec::with_capacity(req.rows.len());
@@ -1647,7 +1760,7 @@ impl LedgerTransferService {
                             BankReferenceMatch::Conflict {
                                 existing,
                                 mismatched_fields,
-                            } => {
+                            } if !row.import_anyway => {
                                 let details = conflict_details(existing.clone(), mismatched_fields.clone());
                                 return Err(BankImportRowFailure::Conflict {
                                     message: details.message,
@@ -1655,7 +1768,7 @@ impl LedgerTransferService {
                                     mismatched_fields,
                                 });
                             }
-                            BankReferenceMatch::None => {}
+                            BankReferenceMatch::Conflict { .. } | BankReferenceMatch::None => {}
                         }
                     }
 

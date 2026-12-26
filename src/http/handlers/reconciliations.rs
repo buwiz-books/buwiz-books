@@ -7,12 +7,14 @@ use laravel::inertia::{Inertia, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::Params;
 use laravel::str::{self, Uuid};
+use laravel::time::ToSpan;
 use laravel::time::civil::Date;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounting::reconciliation::{StatementPageImage, round_to_minor_units, statement_line_amount};
+use crate::accounting::reconciliation_smart::AUTO_MATCH_DAYS;
 use crate::accounting::{
     CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput, FinancialAccountService,
     ImportedStatementLines, LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput,
@@ -1655,6 +1657,10 @@ async fn load_ledger_candidates_for_reconciliation(
             .unwrap_or_else(|| "debit".into());
 
     let end_date = detail.reconciliation.statement_end_date;
+    let oldest_date = detail
+        .reconciliation
+        .statement_start_date
+        .saturating_sub(AUTO_MATCH_DAYS.days());
     let use_foreign = fa.currency_code != ws_currency;
     let rows: Vec<CandidateRow> = if use_foreign {
         let ccy = fa.currency_code.clone();
@@ -1677,7 +1683,7 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jl.account_id = {acct_id}
                AND jl.currency_code = {ccy}
                AND jh.status = 'posted'
-               AND jh.entry_date <= {end_date}
+               AND jh.entry_date BETWEEN {oldest_date} AND {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
                AND NOT EXISTS (
                    SELECT 1 FROM journal_headers successor
@@ -1710,7 +1716,7 @@ async fn load_ledger_candidates_for_reconciliation(
              WHERE jl.workspace_id = {ws_id}
                AND jl.account_id = {acct_id}
                AND jh.status = 'posted'
-               AND jh.entry_date <= {end_date}
+               AND jh.entry_date BETWEEN {oldest_date} AND {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
                AND NOT EXISTS (
                    SELECT 1 FROM journal_headers successor
@@ -1871,7 +1877,7 @@ struct ExtractionCommitInput {
     override_start_raw: Option<String>,
     override_end_raw: Option<String>,
     override_ending_raw: Option<String>,
-    auto_match_enabled: bool,
+    auto_match: Option<bool>,
     is_inertia: bool,
 }
 
@@ -1935,7 +1941,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         override_start_raw,
         override_end_raw,
         override_ending_raw,
-        auto_match_enabled,
+        auto_match,
         is_inertia,
     } = input;
     let override_fa_id: Option<Uuid> = match override_fa_raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -2110,15 +2116,33 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         })?;
 
         lock_financial_account_scope(ws_id, fa_id).await?;
-        let account_kind: Option<String> = db::query!(
-            "SELECT account_kind FROM financial_accounts
+        #[derive(db::FromRow)]
+        struct ChosenAccountRow {
+            name: String,
+            account_kind: String,
+            currency_code: String,
+        }
+        let account: Option<ChosenAccountRow> = db::query!(
+            "SELECT name, account_kind, currency_code FROM financial_accounts
              WHERE id = {fa_id} AND workspace_id = {ws_id}"
         )
-        .scalar()
+        .select_one_as()
         .await?;
-        let Some(account_kind) = account_kind else {
+        let Some(ChosenAccountRow {
+            name: account_name,
+            account_kind,
+            currency_code: account_currency,
+        }) = account
+        else {
             return Err(laravel::Error::msg("Financial account not found"));
         };
+        if let Some(currency) = &extraction.account.currency_code
+            && !currency.eq_ignore_ascii_case(&account_currency)
+        {
+            return Ok(Err(ExtractionCommitRejection::Invalid(format!(
+                "This statement is in {currency}, but {account_name} is in {account_currency}. Choose an account in {currency}."
+            ))));
+        }
 
         let existing_rec_id = if committed_reconciliation_id.is_some() {
             committed_reconciliation_id
@@ -2303,7 +2327,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         .update()
         .await?;
 
-        let auto_result = if auto_match_enabled {
+        let auto_result = if auto_match.unwrap_or(!extraction.has_failed_error_check()) {
             let candidates = load_ledger_candidates_for_reconciliation(ws_id, &ws_currency, rec_id).await?;
             ReconciliationService::auto_match(ws_id, actor_id, rec_id, None, "exact", &candidates).await?
         } else {
@@ -2383,7 +2407,6 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
 
     let is_inertia = request.headers().contains_key("x-inertia");
     let commit = data.commit.unwrap_or(false);
-    let auto_match_enabled = data.auto_match.unwrap_or(true);
     let force_re_read = data.force_re_read.unwrap_or(false);
 
     let extraction_id = match data
@@ -2416,7 +2439,7 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
             override_start_raw: data.statement_start_date,
             override_end_raw: data.statement_end_date,
             override_ending_raw: data.statement_ending_balance,
-            auto_match_enabled,
+            auto_match: data.auto_match,
             is_inertia,
         })
         .await;
@@ -2732,7 +2755,7 @@ pub async fn smart_upload(auth: Auth<User>, input: ValidRequest<SmartUploadForm>
         )
         .await?;
 
-        let auto_result = if auto_match_enabled {
+        let auto_result = if data.auto_match.unwrap_or(true) {
             let candidates = load_ledger_candidates_for_reconciliation(ws_id, &ws_currency, rec_id).await?;
             ReconciliationService::auto_match(ws_id, actor_id, rec_id, None, "exact", &candidates).await?
         } else {

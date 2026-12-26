@@ -161,7 +161,7 @@ pub fn page_schema() -> Value {
     })
 }
 
-fn page_request(page: &NormalizedImage, index: i32, page_count: i32) -> AiRequest {
+pub(crate) fn page_request(page: &NormalizedImage, index: i32, page_count: i32) -> AiRequest {
     AiRequest::new(SYSTEM_PROMPT)
         .text(format!("Page {} of {page_count}.", index + 1))
         .image("image/png", page.png.clone())

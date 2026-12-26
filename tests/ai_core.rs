@@ -659,7 +659,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
         })
         .await?;
 
-    // Hold the first workspace row so both of its reservation tasks are queued behind the same
+    // Hold the usage token of the first workspace so both of its reservation tasks are queued behind the same
     // serialization point before either can count usage. The second workspace must proceed freely.
     let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
@@ -669,7 +669,8 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
             .scope(async move || {
                 let conn = db::default_connection()?.outside_transaction();
                 conn.transaction(async move |tx| {
-                    db::query!(tx, "SELECT id FROM workspaces WHERE id = {first_ws} FOR UPDATE")
+                    let key = format!("ai-usage:{first_ws}");
+                    db::query!(tx, "SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))")
                         .statement()
                         .await?;
                     let _ = locked_tx.send(());
@@ -680,7 +681,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
             })
             .await
     });
-    locked_rx.await.expect("workspace lock acquired");
+    locked_rx.await.expect("lock acquired");
 
     let (first_handles, second_handles) = external_app
         .scope(async move || {
@@ -722,7 +723,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
                      FROM pg_stat_activity
                      WHERE datname = current_database()
                        AND wait_event_type = 'Lock'
-                       AND query LIKE '%FOR UPDATE%'"
+                       AND query LIKE '%pg_advisory_xact_lock%'"
                 )
                 .scalar()
                 .await?;
@@ -768,7 +769,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
     for handle in first_handles {
         first_outcomes.push(handle.await.expect("first-workspace reservation task")?);
     }
-    lock_holder.await.expect("workspace lock holder")?;
+    lock_holder.await.expect("lock holder")?;
     let reserved_after_release: Option<bool> = external_app
         .scope(async move || {
             db::query!(
@@ -1350,7 +1351,7 @@ async fn a_text_answer_says_whether_it_was_cut_off(app: Application) -> laravel:
 }
 
 #[laravel::test]
-async fn a_time_limit_covers_the_wait_for_the_workspace_row(_app: Application) -> laravel::Result<()> {
+async fn a_time_limit_covers_the_wait_for_another_reservation(_app: Application) -> laravel::Result<()> {
     let external_app = external_test_app().await?;
     let (ws_id, _, text_model, user_id) = external_workspace_with_model(&external_app, "ai-row-wait").await?;
     external_app
@@ -1370,7 +1371,8 @@ async fn a_time_limit_covers_the_wait_for_the_workspace_row(_app: Application) -
             .scope(async move || {
                 let conn = db::default_connection()?.outside_transaction();
                 conn.transaction(async move |tx| {
-                    db::query!(tx, "SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
+                    let key = format!("ai-usage:{ws_id}");
+                    db::query!(tx, "SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))")
                         .statement()
                         .await?;
                     let _ = locked_tx.send(());
@@ -1381,7 +1383,7 @@ async fn a_time_limit_covers_the_wait_for_the_workspace_row(_app: Application) -
             })
             .await
     });
-    locked_rx.await.expect("workspace lock acquired");
+    locked_rx.await.expect("lock acquired");
 
     let limit = Duration::from_millis(300);
     let runs = external_app.scope(async move || {
@@ -1405,11 +1407,11 @@ async fn a_time_limit_covers_the_wait_for_the_workspace_row(_app: Application) -
     let errors = tokio::time::timeout(Duration::from_secs(20), runs).await;
 
     let _ = release_tx.send(());
-    lock_holder.await.expect("workspace lock holder")?;
+    lock_holder.await.expect("lock holder")?;
     let rows = external_app.scope(async move || invocations(ws_id).await).await?;
     cleanup_external_fixtures(&external_app, [(ws_id, user_id)]).await?;
 
-    let errors = errors.expect("every run ends while the row is locked")?;
+    let errors = errors.expect("every run ends while the token is held")?;
     assert_eq!(errors, [const { Some(AiError::Timeout) }; 3]);
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
@@ -2092,9 +2094,7 @@ async fn no_provider_is_called_while_a_transaction_is_open(app: Application) -> 
 }
 
 #[laravel::test]
-async fn a_locked_workspace_ends_the_wait_at_the_deadline_or_after_three_seconds(
-    _app: Application,
-) -> laravel::Result<()> {
+async fn a_waiting_reservation_ends_at_the_deadline_or_after_three_seconds(_app: Application) -> laravel::Result<()> {
     let external_app = external_test_app().await?;
     let (ws_id, _, model_id, user_id) = external_workspace_with_model(&external_app, "ai-locked").await?;
     let waits = external_app
@@ -2105,7 +2105,8 @@ async fn a_locked_workspace_ends_the_wait_at_the_deadline_or_after_three_seconds
             let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
             let holder = laravel::task::spawn(async move {
                 with_admin_context(async move || {
-                    db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR UPDATE")
+                    let key = format!("ai-usage:{ws_id}");
+                    db::query!("SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))")
                         .statement()
                         .await?;
                     let _ = locked_tx.send(());
@@ -2114,7 +2115,7 @@ async fn a_locked_workspace_ends_the_wait_at_the_deadline_or_after_three_seconds
                 })
                 .await
             });
-            locked_rx.await.expect("workspace lock acquired");
+            locked_rx.await.expect("lock acquired");
 
             let mut waits = Vec::new();
             for deadline in [Some(Duration::from_secs(1)), None] {
@@ -2137,6 +2138,47 @@ async fn a_locked_workspace_ends_the_wait_at_the_deadline_or_after_three_seconds
     assert!(waits.iter().all(|(error, _)| *error == AiError::Timeout));
     assert!(waits[0].1 < Duration::from_millis(2500), "{waits:?}");
     assert!((3..10).contains(&waits[1].1.as_secs()), "{waits:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_import_that_holds_the_workspace_does_not_hold_up_a_reservation(_app: Application) -> laravel::Result<()> {
+    let external_app = external_test_app().await?;
+    let (ws_id, connection_id, model_id, user_id) = external_workspace_with_model(&external_app, "ai-import").await?;
+    let outcome = external_app
+        .scope(async move || {
+            let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let import = laravel::task::spawn(async move {
+                with_admin_context(async move || {
+                    db::query!("SELECT id FROM workspaces WHERE id = {ws_id} FOR SHARE")
+                        .statement()
+                        .await?;
+                    let _ = locked_tx.send(());
+                    let _ = release_rx.await;
+                    Ok(())
+                })
+                .await
+            });
+            locked_rx.await.expect("lock acquired");
+
+            let outcome = usage::reserve(usage::Reservation {
+                workspace_id: ws_id,
+                user_id: None,
+                task: "during_an_import",
+                capability: "text",
+                connection_id,
+                model_id,
+                prompt_fingerprint: None,
+            })
+            .await;
+            let _ = release_tx.send(());
+            import.await.expect("import task")?;
+            outcome
+        })
+        .await;
+    cleanup_external_fixtures(&external_app, [(ws_id, user_id)]).await?;
+    assert!(matches!(outcome?, usage::ReservationOutcome::Reserved { .. }));
     Ok(())
 }
 

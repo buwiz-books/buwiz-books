@@ -6,11 +6,12 @@
 //! 0. the workspace migration authority state row when an operational journal-writing writer
 //!    serializes with migration authority transitions,
 //! 1. the statement-extraction row for extraction-scoped commit writers, then the `statement-bridge` token of its file,
-//! 2. financial-account scope advisory token (multiple tokens are acquired in key order),
+//! 2. financial-account scope advisory token (multiple tokens are acquired in key order), then the workspace-keyed
+//!    bank-import advisory token,
 //! 3. the financial-account row when the account itself is mutated,
 //! 4. an existing reconciliation row,
 //! 5. the workspace row used by period/currency guards, or as the `FOR NO KEY UPDATE` mutex of the rule domain and of
-//!    chart-of-accounts updates, and of bank and journal imports,
+//!    chart-of-accounts updates, and of journal imports,
 //! 6. business-rule rows, then proposal rows/control-plane payload rows,
 //! 7. ingestion compatibility and envelope rows,
 //! 8. staging-assignment advisory tokens for proposal application/feedback writers,
@@ -20,6 +21,14 @@
 //!     writer that changes several existing journals locks all of them first, in the order of their IDs. It takes
 //!     the reversal sequence before the sequences of the new entries, and those in the order of their keys.
 //!     An entry takes its number when it is posted: whoever posts a draft locks its ingestion items before that.
+//!
+//! A bank import holds the bank-import token and the workspace row `FOR SHARE` until it ends. Another bank import of the
+//! workspace waits for the token, so it sees the references of the first one. Other entries of the workspace are saved in
+//! the meantime, and closing the books waits. An import that posts its entries takes both of their number sequences
+//! before its first row, so only what needs a number of the same kind waits for it.
+//!
+//! The reservation of an AI call takes the token `ai-usage:{workspace}` after the connection and the model, in a short
+//! transaction of its own that locks nothing else. No other writer takes it.
 //!
 //! Rows of `reconciliation_matches` come after the entries they refer to: every writer that adds, moves or deletes them
 //! locks those entries first, in the order of their IDs. A match, its release and the ignoring of a statement line do so
@@ -124,7 +133,7 @@ use laravel::db;
 use laravel::str::Uuid;
 use sha2::{Digest, Sha256};
 
-/// Serializes cooperative rule/proposal/feedback workspace writers, chart-of-accounts updates, and bank and journal
+/// Serializes cooperative rule/proposal/feedback workspace writers, chart-of-accounts updates, and journal
 /// imports without blocking the foreign-key `FOR KEY SHARE` references emitted by child-row writes.
 pub(crate) async fn lock_workspace_no_key_update(workspace_id: Uuid) -> laravel::Result<()> {
     db::query!("SELECT id FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
@@ -165,6 +174,21 @@ pub(crate) async fn lock_financial_account_scopes(
     for (_, id) in keyed {
         lock_financial_account_scope(workspace_id, id).await?;
     }
+    Ok(())
+}
+
+fn bank_import_lock_key(workspace_id: Uuid) -> i64 {
+    let mut bytes = b"books.bank-import.v1\0".to_vec();
+    bytes.extend_from_slice(workspace_id.as_bytes());
+    let digest = Sha256::digest(bytes);
+    i64::from_be_bytes(digest[..8].try_into().expect("sha256 digest has eight bytes"))
+}
+
+/// Makes a bank import wait for another one of the workspace, for any bank account: a reference is compared with the
+/// entries of all accounts.
+pub(crate) async fn lock_bank_imports(workspace_id: Uuid) -> laravel::Result<()> {
+    let key = bank_import_lock_key(workspace_id);
+    db::query!("SELECT pg_advisory_xact_lock({key})").statement().await?;
     Ok(())
 }
 

@@ -1394,6 +1394,15 @@ async fn an_opening_balance_continues_a_statement_that_ends_on_its_first_day(app
 }
 
 async fn completed_contract_extraction(ws_id: Uuid, owner: i64, fa_id: Uuid) -> laravel::Result<Uuid> {
+    completed_contract_extraction_with(ws_id, owner, fa_id, |_| {}).await
+}
+
+async fn completed_contract_extraction_with(
+    ws_id: Uuid,
+    owner: i64,
+    fa_id: Uuid,
+    change: impl FnOnce(&mut StatementExtraction),
+) -> laravel::Result<Uuid> {
     let original = png(400, 500);
     let normalized = normalize_image(&original)?;
     let extraction_id = StatementReading::start_with_file(
@@ -1406,7 +1415,7 @@ async fn completed_contract_extraction(ws_id: Uuid, owner: i64, fa_id: Uuid) -> 
     )
     .await?
     .expect("vision is configured");
-    let completed = read(
+    let mut completed = read(
         &[page(0, november_page())],
         &[AccountCandidate {
             id: fa_id,
@@ -1417,6 +1426,7 @@ async fn completed_contract_extraction(ws_id: Uuid, owner: i64, fa_id: Uuid) -> 
         }],
     );
     assert_eq!(completed.status, ExtractionStatus::Completed);
+    change(&mut completed);
     let stored_result = db::Json(completed);
     with_admin_context(async move || {
         db::query!(
@@ -3489,6 +3499,104 @@ async fn a_statement_with_a_line_in_a_proposal_or_in_the_books_keeps_its_file(ap
         set_first_line(review_state, commit_state).await?;
         purge_unconfirmed_statements().await?;
         assert_eq!(stored_pictures(ws_id).await?, before, "{review_state} {commit_state}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_statement_in_another_currency_than_the_account_is_refused(app: Application) -> laravel::Result<()> {
+    let slug = "statement-currency";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let fa_id = create_financial_account(ws_id, owner).await?;
+    let _queue = queue::fake();
+    let extraction_id = completed_contract_extraction_with(ws_id, owner, fa_id, |read| {
+        read.account.currency_code = Some("USD".into());
+    })
+    .await?;
+
+    let refused = app
+        .post(format!("/w/{slug}/reconciliations/smart-upload"))
+        .acting_as(&owner_user)
+        .json(json!({ "extraction_id": extraction_id, "commit": true, "financial_account_id": fa_id }))
+        .await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "This statement is in USD, but BPI Corporate Checking is in PHP. Choose an account in USD."
+    );
+    app.assert_database_count("reconciliations", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_check_turns_automatic_matching_off_unless_the_request_asks_for_it(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::accounting::{CreateJournalInput, JournalLineInput, JournalService, TransactionKind};
+
+    for (slug, check_passed, auto_match, expected) in [
+        ("statement-check-passed", true, None, 1),
+        ("statement-check-failed", false, None, 0),
+        ("statement-check-asked", false, Some(true), 1),
+    ] {
+        let (ws_id, owner) = configured_reader(&app, slug).await?;
+        let owner_user = User::find_or_fail(owner as u64).await?;
+        let fa_id = create_financial_account(ws_id, owner).await?;
+        with_workspace_context(ws_id, Some(owner), WorkspaceRole::Owner, async move |_ctx| {
+            let account = async |number: &'static str| -> laravel::Result<Uuid> {
+                Ok(
+                    db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = {number}")
+                        .scalar()
+                        .await?
+                        .expect("account"),
+                )
+            };
+            let line = |account_id, debit: &str, credit: &str| JournalLineInput {
+                account_id,
+                description: None,
+                debit: dec(debit),
+                credit: dec(credit),
+                party_id: None,
+                tax_code_id: None,
+                dimension_id: None,
+            };
+            let input = CreateJournalInput {
+                entry_date: "2026-11-03".parse()?,
+                transaction_type: TransactionKind::Journal,
+                description: "Client deposit".into(),
+                reference: None,
+                currency_code: "PHP".into(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: None,
+                lines: vec![
+                    line(account("10200").await?, "5000.00", "0"),
+                    line(account("40100").await?, "0", "5000.00"),
+                ],
+            };
+            JournalService::create_journal(ws_id, "PHP", owner, input, true).await?;
+            Ok(())
+        })
+        .await?;
+        let _queue = queue::fake();
+        let extraction_id = completed_contract_extraction_with(ws_id, owner, fa_id, |read| {
+            let balance = read.checks.iter_mut().find(|check| check.name == "balance_equation");
+            balance.expect("the balance check").passed = check_passed;
+        })
+        .await?;
+
+        let mut payload = json!({ "extraction_id": extraction_id, "commit": true });
+        if let Some(auto_match) = auto_match {
+            payload["auto_match"] = json!(auto_match);
+        }
+        let committed = app
+            .post(format!("/w/{slug}/reconciliations/smart-upload"))
+            .acting_as(&owner_user)
+            .json(payload)
+            .await;
+        assert_eq!(committed.status(), 200, "{slug}: {}", committed.text());
+        assert_eq!(committed.json()["matched_count"], expected, "{slug}");
     }
     Ok(())
 }

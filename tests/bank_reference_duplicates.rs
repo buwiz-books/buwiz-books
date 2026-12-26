@@ -1032,3 +1032,82 @@ async fn voided_exact_replay_is_explicit_and_semantic_reimport_can_create_fresh(
         "voided journals are not active semantic representations"
     );
 }
+
+#[laravel::test]
+async fn a_row_with_the_reference_of_another_transaction_is_imported_when_the_person_says_so(app: Application) {
+    let slug = "bank-ref-anyway";
+    let owner = create_user("bank-anyway-owner@example.com", "Anyway Owner").await;
+    let owner_id = owner.id as i64;
+    let ws_id = create_workspace(&app, &owner, "Anyway Co", slug).await;
+    let bank_id = find_account_id(ws_id, owner_id, "10200").await;
+    let expense_id = find_account_id(ws_id, owner_id, "60100").await;
+    let row = |number, amount, description, reference| {
+        bank_row(number, amount, description, Some(reference), None, None, None, None)
+    };
+
+    let booked = json!([row(2, "-5000.00", "Transfer", "TRF900817")]);
+    let booked = commit_bank(&app, &owner, slug, bank_id, expense_id, booked, true).await;
+    let entry_number = booked["results"][0]["entry_number"].as_str().unwrap().to_string();
+
+    let mut later = row(5, "-5000.00", "Same transfer, another day", "TRF900817");
+    later["date"] = json!("2026-12-03");
+    let mut rows = vec![
+        row(2, "-15.00", "Fee of the transfer", "trf-900817"),
+        row(3, "-5000.00", "The transfer again", "TRF900817"),
+        row(4, "-700.00", "Monthly plan", "CUST448201"),
+        later,
+        row(6, "700.00", "Refund of the plan", "CUST448201"),
+        row(7, "-700.00", "Monthly plan again", "CUST448201"),
+    ];
+    let preview = app
+        .post(format!("/w/{slug}/transactions/import/bank/validate"))
+        .acting_as(&owner)
+        .json(json!({
+            "bank_account_id": bank_id,
+            "default_category_id": expense_id,
+            "date_format": "YYYY-MM-DD",
+            "positive_is_inflow": true,
+            "rows": rows,
+        }))
+        .await;
+    preview.assert_status(200);
+    let preview: Value = preview.json();
+    assert_eq!(preview["valid_count"], 6);
+    let messages: Vec<Option<&str>> = (0..6)
+        .map(|index| preview["rows"][index]["reference_conflict"]["message"].as_str())
+        .collect();
+    let of_the_entry = |fields: &str| format!("Entry {entry_number} has the same reference with a different {fields}.");
+    assert_eq!(
+        messages,
+        [
+            Some(of_the_entry("amount").as_str()),
+            None,
+            None,
+            Some(of_the_entry("date").as_str()),
+            Some("Row 4 of this file has the same reference with a different direction."),
+            None,
+        ]
+    );
+    assert_eq!(
+        preview["rows"][0]["reference_conflict"]["journal_id"],
+        booked["results"][0]["journal_id"]
+    );
+
+    // The person ticks the fee, the refund and, without effect, the two exact repeats.
+    for index in [0, 1, 4, 5] {
+        rows[index]["import_anyway"] = json!(true);
+    }
+    let imported = commit_bank(&app, &owner, slug, bank_id, expense_id, json!(rows), true).await;
+    let outcomes: Vec<&str> = (0..6)
+        .map(|index| imported["results"][index]["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes,
+        ["created", "duplicate", "created", "conflict", "created", "duplicate"]
+    );
+    assert_eq!(journal_count(ws_id, owner_id).await, 4);
+
+    let again = commit_bank(&app, &owner, slug, bank_id, expense_id, json!(rows), true).await;
+    assert_eq!(again["created"], 0);
+    assert_eq!(again["already_imported"], 3);
+}

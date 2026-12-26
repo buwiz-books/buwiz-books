@@ -20,7 +20,7 @@ use crate::ingestion::{
     ItemDedupeHashInput, ItemDirection, ItemIngestionState, JournalCommitStatus, ReviewState, insert_event,
     item_dedupe_hash, lock_items_in_canonical_order,
 };
-use crate::lock_order::lock_financial_account_scope;
+use crate::lock_order::{lock_bank_imports, lock_financial_account_scope};
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::WorkspaceRole;
 
@@ -150,7 +150,7 @@ impl StagedBankImportCommitService {
         assert_operational_write_allowed(workspace_id).await?;
 
         // Discover the scope key without taking row locks, then enter the canonical order:
-        // financial-account scope token -> workspace -> compatibility/envelope -> items.
+        // financial-account scope token -> bank-import token -> workspace -> compatibility/envelope -> items.
         // The shape is locked and compared below; any concurrent repoint during discovery fails
         // closed instead of locking a stale account scope.
         let workspace_shape: Option<WorkspaceLockRow> =
@@ -177,10 +177,10 @@ impl StagedBankImportCommitService {
         };
 
         lock_financial_account_scope(workspace_id, financial_account_id).await?;
-        // The bank import below takes the same lock of this row. Two commits with a shared lock would wait for each other
-        // there, and the full lock would hold up a person who has the envelope and logs a change of it.
+        // The bank import below takes these two locks again, and nothing stronger.
+        lock_bank_imports(workspace_id).await?;
         let workspace_row: Option<WorkspaceLockRow> =
-            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR NO KEY UPDATE")
+            db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id} FOR SHARE")
                 .select_one_as()
                 .await?;
         let Some(workspace_row) = workspace_row else {
@@ -414,6 +414,7 @@ impl StagedBankImportCommitService {
                     department: None,
                     location: None,
                     reference: row.reference.clone(),
+                    import_anyway: false,
                 })
             })
             .collect::<laravel::Result<Vec<_>>>()?;

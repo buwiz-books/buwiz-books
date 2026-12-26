@@ -1090,6 +1090,8 @@ export interface ReconciliationMatchItem {
     journal_line_id: string;
     matched_amount: string;
     matched_by?: string | null;
+    /** Missing for matches from before this was recorded */
+    match_source?: 'person' | 'automatic' | null;
     created_at?: string;
     /** Status of the matched journal entry */
     entry_status?: JournalStatus;
@@ -1136,7 +1138,8 @@ export type MatchSuggestionReasonCode =
     | 'reference_match'
     | 'party_match'
     | 'description_match'
-    | 'past_behavior';
+    | 'past_behavior'
+    | 'tied';
 
 export interface MatchSuggestionReason {
     code: MatchSuggestionReasonCode;
@@ -1149,6 +1152,8 @@ export interface MatchSuggestion {
     confidence: 'high' | 'medium' | 'low';
     score: number;
     exact_match: boolean;
+    /** Another entry or statement line fits as well, so a person has to choose */
+    tied?: boolean;
     reasons: MatchSuggestionReason[];
 }
 

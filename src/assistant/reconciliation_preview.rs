@@ -327,7 +327,7 @@ async fn fetch_statement_line_matches(
 ) -> laravel::Result<Vec<ReconciliationMatch>> {
     db::query!(
         "SELECT id, workspace_id, reconciliation_id, statement_line_id, journal_line_id,
-                matched_amount, matched_by, created_at
+                matched_amount, matched_by, match_source, created_at
          FROM reconciliation_matches
          WHERE workspace_id = {workspace_id}
            AND reconciliation_id = {reconciliation_id}

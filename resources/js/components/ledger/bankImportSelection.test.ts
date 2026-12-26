@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isPossibleRepeat, journalsSelectedAfterValidation, selectedAfterValidation } from './bankImportSelection';
+import {
+    hasReferenceConflict,
+    isPossibleRepeat,
+    journalsSelectedAfterValidation,
+    selectedAfterValidation,
+} from './bankImportSelection';
 
 const repeat = { valid: true, possibleDuplicate: { entry_number: 'PO-000001' } };
 
@@ -14,6 +19,16 @@ describe('bank import row selection', () => {
         for (const reviewOutcome of ['already_imported', 'duplicate', 'conflict'] as const) {
             expect(selectedAfterValidation({ ...repeat, reviewOutcome })).toBe(false);
         }
+    });
+
+    it('selects a row with a reference conflict only when the user wants it anyway', () => {
+        const conflict = { ...repeat, referenceConflict: { message: 'Entry PO-000001 has the same reference.' } };
+        expect(selectedAfterValidation(conflict)).toBe(false);
+        expect(selectedAfterValidation({ ...conflict, importAnyway: true })).toBe(true);
+        expect(selectedAfterValidation({ ...conflict, importAnyway: true, valid: false })).toBe(false);
+        expect(hasReferenceConflict(conflict)).toBe(true);
+        expect(hasReferenceConflict({ ...conflict, dirty: true })).toBe(false);
+        expect(isPossibleRepeat(conflict)).toBe(false);
     });
 
     it('counts only rows that show the repeat warning', () => {

@@ -215,5 +215,7 @@ pub struct ReconciliationMatch {
     pub journal_line_id: Uuid,
     pub matched_amount: Decimal,
     pub matched_by: Option<i64>,
+    /// `person` or `automatic`; `None` for a match from before this was recorded.
+    pub match_source: Option<String>,
     pub created_at: Timestamp,
 }

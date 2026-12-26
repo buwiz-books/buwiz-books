@@ -29,7 +29,8 @@ export type MatchSuggestionReasonCode =
   | 'reference_match'
   | 'party_match'
   | 'description_match'
-  | 'past_behavior';
+  | 'past_behavior'
+  | 'tied';
 
 export interface MatchSuggestionReason {
   code: MatchSuggestionReasonCode;
@@ -42,6 +43,7 @@ export interface MatchSuggestion {
   confidence: 'high' | 'medium' | 'low';
   score: number; // 0..100
   exact_match: boolean;
+  tied: boolean; // another entry or statement line fits as well
   reasons: MatchSuggestionReason[];
 }
 ```
@@ -58,11 +60,12 @@ export interface MatchSuggestion {
   - `past_behavior` (+15): same normalized counterparty/description prefix was matched in a prior `completed` reconciliation for this workspace.
 - Score is clamped to `0..=100`.
 - `confidence`:
-  - `high`: `score >= 80`
+  - `high`: `score >= 80` and the entry is at most 90 days away from the statement line
   - `medium`: `score >= 60`
   - `low`: `score < 60`
 - `exact_match`: `true` when `exact_amount` holds, `|date_diff_days| <= 3`, and at least one corroborating signal (`exact_date`, `reference_match`, `party_match`, or `past_behavior`) is present.
-- Greedy 1-to-1 assignment (highest score first, deterministic tie-breaking by IDs) guarantees each statement line and each journal line appears at most once so bulk confirmation cannot violate clearing exclusivity.
+- The highest score is assigned first, and each statement line and each journal line is assigned once. The scores are compared before they are clamped.
+- When candidates with the same score share a statement line or a journal line, nobody picks one: all of them are returned with `tied: true`, `exact_match: false` and the reason `tied`, and the person chooses.
 
 ---
 
@@ -82,7 +85,8 @@ export interface MatchSuggestion {
 ```
 
 - `min_confidence`: `"exact"` (default — matches suggestions with `exact_match == true`) or `"high"` (matches suggestions with `confidence == "high"`).
-- If `pairs` is provided and non-empty, only those explicit pairs are applied; otherwise server-side suggestions filtered by `min_confidence` are applied.
+- If `pairs` is provided and non-empty, only those explicit pairs are applied; otherwise server-side suggestions filtered by `min_confidence` are applied. Tied suggestions are never applied, and entries from more than 90 days before the start of the statement are not looked at.
+- Each match stores in `match_source` who made it: `person` for a match by hand and for explicit `pairs`, `automatic` for the others. It is `null` for a match from before this was recorded. The page marks automatic matches with "Automatic".
 - All matches execute atomically via `ReconciliationService::match_statement_line` (preserving clearing exclusivity, sign guard, and period-close checks). Pairs whose lines are already matched/ignored or invalid in auto mode are counted in `skipped_count`.
 
 ### Response
@@ -162,7 +166,7 @@ export interface ReconciliationException {
 Accepts `multipart/form-data` (`file` plus optional form fields) or `application/json`:
 - `file` (multipart) or `{ filename, content_type, data_base64 }` (JSON, up to 15 MB decoded)
 - `commit?: boolean` (default `false` — dry-run probe)
-- Optional overrides when `commit=true`: `financial_account_id`, `statement_start_date`, `statement_end_date`, `statement_ending_balance`, `auto_match?: boolean` (default `true` when committing)
+- Optional overrides when `commit=true`: `financial_account_id`, `statement_start_date`, `statement_end_date`, `statement_ending_balance`, `auto_match?: boolean` (default `true` when committing; `false` for a read statement when one of its checks failed with an error)
 - **Unreadable images & non-statement rejection**:
   - Raster images (`image/png`, `image/jpeg`, `image/webp`) and image-only PDFs/SVGs with no readable text layer return `200 OK` with `confidence: "none"`, all `detected_*` / `statement_*` fields `null` (generic screenshot capture timestamps like `Screenshot YYYY-MM-DD...` are ignored), and an explanatory reason so the UI falls back to manual account/period/balance selection (`commit=true` succeeds with explicit overrides). Direct image upload/replace on `POST /w/{slug}/reconciliations/{id}/statement-document` remains unchanged.
   - Files with **readable text** that lacks bank-statement signals (no matched workspace account in content, no balance summary, and fewer than 2 statement keywords — e.g. benchmark tables or non-statement PDFs/SVGs) are rejected with HTTP `422`.
@@ -188,7 +192,8 @@ Accepts `multipart/form-data` (`file` plus optional form fields) or `application
 ### Commit Response (`commit=true`, `200 OK` JSON or `303 See Other` for `X-Inertia`)
 
 - Attaches the uploaded statement document to the existing `in_progress` reconciliation for `(financial_account_id, statement_start_date..statement_end_date)` — or creates a new `in_progress` reconciliation if none exists (refuses `422` if a `completed` reconciliation already exists for that window or if the period is closed).
-- Runs exact auto-match when `auto_match` is not `false` and returns:
+- Refuses a read statement with `422` when its currency is not the currency of the chosen account.
+- Runs exact auto-match unless `auto_match` is off and returns:
 
 ```json
 {

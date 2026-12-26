@@ -892,6 +892,7 @@ async fn staged_and_legacy_imports_interoperate_through_exact_replay_and_strong_
             department: None,
             location: None,
             reference: Some("BPI-REF-000125".into()),
+            import_anyway: false,
         }],
     };
     let staged_first_recheck = exact_request.clone();
@@ -942,6 +943,7 @@ async fn staged_and_legacy_imports_interoperate_through_exact_replay_and_strong_
             department: None,
             location: None,
             reference: Some("BPI-REF-000126".into()),
+            import_anyway: false,
         }],
     };
     let duplicate_legacy = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
@@ -1283,6 +1285,7 @@ async fn bridge_marks_conflicts_and_period_failures_without_journals(app: Applic
             department: None,
             location: None,
             reference: Some("BPI-REF-000127".into()),
+            import_anyway: false,
         }],
     };
     with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
@@ -1634,6 +1637,7 @@ async fn debit_credit_csv_rows_preserve_signed_amount_scale_for_exact_legacy_rep
             department: None,
             location: None,
             reference: Some("BPI-REF-000132".into()),
+            import_anyway: false,
         }],
     };
     let legacy = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
@@ -1936,6 +1940,7 @@ async fn exact_replay_of_voided_legacy_journal_links_as_terminal_post_commit(app
             department: None,
             location: None,
             reference: Some("BPI-REF-000134".into()),
+            import_anyway: false,
         }],
     };
     let legacy_journal_id = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
@@ -2675,4 +2680,75 @@ async fn direct_sql_committed_envelope_relink_fails_closed_and_precommit_scope_r
             .await?;
     assert_eq!(state.as_deref(), Some("journal_draft_committed"));
     Ok(())
+}
+
+#[laravel::test]
+async fn other_entries_are_saved_while_a_bank_import_is_open(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("open_bank_import").await?;
+    let mut colleague = PgConnection::connect(&external_database::database_url(&database)?).await?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            let slug = "open-bank-import";
+            let (ws, user) = workspace(&app, slug).await;
+            let user_id = user.id as i64;
+            let bank_id = account_number(ws, "10100").await?;
+            let category_id = account_number(ws, "40100").await?;
+
+            // Holds up the import after it has its locks and before its first row.
+            let sequence_id = str::uuid();
+            colleague
+                .batch(&format!(
+                    "BEGIN;
+                     INSERT INTO number_sequences (id, workspace_id, sequence_key, prefix)
+                     VALUES ('{sequence_id}', '{ws}', 'pay_in', 'PI-')"
+                ))
+                .await?;
+            let import = |description: &'static str| {
+                let (app, user) = (&app, &user);
+                async move {
+                    let rows = [("2026-11-20", description, "120.00")];
+                    import_from_transactions_page(app, user, slug, bank_id, category_id, &rows).await;
+                }
+            };
+            let meanwhile = async {
+                wait_for_query_lock_wait(&app, "number_sequences").await?;
+                let entry = app
+                    .post(format!("/w/{slug}/transactions"))
+                    .acting_as(&user)
+                    .json(json!({
+                        "entry_date": "2026-11-21",
+                        "transaction_type": "journal",
+                        "description": "Saved in the meantime",
+                        "post": true,
+                        "lines": [
+                            { "account_id": bank_id, "debit": "50.00", "credit": "0" },
+                            { "account_id": category_id, "debit": "0", "credit": "50.00" },
+                        ],
+                    }));
+                let saved = tokio::time::timeout(std::time::Duration::from_secs(10), async { entry.await })
+                    .await
+                    .map_err(|_| laravel::Error::msg("the entry waited for the import"))?;
+                assert_eq!(saved.status(), 201, "{}", saved.text());
+
+                let close = with_workspace_context(ws, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
+                    PeriodCloseService::close_period(ws, "2026-10-31".parse().unwrap(), user_id).await
+                });
+                let (_, closed, released) = tokio::join!(
+                    import("Second import"),
+                    close,
+                    finish_once_waited_for(&mut colleague, 3, "")
+                );
+                released?;
+                closed?;
+                Ok::<_, laravel::Error>(())
+            };
+            let (_, meanwhile) = tokio::join!(import("First import"), meanwhile);
+            meanwhile?;
+            assert_eq!(journal_count(ws, user_id).await?, 3);
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
 }

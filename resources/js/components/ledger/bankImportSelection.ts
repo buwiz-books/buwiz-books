@@ -7,10 +7,18 @@ interface ReviewRow {
     cleared?: boolean;
     reviewOutcome?: BankImportRowOutcome;
     possibleDuplicate?: unknown;
+    /** Another transaction has the same reference. */
+    referenceConflict?: unknown;
+    /** The user ticked "Import anyway" for a row with a reference conflict. */
+    importAnyway?: boolean;
+}
+
+export function hasReferenceConflict(row: ReviewRow): boolean {
+    return row.valid && !row.dirty && !row.reviewOutcome && Boolean(row.referenceConflict);
 }
 
 export function isPossibleRepeat(row: ReviewRow): boolean {
-    return row.valid && !row.dirty && !row.reviewOutcome && Boolean(row.possibleDuplicate);
+    return row.valid && !row.dirty && !row.reviewOutcome && !row.referenceConflict && Boolean(row.possibleDuplicate);
 }
 
 export function selectedAfterValidation(row: ReviewRow): boolean {
@@ -18,7 +26,8 @@ export function selectedAfterValidation(row: ReviewRow): boolean {
         row.reviewOutcome === 'already_imported' ||
         row.reviewOutcome === 'duplicate' ||
         row.reviewOutcome === 'conflict';
-    return row.valid && !createsNothing && !row.cleared;
+    if (!row.valid || createsNothing) return false;
+    return row.referenceConflict ? Boolean(row.importAnyway) : !row.cleared;
 }
 
 /** A journal that may be in the books already is imported only when the user ticks it. */

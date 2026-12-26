@@ -449,8 +449,15 @@ export default function ReconciliationMatchPanel({
                                                         <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
                                                             Bank statement
                                                         </span>
-                                                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                                            Matched
+                                                        <span className="inline-flex items-center gap-1">
+                                                            {matchedRecord?.match_source === 'automatic' && (
+                                                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                                    Automatic
+                                                                </span>
+                                                            )}
+                                                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                                                Matched
+                                                            </span>
                                                         </span>
                                                     </div>
                                                     <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">

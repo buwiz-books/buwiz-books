@@ -19,6 +19,22 @@ use crate::lock_order::lock_financial_account_scope;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
 use crate::models::{FinancialAccount, JournalLine, Reconciliation, ReconciliationMatch, StatementLine};
 
+/// Who paired a statement line with its entry.
+#[derive(Debug, Clone, Copy)]
+enum MatchSource {
+    Person,
+    Automatic,
+}
+
+impl MatchSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Automatic => "automatic",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateFinancialAccountInput {
     pub account_id: Uuid,
@@ -589,7 +605,7 @@ impl ReconciliationService {
 
         let matches: Vec<ReconciliationMatch> = db::query!(
             "SELECT id, workspace_id, reconciliation_id, statement_line_id, journal_line_id,
-                    matched_amount, matched_by, created_at
+                    matched_amount, matched_by, match_source, created_at
              FROM reconciliation_matches
              WHERE workspace_id = {workspace_id} AND reconciliation_id = {reconciliation_id}
              ORDER BY created_at ASC"
@@ -1007,6 +1023,7 @@ impl ReconciliationService {
             reconciliation_id,
             statement_line_id,
             journal_line_ids,
+            MatchSource::Person,
         )
         .await?;
         let journal_line_ids: Vec<Uuid> = created.iter().map(|m| m.journal_line_id).collect();
@@ -1062,6 +1079,7 @@ impl ReconciliationService {
         reconciliation_id: Uuid,
         statement_line_id: Uuid,
         journal_line_ids: Vec<Uuid>,
+        source: MatchSource,
     ) -> laravel::Result<(Vec<Uuid>, Vec<ReconciliationMatch>)> {
         assert_operational_write_allowed(workspace_id).await?;
         if journal_line_ids.is_empty() {
@@ -1216,20 +1234,21 @@ impl ReconciliationService {
             )));
         }
 
+        let match_source = source.as_str();
         let mut created = Vec::with_capacity(resolved.len());
         for (jl_id, abs_amount) in resolved {
             let id = str::uuid();
             let row: ReconciliationMatch = db::query!(
                 "INSERT INTO reconciliation_matches (
                      id, workspace_id, reconciliation_id, statement_line_id, journal_line_id,
-                     matched_amount, matched_by
+                     matched_amount, matched_by, match_source
                  )
                  VALUES (
                      {id}, {workspace_id}, {reconciliation_id}, {statement_line_id}, {jl_id},
-                     {abs_amount}, {actor_user_id}
+                     {abs_amount}, {actor_user_id}, {match_source}
                  )
                  RETURNING id, workspace_id, reconciliation_id, statement_line_id, journal_line_id,
-                           matched_amount, matched_by, created_at"
+                           matched_amount, matched_by, match_source, created_at"
             )
             .insert_returning_as()
             .await?
@@ -2945,10 +2964,10 @@ impl ReconciliationService {
             .map(|sl| sl.id)
             .collect();
 
-        let target_pairs: Vec<(Uuid, Uuid)> = if let Some(pairs) = explicit_pairs
+        let (source, target_pairs): (MatchSource, Vec<(Uuid, Uuid)>) = if let Some(pairs) = explicit_pairs
             && !pairs.is_empty()
         {
-            pairs
+            (MatchSource::Person, pairs)
         } else {
             let history = Self::load_prior_match_history(workspace_id, reconciliation_id).await?;
             let financial_account =
@@ -2961,14 +2980,16 @@ impl ReconciliationService {
                 &matched_journal_ids,
                 &history,
             );
-            suggestions
+            let pairs = suggestions
                 .into_iter()
+                .filter(|s| !s.tied)
                 .filter(|s| match min_confidence {
                     "high" => s.confidence == "high",
                     _ => s.exact_match,
                 })
                 .map(|s| (s.statement_line_id, s.journal_line_id))
-                .collect()
+                .collect();
+            (MatchSource::Automatic, pairs)
         };
 
         let target_line_ids: Vec<Uuid> = target_pairs.iter().map(|(_, journal_id)| *journal_id).collect();
@@ -2991,6 +3012,7 @@ impl ReconciliationService {
                 reconciliation_id,
                 stmt_id,
                 vec![journal_id],
+                source,
             )
             .await?;
             used_stmt.insert(stmt_id);
