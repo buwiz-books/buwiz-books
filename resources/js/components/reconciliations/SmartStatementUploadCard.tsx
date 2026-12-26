@@ -54,6 +54,11 @@ function hasFailedCheck(extraction: StatementExtraction): boolean {
     return extraction.checks.some((check) => !check.passed && check.severity === 'error');
 }
 
+/** The statement shows a sign or a name that does not say which currency it is in. */
+function hasUnclearCurrency(extraction: StatementExtraction): boolean {
+    return extraction.checks.some((check) => check.name === 'currency_code' && !check.passed);
+}
+
 export default function SmartStatementUploadCard({
     slug,
     financialAccounts,
@@ -137,10 +142,10 @@ export default function SmartStatementUploadCard({
 
     const applyExtractionPrefill = (extraction: StatementExtraction, baseProbe: SmartUploadProbeResult) => {
         setAutoMatch(!hasFailedCheck(extraction));
+        const likelyAccountId =
+            baseProbe.detected_financial_account_id ?? (financialAccounts.length === 1 ? financialAccounts[0].id : '');
         setAccountId(
-            extraction.account.financial_account_id ??
-                baseProbe.detected_financial_account_id ??
-                (financialAccounts.length === 1 ? financialAccounts[0].id : ''),
+            extraction.account.financial_account_id ?? (hasUnclearCurrency(extraction) ? '' : likelyAccountId),
         );
         setStartDate(extraction.period.start ?? baseProbe.statement_start_date ?? '');
         setEndDate(extraction.period.end ?? baseProbe.statement_end_date ?? '');

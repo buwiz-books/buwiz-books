@@ -1204,6 +1204,93 @@ async fn an_entry_that_two_equal_lines_fit_is_left_to_the_person(app: Applicatio
 }
 
 #[laravel::test]
+async fn a_line_that_can_still_get_an_entry_of_a_tie_waits_for_the_person(app: Application) {
+    let sale = ("2026-11-10", "Alpha deposit", Some("SALE-7781"));
+    let november = november(
+        &app,
+        "tie-next-line",
+        &[
+            sale,
+            sale,
+            ("2026-11-11", "Beta refund", None),
+            ("2026-11-25", "Rent received", Some("RENT-1125")),
+        ],
+        &[
+            sale,
+            ("2026-11-11", "Alpha deposit", Some("SALE-7781")),
+            ("2026-11-25", "Rent received", Some("RENT-1125")),
+        ],
+    )
+    .await;
+
+    let shown = november.show(&app).await;
+    let mut for_second: Vec<Uuid> = shown["match_suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["statement_line_id"] == json!(november.statement_lines[1]))
+        .map(|s| {
+            assert_eq!(s["tied"], true);
+            serde_json::from_value(s["journal_line_id"].clone()).unwrap()
+        })
+        .collect();
+    for_second.sort();
+    // Both sales, and the entry that it would get if neither is left.
+    let mut expected = november.entry_lines[..3].to_vec();
+    expected.sort();
+    assert_eq!(for_second, expected);
+
+    let matched = november.auto_match(&app, json!({})).await;
+    assert_eq!(matched["matched_count"], 1);
+    assert_eq!(matched["matches"][0]["journal_line_id"], json!(november.entry_lines[3]));
+}
+
+#[laravel::test]
+async fn a_line_next_to_a_tie_also_shows_its_next_free_entry(app: Application) {
+    let sale = ("2026-11-10", "Alpha deposit", Some("SALE-7781"));
+    let november = november(
+        &app,
+        "tie-free-entry",
+        &[sale, ("2026-11-14", "Alpha deposit", None)],
+        &[sale, sale, ("2026-11-11", "Alpha deposit", None)],
+    )
+    .await;
+
+    let shown = november.show(&app).await;
+    let third: Vec<&Value> = shown["match_suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["statement_line_id"] == json!(november.statement_lines[2]))
+        .collect();
+    assert!(third.iter().all(|s| s["tied"] == true));
+    let entries: Vec<&Value> = third.iter().map(|s| &s["journal_line_id"]).collect();
+    assert_eq!(
+        entries,
+        [&json!(november.entry_lines[0]), &json!(november.entry_lines[1])]
+    );
+    assert_eq!(november.auto_match(&app, json!({})).await["matched_count"], 0);
+}
+
+#[laravel::test]
+async fn many_equal_lines_show_a_few_entries_each_and_none_is_matched(app: Application) {
+    let fee = ("2026-11-10", "Transfer fee", None);
+    let november = november(&app, "tie-many-fees", &[fee; 8], &[fee; 8]).await;
+
+    let shown = november.show(&app).await;
+    for line in &november.statement_lines {
+        let suggestions = shown["match_suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["statement_line_id"] == json!(line) && s["tied"] == true)
+            .count();
+        assert_eq!(suggestions, 5);
+    }
+    assert_eq!(november.auto_match(&app, json!({})).await["matched_count"], 0);
+}
+
+#[laravel::test]
 async fn an_old_entry_is_not_matched_automatically(app: Application) {
     let november = november(
         &app,

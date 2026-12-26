@@ -91,8 +91,12 @@ it('opens the manual form with one line when reading by AI is turned off', async
     expect(card.text()).not.toContain('Automatic extraction');
 });
 
-function readStatement(checkPassed: boolean) {
-    const check = { name: 'balance_equation', passed: checkPassed, severity: 'error', detail: null };
+function readStatement(
+    checkPassed: boolean,
+    checkName = 'balance_equation',
+    account: object = { currency_code: 'USD', financial_account_id: 'fa-usd' },
+) {
+    const check = { name: checkName, passed: checkPassed, severity: 'error', detail: null };
     return Response.json({
         extraction_id: 'read-1',
         confidence: 'medium',
@@ -101,7 +105,7 @@ function readStatement(checkPassed: boolean) {
             status: 'completed',
             confidence: 'medium',
             classification: { is_statement: true, document_type: 'bank_statement', score: 0.9 },
-            account: { currency_code: 'USD', financial_account_id: 'fa-usd' },
+            account,
             period: { start: '2026-11-01', end: '2026-11-30', derived_from_lines: false },
             balances: { opening: '100.00', closing: '200.00', total_credits: null, total_debits: null },
             pages: [],
@@ -137,4 +141,15 @@ it('does not import a statement into an account in another currency', async () =
     expect(card.text()).toContain(sentence);
     const { find } = card;
     expect(find((props) => 'disabled' in props && String(props.className).includes('rounded-xl')).disabled).toBe(true);
+});
+
+it('leaves the account to the person when the currency of the statement is unclear', async () => {
+    const [, pesoAccount] = accountsInTwoCurrencies;
+    const notRead = { currency_code: null, financial_account_id: null };
+    const chosen = async (checkName: string) => {
+        const card = await upload(readStatement(false, checkName, notRead), 'Confirm extraction', [pesoAccount]);
+        return card.find((props) => props.id === 'smart-upload-account').value;
+    };
+    expect(await chosen('currency_code')).toBe('');
+    expect(await chosen('balance_equation')).toBe('fa-php');
 });

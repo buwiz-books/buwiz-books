@@ -13,6 +13,8 @@ use crate::statement_reading::extraction::money_digits;
 
 /// An entry that is older than this is not matched automatically. A person can still choose it.
 pub const AUTO_MATCH_DAYS: i64 = 90;
+/// How many entries a line of a tie shows. The others are still in the list of open entries.
+const MAX_TIED_SUGGESTIONS: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct LedgerCandidate {
@@ -156,7 +158,9 @@ fn clean_ref(s: Option<&str>) -> Option<String> {
     if norm.len() >= 3 { Some(norm) } else { None }
 }
 
-/// Pairs each statement line with the best entry. Of candidates that fit equally well all are returned, marked as tied.
+/// Pairs each statement line with the best entry. Candidates that fit equally well are returned together, marked as tied.
+/// A choice among them can change what is left for every other line and entry that fits one of them, so those are tied
+/// too. No tied pair is matched automatically.
 pub fn compute_match_suggestions(
     currency_code: &str,
     statement_lines: &[StatementLine],
@@ -319,32 +323,56 @@ pub fn compute_match_suggestions(
             .then_with(|| a.suggestion.journal_line_id.cmp(&b.suggestion.journal_line_id))
     });
 
-    let mut used_stmt: HashSet<Uuid> = HashSet::new();
-    let mut used_journal: HashSet<Uuid> = HashSet::new();
+    let mut settled: HashSet<Uuid> = HashSet::new();
+    let mut waiting: HashSet<Uuid> = HashSet::new();
+    // For each line of a tie, how many entries it shows and whether one of them was free of other ties.
+    let mut shown: HashMap<Uuid, (usize, bool)> = HashMap::new();
     let mut selected = Vec::new();
 
     for equals in candidates.chunk_by(|a, b| a.full_score == b.full_score) {
         let open: Vec<&MatchSuggestion> = equals
             .iter()
             .map(|cand| &cand.suggestion)
-            .filter(|s| !used_stmt.contains(&s.statement_line_id) && !used_journal.contains(&s.journal_line_id))
+            .filter(|s| !settled.contains(&s.statement_line_id) && !settled.contains(&s.journal_line_id))
             .collect();
         let mut uses: HashMap<Uuid, usize> = HashMap::new();
         for id in open.iter().flat_map(|s| [s.statement_line_id, s.journal_line_id]) {
             *uses.entry(id).or_insert(0) += 1;
         }
+        let waited_before = waiting.clone();
+        let shown_before = shown.clone();
         for suggestion in open {
-            used_stmt.insert(suggestion.statement_line_id);
-            used_journal.insert(suggestion.journal_line_id);
-            let mut suggestion = suggestion.clone();
-            if uses[&suggestion.statement_line_id] > 1 || uses[&suggestion.journal_line_id] > 1 {
-                suggestion.tied = true;
-                suggestion.exact_match = false;
-                suggestion.reasons.push(MatchSuggestionReason {
-                    code: "tied",
-                    label: "Another match fits as well".to_string(),
-                });
+            let (line, entry) = (suggestion.statement_line_id, suggestion.journal_line_id);
+            if [line, entry]
+                .iter()
+                .all(|id| uses[id] == 1 && !waited_before.contains(id))
+            {
+                settled.extend([line, entry]);
+                selected.push(suggestion.clone());
+                continue;
             }
+            waiting.extend([line, entry]);
+
+            if shown_before
+                .get(&line)
+                .is_some_and(|(_, has_free_entry)| *has_free_entry)
+            {
+                continue;
+            }
+            let entry_is_free = !waited_before.contains(&entry);
+            let (count, has_free_entry) = shown.entry(line).or_default();
+            if *count >= MAX_TIED_SUGGESTIONS && (*has_free_entry || !entry_is_free) {
+                continue;
+            }
+            *count += 1;
+            *has_free_entry |= entry_is_free;
+            let mut suggestion = suggestion.clone();
+            suggestion.tied = true;
+            suggestion.exact_match = false;
+            suggestion.reasons.push(MatchSuggestionReason {
+                code: "tied",
+                label: "Another match fits as well".to_string(),
+            });
             selected.push(suggestion);
         }
     }
