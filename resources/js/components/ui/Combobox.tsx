@@ -23,6 +23,7 @@ export interface ComboboxProps {
     id?: string;
     ariaLabel?: string;
     ariaLabelledBy?: string;
+    ariaDescribedBy?: string;
 }
 
 export function Combobox({
@@ -44,6 +45,7 @@ export function Combobox({
     id,
     ariaLabel,
     ariaLabelledBy,
+    ariaDescribedBy,
 }: ComboboxProps) {
     const selectedOption = useMemo(() => options.find((opt) => opt.value === value), [options, value]);
 
@@ -74,6 +76,7 @@ export function Combobox({
             id={id}
             ariaLabel={ariaLabel}
             ariaLabelledBy={ariaLabelledBy}
+            ariaDescribedBy={ariaDescribedBy}
             showClear={allowClear}
             clearLabel="Clear selection"
             onClear={() => onChange('')}

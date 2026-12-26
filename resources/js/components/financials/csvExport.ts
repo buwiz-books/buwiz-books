@@ -74,7 +74,12 @@ export function buildReportCsv(params: {
             rows.push(['Equity', '', 'Retained earnings, earlier years', balanceSheet.retained_earnings]);
         }
         if (balanceSheet.current_period_net_income !== undefined) {
-            rows.push(['Equity', '', 'Net income, this fiscal year', balanceSheet.current_period_net_income]);
+            rows.push([
+                'Equity',
+                '',
+                `Net income for ${balanceSheet.year_label}`,
+                balanceSheet.current_period_net_income,
+            ]);
         }
         rows.push(['Total Equity', '', '', balanceSheet.total_equity]);
         rows.push(['Total Liabilities & Equity', '', '', balanceSheet.total_liabilities_and_equity]);

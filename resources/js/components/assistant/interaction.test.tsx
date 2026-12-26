@@ -203,13 +203,13 @@ describe('Pickers', () => {
         busy: false,
     };
 
-    it('picks a month, a quarter of the fiscal year that has started, and a custom range', async () => {
+    it('picks a month, a quarter of the business year that has started, and a custom range', async () => {
         const pick = vi.fn<(period: Period) => void>();
         await show(<PeriodPicker {...periodPicker} pick={pick} />);
         await press('January');
         expect(pick).toHaveBeenLastCalledWith({ mode: 'month', year: 2027, month: 1 });
         await press('Quarterly');
-        expect(document.body.textContent).toContain('Fiscal year starting July 2026');
+        expect(document.body.textContent).toContain('Year: Jul 2026 to Jun 2027');
         await press('Q3');
         expect(pick).toHaveBeenLastCalledWith({ mode: 'quarter', year: 2026, quarter: 3 });
         await press('Monthly');
@@ -312,7 +312,7 @@ describe('Guided chat', () => {
         await press('Period');
         await press('December');
         await press('Review');
-        expect(document.body.textContent).toContain('10200 Cash in Bank · Asset · Dec 2026 · Posted');
+        expect(document.body.textContent).toContain('10200 Cash in Bank · Asset · December 2026 · Posted');
         expect(run).not.toHaveBeenCalled();
         await press('Run');
         expect(run).toHaveBeenCalledTimes(1);

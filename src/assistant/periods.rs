@@ -1,7 +1,8 @@
+use laravel::time::ToSpan;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::date_in_timezone;
+use crate::accounting::{business_quarter, business_year, date_in_timezone};
 use crate::models::Workspace;
 
 pub const MAX_DAYS: i32 = 366;
@@ -12,6 +13,12 @@ pub const MAX_RANGES: usize = 4;
 pub struct Range {
     pub from: Date,
     pub to: Date,
+}
+
+impl From<(Date, Date)> for Range {
+    fn from((from, to): (Date, Date)) -> Self {
+        Self { from, to }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -35,12 +42,23 @@ impl Calendar {
     pub fn for_workspace(workspace: &Workspace) -> Self {
         Self {
             today: date_in_timezone(laravel::now().timestamp(), &workspace.timezone),
-            fiscal_start: workspace.fiscal_year_start_month as i8,
+            fiscal_start: workspace.year_start_month(),
         }
     }
 
-    pub fn fiscal_year(&self) -> i16 {
-        self.today.year() - i16::from(self.today.month() < self.fiscal_start)
+    /// The business year that holds `date`.
+    pub fn year(&self, date: Date) -> Range {
+        business_year(date, self.fiscal_start).into()
+    }
+
+    /// The quarter of the business year that holds `date`.
+    pub fn quarter(&self, date: Date) -> Range {
+        business_quarter(date, self.fiscal_start).into()
+    }
+
+    /// The business year that starts in the calendar year `year`. A year number always means this one.
+    pub fn year_from(&self, year: i16) -> Option<Range> {
+        Some(self.year(Date::new(year, self.fiscal_start, 1).ok()?))
     }
 }
 
@@ -59,28 +77,17 @@ impl Period {
                 if !(1..=4).contains(&quarter) {
                     return None;
                 }
-                // Fiscal years are identified by the year in which they start.
-                let offset = calendar.fiscal_start - 1 + (quarter - 1) * 3;
-                let start = |n: i8| Date::new(year.checked_add(i16::from(n / 12))?, n % 12 + 1, 1).ok();
-                vec![Range {
-                    from: start(offset)?,
-                    to: start(offset + 2)?.last_of_month(),
-                }]
+                let first_day = calendar.year_from(year)?.from;
+                vec![calendar.quarter(first_day.checked_add(((quarter - 1) * 3).months()).ok()?)]
             }
             Self::ThisMonth {} => vec![Range {
                 from: today.first_of_month(),
                 to: today,
             }],
-            Self::ThisQuarter {} => {
-                let quarter = (today.month() - calendar.fiscal_start).rem_euclid(12) / 3 + 1;
-                let mut ranges = Self::Quarter {
-                    year: calendar.fiscal_year(),
-                    quarter,
-                }
-                .resolve(calendar)?;
-                ranges[0].to = today;
-                ranges
-            }
+            Self::ThisQuarter {} => vec![Range {
+                from: calendar.quarter(today).from,
+                to: today,
+            }],
             Self::Date { date } => vec![Range { from: date, to: date }],
             Self::Ranges { ref ranges } => {
                 if ranges.is_empty() || ranges.len() > MAX_RANGES {
@@ -149,8 +156,8 @@ pub fn prior_range(range: Range) -> Option<Range> {
         }
     } else {
         let span = range.from.until(range.to).ok()?.get_days() + 1;
-        let to = range.from.checked_sub(laravel::time::ToSpan::days(1)).ok()?;
-        let from = range.from.checked_sub(laravel::time::ToSpan::days(span)).ok()?;
+        let to = range.from.checked_sub(1.days()).ok()?;
+        let from = range.from.checked_sub(span.days()).ok()?;
         Range { from, to }
     };
     valid_ranges(&[prior]).then_some(prior)

@@ -23,6 +23,8 @@ export interface WorkspaceSummary {
     functional_currency: string;
     country_code: string | null;
     timezone: string;
+    /** The month in which the business year starts, 1 to 12. */
+    fiscal_year_start_month: number;
     role: WorkspaceRole;
     closed_through: string | null;
     has_accounts: boolean;
@@ -1395,6 +1397,8 @@ export interface BalanceSheetReport {
     liabilities: ReportAccountLine[];
     total_liabilities: string;
     equity: ReportAccountLine[];
+    /** The business year that holds `as_of`, such as "Jul 2026 to Jun 2027". */
+    year_label: string;
     retained_earnings?: string;
     current_period_net_income?: string;
     total_equity: string;

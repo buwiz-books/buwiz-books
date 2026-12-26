@@ -146,6 +146,7 @@ export interface ComboboxBaseProps {
     id?: string;
     ariaLabel?: string;
     ariaLabelledBy?: string;
+    ariaDescribedBy?: string;
     showClear?: boolean;
     clearLabel?: string;
     onClear?: () => void;
@@ -172,6 +173,7 @@ export function ComboboxBase({
     id,
     ariaLabel,
     ariaLabelledBy,
+    ariaDescribedBy,
     showClear = false,
     clearLabel = 'Clear selection',
     onClear,
@@ -495,6 +497,7 @@ export function ComboboxBase({
                     aria-labelledby={
                         ariaLabel ? undefined : ariaLabelledBy ? `${ariaLabelledBy} ${valueId}` : undefined
                     }
+                    aria-describedby={ariaDescribedBy}
                     title={triggerTitle}
                     style={showClearControl ? { paddingRight: '3rem' } : undefined}
                     onClick={() => !disabled && setOpen((previous) => !previous)}

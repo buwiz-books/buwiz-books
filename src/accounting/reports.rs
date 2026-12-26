@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
 
+use crate::accounting::business_year::{business_year, period_label, year_start_month};
 use crate::accounting::ledger_read::JournalRef;
 use laravel::db;
 use laravel::numeric::Decimal;
@@ -31,12 +32,6 @@ pub fn mtd_range_in_timezone(now: Timestamp, tz_name: &str) -> (Date, Date) {
     let today = date_in_timezone(now, tz_name);
     let first_of_month = Date::new(today.year(), today.month(), 1).unwrap_or(today);
     (first_of_month, today)
-}
-
-/// First day of the fiscal year that holds `date`, for fiscal years that start in `start_month` (1 to 12).
-fn fiscal_year_start(date: Date, start_month: i16) -> laravel::Result<Date> {
-    let year = date.year() - i16::from(i16::from(date.month()) < start_month);
-    Ok(Date::new(year, i8::try_from(start_month)?, 1)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,9 +306,11 @@ pub struct BalanceSheetReport {
     pub assets: Vec<AccountAmountRow>,
     pub liabilities: Vec<AccountAmountRow>,
     pub equity: Vec<AccountAmountRow>,
-    /// Profit of the fiscal years before the one that holds `as_of`.
+    /// The business year that holds `as_of`, such as "Jul 2026 to Jun 2027".
+    pub year_label: String,
+    /// Profit of the years before that one.
     pub retained_earnings: Decimal,
-    /// Profit from the first day of that fiscal year up to `as_of`.
+    /// Profit from the first day of that year up to `as_of`.
     pub current_earnings: Decimal,
     pub total_assets: Decimal,
     pub total_liabilities: Decimal,
@@ -851,11 +848,8 @@ impl ReportService {
             earlier_net_credit: Decimal,
         }
 
-        let start_month: i16 = db::query!("SELECT fiscal_year_start_month FROM workspaces WHERE id = {workspace_id}")
-            .scalar()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
-        let fiscal_start = fiscal_year_start(as_of, start_month)?;
+        let start_month = year_start_month(workspace_id).await?;
+        let (year_start, year_end) = business_year(as_of, start_month);
 
         let raw_rows: Vec<BalanceRow> = db::query!(
             "SELECT a.id AS account_id,
@@ -865,7 +859,7 @@ impl ReportService {
                     a.subtype,
                     COALESCE(SUM(jl.debit), 0) AS total_debit,
                     COALESCE(SUM(jl.credit), 0) AS total_credit,
-                    COALESCE(SUM(jl.credit - jl.debit) FILTER (WHERE jh.entry_date < {fiscal_start}), 0)
+                    COALESCE(SUM(jl.credit - jl.debit) FILTER (WHERE jh.entry_date < {year_start}), 0)
                         AS earlier_net_credit
              FROM accounts a
              INNER JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
@@ -948,6 +942,7 @@ impl ReportService {
             assets,
             liabilities,
             equity,
+            year_label: period_label(year_start, year_end, start_month),
             retained_earnings,
             current_earnings,
             total_assets,

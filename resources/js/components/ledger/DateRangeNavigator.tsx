@@ -13,7 +13,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { SmartDateFilter } from '@/components/smart-date-filter/SmartDateFilter';
 import type { DateRangeValue } from '@/components/smart-date-filter/types';
 import { useMediaQueryLive } from '@/hooks/useBreakpoint';
+import { useBusinessCalendar } from '@/hooks/useBusinessCalendar';
 import { useEscapeKeyWithRestore } from '@/hooks/useOverlayBehavior';
+import {
+    businessQuarter,
+    businessYearFrom,
+    businessYearNumber,
+    monthEnd,
+    monthStart,
+    periodLabel,
+    shortMonth,
+    type DateRange,
+} from '@/lib/businessYear';
 
 interface DateRangeNavigatorProps {
     dateFrom: string;
@@ -41,57 +52,38 @@ interface PeriodTab {
     isClosed: boolean;
 }
 
-const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** The months or quarters of the business year that holds `date`, or the years around it. */
+export function buildPeriodTabs(
+    granularity: PeriodGranularity,
+    date: string,
+    startMonth: number,
+    closedDate: string | null,
+): PeriodTab[] {
+    const year = businessYearNumber(date, startMonth);
+    const { from: yearStart } = businessYearFrom(year, startMonth);
+    const tab = (id: string, { from, to }: DateRange, label = periodLabel(from, to, startMonth)): PeriodTab => ({
+        id,
+        label,
+        from,
+        to,
+        isClosed: Boolean(closedDate && to <= closedDate),
+    });
 
-function pad2(n: number): string {
-    return String(n).padStart(2, '0');
-}
-
-function lastDayOfMonth(year: number, monthIndex0: number): number {
-    return new Date(year, monthIndex0 + 1, 0).getDate();
-}
-
-function buildPeriodTabs(granularity: PeriodGranularity, anchorYear: number, closedDate: string | null): PeriodTab[] {
     if (granularity === 'month') {
-        return MONTH_LABELS.map((m, idx) => {
-            const from = `${anchorYear}-${pad2(idx + 1)}-01`;
-            const to = `${anchorYear}-${pad2(idx + 1)}-${pad2(lastDayOfMonth(anchorYear, idx))}`;
-            return {
-                id: `${anchorYear}-${pad2(idx + 1)}`,
-                label: m,
-                from,
-                to,
-                isClosed: Boolean(closedDate && to <= closedDate),
-            };
+        return Array.from({ length: 12 }, (_, i) => {
+            const from = monthStart(yearStart, i);
+            // The year stands where it starts, so that the row of tabs stays short.
+            const showYear = startMonth !== 1 && (i === 0 || from.slice(5, 7) === '01');
+            const label = showYear ? `${shortMonth(from)} ${from.slice(0, 4)}` : shortMonth(from);
+            return tab(from.slice(0, 7), { from, to: monthEnd(from) }, label);
         });
     }
     if (granularity === 'quarter') {
-        return [0, 1, 2, 3].map((q) => {
-            const startM = q * 3;
-            const endM = startM + 2;
-            const from = `${anchorYear}-${pad2(startM + 1)}-01`;
-            const to = `${anchorYear}-${pad2(endM + 1)}-${pad2(lastDayOfMonth(anchorYear, endM))}`;
-            return {
-                id: `${anchorYear}-Q${q + 1}`,
-                label: `Q${q + 1} ${anchorYear}`,
-                from,
-                to,
-                isClosed: Boolean(closedDate && to <= closedDate),
-            };
-        });
+        return [0, 1, 2, 3].map((q) =>
+            tab(`${year}-Q${q + 1}`, businessQuarter(monthStart(yearStart, q * 3), startMonth)),
+        );
     }
-    const years = [anchorYear - 2, anchorYear - 1, anchorYear, anchorYear + 1];
-    return years.map((y) => {
-        const from = `${y}-01-01`;
-        const to = `${y}-12-31`;
-        return {
-            id: `${y}`,
-            label: `${y}`,
-            from,
-            to,
-            isClosed: Boolean(closedDate && to <= closedDate),
-        };
-    });
+    return [year - 2, year - 1, year, year + 1].map((y) => tab(String(y), businessYearFrom(y, startMonth)));
 }
 
 export default function DateRangeNavigator({
@@ -121,14 +113,11 @@ export default function DateRangeNavigator({
     useEscapeKeyWithRestore(splitMenuOpen, () => setSplitMenuOpen(false));
     useEscapeKeyWithRestore(moreMenuOpen, () => setMoreMenuOpen(false));
 
-    const anchorYear = useMemo(() => {
-        const parsed = Number((dateFrom || '').slice(0, 4));
-        return Number.isFinite(parsed) && parsed > 1990 ? parsed : new Date().getFullYear();
-    }, [dateFrom]);
-
+    const { today, startMonth } = useBusinessCalendar();
+    const anchor = dateFrom > '1991' ? dateFrom : today;
     const tabs = useMemo(
-        () => buildPeriodTabs(granularity, anchorYear, closedDate),
-        [granularity, anchorYear, closedDate],
+        () => buildPeriodTabs(granularity, anchor, startMonth, closedDate),
+        [granularity, anchor, startMonth, closedDate],
     );
 
     useEffect(() => {
@@ -211,7 +200,7 @@ export default function DateRangeNavigator({
                             key={tab.id}
                             type="button"
                             onClick={() => onDateChange(tab.from, tab.to)}
-                            ref={isActive ? activePeriodTabRef : undefined}
+                            ref={tab.from <= dateFrom && dateFrom <= tab.to ? activePeriodTabRef : undefined}
                             data-testid={`period-tab-${tab.id}`}
                             title={tab.isClosed ? `${tab.label} (Closed)` : `${tab.label} (Open)`}
                             className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
