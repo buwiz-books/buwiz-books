@@ -13,6 +13,8 @@ use crate::statement_reading::extraction::money_digits;
 
 /// An entry that is older than this is not matched automatically. A person can still choose it.
 pub const AUTO_MATCH_DAYS: i64 = 90;
+/// How many entries a line of a tie shows. The others are still in the list of open entries.
+const MAX_TIED_SUGGESTIONS: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct LedgerCandidate {
@@ -156,51 +158,9 @@ fn clean_ref(s: Option<&str>) -> Option<String> {
     if norm.len() >= 3 { Some(norm) } else { None }
 }
 
-/// Lines and entries that wait for a person to choose, in groups that share a choice.
-#[derive(Default)]
-struct Ties(Vec<Tie>);
-
-#[derive(Default)]
-struct Tie {
-    lines: HashSet<Uuid>,
-    entries: HashSet<Uuid>,
-}
-
-impl Ties {
-    fn contains(&self, id: Uuid) -> bool {
-        self.0
-            .iter()
-            .any(|tie| tie.lines.contains(&id) || tie.entries.contains(&id))
-    }
-
-    /// Whether the choice can leave this line and this entry over for each other. A tie of one line and two entries
-    /// leaves an entry over, but its line gets one of them.
-    fn can_pair(&self, line: Uuid, entry: Uuid) -> bool {
-        self.0.iter().all(|tie| {
-            (!tie.lines.contains(&line) || tie.lines.len() > tie.entries.len())
-                && (!tie.entries.contains(&entry) || tie.entries.len() > tie.lines.len())
-        })
-    }
-
-    /// Joins the groups of the line and of the entry.
-    fn add(&mut self, line: Uuid, entry: Uuid) {
-        let mut joined = Tie::default();
-        self.0.retain_mut(|tie| {
-            let touched = tie.lines.contains(&line) || tie.entries.contains(&entry);
-            if touched {
-                joined.lines.extend(tie.lines.drain());
-                joined.entries.extend(tie.entries.drain());
-            }
-            !touched
-        });
-        joined.lines.insert(line);
-        joined.entries.insert(entry);
-        self.0.push(joined);
-    }
-}
-
-/// Pairs each statement line with the best entry. Of candidates that fit equally well all are returned, marked as tied.
-/// A choice can leave a line or an entry over for its next best match, so that match is tied too.
+/// Pairs each statement line with the best entry. Candidates that fit equally well are returned together, marked as tied.
+/// A choice among them can change what is left for every other line and entry that fits one of them, so those are tied
+/// too. No tied pair is matched automatically.
 pub fn compute_match_suggestions(
     currency_code: &str,
     statement_lines: &[StatementLine],
@@ -364,7 +324,9 @@ pub fn compute_match_suggestions(
     });
 
     let mut settled: HashSet<Uuid> = HashSet::new();
-    let mut ties = Ties::default();
+    let mut waiting: HashSet<Uuid> = HashSet::new();
+    // For each line of a tie, how many entries it shows and whether one of them was free of other ties.
+    let mut shown: HashMap<Uuid, (usize, bool)> = HashMap::new();
     let mut selected = Vec::new();
 
     for equals in candidates.chunk_by(|a, b| a.full_score == b.full_score) {
@@ -372,26 +334,45 @@ pub fn compute_match_suggestions(
             .iter()
             .map(|cand| &cand.suggestion)
             .filter(|s| !settled.contains(&s.statement_line_id) && !settled.contains(&s.journal_line_id))
-            .filter(|s| ties.can_pair(s.statement_line_id, s.journal_line_id))
             .collect();
         let mut uses: HashMap<Uuid, usize> = HashMap::new();
         for id in open.iter().flat_map(|s| [s.statement_line_id, s.journal_line_id]) {
             *uses.entry(id).or_insert(0) += 1;
         }
+        let waited_before = waiting.clone();
+        let shown_before = shown.clone();
         for suggestion in open {
             let (line, entry) = (suggestion.statement_line_id, suggestion.journal_line_id);
-            let mut suggestion = suggestion.clone();
-            if [line, entry].iter().any(|id| uses[id] > 1 || ties.contains(*id)) {
-                ties.add(line, entry);
-                suggestion.tied = true;
-                suggestion.exact_match = false;
-                suggestion.reasons.push(MatchSuggestionReason {
-                    code: "tied",
-                    label: "Another match fits as well".to_string(),
-                });
-            } else {
+            if [line, entry]
+                .iter()
+                .all(|id| uses[id] == 1 && !waited_before.contains(id))
+            {
                 settled.extend([line, entry]);
+                selected.push(suggestion.clone());
+                continue;
             }
+            waiting.extend([line, entry]);
+
+            if shown_before
+                .get(&line)
+                .is_some_and(|(_, has_free_entry)| *has_free_entry)
+            {
+                continue;
+            }
+            let entry_is_free = !waited_before.contains(&entry);
+            let (count, has_free_entry) = shown.entry(line).or_default();
+            if *count >= MAX_TIED_SUGGESTIONS && (*has_free_entry || !entry_is_free) {
+                continue;
+            }
+            *count += 1;
+            *has_free_entry |= entry_is_free;
+            let mut suggestion = suggestion.clone();
+            suggestion.tied = true;
+            suggestion.exact_match = false;
+            suggestion.reasons.push(MatchSuggestionReason {
+                code: "tied",
+                label: "Another match fits as well".to_string(),
+            });
             selected.push(suggestion);
         }
     }

@@ -240,6 +240,8 @@ fn a_currency_is_read_from_its_code_or_from_a_sign_that_only_it_has() {
         ("PHP - Philippine Peso", "PHP"),
         ("USD (US Dollar)", "USD"),
         ("USD $", "USD"),
+        ("US$", "USD"),
+        ("Php (Philippine Peso)", "PHP"),
         ("ALL AMOUNTS IN PHP", "PHP"),
         ("₱", "PHP"),
         ("€", "EUR"),
@@ -257,9 +259,21 @@ fn a_currency_is_read_from_its_code_or_from_a_sign_that_only_it_has() {
 
 #[test]
 fn an_unclear_currency_is_left_to_the_person() {
-    for printed in ["$", "US Dollar", "Philippine Peso", "XXX", "PHP / USD"] {
+    for printed in [
+        "$",
+        "AUS$",
+        "US Dollar",
+        "Philippine Peso",
+        "XXX",
+        "PHP / USD",
+        "€ / ₱",
+        "$ / ₱",
+        "PHP / $",
+        "₱ / USD",
+    ] {
         let result = read_currency(&[Some(printed)]);
         assert_eq!(result.account.currency_code, None, "{printed}");
+        assert_eq!(result.account.financial_account_id, None, "{printed}");
         assert_eq!(result.confidence, Confidence::Medium, "{printed}");
         assert!(result.has_failed_error_check(), "{printed}");
         assert!(

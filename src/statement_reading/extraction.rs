@@ -387,7 +387,10 @@ pub fn assemble_with_text_lines(
         return extraction;
     }
 
-    match_account(&mut extraction.account, accounts);
+    // With an unclear currency the person chooses the account.
+    if extraction.account.currency_code.is_some() || printed_currency(pages).is_none() {
+        match_account(&mut extraction.account, accounts);
+    }
     let mut lines = lines;
     let text_evidence = snap_text_layer_boxes(&mut lines, text_lines);
     let has_text_layer = !text_lines.is_empty();
@@ -426,37 +429,40 @@ fn printed_currency(pages: &[PageInput]) -> Option<String> {
         .find_map(|reading| clean(reading.currency_code.as_deref()))
 }
 
-/// The currency that the text names: by its ISO code, also with other words around it, or by a sign that only one
-/// currency has. A name or a sign like "$" fits several, so it gives none.
+/// Signs that only one currency has.
+const CURRENCY_SIGNS: [(char, &str); 6] = [
+    ('₱', "PHP"),
+    ('€', "EUR"),
+    ('₹', "INR"),
+    ('₩', "KRW"),
+    ('₫', "VND"),
+    ('฿', "THB"),
+];
+
+/// The currency that the text names: by its ISO code, also with other words around it, by "US$", or by a sign that only
+/// one currency has. A name, a sign like "$" or two currencies give none.
 fn currency_code_in(printed: &str) -> Option<String> {
     if let Ok(code) = normalize_currency(printed) {
         return Some(code);
     }
-    let mut codes: Vec<String> = printed
-        .split(|c: char| !c.is_alphabetic())
+    let words = printed
+        .split(|c: char| !c.is_alphabetic() && c != '$')
         // These codes are English words too.
         .filter(|word| !matches!(*word, "ALL" | "TOP" | "TRY"))
-        .filter(|word| word.chars().all(char::is_uppercase))
-        .filter_map(|word| normalize_currency(word).ok())
-        .collect();
-    codes.dedup();
-    if !codes.is_empty() {
-        return codes.pop().filter(|_| codes.is_empty());
-    }
-    printed.chars().find_map(|sign| {
-        Some(
-            match sign {
-                '₱' => "PHP",
-                '€' => "EUR",
-                '₹' => "INR",
-                '₩' => "KRW",
-                '₫' => "VND",
-                '฿' => "THB",
-                _ => return None,
-            }
-            .to_string(),
-        )
-    })
+        .filter(|word| *word == "Php" || !word.chars().any(char::is_lowercase))
+        .map(|word| if word == "US$" { "USD" } else { word })
+        .filter_map(|word| normalize_currency(word).ok());
+    let signs = CURRENCY_SIGNS
+        .iter()
+        .filter(|(sign, _)| printed.contains(*sign))
+        .map(|(_, code)| code.to_string());
+    let named: HashSet<String> = words.chain(signs).collect();
+    let mut named = named.into_iter();
+    let code = named.next().filter(|_| named.next().is_none())?;
+
+    // Beside a currency that has its own sign, one of these is a second currency.
+    let other_sign = printed.contains(['$', '£', '¥']) && CURRENCY_SIGNS.iter().any(|(_, own)| *own == code);
+    (!other_sign).then_some(code)
 }
 
 fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Date)>) {
