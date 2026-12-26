@@ -17,9 +17,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 const account = { id: 'fa-1', name: 'Operating account' } as FinancialAccountOption;
 
-async function upload(answer: Response, shown = 'Choose another file') {
+async function upload(answer: Response, shown = 'Choose another file', accounts = [account]) {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer));
-    const card = mount(<SmartStatementUploadCard slug="acme" financialAccounts={[account]} />);
+    const card = mount(<SmartStatementUploadCard slug="acme" financialAccounts={accounts} />);
     const pick = card.find((props) => props.type === 'file').onChange as (event: unknown) => void;
     pick({ target: { files: [new File(['statement'], 'november.pdf')], value: '' } });
     await vi.waitFor(() => expect(card.text()).toContain(shown));
@@ -89,4 +89,52 @@ it('opens the manual form with one line when reading by AI is turned off', async
     );
     expect(card.find((props) => props.id === 'smart-upload-account')).toBeTruthy();
     expect(card.text()).not.toContain('Automatic extraction');
+});
+
+function readStatement(checkPassed: boolean) {
+    const check = { name: 'balance_equation', passed: checkPassed, severity: 'error', detail: null };
+    return Response.json({
+        extraction_id: 'read-1',
+        confidence: 'medium',
+        reasons: [],
+        extraction: {
+            status: 'completed',
+            confidence: 'medium',
+            classification: { is_statement: true, document_type: 'bank_statement', score: 0.9 },
+            account: { currency_code: 'USD', financial_account_id: 'fa-usd' },
+            period: { start: '2026-11-01', end: '2026-11-30', derived_from_lines: false },
+            balances: { opening: '100.00', closing: '200.00', total_credits: null, total_debits: null },
+            pages: [],
+            lines: [],
+            checks: [check],
+            reasons: [],
+        },
+    });
+}
+
+const accountsInTwoCurrencies = [
+    { id: 'fa-usd', name: 'Dollar account', currency_code: 'USD' },
+    { id: 'fa-php', name: 'Peso account', currency_code: 'PHP' },
+] as FinancialAccountOption[];
+
+it('turns auto-match off when a check of the statement failed', async () => {
+    const note = 'Auto-match is off because a check of this statement failed.';
+    const failed = await upload(readStatement(false), 'Confirm extraction', accountsInTwoCurrencies);
+    expect(failed.text()).toContain(note);
+    expect(failed.text()).not.toContain('Confirm extraction & auto-match');
+
+    const passed = await upload(readStatement(true), 'Confirm extraction', accountsInTwoCurrencies);
+    expect(passed.text()).toContain('Confirm extraction & auto-match');
+    expect(passed.text()).not.toContain(note);
+});
+
+it('does not import a statement into an account in another currency', async () => {
+    const card = await upload(readStatement(true), 'Confirm extraction', accountsInTwoCurrencies);
+    const sentence = 'This statement is in USD, but Peso account is in PHP. Choose an account in USD.';
+    expect(card.text()).not.toContain(sentence);
+
+    card.change('smart-upload-account', 'fa-php');
+    expect(card.text()).toContain(sentence);
+    const { find } = card;
+    expect(find((props) => 'disabled' in props && String(props.className).includes('rounded-xl')).disabled).toBe(true);
 });

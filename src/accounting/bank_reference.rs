@@ -324,10 +324,12 @@ struct ReferenceHeaderRow {
     entry_date: Date,
     transaction_type: String,
     status: String,
+    reference: String,
 }
 
 #[derive(Debug, FromRow)]
 struct BankLineRow {
+    journal_header_id: Uuid,
     account_id: Uuid,
     debit: Decimal,
     credit: Decimal,
@@ -336,11 +338,30 @@ struct BankLineRow {
     is_financial_account: bool,
 }
 
-/// Finds an active non-void journal carrying the same strong canonical bank
-/// reference. Reversed originals and reversal entries are not active economic
-/// representations; replacement journals remain eligible. The SQL normalization
-/// expression is only a candidate filter; canonical normalization and strong/weak
-/// classification remain owned by Rust.
+/// One bank row to compare by its strong canonical reference. `amount` has no sign.
+#[derive(Debug, Clone)]
+pub struct BankReferenceCandidate {
+    pub entry_date: Date,
+    pub amount: Decimal,
+    pub is_inflow: bool,
+    pub strong_reference: String,
+}
+
+impl BankReferenceCandidate {
+    /// What differs from another bank row or entry of the same account.
+    pub fn mismatched_fields(&self, entry_date: Date, amount: &Decimal, is_inflow: bool) -> Vec<&'static str> {
+        [
+            ("amount", self.amount != *amount),
+            ("date", self.entry_date != entry_date),
+            ("direction", self.is_inflow != is_inflow),
+        ]
+        .into_iter()
+        .filter_map(|(field, differs)| differs.then_some(field))
+        .collect()
+    }
+}
+
+/// [`find_bank_reference_matches`] for one row.
 pub async fn find_bank_reference_match(
     workspace_id: Uuid,
     bank_account_id: Uuid,
@@ -349,26 +370,51 @@ pub async fn find_bank_reference_match(
     is_inflow: bool,
     strong_reference: &str,
 ) -> laravel::Result<BankReferenceMatch> {
+    let candidate = BankReferenceCandidate {
+        entry_date,
+        amount,
+        is_inflow,
+        strong_reference: strong_reference.to_string(),
+    };
+    let found = find_bank_reference_matches(workspace_id, bank_account_id, &[Some(candidate)]).await?;
+    Ok(found.into_iter().next().unwrap_or(BankReferenceMatch::None))
+}
+
+/// Finds for each row an active non-void journal carrying the same strong canonical bank
+/// reference. Reversed originals and reversal entries are not active economic
+/// representations; replacement journals remain eligible. The SQL normalization
+/// expression is only a candidate filter; canonical normalization and strong/weak
+/// classification remain owned by Rust.
+pub async fn find_bank_reference_matches(
+    workspace_id: Uuid,
+    bank_account_id: Uuid,
+    rows: &[Option<BankReferenceCandidate>],
+) -> laravel::Result<Vec<BankReferenceMatch>> {
+    let references: BTreeSet<&str> = rows.iter().flatten().map(|row| row.strong_reference.as_str()).collect();
+    if references.is_empty() {
+        return Ok(vec![BankReferenceMatch::None; rows.len()]);
+    }
+    let references = serde_json::to_string(&references)?;
     let headers: Vec<ReferenceHeaderRow> = db::query!(
-        "SELECT id, entry_number, entry_date, transaction_type, status
+        "SELECT id, entry_number, entry_date, transaction_type, status, reference
          FROM journal_headers
          WHERE workspace_id = {workspace_id}
            AND status <> 'void'
            AND reversed_by_journal_id IS NULL
            AND reverses_journal_id IS NULL
            AND reference IS NOT NULL
-           AND lower(regexp_replace(reference, '[^A-Za-z0-9]', '', 'g')) = {strong_reference}
+           AND lower(regexp_replace(reference, '[^A-Za-z0-9]', '', 'g'))
+               IN (SELECT jsonb_array_elements_text({references}::jsonb))
          ORDER BY created_at ASC, entry_number ASC, id ASC"
     )
     .select_as()
     .await?;
 
-    let mut first_conflict: Option<(BankReferenceExisting, Vec<&'static str>)> = None;
-
-    for header in headers {
-        let journal_header_id = header.id;
-        let lines: Vec<BankLineRow> = db::query!(
-            "SELECT jl.account_id, jl.debit, jl.credit, a.account_type, a.subtype,
+    let mut lines: HashMap<Uuid, Vec<BankLineRow>> = HashMap::new();
+    if !headers.is_empty() {
+        let header_ids: Vec<Uuid> = headers.iter().map(|header| header.id).collect();
+        let found: Vec<BankLineRow> = db::query!(
+            "SELECT jl.journal_header_id, jl.account_id, jl.debit, jl.credit, a.account_type, a.subtype,
                     EXISTS (
                         SELECT 1 FROM financial_accounts fa
                         WHERE fa.workspace_id = jl.workspace_id AND fa.account_id = jl.account_id
@@ -376,12 +422,45 @@ pub async fn find_bank_reference_match(
              FROM journal_lines jl
              INNER JOIN accounts a ON a.id = jl.account_id AND a.workspace_id = jl.workspace_id
              WHERE jl.workspace_id = {workspace_id}
-               AND jl.journal_header_id = {journal_header_id}
+               AND jl.journal_header_id IN ({...header_ids})
              ORDER BY jl.line_number ASC"
         )
         .select_as()
         .await?;
+        for line in found {
+            lines.entry(line.journal_header_id).or_default().push(line);
+        }
+    }
 
+    let mut by_reference: HashMap<String, Vec<&ReferenceHeaderRow>> = HashMap::new();
+    for header in &headers {
+        by_reference
+            .entry(normalize_bank_reference(&header.reference))
+            .or_default()
+            .push(header);
+    }
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let Some(row) = row else {
+                return BankReferenceMatch::None;
+            };
+            let headers = by_reference.get(&row.strong_reference).map_or(&[][..], Vec::as_slice);
+            match_reference(bank_account_id, row, headers, &lines)
+        })
+        .collect())
+}
+
+fn match_reference(
+    bank_account_id: Uuid,
+    row: &BankReferenceCandidate,
+    headers: &[&ReferenceHeaderRow],
+    lines: &HashMap<Uuid, Vec<BankLineRow>>,
+) -> BankReferenceMatch {
+    let mut first_conflict = None;
+
+    for header in headers {
+        let lines = lines.get(&header.id).map_or(&[][..], Vec::as_slice);
         let existing = BankReferenceExisting {
             journal_id: header.id,
             entry_number: header.entry_number.clone(),
@@ -397,42 +476,24 @@ pub async fn find_bank_reference_match(
             continue;
         }
 
-        let mismatches = if bank_lines.len() != 1 {
-            vec!["account"]
+        let mismatched_fields = if let [line] = bank_lines.as_slice() {
+            let is_inflow = line.debit > Decimal::from(0);
+            let amount = if is_inflow { &line.debit } else { &line.credit };
+            row.mismatched_fields(header.entry_date, amount, is_inflow)
         } else {
-            let line = bank_lines[0];
-            let existing_is_inflow = line.debit > Decimal::from(0);
-            let existing_amount = if existing_is_inflow {
-                line.debit.clone()
-            } else {
-                line.credit.clone()
-            };
-            let mut mismatches = Vec::new();
-            if existing_amount != amount {
-                mismatches.push("amount");
-            }
-            if header.entry_date != entry_date {
-                mismatches.push("date");
-            }
-            if existing_is_inflow != is_inflow {
-                mismatches.push("direction");
-            }
-            mismatches
+            vec!["account"]
         };
 
-        if mismatches.is_empty() {
-            return Ok(BankReferenceMatch::Duplicate(existing));
+        if mismatched_fields.is_empty() {
+            return BankReferenceMatch::Duplicate(existing);
         }
         if first_conflict.is_none() {
-            first_conflict = Some((existing, mismatches));
+            first_conflict = Some(BankReferenceMatch::Conflict {
+                existing,
+                mismatched_fields,
+            });
         }
     }
 
-    Ok(match first_conflict {
-        Some((existing, mismatched_fields)) => BankReferenceMatch::Conflict {
-            existing,
-            mismatched_fields,
-        },
-        None => BankReferenceMatch::None,
-    })
+    first_conflict.unwrap_or(BankReferenceMatch::None)
 }

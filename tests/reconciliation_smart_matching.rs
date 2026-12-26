@@ -1020,3 +1020,247 @@ async fn smart_upload_detects_account_month_balance_and_commits_safely(app: Appl
     assert_eq!(uj["detected_month"], 11);
     assert_eq!(uj["statement_ending_balance"], "12500.00");
 }
+
+struct November {
+    slug: &'static str,
+    owner: User,
+    reconciliation_id: Uuid,
+    entry_lines: Vec<Uuid>,
+    statement_lines: Vec<Uuid>,
+}
+
+/// A reconciliation of November 2026 with these deposits in the books and on the statement: date, text and reference,
+/// each of 700.00.
+async fn november(
+    app: &Application,
+    slug: &'static str,
+    entries: &[(&str, &str, Option<&str>)],
+    lines: &[(&str, &str, Option<&str>)],
+) -> November {
+    let owner = create_user(&format!("{slug}@example.com"), "November Owner").await;
+    let ws_id = create_workspace(app, &owner, "November Co", slug).await;
+    let owner_id = owner.id as i64;
+    let owned = |rows: &[(&str, &str, Option<&str>)]| -> Vec<(Date, String, Option<String>)> {
+        rows.iter()
+            .map(|(date, text, reference)| (dt(date), text.to_string(), reference.map(str::to_string)))
+            .collect()
+    };
+    let (entries, lines) = (owned(entries), owned(lines));
+    let (reconciliation_id, entry_lines, statement_lines) =
+        with_workspace_context(ws_id, Some(owner_id), WorkspaceRole::Owner, async move |_ctx| {
+            let account = async |number: &'static str| -> laravel::Result<Uuid> {
+                Ok(
+                    db::query!("SELECT id FROM accounts WHERE workspace_id = {ws_id} AND account_number = {number}")
+                        .scalar()
+                        .await?
+                        .expect("account"),
+                )
+            };
+            let (bank, revenue) = (account("10200").await?, account("40100").await?);
+            let fa = FinancialAccountService::create(
+                ws_id,
+                CreateFinancialAccountInput {
+                    account_id: bank,
+                    name: "Operating account".to_string(),
+                    institution_name: None,
+                    account_mask: None,
+                    account_kind: "bank".to_string(),
+                    currency_code: None,
+                },
+            )
+            .await?;
+            let mut entry_lines = Vec::new();
+            for (entry_date, description, reference) in entries {
+                let line = |account_id, debit: &str, credit: &str| JournalLineInput {
+                    account_id,
+                    description: None,
+                    debit: d(debit),
+                    credit: d(credit),
+                    party_id: None,
+                    tax_code_id: None,
+                    dimension_id: None,
+                };
+                let input = CreateJournalInput {
+                    entry_date,
+                    transaction_type: TransactionKind::Journal,
+                    description,
+                    reference,
+                    currency_code: "PHP".into(),
+                    exchange_rate: None,
+                    party_id: None,
+                    idempotency_key: None,
+                    lines: vec![line(bank, "700.00", "0"), line(revenue, "0", "700.00")],
+                };
+                let entry = JournalService::create_journal(ws_id, "PHP", owner_id, input, true).await?;
+                entry_lines.push(entry.lines[0].id);
+            }
+            let rec = ReconciliationService::create(
+                ws_id,
+                CreateReconciliationInput {
+                    financial_account_id: fa.id,
+                    statement_start_date: dt("2026-11-01"),
+                    statement_end_date: dt("2026-11-30"),
+                    beginning_balance: Some(d("0")),
+                    statement_ending_balance: d("700.00"),
+                },
+            )
+            .await?;
+            let lines = lines
+                .into_iter()
+                .map(|(transaction_date, description, reference)| StatementLineInput {
+                    transaction_date,
+                    description,
+                    reference,
+                    amount: d("700.00"),
+                    external_id: None,
+                    bbox: None,
+                    page: None,
+                })
+                .collect();
+            let lines = ReconciliationService::add_statement_lines(ws_id, rec.id, lines).await?;
+            Ok((rec.id, entry_lines, lines.iter().map(|line| line.id).collect()))
+        })
+        .await
+        .expect("november fixture");
+    November {
+        slug,
+        owner,
+        reconciliation_id,
+        entry_lines,
+        statement_lines,
+    }
+}
+
+impl November {
+    async fn show(&self, app: &Application) -> Value {
+        app.get(format!("/w/{}/reconciliations/{}", self.slug, self.reconciliation_id))
+            .acting_as(&self.owner)
+            .await
+            .json()
+    }
+
+    async fn auto_match(&self, app: &Application, payload: Value) -> Value {
+        let response = app
+            .post(format!(
+                "/w/{}/reconciliations/{}/auto-match",
+                self.slug, self.reconciliation_id
+            ))
+            .acting_as(&self.owner)
+            .json(payload)
+            .await;
+        response.assert_status(200);
+        response.json()
+    }
+}
+
+#[laravel::test]
+async fn a_line_with_two_equal_entries_is_left_to_the_person(app: Application) {
+    let deposit = ("2026-11-05", "Client deposit", None);
+    let november = november(
+        &app,
+        "two-equal-entries",
+        &[deposit, deposit, ("2026-11-20", "Rent received", None)],
+        &[deposit, ("2026-11-20", "Rent received", None)],
+    )
+    .await;
+
+    let shown = november.show(&app).await;
+    let suggestions = shown["match_suggestions"].as_array().unwrap();
+    let mut for_deposit: Vec<Uuid> = suggestions
+        .iter()
+        .filter(|s| s["statement_line_id"] == json!(november.statement_lines[0]))
+        .map(|s| {
+            assert_eq!(s["tied"], true);
+            assert_eq!(s["exact_match"], false);
+            let reasons = s["reasons"].as_array().unwrap();
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason["label"] == "Another match fits as well")
+            );
+            serde_json::from_value(s["journal_line_id"].clone()).unwrap()
+        })
+        .collect();
+    for_deposit.sort();
+    let mut both = november.entry_lines[..2].to_vec();
+    both.sort();
+    assert_eq!(for_deposit, both);
+
+    for min_confidence in ["exact", "high"] {
+        november
+            .auto_match(&app, json!({ "min_confidence": min_confidence }))
+            .await;
+    }
+    let matches = november.show(&app).await["matches"].clone();
+    assert_eq!(matches.as_array().unwrap().len(), 1);
+    assert_eq!(matches[0]["journal_line_id"], json!(november.entry_lines[2]));
+}
+
+#[laravel::test]
+async fn an_entry_that_two_equal_lines_fit_is_left_to_the_person(app: Application) {
+    let deposit = ("2026-11-05", "Client deposit", None);
+    let november = november(&app, "two-equal-lines", &[deposit], &[deposit, deposit]).await;
+    assert_eq!(november.auto_match(&app, json!({})).await["matched_count"], 0);
+}
+
+#[laravel::test]
+async fn an_old_entry_is_not_matched_automatically(app: Application) {
+    let november = november(
+        &app,
+        "old-entry",
+        &[
+            ("2026-06-30", "Client cheque alpha", Some("CHEQUE-7781")),
+            ("2026-09-15", "Client cheque beta", Some("CHEQUE-9942")),
+        ],
+        &[
+            ("2026-11-05", "Client cheque alpha", Some("CHEQUE-7781")),
+            ("2026-11-05", "Client cheque beta", Some("CHEQUE-9942")),
+        ],
+    )
+    .await;
+    let matched = november.auto_match(&app, json!({ "min_confidence": "high" })).await;
+    assert_eq!(matched["matched_count"], 1);
+    assert_eq!(matched["matches"][0]["journal_line_id"], json!(november.entry_lines[1]));
+
+    let shown = november.show(&app).await;
+    let left = &shown["match_suggestions"][0];
+    assert_eq!(left["journal_line_id"], json!(november.entry_lines[0]));
+    assert_eq!(left["confidence"], "medium");
+}
+
+#[laravel::test]
+async fn a_match_keeps_whether_a_person_or_the_app_made_it(app: Application) {
+    let rows = [
+        ("2026-11-05", "Client deposit", None),
+        ("2026-11-15", "Rent received", None),
+        ("2026-11-25", "Grant received", None),
+    ];
+    let november = november(&app, "match-source", &rows, &rows).await;
+    let (statement, entries) = (&november.statement_lines, &november.entry_lines);
+
+    let by_hand = app
+        .post(format!(
+            "/w/{}/reconciliations/{}/statement-lines/{}/match",
+            november.slug, november.reconciliation_id, statement[0]
+        ))
+        .acting_as(&november.owner)
+        .json(json!({ "journal_line_ids": [entries[0]] }))
+        .await;
+    assert_eq!(by_hand.status(), 200, "{}", by_hand.text());
+    let chosen = json!({ "pairs": [{ "statement_line_id": statement[1], "journal_line_id": entries[1] }] });
+    november.auto_match(&app, chosen).await;
+    november.auto_match(&app, json!({})).await;
+
+    let shown = november.show(&app).await;
+    let source = |line: Uuid| {
+        shown["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|found| found["statement_line_id"] == json!(line))
+            .map(|found| found["match_source"].clone())
+    };
+    assert_eq!(source(statement[0]), Some(json!("person")));
+    assert_eq!(source(statement[1]), Some(json!("person")));
+    assert_eq!(source(statement[2]), Some(json!("automatic")));
+}

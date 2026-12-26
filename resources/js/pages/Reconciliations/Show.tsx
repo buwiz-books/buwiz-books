@@ -392,7 +392,11 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     const serverSuggestionByStatementLineId = useMemo(() => {
         const map = new Map<string, MatchSuggestion>();
         for (const s of serverMatchSuggestions) {
-            if (!matchedStatementIds.has(s.statement_line_id) && !matchedLedgerIds.has(s.journal_line_id)) {
+            if (
+                !map.has(s.statement_line_id) &&
+                !matchedStatementIds.has(s.statement_line_id) &&
+                !matchedLedgerIds.has(s.journal_line_id)
+            ) {
                 map.set(s.statement_line_id, s);
             }
         }

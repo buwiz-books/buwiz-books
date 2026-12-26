@@ -50,6 +50,10 @@ function formatExtractionLineConfidence(confidence: number): string {
     return `${Math.round(percent)}%`;
 }
 
+function hasFailedCheck(extraction: StatementExtraction): boolean {
+    return extraction.checks.some((check) => !check.passed && check.severity === 'error');
+}
+
 export default function SmartStatementUploadCard({
     slug,
     financialAccounts,
@@ -132,6 +136,7 @@ export default function SmartStatementUploadCard({
     };
 
     const applyExtractionPrefill = (extraction: StatementExtraction, baseProbe: SmartUploadProbeResult) => {
+        setAutoMatch(!hasFailedCheck(extraction));
         setAccountId(
             extraction.account.financial_account_id ??
                 baseProbe.detected_financial_account_id ??
@@ -213,6 +218,7 @@ export default function SmartStatementUploadCard({
         setProbeErrorKind(null);
         setPdfRuntimeManualMessage(null);
         setAccountId('');
+        setAutoMatch(true);
         setStartDate('');
         setEndDate('');
         setEndingBalance('');
@@ -248,6 +254,7 @@ export default function SmartStatementUploadCard({
         setProbeErrorKind(null);
         setPdfRuntimeManualMessage(null);
         if (!preserveCurrentReview) {
+            setAutoMatch(true);
             setAccountId('');
             setStartDate('');
             setEndDate('');
@@ -619,7 +626,17 @@ export default function SmartStatementUploadCard({
         setConfirmReplaceStatement(false);
     };
 
+    const statementCurrency = useExtractionCommit ? extractionDetail?.account.currency_code : null;
+    const chosenAccount = financialAccounts.find((fa) => fa.id === accountId);
+    const currencyMismatch =
+        statementCurrency &&
+        chosenAccount &&
+        chosenAccount.currency_code.toUpperCase() !== statementCurrency.toUpperCase()
+            ? `This statement is in ${statementCurrency}, but ${chosenAccount.name} is in ${chosenAccount.currency_code}. Choose an account in ${statementCurrency}.`
+            : null;
+
     const commitDisabled =
+        Boolean(currencyMismatch) ||
         committing ||
         probing ||
         extractionBlockingCommit ||
@@ -1256,6 +1273,15 @@ export default function SmartStatementUploadCard({
                         </div>
                     )}
 
+                    {showReviewForm && currencyMismatch && (
+                        <div
+                            role="alert"
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+                        >
+                            {currencyMismatch}
+                        </div>
+                    )}
+
                     {showReviewForm && willReplaceExistingDocument && overlappingRecon && (
                         <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                             <p className="font-medium">
@@ -1299,6 +1325,14 @@ export default function SmartStatementUploadCard({
                                         ? 'Auto-match exact suggestions after confirming extraction'
                                         : 'Auto-match exact suggestions on upload'}
                                 </label>
+                                {useExtractionCommit &&
+                                    !autoMatch &&
+                                    extractionDetail &&
+                                    hasFailedCheck(extractionDetail) && (
+                                        <span className="text-xs text-amber-700 dark:text-amber-300">
+                                            Auto-match is off because a check of this statement failed.
+                                        </span>
+                                    )}
                                 {isCompletedConflict && (
                                     <span className="text-xs font-medium text-rose-600 dark:text-rose-400">
                                         This period is already finalized — reopen it first or choose another period.

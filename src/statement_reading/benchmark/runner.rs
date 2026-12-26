@@ -14,17 +14,20 @@ use sha2::{Digest, Sha256};
 use tokio::fs;
 use tokio::sync::OnceCell;
 
-use super::fixture::{BenchmarkFixture, BenchmarkManifest, StatementTruth, validate_manifest};
+use super::fixture::{BenchmarkDocumentClass, BenchmarkFixture, BenchmarkManifest, StatementTruth, validate_manifest};
 use super::scorer::{
     BenchmarkOutput, BenchmarkScore, OUTPUT_SCHEMA_VERSION, OutputDisposition, OutputTransactionRow, SCORER_VERSION,
     score_output,
 };
 use crate::ai::errors::AiError;
 use crate::ai::providers::{self, ProviderReply, ProviderTarget};
-use crate::ai::{AiMessage, AiRequest};
+use crate::ai::{AiMessage, AiRequest, parse_json};
 use crate::models::AiProviderKind;
+use crate::statement_reading::extraction::{
+    DocumentType, ExtractionStatus, PROMPT_VERSION, PageInput, PageReading, StatementExtraction, assemble,
+};
 use crate::statement_reading::pdf::{PreparedPdf, prepare_pdf};
-use crate::statement_reading::{NormalizedImage, normalize_image};
+use crate::statement_reading::{NormalizedImage, normalize_image, page_request};
 
 pub const BENCHMARK_RUN_SCHEMA_VERSION: u32 = 1;
 pub const BENCHMARK_PROMPT_VERSION: &str = "benchmark-extraction-v1";
@@ -36,14 +39,24 @@ pub enum BenchmarkInputMode {
     DirectPdf,
     RenderedPng,
     TextAssistedRendered,
+    /// Asks and reads the pages the way a statement upload does: same prompt, schema, token limit and assembly.
+    Production,
 }
 
 impl BenchmarkInputMode {
+    fn prompt_version(self) -> &'static str {
+        match self {
+            Self::Production => PROMPT_VERSION,
+            Self::DirectPdf | Self::RenderedPng | Self::TextAssistedRendered => BENCHMARK_PROMPT_VERSION,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DirectPdf => "direct_pdf",
             Self::RenderedPng => "rendered_png",
             Self::TextAssistedRendered => "text_assisted_rendered",
+            Self::Production => "production",
         }
     }
 }
@@ -833,7 +846,7 @@ fn telemetry_record(
         provider_kind: provider.kind.as_str().to_string(),
         model_id: provider.model_id.clone(),
         input_mode,
-        prompt_version: BENCHMARK_PROMPT_VERSION.to_string(),
+        prompt_version: input_mode.prompt_version().to_string(),
         scorer_version: SCORER_VERSION,
         output_schema_version: OUTPUT_SCHEMA_VERSION,
         repetition,
@@ -884,6 +897,7 @@ async fn execute_provider(
         BenchmarkInputMode::DirectPdf => execute_direct_pdf(fixture, artifact, provider).await,
         BenchmarkInputMode::RenderedPng => execute_rendered(fixture, artifact, provider, false).await,
         BenchmarkInputMode::TextAssistedRendered => execute_rendered(fixture, artifact, provider, true).await,
+        BenchmarkInputMode::Production => execute_production(fixture, artifact, provider).await,
     }
 }
 
@@ -904,14 +918,16 @@ async fn execute_direct_pdf(
             fixture.page_count
         ))
         .file(&artifact.filename, Some(artifact.mime.clone()), artifact.bytes.clone());
-    let call = call_structured(provider, request).await.map_err(|error| {
-        let mut usage = error.usage;
-        usage.input_pages = fixture.page_count.saturating_mul(usage.attempts);
-        BenchmarkExecutionError::Ai {
-            error: error.error,
-            usage,
-        }
-    })?;
+    let call = call_structured(provider, request, parse_provider_document)
+        .await
+        .map_err(|error| {
+            let mut usage = error.usage;
+            usage.input_pages = fixture.page_count.saturating_mul(usage.attempts);
+            BenchmarkExecutionError::Ai {
+                error: error.error,
+                usage,
+            }
+        })?;
     let schema_valid = call.output.is_some();
     let parsed_line_count = call.output.as_ref().map_or(0, |document| document.rows.len());
     let output = call
@@ -958,22 +974,7 @@ async fn execute_rendered(
             ));
         }
         request = request.image("image/png", page.png.clone());
-        let call = match call_structured(provider, request).await {
-            Ok(call) => call,
-            Err(error) => {
-                let mut failed_usage = error.usage;
-                failed_usage.input_pages = failed_usage.attempts;
-                usage.merge(failed_usage);
-                return Err(BenchmarkExecutionError::Ai {
-                    error: error.error,
-                    usage,
-                });
-            }
-        };
-        let mut call_usage = call.usage;
-        call_usage.input_pages = call_usage.attempts;
-        usage.merge(call_usage);
-        match call.output {
+        match call_page(provider, request, parse_provider_document, &mut usage).await? {
             Some(document) => documents.push(document),
             None => {
                 schema_valid = false;
@@ -995,6 +996,118 @@ async fn execute_rendered(
         preparation_renderer_name: prepared.renderer_name,
         preparation_renderer_version: prepared.renderer_version,
     })
+}
+
+async fn execute_production(
+    fixture: &BenchmarkFixture,
+    artifact: &BenchmarkArtifact,
+    provider: &BenchmarkProvider,
+) -> Result<ProviderExecution, BenchmarkExecutionError> {
+    let prepared = prepare_rendered_input(artifact)
+        .await
+        .map_err(|_| BenchmarkExecutionError::InputPreparation)?;
+    let page_count = prepared.pages.len() as i32;
+    let mut pages = Vec::new();
+    let mut schema_valid = true;
+    let mut usage = UsageAccumulator::new();
+
+    for (index, page) in (0..).zip(&prepared.pages) {
+        let request = page_request(page, index, page_count);
+        let Some(reading) = call_page(provider, request, parse_json::<PageReading>, &mut usage).await? else {
+            schema_valid = false;
+            break;
+        };
+        let not_statement = !reading.is_statement;
+        pages.push(PageInput {
+            index,
+            width: page.width as i32,
+            height: page.height as i32,
+            reading: Some(reading),
+        });
+        if index == 0 && not_statement {
+            break;
+        }
+    }
+
+    let output = schema_valid.then(|| production_output(fixture, assemble(&pages, &[], |_, _| None)));
+    Ok(ProviderExecution {
+        parsed_line_count: output.as_ref().map_or(0, |output| output.rows.len()),
+        output,
+        schema_valid,
+        usage,
+        merge_conflict_count: 0,
+        preparation_renderer_name: prepared.renderer_name,
+        preparation_renderer_version: prepared.renderer_version,
+    })
+}
+
+fn production_output(fixture: &BenchmarkFixture, extraction: StatementExtraction) -> BenchmarkOutput {
+    let accepted = extraction.status == ExtractionStatus::Completed;
+    let printed_period = Some(extraction.period).filter(|period| !period.derived_from_lines);
+    let (period_start, period_end) = printed_period.map_or((None, None), |period| (period.start, period.end));
+    BenchmarkOutput {
+        output_schema_version: OUTPUT_SCHEMA_VERSION,
+        scorer_version: SCORER_VERSION,
+        schema_valid: true,
+        document_class: extraction
+            .classification
+            .document_type
+            .map(|kind| benchmark_class(kind, fixture.document_class)),
+        disposition: if accepted {
+            OutputDisposition::Accepted
+        } else {
+            OutputDisposition::Rejected
+        },
+        evidence_space: Some(fixture.evidence_space.clone()),
+        statement: accepted.then_some(StatementTruth {
+            institution_name: extraction.account.institution_name,
+            account_name: extraction.account.account_name,
+            account_mask_last4: extraction.account.account_mask_last4,
+            currency_code: extraction.account.currency_code,
+            period_start: period_start.map(|date| date.to_string()),
+            period_end: period_end.map(|date| date.to_string()),
+            opening_balance: extraction.balances.opening,
+            closing_balance: extraction.balances.closing,
+            total_credits: extraction.balances.total_credits,
+            total_debits: extraction.balances.total_debits,
+        }),
+        rows: extraction
+            .lines
+            .into_iter()
+            .map(|line| OutputTransactionRow {
+                page: u32::try_from(line.page + 1).ok(),
+                transaction_date: Some(line.transaction_date.to_string()),
+                description: Some(line.description),
+                reference: line.reference,
+                signed_amount: Some(line.amount),
+                running_balance: line.running_balance,
+                bbox: line.bbox,
+            })
+            .collect(),
+    }
+}
+
+/// Production knows fewer kinds of documents than the corpus. A kind that covers the expected class counts as that class.
+fn benchmark_class(kind: DocumentType, expected: BenchmarkDocumentClass) -> BenchmarkDocumentClass {
+    use BenchmarkDocumentClass as Class;
+    let covered: &[Class] = match kind {
+        DocumentType::BankStatement => &[Class::BankStatement],
+        DocumentType::CreditCardStatement => &[Class::CreditCardStatement],
+        DocumentType::Screenshot => &[Class::SpreadsheetScreenshot],
+        DocumentType::TableOrChart => &[
+            Class::CsvLikeTable,
+            Class::NonFinancialChart,
+            Class::SpreadsheetScreenshot,
+        ],
+        DocumentType::Invoice => &[Class::Invoice],
+        DocumentType::Receipt => &[Class::Receipt],
+        DocumentType::Other => &[Class::Other, Class::BlankDocument],
+    };
+    if covered.contains(&expected) {
+        expected
+    } else {
+        covered[0]
+    }
 }
 
 async fn poppler_version() -> Option<String> {
@@ -1068,15 +1181,32 @@ async fn prepare_rendered_input(artifact: &BenchmarkArtifact) -> laravel::Result
     }
 }
 
-struct StructuredCall {
-    output: Option<ProviderDocumentOutput>,
+struct StructuredCall<T> {
+    output: Option<T>,
     usage: UsageAccumulator,
 }
 
-async fn call_structured(
+/// Reads one page and adds its usage, also when the call fails.
+async fn call_page<T>(
     provider: &BenchmarkProvider,
     request: AiRequest,
-) -> Result<StructuredCall, StructuredCallError> {
+    parse: impl Fn(&str) -> Option<T>,
+    usage: &mut UsageAccumulator,
+) -> Result<Option<T>, BenchmarkExecutionError> {
+    let (result, mut page_usage) = match call_structured(provider, request, parse).await {
+        Ok(call) => (Ok(call.output), call.usage),
+        Err(error) => (Err(error.error), error.usage),
+    };
+    page_usage.input_pages = page_usage.attempts;
+    usage.merge(page_usage);
+    result.map_err(|error| BenchmarkExecutionError::Ai { error, usage: *usage })
+}
+
+async fn call_structured<T>(
+    provider: &BenchmarkProvider,
+    request: AiRequest,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<StructuredCall<T>, StructuredCallError> {
     let target = provider.target();
     let mut usage = UsageAccumulator::new();
 
@@ -1088,7 +1218,7 @@ async fn call_structured(
         }
     };
     usage.record_reply(&first);
-    if let Some(output) = parse_provider_document(&first.text) {
+    if let Some(output) = parse(&first.text) {
         return Ok(StructuredCall {
             output: Some(output),
             usage,
@@ -1108,7 +1238,7 @@ async fn call_structured(
     };
     usage.record_reply(&second);
     Ok(StructuredCall {
-        output: parse_provider_document(&second.text),
+        output: parse(&second.text),
         usage,
     })
 }
@@ -1439,7 +1569,9 @@ fn artifact_kind(bytes: &[u8]) -> Option<(BenchmarkArtifactKind, &'static str)> 
 fn input_mode_possible(mode: BenchmarkInputMode, kind: BenchmarkArtifactKind) -> bool {
     match mode {
         BenchmarkInputMode::DirectPdf => kind == BenchmarkArtifactKind::Pdf,
-        BenchmarkInputMode::RenderedPng | BenchmarkInputMode::TextAssistedRendered => true,
+        BenchmarkInputMode::RenderedPng | BenchmarkInputMode::TextAssistedRendered | BenchmarkInputMode::Production => {
+            true
+        }
     }
 }
 

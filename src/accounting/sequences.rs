@@ -4,6 +4,26 @@ use laravel::str::{self, Uuid};
 pub struct NumberSequenceService;
 
 impl NumberSequenceService {
+    /// Locks these sequences in the order of their keys, without taking a number.
+    pub(crate) async fn lock_sequences<const N: usize>(
+        workspace_id: Uuid,
+        mut sequences: [(&str, &str); N],
+    ) -> laravel::Result<()> {
+        sequences.sort_unstable();
+        for (sequence_key, default_prefix) in sequences {
+            let id = str::uuid();
+            db::query!(
+                "INSERT INTO number_sequences (id, workspace_id, sequence_key, prefix, next_number, padding)
+                 VALUES ({id}, {workspace_id}, {sequence_key}, {default_prefix}, 1, 6)
+                 ON CONFLICT (workspace_id, sequence_key)
+                 DO UPDATE SET next_number = number_sequences.next_number"
+            )
+            .statement()
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Atomically allocates the next formatted entry number for `(workspace_id, sequence_key)`.
     pub async fn next_number(workspace_id: Uuid, sequence_key: &str, default_prefix: &str) -> laravel::Result<String> {
         #[derive(laravel::db::FromRow)]

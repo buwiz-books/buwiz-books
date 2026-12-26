@@ -162,7 +162,7 @@ Never a signal on the vision path: **the filename**. It can only be shown as a h
 - **Account:** auto-selected only when `account_mask_last4` matches exactly one workspace `financial_accounts.account_mask`, or institution + name match uniquely using the existing scoring in `detect_statement_metadata`. Ties or no match leave it `null` with "Select account".
 - **Period:** taken from the statement header. If it is missing, derive it from min/max line dates only when they fall inside one calendar month, and mark it `medium`.
 - **Balances:** `opening` and `closing` are required for `high`.
-- **Currency:** must equal the matched account's `currency_code`, otherwise the check `currency_mismatch` fails as an error.
+- **Currency:** must equal the `currency_code` of the chosen account when the statement names one. Otherwise the upload card says so and the commit is refused with `422`.
 
 ### 4.3 Arithmetic checks (exact `Decimal`)
 
@@ -188,7 +188,7 @@ Never a signal on the vision path: **the filename**. It can only be shown as a h
 | Level | Requires | UI behaviour |
 |---|---|---|
 | `high` | statement score ≥ 0.85, unique account match, period found, `balance_equation` passes, no error checks, ≥ 95% of lines with valid boxes | Card pre-fills everything; commit runs exact auto-match |
-| `medium` | statement accepted, but one of account / period / balances missing, or `balance_equation` fails by any amount | Card pre-fills what it has, lists failed checks, requires the user to confirm fields; auto-match default off |
+| `medium` | statement accepted, but one of account / period / balances missing, or `balance_equation` fails by any amount | Card pre-fills what it has, lists failed checks, requires the user to confirm fields; auto-match default off when a check failed with an error |
 | `low` | statement accepted but no lines or most boxes invalid | Card offers "Create reconciliation without lines" (manual or CSV), as today |
 | `none` | extraction disabled, failed or timed out | Today's manual flow, unchanged |
 

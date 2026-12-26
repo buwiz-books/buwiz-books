@@ -121,10 +121,17 @@ export function StatementLinesList({
                                         ) : withVoidedEntry.has(line.id) ? (
                                             <VoidedEntryBadge />
                                         ) : match ? (
-                                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
-                                                <CheckCircle2 className="h-3 w-3" />
-                                                Matched
-                                            </span>
+                                            <>
+                                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
+                                                    <CheckCircle2 className="h-3 w-3" />
+                                                    Matched
+                                                </span>
+                                                {match.match_source === 'automatic' && (
+                                                    <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                                        Automatic
+                                                    </span>
+                                                )}
+                                            </>
                                         ) : isSelected && !readOnly ? (
                                             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-app-header-teal)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--color-app-header-teal)]">
                                                 <Link2 className="h-3 w-3" />

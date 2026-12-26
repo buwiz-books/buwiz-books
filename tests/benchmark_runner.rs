@@ -8,6 +8,8 @@ use app::statement_reading::benchmark::runner::{
     BenchmarkInputMode, BenchmarkProvider, BenchmarkRunConfig, load_corpus, run_benchmark,
 };
 use app::statement_reading::benchmark::scorer::OutputDisposition;
+use app::statement_reading::extraction::PROMPT_VERSION;
+use app::statement_reading::page_schema;
 use laravel::foundation::Application;
 use laravel::http::client::{self, Request};
 use serde_json::{Value, json};
@@ -721,5 +723,76 @@ async fn successful_output_with_missing_usage_stops_cost_unknown_run(app: Applic
     assert!(!report.cost_accounting_complete);
     assert!(!report.complete);
     http.assert_sent_count(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_production_mode_sends_the_request_of_the_app_and_scores_its_reading(
+    app: Application,
+) -> laravel::Result<()> {
+    let _pdf_permit = PDF_TEST_LOCK.lock().await;
+    let _app = app;
+    let truth = fixture("PDF-BD-003").await;
+    let statement = truth.statement.as_ref().expect("a statement fixture");
+    let page = |number: u32| {
+        let header = |value: &Option<String>| value.clone().filter(|_| number == 1);
+        json!({
+            "document_type": "bank_statement",
+            "is_statement": true,
+            "statement_score": 0.97,
+            "institution_name": header(&statement.institution_name),
+            "account_name": header(&statement.account_name),
+            "account_mask_last4": header(&statement.account_mask_last4),
+            "currency_code": header(&statement.currency_code),
+            "period_start": header(&statement.period_start),
+            "period_end": header(&statement.period_end),
+            "opening_balance": header(&statement.opening_balance),
+            "closing_balance": header(&statement.closing_balance),
+            "total_credits": header(&statement.total_credits),
+            "total_debits": header(&statement.total_debits),
+            "lines": truth.rows.iter().filter(|row| row.page == number).map(|row| json!({
+                "transaction_date": row.transaction_date,
+                "description": row.description,
+                "reference": row.reference,
+                "amount": row.signed_amount,
+                "running_balance": row.running_balance,
+                "confidence": 0.95,
+                "bbox": row.bbox,
+            })).collect::<Vec<_>>(),
+        })
+        .to_string()
+    };
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(openai_reply(&page(1)))
+                .push(openai_reply(&page(2))),
+        )
+        .prevent_stray_requests();
+
+    let report = run_benchmark(&config("PDF-BD-003", provider(BenchmarkInputMode::Production), 1, 10.0)).await?;
+    let record = &report.telemetry[0];
+    assert_eq!(record.prompt_version, PROMPT_VERSION);
+    assert_eq!(record.parsed_line_count, truth.rows.len());
+    let metrics = record.metrics.as_ref().expect("the reading is scored");
+    assert!(metrics.document_classification_correct);
+    assert_eq!(metrics.line_recall, Some(1.0));
+    assert_eq!(metrics.fabrication_count, 0);
+    assert_eq!(metrics.exact_amount_accuracy, Some(1.0));
+    assert_eq!(metrics.exact_date_accuracy, Some(1.0));
+
+    http.assert_sent_count(2);
+    http.assert_sent(|request: &Request| {
+        let body = request.data();
+        let schema = &body["response_format"]["json_schema"];
+        let limit = body.get("max_tokens").or(body.get("max_completion_tokens"));
+        schema["name"] == "statement_page"
+            && schema["schema"] == page_schema()
+            && limit == Some(&json!(8000))
+            && body
+                .to_string()
+                .contains("You read one page of a document for an accounting app.")
+    });
     Ok(())
 }

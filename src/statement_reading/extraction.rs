@@ -249,6 +249,12 @@ pub struct Check {
 }
 
 impl StatementExtraction {
+    pub fn has_failed_error_check(&self) -> bool {
+        self.checks
+            .iter()
+            .any(|check| !check.passed && check.severity == Severity::Error)
+    }
+
     pub fn processing(pages: Vec<ExtractionPage>) -> Self {
         Self {
             status: ExtractionStatus::Processing,
@@ -947,10 +953,7 @@ fn score_confidence(extraction: &StatementExtraction) -> Confidence {
     if boxed * 2 < lines.len() {
         return Confidence::Low;
     }
-    let errors = extraction
-        .checks
-        .iter()
-        .any(|c| !c.passed && c.severity == Severity::Error);
+    let errors = extraction.has_failed_error_check();
     let high = extraction.classification.score >= HIGH_STATEMENT_SCORE
         && extraction.account.financial_account_id.is_some()
         && !extraction.period.derived_from_lines
