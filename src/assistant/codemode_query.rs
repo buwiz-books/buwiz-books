@@ -422,6 +422,7 @@ async fn filter_names(
     let account_ids = join_uuids(&filters.account_ids);
     let dimension_ids = join_uuids(&filters.dimension_ids);
     with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
+        super::limit_reads_in_context().await?;
         let accounts = db::query!(
             "SELECT left(name, 160) FROM accounts
              WHERE workspace_id = {workspace_id} AND id = ANY(string_to_array({account_ids}, ',')::uuid[])

@@ -14,6 +14,8 @@ pub struct DecisionImage {
 /// contract, while transport stays on Books' guarded HTTP client.
 #[derive(Clone, Debug)]
 pub struct DecisionRequest {
+    /// Our own wording of the questions, without the data in them. Its fingerprint is saved with the call.
+    pub prompt: Option<&'static str>,
     pub state: JsonContent,
     pub questions: Vec<(String, Question)>,
     pub images: Vec<DecisionImage>,
@@ -23,11 +25,17 @@ pub struct DecisionRequest {
 impl DecisionRequest {
     pub fn new(state: impl Into<JsonContent>) -> Self {
         Self {
+            prompt: None,
             state: state.into(),
             questions: Vec::new(),
             images: Vec::new(),
             timeout: Duration::from_secs(60),
         }
+    }
+
+    pub fn prompt(mut self, prompt: &'static str) -> Self {
+        self.prompt = Some(prompt);
+        self
     }
 
     pub fn question(mut self, name: impl Into<String>, question: Question) -> Self {

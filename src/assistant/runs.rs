@@ -516,8 +516,7 @@ pub async fn execute_run(workspace_id: Uuid, actor_id: i64, run_id: Uuid) -> lar
         "completed"
     };
     let final_child = if final_status == "completed" {
-        // Worker-issued scope refs live only in the worker process's in-memory store,
-        // so mark child-thread scopes expired immediately; reopening prompts a fresh read.
+        // A finished run keeps its cards, not its scopes. Reopening the child thread asks for a fresh read.
         let _ = with_workspace_context(workspace_id, Some(actor_id), role, async move |_| {
             db::query!(
                 "UPDATE assistant_turns

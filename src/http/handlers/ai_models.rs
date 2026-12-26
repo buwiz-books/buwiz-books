@@ -11,6 +11,8 @@ use crate::http::handlers::ai_connections::{AiResourceParam, find_connection, wi
 use crate::http::handlers::ai_settings::{AiAdmin, capability_list, parse_json, settings_payload};
 use crate::models::{AiModel, User};
 
+const MAX_MODELS: i64 = 100;
+
 #[derive(Deserialize)]
 struct StoreModelPayload {
     connection_id: Uuid,
@@ -38,7 +40,7 @@ struct ModelFields {
 }
 
 /// Keeps a field sent as `null` apart from one that was left out.
-fn sent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn sent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
 }
 
@@ -117,6 +119,15 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
             .await?;
             if existing.is_some() {
                 laravel::abort!(422, "That model is already added to this connection.");
+            }
+            let models: Option<i64> = db::query!("SELECT COUNT(*) FROM ai_models WHERE workspace_id = {ws_id}")
+                .scalar()
+                .await?;
+            if models.unwrap_or(0) >= MAX_MODELS {
+                laravel::abort!(
+                    422,
+                    "This workspace has {MAX_MODELS} AI models, which is the most it can have. Remove one first."
+                );
             }
             let CleanFields {
                 display_name,

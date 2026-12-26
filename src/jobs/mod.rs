@@ -259,6 +259,8 @@ impl ProcessInboundWebhookJob {
                 "provider": row.provider,
                 "external_event_id": row.external_event_id,
                 "event_type": row.event_type,
+                "started_by": "job",
+                "job": "process_inbound_webhook",
             });
             with_workspace_context(ws_id, None, WorkspaceRole::Owner, async move |_ctx| {
                 db::query!(

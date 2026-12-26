@@ -76,6 +76,7 @@ async fn fixture(app: &Application, slug: &str) -> laravel::Result<Fixture> {
 enum Pending {
     ModelDelete(Uuid),
     VisionUndeclared(Uuid),
+    KeyReplaced(Uuid),
     ModelInVisionDefault { connection_id: Uuid, model_id: Uuid },
 }
 
@@ -108,6 +109,13 @@ fn hold(
                                  SET capabilities = '[\"text\"]'::jsonb,
                                      verified_capabilities = verified_capabilities - 'vision'
                                  WHERE workspace_id = {ws_id} AND id = {model_id}"
+                            )
+                            .update()
+                            .await?;
+                        }
+                        Pending::KeyReplaced(connection_id) => {
+                            db::query!(
+                                "UPDATE ai_connections SET api_key_encrypted = 'another' WHERE id = {connection_id}"
                             )
                             .update()
                             .await?;
@@ -328,6 +336,74 @@ async fn a_verification_that_outlives_its_capability_leaves_no_badge(_app: Appli
                         .prevent_stray_requests();
                     let resp = app
                         .post(format!("/w/verification-outlived/ai/models/{model_id}/verifications"))
+                        .acting_as(&owner)
+                        .json(json!({ "capability": "vision" }))
+                        .await;
+                    Ok::<u16, laravel::Error>(resp.status().as_u16())
+                })
+                .await
+        });
+        wait_until_queued_behind_the_holder(&external_app).await?;
+        let _ = release.send(());
+        joined(holder.await)?;
+
+        assert_eq!(joined(verify.await)?, 200);
+        let verified: Option<String> = external_app
+            .scope(async move || {
+                db::query!("SELECT verified_capabilities::text FROM ai_models WHERE id = {model_id}")
+                    .scalar()
+                    .await
+            })
+            .await?;
+        assert_eq!(verified.as_deref(), Some("[]"));
+        Ok(())
+    }
+    .await;
+    drop(external_app);
+    external_database::drop_database(database).await?;
+    result
+}
+
+#[laravel::test]
+async fn a_verification_that_outlives_its_api_key_leaves_no_badge(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("ai_chain_locks").await?;
+    let result = async {
+        let fixture_app = external_app.clone();
+        let Fixture {
+            owner,
+ ws_id,
+ connection_id,
+ model_id,
+        } = external_app
+            .scope(async move || fixture(&fixture_app, "verification-old-key").await)
+            .await?;
+
+        let admin = AiAdmin {
+            ws_id,
+            user_id: owner.id as i64,
+            role: WorkspaceRole::Owner,
+        };
+        let (holder, made, release) = hold(external_app.clone(), admin, Pending::KeyReplaced(connection_id));
+        made.await
+            .map_err(|_| laravel::Error::msg("the key change never started"))?;
+
+        let verify_app = external_app.clone();
+        let verify = tokio::spawn(async move {
+            let app = verify_app.clone();
+            verify_app
+                .scope(async move || {
+                    let answer = r#"{"code":"K7P3Q","rows":[{"description":"Office rent","amount":"18,500.00"},{"description":"Internet bill","amount":"2,199.00"},{"description":"Client payment","amount":"45,000.00"}]}"#;
+                    let _http = client::fake()
+                        .with(
+                            "api.openai.com/v1/chat/completions",
+                            json!({
+                                "choices": [{ "message": { "content": answer }, "finish_reason": "stop" }],
+                                "usage": { "prompt_tokens": 12, "completion_tokens": 5 }
+                            }),
+                        )
+                        .prevent_stray_requests();
+                    let resp = app
+                        .post(format!("/w/verification-old-key/ai/models/{model_id}/verifications"))
                         .acting_as(&owner)
                         .json(json!({ "capability": "vision" }))
                         .await;

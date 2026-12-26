@@ -12,6 +12,8 @@ use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload};
 use crate::http::outbound::validate_outbound_url;
 use crate::models::{AiConnection, AiProviderKind, User, encrypt_api_key, mask_api_key};
 
+const MAX_CONNECTIONS: i64 = 20;
+
 #[derive(Deserialize)]
 pub struct AiResourceParam {
     #[allow(dead_code)]
@@ -132,6 +134,16 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
 
     let payload = admin
         .run(async move || {
+            let connections: Option<i64> =
+                db::query!("SELECT COUNT(*) FROM ai_connections WHERE workspace_id = {ws_id}")
+                    .scalar()
+                    .await?;
+            if connections.unwrap_or(0) >= MAX_CONNECTIONS {
+                laravel::abort!(
+                    422,
+                    "This workspace has {MAX_CONNECTIONS} AI connections, which is the most it can have. Remove one first."
+                );
+            }
             db::query!(
                 "INSERT INTO ai_connections
                      (id, workspace_id, kind, label, base_url, api_key_encrypted, key_mask, supports_json_schema, created_by)
@@ -181,7 +193,7 @@ pub async fn update(
                 }
                 _ => (connection.api_key_encrypted.clone(), connection.key_mask.clone(), false),
             };
-            let reset_status = key_replaced || endpoint_changed;
+            let needs_new_checks = key_replaced || endpoint_changed;
             let supports_json_schema = payload.supports_json_schema.unwrap_or(connection.supports_json_schema);
 
             db::query!(
@@ -191,13 +203,13 @@ pub async fn update(
                      api_key_encrypted = {encrypted},
                      key_mask = {mask},
                      supports_json_schema = {supports_json_schema},
-                     status = CASE WHEN {reset_status} THEN 'untested' ELSE status END,
+                     status = CASE WHEN {needs_new_checks} THEN 'untested' ELSE status END,
                      updated_at = now()
                  WHERE workspace_id = {ws_id} AND id = {id}"
             )
             .update()
             .await?;
-            if endpoint_changed {
+            if needs_new_checks {
                 db::query!(
                     "UPDATE ai_models SET verified_capabilities = '[]'::jsonb, updated_at = now()
                      WHERE workspace_id = {ws_id} AND connection_id = {id}"

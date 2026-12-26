@@ -171,6 +171,7 @@ const DATE_FORMATS = [
 const AI_STOPPED: Record<string, ReactNode> = {
     provider_auth:
         'The AI provider refused the API key. Suggestions come back when an admin saves a working key in the AI settings.',
+    ai_no_price: 'No AI model has a price yet. Suggestions come back when an admin adds the prices in the AI settings.',
     ai_unconfigured: (
         <>
             No AI model is set up for suggestions. <AiModelMissing />

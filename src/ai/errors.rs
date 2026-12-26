@@ -28,6 +28,12 @@ pub enum AiError {
     Unsupported,
     #[error("This workspace has used its AI budget for the month")]
     Budget,
+    #[error(
+        "This workspace has a money limit for AI, and no model for this has both token prices. Add them in the AI settings"
+    )]
+    NoPrice,
+    #[error("The AI cannot be called while a database transaction is open")]
+    InTransaction,
     #[error("The provider returned HTTP {0}")]
     Provider(u16),
 }
@@ -48,13 +54,18 @@ impl AiError {
             Self::Refused => "refused",
             Self::Unsupported => "unsupported",
             Self::Budget => "budget",
+            Self::NoPrice => "no_price",
+            Self::InTransaction => "in_transaction",
             Self::Provider(_) => "provider",
         }
     }
 
     /// Whether the next model in the fallback chain is worth trying.
     pub fn falls_back(&self) -> bool {
-        !matches!(self, Self::Unconfigured(_) | Self::TurnedOff | Self::Budget)
+        !matches!(
+            self,
+            Self::Unconfigured(_) | Self::TurnedOff | Self::Budget | Self::NoPrice | Self::InTransaction
+        )
     }
 
     pub(crate) fn from_status(status: u16) -> Self {

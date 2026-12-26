@@ -190,7 +190,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | tests/tax_summary.rs | exists | Three more tests, with entries made in plain SQL. |
 | tests/door_entries.rs, tests/action_tables.rs | new | The tests below. They stand outside the crate, so they make a 'system' entry with plain SQL: first a draft with its lines, then posted. |
 
-**Migration 1.** `ALTER TABLE journal_headers ADD COLUMN tax_day DATE`. No default, no fill of old rows. `CREATE INDEX idx_journal_headers_ws_tax_day ON journal_headers (workspace_id, (COALESCE(tax_day, entry_date)))`. Write two functions again. enforce_journal_header_immutability: tax_day never changes after posting. For a posted entry with source 'system' the only change is reversed_by_journal_id from empty to a value. enforce_journal_line_immutability: for a posted entry with source 'system' every UPDATE of a line is refused. Both raise with ERRCODE check_violation, as today.
+**Migration 1.** `ALTER TABLE journal_headers ADD COLUMN tax_day DATE`. No default, no fill of old rows. `CREATE INDEX idx_journal_headers_ws_tax_day ON journal_headers (workspace_id, (COALESCE(tax_day, entry_date)))`. Write two functions again. enforce_journal_header_immutability: tax_day never changes after posting. For a posted entry with source 'system' the only change is reversed_by_journal_id from empty to a value. enforce_journal_line_immutability: for a posted entry with source 'system' every UPDATE of a line is refused. Both raise with ERRCODE check_violation, as today. Start from the newest text of each function: the line function is in 2027_02_01_000045_keep_lines_in_their_entry.rs. It looks at the old and at the new entry of a line, and refuses a move when one of them is posted or void. Keep that. The balance function in the same file also looks at both entries. The links of journal_lines to the entry, account, person, tax code, department and place are double keys already.
 
 **Migration 2**
 
@@ -637,7 +637,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | database/migrations/2027_02_11_000001_add_daily_ai_limit.rs | new | See below. |
 | src/config/services.rs | exists | BOOKS_AI_SERVER_DAILY_LIMIT_USD, 5 when missing. BOOKS_ASSISTANT_CHAT for the old chat: missing means on in local and testing, off everywhere else. |
 | src/ai/usage.rs | exists | reserve takes an estimate and checks the day of the business and the day of the server. The lock of the business comes first, then one short lock for the server. finalize puts the real cost in. |
-| src/ai/errors.rs | exists | Three words more: daily_limit, server_limit, no_price. Text: "The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow." |
+| src/ai/errors.rs | exists | Two words more: daily_limit and server_limit. The word no_price is there already: with a monthly money limit, a model without both token prices is not called. Text of the two new ones: "The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow." |
 | src/ai/mod.rs | exists | The estimate: letters divided by 3, plus 5,000 for each picture, plus the longest answer. The reason is passed on. |
 | src/http/handlers/ai_model_verifications.rs, src/http/handlers/ai_settings.rs | exists | The estimate. The new field and "used today". |
 | src/http/handlers/assistant.rs, src/http/middleware/handle_inertia_requests.rs, resources/js/components/assistant/AssistantLayout.tsx | exists | The switch for the old chat. |
