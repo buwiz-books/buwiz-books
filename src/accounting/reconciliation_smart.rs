@@ -157,6 +157,7 @@ fn clean_ref(s: Option<&str>) -> Option<String> {
 }
 
 /// Pairs each statement line with the best entry. Of candidates that fit equally well all are returned, marked as tied.
+/// Until a person has chosen, a line or an entry of a tie can still go to its next best match, so that one is tied too.
 pub fn compute_match_suggestions(
     currency_code: &str,
     statement_lines: &[StatementLine],
@@ -319,25 +320,35 @@ pub fn compute_match_suggestions(
             .then_with(|| a.suggestion.journal_line_id.cmp(&b.suggestion.journal_line_id))
     });
 
-    let mut used_stmt: HashSet<Uuid> = HashSet::new();
-    let mut used_journal: HashSet<Uuid> = HashSet::new();
+    // Lines and entries that have their match, and those that wait for a person to choose.
+    let mut settled: HashSet<Uuid> = HashSet::new();
+    let mut waiting: HashSet<Uuid> = HashSet::new();
     let mut selected = Vec::new();
 
     for equals in candidates.chunk_by(|a, b| a.full_score == b.full_score) {
         let open: Vec<&MatchSuggestion> = equals
             .iter()
             .map(|cand| &cand.suggestion)
-            .filter(|s| !used_stmt.contains(&s.statement_line_id) && !used_journal.contains(&s.journal_line_id))
+            .filter(|s| {
+                let pair = [s.statement_line_id, s.journal_line_id];
+                !pair.iter().any(|id| settled.contains(id)) && !pair.iter().all(|id| waiting.contains(id))
+            })
             .collect();
+        let waited_before = waiting.clone();
         let mut uses: HashMap<Uuid, usize> = HashMap::new();
         for id in open.iter().flat_map(|s| [s.statement_line_id, s.journal_line_id]) {
             *uses.entry(id).or_insert(0) += 1;
         }
         for suggestion in open {
-            used_stmt.insert(suggestion.statement_line_id);
-            used_journal.insert(suggestion.journal_line_id);
+            let pair = [suggestion.statement_line_id, suggestion.journal_line_id];
+            let tied = pair.iter().any(|id| uses[id] > 1 || waited_before.contains(id));
+            if tied { &mut waiting } else { &mut settled }.extend(pair);
+            // A waiting line already shows its better matches.
+            if waited_before.contains(&suggestion.statement_line_id) {
+                continue;
+            }
             let mut suggestion = suggestion.clone();
-            if uses[&suggestion.statement_line_id] > 1 || uses[&suggestion.journal_line_id] > 1 {
+            if tied {
                 suggestion.tied = true;
                 suggestion.exact_match = false;
                 suggestion.reasons.push(MatchSuggestionReason {

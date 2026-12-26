@@ -9,7 +9,7 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::money::parse_strict_decimal;
+use crate::accounting::money::{normalize_currency, parse_strict_decimal};
 use crate::models::FinancialAccount;
 
 pub const PROMPT_VERSION: &str = "statement-v1";
@@ -429,7 +429,11 @@ fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Da
             .map(|mask| digits(&mask))
             .filter(|mask| mask.len() >= 4)
             .map(|mask| mask[mask.len() - 4..].to_string()),
-        currency_code: pick(|r| &r.currency_code).map(|code| code.to_uppercase()),
+        // A statement can print only a sign or a name. That does not say which currency it is, so it counts as not read.
+        currency_code: readings
+            .iter()
+            .filter_map(|reading| reading.currency_code.as_deref())
+            .find_map(|code| normalize_currency(code).ok()),
         financial_account_id: None,
         financial_account_name: None,
     };

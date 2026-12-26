@@ -222,6 +222,29 @@ fn an_account_in_another_currency_is_not_matched() {
 }
 
 #[test]
+fn a_currency_sign_or_name_counts_as_a_currency_that_was_not_read() {
+    for (printed, code) in [
+        ("₱", None),
+        ("Philippine Peso", None),
+        ("XXX", None),
+        (" php ", Some("PHP")),
+    ] {
+        let mut reading = november_page();
+        reading["currency_code"] = json!(printed);
+        let account = bpi_account();
+        let result = read(&[page(0, reading)], std::slice::from_ref(&account));
+
+        assert_eq!(result.account.currency_code.as_deref(), code, "{printed}");
+        assert_eq!(result.account.financial_account_id, Some(account.id), "{printed}");
+    }
+
+    let mut sign_only = november_page();
+    sign_only["currency_code"] = json!("₱");
+    let result = read(&[page(0, sign_only), page(1, november_page())], &[bpi_account()]);
+    assert_eq!(result.account.currency_code.as_deref(), Some("PHP"));
+}
+
+#[test]
 fn a_balance_that_does_not_add_up_drops_to_medium() {
     let mut reading = november_page();
     reading["closing_balance"] = json!("103,750.50");

@@ -65,7 +65,7 @@ export interface MatchSuggestion {
   - `low`: `score < 60`
 - `exact_match`: `true` when `exact_amount` holds, `|date_diff_days| <= 3`, and at least one corroborating signal (`exact_date`, `reference_match`, `party_match`, or `past_behavior`) is present.
 - The highest score is assigned first, and each statement line and each journal line is assigned once. The scores are compared before they are clamped.
-- When candidates with the same score share a statement line or a journal line, nobody picks one: all of them are returned with `tied: true`, `exact_match: false` and the reason `tied`, and the person chooses.
+- When candidates with the same score share a statement line or a journal line, nobody picks one: all of them are returned with `tied: true`, `exact_match: false` and the reason `tied`, and the person chooses. Until then, another line or entry whose next best candidate is part of the tie is returned with `tied: true` too, and does not go to a lower score by itself.
 
 ---
 
