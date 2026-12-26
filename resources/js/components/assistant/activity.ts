@@ -58,7 +58,7 @@ export function runnableOperations(payload: unknown, listed: TmpOperation[]) {
 }
 
 const amount = z.string().regex(/^-?\d{1,48}(?:\.\d{1,8})?$/);
-const journal = z.strictObject({ id: z.uuid(), number: z.string().min(1), date: z.iso.date() });
+const journal = z.strictObject({ id: z.uuid(), number: z.string().min(1).nullable(), date: z.iso.date() });
 const recordSchema = z.strictObject({ id: z.uuid(), label: z.string().min(1), detail: z.string() });
 const baseSlice = z.strictObject({
     from: z.iso.date(),
@@ -1126,7 +1126,6 @@ export const draftJournalReceiptSchema = z.strictObject({
     receipt_id: z.string().uuid(),
     review_id: z.string().uuid(),
     journal_id: z.string().uuid(),
-    entry_number: z.string(),
     posted_impact: z.string(),
     currency: z.string(),
     replayed: z.boolean(),
@@ -1143,7 +1142,6 @@ export const draftJournalDiscardPreviewSchema = z.strictObject({
     execution_status: z.enum(['disabled_pending_write_authorization', 'approval_required']),
     receipt_id: z.string().uuid(),
     journal_id: z.string().uuid(),
-    entry_number: z.string(),
     entry_date: z.string(),
     description: z.string(),
     posted_impact: z.literal('0.00'),

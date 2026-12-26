@@ -2961,6 +2961,7 @@ async fn post_materialized_journals(
                 .await
                 .map_err(journal_domain_error)?;
                 let reversal = result.reversal;
+                let entry_number = reversal.header.posted_number()?.to_string();
                 let original_planned = &planned[original_index];
                 let location_by_line_id = load_line_locations(workspace_id, &reversal.lines).await?;
                 let lines =
@@ -2970,7 +2971,7 @@ async fn post_materialized_journals(
                     PostedJournal {
                         planned_index: index,
                         journal_header_id: reversal.header.id,
-                        entry_number: reversal.header.entry_number,
+                        entry_number,
                         entry_date: reversal.header.entry_date,
                         status: reversal.header.status,
                         reverses_journal_id: reversal.header.reverses_journal_id,
@@ -3054,12 +3055,13 @@ async fn post_materialized_journals(
                         })
                     })
                     .collect::<laravel::Result<Vec<_>>>()?;
+                let entry_number = posted.header.posted_number()?.to_string();
                 posted_by_index.insert(
                     index,
                     PostedJournal {
                         planned_index: index,
                         journal_header_id: posted.header.id,
-                        entry_number: posted.header.entry_number,
+                        entry_number,
                         entry_date: posted.header.entry_date,
                         status: posted.header.status,
                         reverses_journal_id: posted.header.reverses_journal_id,

@@ -85,7 +85,7 @@ struct WorkspaceLockRow {
 #[derive(db::FromRow)]
 struct JournalReplayRow {
     status: String,
-    entry_number: String,
+    entry_number: Option<String>,
 }
 
 #[derive(db::FromRow)]
@@ -328,7 +328,6 @@ impl StagedBankImportCommitService {
                 if row.commit_source.as_deref() == Some(CommitSource::StagedBridge.as_str())
                     && row.commit_idempotency_key.as_deref() == Some(commit_key.as_str())
                     && row.committed_journal_status.is_some()
-                    && row.committed_entry_number.is_some()
                     && let Some(journal_id) = row.committed_journal_id
                 {
                     let prior_outcome = prior_replay_outcome(workspace_id, row.id)
@@ -349,7 +348,7 @@ impl StagedBankImportCommitService {
                             "staged bank-import commit replay journal linkage is missing",
                         ));
                     };
-                    if Some(journal.entry_number.as_str()) != row.committed_entry_number.as_deref() {
+                    if journal.entry_number != row.committed_entry_number {
                         return Err(laravel::Error::msg(
                             "staged bank-import commit replay journal entry number diverged",
                         ));
@@ -361,7 +360,7 @@ impl StagedBankImportCommitService {
                         replayed: true,
                         journal_id: Some(journal_id),
                         journal_status: Some(journal.status),
-                        entry_number: Some(journal.entry_number),
+                        entry_number: journal.entry_number,
                         error: None,
                     };
                     write_outcome_event(workspace_id, envelope_id, row.id, &result, None, actor).await?;
@@ -631,7 +630,8 @@ fn held_repeat(mut result: BankImportCommitRowResult, entry: &PossibleDuplicate)
         code: "possible_duplicate",
         message: format!(
             "{} ({}) is already in this bank account with the same date and amount. The row was not imported.",
-            entry.entry_number, entry.description
+            entry.entry_number.as_deref().unwrap_or("A draft"),
+            entry.description
         ),
         correction: "Open the existing entry. If this row is a different payment, confirm that and commit it again.",
         existing_journal_id: entry.journal_id,
@@ -643,7 +643,7 @@ fn held_repeat(mut result: BankImportCommitRowResult, entry: &PossibleDuplicate)
     result.mutated = false;
     result.outcome = BankImportRowOutcome::Conflict;
     result.journal_id = Some(entry.journal_id);
-    result.entry_number = Some(entry.entry_number.clone());
+    result.entry_number = entry.entry_number.clone();
     result.journal_status = Some(entry.status.clone());
     result.error = Some(details.message.clone());
     result.conflict = Some(details);
@@ -671,11 +671,9 @@ async fn write_service_outcome(
 
     match service_result.outcome {
         BankImportRowOutcome::Created | BankImportRowOutcome::AlreadyImported | BankImportRowOutcome::Duplicate => {
-            let (Some(journal_id), Some(status), Some(entry_number)) = (
-                service_result.journal_id,
-                service_result.journal_status.as_deref(),
-                service_result.entry_number.clone(),
-            ) else {
+            let (Some(journal_id), Some(status)) =
+                (service_result.journal_id, service_result.journal_status.as_deref())
+            else {
                 return Err(laravel::Error::msg(
                     "bank-import success outcome did not return journal linkage",
                 ));
@@ -701,7 +699,7 @@ async fn write_service_outcome(
                 CommitLinkage::Journal {
                     journal_id,
                     status,
-                    entry_number,
+                    entry_number: service_result.entry_number.clone(),
                     idempotency_key: Some(commit_key.to_string()),
                     source: CommitSource::StagedBridge,
                 },

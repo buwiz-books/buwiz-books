@@ -353,7 +353,8 @@ impl Resolver<'_> {
                 SELECT id,name,code,updated_at,concat_ws(' · ',code,CASE WHEN NOT is_active THEN 'Inactive' END)
                 FROM dimensions WHERE workspace_id={ws} AND dimension_type={source} AND {source} IN ('department','location')
                 UNION ALL
-                SELECT id,entry_number,NULL,updated_at,concat_ws(' · ',entry_date,status)
+                SELECT id,COALESCE(entry_number,'Draft'),CASE WHEN entry_number IS NULL THEN description END,
+                       updated_at,concat_ws(' · ',entry_date,status)
                 FROM journal_headers WHERE workspace_id={ws} AND {source}='journal'
             )
             SELECT id::text AS value, name AS label, detail, updated_at::text AS version

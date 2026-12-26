@@ -66,7 +66,7 @@ async fn financial_account_id(workspace_id: Uuid, currency: &str) -> laravel::Re
     Ok(id)
 }
 
-async fn draft_journal_id(workspace_id: Uuid, user_id: i64, entry_number: &str) -> laravel::Result<Uuid> {
+async fn draft_journal_id(workspace_id: Uuid, user_id: i64) -> laravel::Result<Uuid> {
     let cash_id = cash_account_id(workspace_id).await?;
     let revenue_id: Uuid = db::query!(
         "SELECT id FROM accounts
@@ -78,10 +78,10 @@ async fn draft_journal_id(workspace_id: Uuid, user_id: i64, entry_number: &str) 
     let header_id = str::uuid();
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status, description,
+             id, workspace_id, entry_date, transaction_type, status, description,
              currency_code, created_by
          )
-         VALUES ({header_id}, {workspace_id}, {entry_number}, DATE '2026-11-03', 'journal', 'draft',
+         VALUES ({header_id}, {workspace_id}, DATE '2026-11-03', 'journal', 'draft',
                  'ingestion linkage test', 'PHP', {user_id})"
     )
     .insert()
@@ -264,7 +264,7 @@ async fn ingestion_domain_enforces_lifecycle_validation_and_versioned_account_in
 ) -> laravel::Result<()> {
     let (ws_id, user_id) = setup_workspace("ingestion-domain", "PHP").await?;
     let fin_account_id = financial_account_id(ws_id, "PHP").await?;
-    let journal_id = draft_journal_id(ws_id, user_id, "JE-ING-1").await?;
+    let journal_id = draft_journal_id(ws_id, user_id).await?;
 
     let envelope = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
         IngestionService::create_envelope(envelope_input(ws_id, user_id, "one"), actor(user_id)).await
@@ -350,7 +350,7 @@ async fn ingestion_domain_enforces_lifecycle_validation_and_versioned_account_in
             CommitLinkage::Journal {
                 journal_id,
                 status: JournalCommitStatus::Draft,
-                entry_number: "JE-ING-1".into(),
+                entry_number: None,
                 idempotency_key: Some("commit-ing-1".into()),
                 source: CommitSource::StagedBridge,
             },
@@ -360,7 +360,7 @@ async fn ingestion_domain_enforces_lifecycle_validation_and_versioned_account_in
         .await?;
         db::query!(
             "UPDATE journal_headers
-             SET status = 'posted', posted_at = now(), posted_by = {user_id}
+             SET status = 'posted', entry_number = 'JE-ING-1', posted_at = now(), posted_by = {user_id}
              WHERE workspace_id = {ws_id} AND id = {journal_id}"
         )
         .update()
@@ -372,7 +372,7 @@ async fn ingestion_domain_enforces_lifecycle_validation_and_versioned_account_in
             CommitLinkage::Journal {
                 journal_id,
                 status: JournalCommitStatus::Posted,
-                entry_number: "JE-ING-1".into(),
+                entry_number: Some("JE-ING-1".into()),
                 idempotency_key: Some("commit-ing-1".into()),
                 source: CommitSource::StagedBridge,
             },
@@ -1011,7 +1011,7 @@ async fn commit_linkage_is_target_aware_mutually_exclusive_and_extraction_scoped
     _app: Application,
 ) -> laravel::Result<()> {
     let (ws_id, user_id) = setup_workspace("ingestion-linkage", "PHP").await?;
-    let journal_id = draft_journal_id(ws_id, user_id, "JE-TARGET-1").await?;
+    let journal_id = draft_journal_id(ws_id, user_id).await?;
     let (reconciliation_id, statement_line_id) = statement_line_ids(ws_id).await?;
 
     let ledger_envelope = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_ctx| {
@@ -1064,7 +1064,7 @@ async fn commit_linkage_is_target_aware_mutually_exclusive_and_extraction_scoped
             CommitLinkage::Journal {
                 journal_id,
                 status: JournalCommitStatus::Draft,
-                entry_number: "JE-TARGET-1".into(),
+                entry_number: None,
                 idempotency_key: None,
                 source: CommitSource::StagedBridge,
             },
@@ -1138,7 +1138,7 @@ async fn commit_linkage_is_target_aware_mutually_exclusive_and_extraction_scoped
             CommitLinkage::Journal {
                 journal_id,
                 status: JournalCommitStatus::Draft,
-                entry_number: "JE-TARGET-1".into(),
+                entry_number: None,
                 idempotency_key: None,
                 source: CommitSource::StagedBridge,
             },
@@ -1154,7 +1154,6 @@ async fn commit_linkage_is_target_aware_mutually_exclusive_and_extraction_scoped
         "UPDATE ingestion_items
          SET committed_journal_id = {journal_id},
              committed_journal_status = 'draft',
-             committed_entry_number = 'JE-TARGET-1',
              committed_statement_line_id = {statement_line_id},
              committed_reconciliation_id = {reconciliation_id}
          WHERE workspace_id = {ws_id} AND id = {reconciliation_item.id}"
@@ -1167,7 +1166,7 @@ async fn commit_linkage_is_target_aware_mutually_exclusive_and_extraction_scoped
     );
 
     let (other_ws, other_user) = setup_workspace("ingestion-linkage-other", "PHP").await?;
-    let other_journal_id = draft_journal_id(other_ws, other_user, "JE-TARGET-OTHER").await?;
+    let other_journal_id = draft_journal_id(other_ws, other_user).await?;
     let (other_reconciliation_id, other_statement_line_id) = statement_line_ids(other_ws).await?;
     // The linkage triggers refuse a row of another workspace first. Switch them off to reach the keys themselves.
     db::query!("ALTER TABLE ingestion_items DISABLE TRIGGER USER")

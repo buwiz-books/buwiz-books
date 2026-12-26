@@ -2322,9 +2322,9 @@ async fn workspace_migration_onboarding_requires_empty_production_ledger(app: Ap
     let (occupied_ws, occupied_user) = setup_workspace("migration-occupied-onboarding").await?;
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status, description, currency_code, created_by
+             id, workspace_id, entry_date, transaction_type, status, description, currency_code, created_by
          ) VALUES (
-             gen_random_uuid(), {occupied_ws}, 'MIGRATION-Q9-PROBE', DATE '2026-11-30', 'journal', 'draft',
+             gen_random_uuid(), {occupied_ws}, DATE '2026-11-30', 'journal', 'draft',
              'existing production ledger probe', 'PHP', {occupied_user}
          )"
     )

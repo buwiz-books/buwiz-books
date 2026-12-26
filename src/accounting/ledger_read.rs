@@ -48,7 +48,8 @@ pub struct AccountBalanceSummary {
 pub struct LedgerRowItem {
     pub id: Uuid,
     pub line_id: Option<Uuid>,
-    pub entry_number: String,
+    /// `None` for a draft.
+    pub entry_number: Option<String>,
     pub reference: Option<String>,
     pub entry_date: String,
     pub transaction_type: String,
@@ -112,7 +113,7 @@ pub struct GroupedPageResult {
 #[derive(Debug, Clone, FromRow)]
 struct LedgerHeaderRow {
     id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     entry_date: Date,
     transaction_type: String,
     status: String,
@@ -329,7 +330,8 @@ pub struct LedgerReadService;
 #[derive(Debug, Clone, Serialize)]
 pub struct JournalRef {
     pub id: Uuid,
-    pub number: String,
+    /// `None` for a draft.
+    pub number: Option<String>,
     pub date: Date,
 }
 
@@ -430,7 +432,7 @@ impl LedgerReadService {
                 .filter_map(|r| {
                     Some(JournalRef {
                         id: r.journal_id?,
-                        number: r.entry_number?,
+                        number: r.entry_number,
                         date: r.entry_date?,
                     })
                 })
@@ -629,7 +631,10 @@ impl LedgerReadService {
 
                 // Search query q across entry_number, description, reference, party_name, line description, account & category name/number
                 if let Some(ref needle) = q_lower {
-                    let matches_q = header.entry_number.to_lowercase().contains(needle)
+                    let matches_q = header
+                        .entry_number
+                        .as_deref()
+                        .is_some_and(|n| n.to_lowercase().contains(needle))
                         || header.description.to_lowercase().contains(needle)
                         || header
                             .reference
@@ -894,7 +899,7 @@ impl LedgerReadService {
         for row in rows.into_iter().take(cap) {
             journals.push(JournalRef {
                 id: row.journal_id,
-                number: row.entry_number.clone(),
+                number: Some(row.entry_number.clone()),
                 date: row.entry_date,
             });
             entries.push(LargestJournalEntry {
@@ -1126,11 +1131,11 @@ impl LedgerReadService {
                 let amount = signed_balance(&r.account_type, &r.debit, &r.credit);
                 BreakdownGroupRow {
                     id: r.journal_id,
-                    label: if r.description.is_empty() {
-                        r.entry_number
-                    } else {
-                        format!("{} · {}", r.entry_number, r.description)
-                    },
+                    label: [r.entry_number.as_deref().unwrap_or("Draft"), r.description.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
                     detail: r.transaction_type,
                     amount,
                     journal_count: 1,
@@ -1264,7 +1269,7 @@ impl LedgerReadService {
                 ))
                 .or_insert(JournalRefRow {
                     journal_id: row.journal_id,
-                    entry_number: row.entry_number,
+                    entry_number: Some(row.entry_number),
                     entry_date: row.entry_date,
                 });
             let entry = by_account.entry(row.account_id).or_insert_with(|| {
@@ -1405,12 +1410,10 @@ impl LedgerReadService {
         let mut cur_journals = Vec::new();
         let mut prev_journals = Vec::new();
         for r in &rows {
-            if let (Some(bucket), Some(id), Some(number), Some(date)) =
-                (&r.bucket, r.journal_id, &r.entry_number, r.entry_date)
-            {
+            if let (Some(bucket), Some(id), Some(date)) = (&r.bucket, r.journal_id, r.entry_date) {
                 let jr = JournalRef {
                     id,
-                    number: number.clone(),
+                    number: r.entry_number.clone(),
                     date,
                 };
                 if bucket == "cur" && cur_journals.len() < cur_limit as usize {
@@ -1513,7 +1516,7 @@ impl LedgerReadService {
                 if cur_ids.insert(row.journal_id) && cur_refs.len() < cur_limit {
                     cur_refs.push(JournalRef {
                         id: row.journal_id,
-                        number: row.entry_number.clone(),
+                        number: Some(row.entry_number.clone()),
                         date: row.entry_date,
                     });
                 }
@@ -1523,7 +1526,7 @@ impl LedgerReadService {
                 if prev_ids.insert(row.journal_id) && prev_refs.len() < prev_limit {
                     prev_refs.push(JournalRef {
                         id: row.journal_id,
-                        number: row.entry_number,
+                        number: Some(row.entry_number),
                         date: row.entry_date,
                     });
                 }
@@ -1599,7 +1602,7 @@ impl LedgerReadService {
                 if cur_ids.insert(row.journal_id) && cur_refs.len() < cur_limit {
                     cur_refs.push(JournalRef {
                         id: row.journal_id,
-                        number: row.entry_number.clone(),
+                        number: Some(row.entry_number.clone()),
                         date: row.entry_date,
                     });
                 }
@@ -1609,7 +1612,7 @@ impl LedgerReadService {
                 if prev_ids.insert(row.journal_id) && prev_refs.len() < prev_limit {
                     prev_refs.push(JournalRef {
                         id: row.journal_id,
-                        number: row.entry_number,
+                        number: Some(row.entry_number),
                         date: row.entry_date,
                     });
                 }
@@ -1672,7 +1675,7 @@ struct BreakdownGroupRow {
 #[derive(Debug, Clone, FromRow)]
 struct AccountBreakdownRow {
     journal_id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     entry_date: Date,
     transaction_type: String,
     description: String,
@@ -1696,7 +1699,7 @@ struct AccountLineRow {
 #[derive(Debug, Clone)]
 struct JournalRefRow {
     journal_id: Uuid,
-    entry_number: String,
+    entry_number: Option<String>,
     entry_date: Date,
 }
 

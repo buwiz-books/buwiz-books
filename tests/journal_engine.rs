@@ -1523,7 +1523,6 @@ async fn the_activity_log_has_what_changed_on_a_draft_and_what_a_deleted_draft_w
     assert_eq!(
         logged(draft_id, "journal.draft_updated").await?,
         [json!({
-            "entry_number": draft.header.entry_number,
             "changes": { "description": { "old": "Branch costs", "new": "Branch costs, checked" } },
             "total": { "old": "150", "new": "100" },
         })]
@@ -1544,7 +1543,6 @@ async fn the_activity_log_has_what_changed_on_a_draft_and_what_a_deleted_draft_w
     assert_eq!(
         logged(other_id, "journal.draft_deleted").await?,
         [json!({
-            "entry_number": other.header.entry_number,
             "entry_date": "2026-12-05",
             "description": "Branch costs",
             "reference": null,

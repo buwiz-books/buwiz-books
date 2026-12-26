@@ -827,8 +827,12 @@ impl ReportService {
                 if count == 0 {
                     count = row.journal_count as usize;
                 }
-                if let (Some(id), Some(number), Some(date)) = (row.journal_id, row.entry_number, row.entry_date) {
-                    journals.push(JournalRef { id, number, date });
+                if let (Some(id), Some(date)) = (row.journal_id, row.entry_date) {
+                    journals.push(JournalRef {
+                        id,
+                        number: row.entry_number,
+                        date,
+                    });
                 }
             }
         }
@@ -1776,7 +1780,8 @@ impl TaxExportService {
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardRecentTransaction {
     pub id: Uuid,
-    pub entry_number: String,
+    /// `None` for a draft.
+    pub entry_number: Option<String>,
     pub entry_date: Date,
     pub description: String,
     #[serde(rename = "type")]
@@ -1857,7 +1862,7 @@ impl ReportService {
         #[derive(db::FromRow)]
         struct RecentTxRow {
             id: Uuid,
-            entry_number: String,
+            entry_number: Option<String>,
             entry_date: Date,
             description: String,
             transaction_type: String,

@@ -2821,10 +2821,10 @@ async fn journal_history_commit_revalidates_no_operational_ledger_effects_fail_c
         prepare_full_history_batch(&app, "journal-live-defense", balanced_journal_csv()).await?;
     db::query!(
         "INSERT INTO journal_headers (
-             id, workspace_id, entry_number, entry_date, transaction_type, status, description,
+             id, workspace_id, entry_date, transaction_type, status, description,
              reference, currency_code, created_by, source
          ) VALUES (
-             gen_random_uuid(), {workspace_id}, 'LIVE-LEAK-1', DATE '2026-12-01', 'journal', 'draft',
+             gen_random_uuid(), {workspace_id}, DATE '2026-12-01', 'journal', 'draft',
              'raced operational ledger write', 'LIVE-WRITE', 'PHP', {user.id}, 'manual'
          )"
     )

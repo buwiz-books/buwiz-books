@@ -114,7 +114,8 @@ pub struct FinancialAccount {
 pub struct JournalHeader {
     pub id: Uuid,
     pub workspace_id: Uuid,
-    pub entry_number: String,
+    /// An entry takes its number when it is posted. A draft has none.
+    pub entry_number: Option<String>,
     pub entry_date: Date,
     pub transaction_type: String,
     pub status: String,
@@ -134,6 +135,15 @@ pub struct JournalHeader {
     pub created_by: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl JournalHeader {
+    /// The number of an entry that is posted or void.
+    pub fn posted_number(&self) -> laravel::Result<&str> {
+        self.entry_number
+            .as_deref()
+            .ok_or_else(|| laravel::Error::msg("The entry is a draft and has no number"))
+    }
 }
 
 #[model]

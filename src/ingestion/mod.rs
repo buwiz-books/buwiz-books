@@ -536,7 +536,8 @@ pub enum CommitLinkage {
     Journal {
         journal_id: Uuid,
         status: JournalCommitStatus,
-        entry_number: String,
+        /// `None` for a draft.
+        entry_number: Option<String>,
         idempotency_key: Option<String>,
         source: CommitSource,
     },
@@ -1412,12 +1413,11 @@ impl IngestionService {
                         "journal commit linkage requires a ledger transaction candidate envelope",
                     ));
                 }
-                validate_required_text(&entry_number, "committed_entry_number")?;
                 let status_str = status.as_str();
                 #[derive(db::FromRow)]
                 struct JournalLinkageRow {
                     status: String,
-                    entry_number: String,
+                    entry_number: Option<String>,
                 }
                 let actual: Option<JournalLinkageRow> = db::query!(
                     "SELECT status, entry_number FROM journal_headers
@@ -1425,9 +1425,7 @@ impl IngestionService {
                 )
                 .select_one_as()
                 .await?;
-                if actual.as_ref().map(|row| row.status.as_str()) != Some(status_str)
-                    || actual.as_ref().map(|row| row.entry_number.as_str()) != Some(entry_number.as_str())
-                {
+                if !actual.is_some_and(|row| row.status == status_str && row.entry_number == entry_number) {
                     return Err(laravel::Error::msg(
                         "committed journal linkage does not match the journal status and entry number in this workspace",
                     ));
@@ -1635,11 +1633,10 @@ impl IngestionService {
             id: Uuid,
             envelope_id: Uuid,
             commit_state: String,
-            committed_entry_number: Option<String>,
         }
 
         let rows: Vec<LinkedCommitRow> = db::query!(
-            "SELECT id, envelope_id, commit_state, committed_entry_number
+            "SELECT id, envelope_id, commit_state
              FROM ingestion_items
              WHERE workspace_id = {workspace_id}
                AND committed_journal_id = {journal_id}
@@ -1685,10 +1682,7 @@ impl IngestionService {
                     "committed draft journal was deleted before posting; row returned for recommit authorization"
                         .into(),
                 ),
-                metadata: json!({
-                    "deleted_journal_id": journal_id,
-                    "deleted_entry_number": row.committed_entry_number,
-                }),
+                metadata: json!({ "deleted_journal_id": journal_id }),
             })
             .await?;
             item_ids.push(row.id);

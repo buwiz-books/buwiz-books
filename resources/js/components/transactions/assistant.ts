@@ -54,10 +54,12 @@ export function ledgerItem(accountId: string, account: string, row: LedgerRowDat
     return {
         id: ledgerKey(accountId, row),
         kind: 'Journal entry · account view',
-        label: [row.party_name || row.description, row.reference || row.entry_number].filter(Boolean).join(' · '),
+        label: [row.party_name || row.description, row.reference || row.entry_number || 'Draft']
+            .filter(Boolean)
+            .join(' · '),
         hint: `${account} · ${row.entry_date} · ${currency} ${row.debit} Dr / ${row.credit} Cr`,
         data: {
-            number: row.entry_number,
+            number: row.entry_number ?? '',
             reference: row.reference ?? '',
             date: row.entry_date,
             status: row.status,

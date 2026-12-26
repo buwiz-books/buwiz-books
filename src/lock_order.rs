@@ -19,6 +19,7 @@
 //! 11. number-sequence rows. A number that is taken keeps its row locked until the transaction ends, so a
 //!     writer that changes several existing journals locks all of them first, in the order of their IDs. It takes
 //!     the reversal sequence before the sequences of the new entries, and those in the order of their keys.
+//!     An entry takes its number when it is posted: whoever posts a draft locks its ingestion items before that.
 //!
 //! Rows of `reconciliation_matches` come after the entries they refer to: every writer that adds, moves or deletes them
 //! locks those entries first, in the order of their IDs. A match, its release and the ignoring of a statement line do so

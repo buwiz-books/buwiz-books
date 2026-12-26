@@ -1031,7 +1031,8 @@ export interface JournalLineItem {
 
 export interface JournalEntrySummary {
     id: string;
-    entry_number: string;
+    /** Null for a draft: an entry gets its number when it is posted. */
+    entry_number: string | null;
     entry_date: string;
     transaction_type: TransactionType;
     status: JournalStatus;
@@ -1446,7 +1447,7 @@ export interface CashFlowReport {
 
 export interface DashboardRecentTransaction {
     id: string;
-    entry_number: string;
+    entry_number: string | null;
     entry_date: string;
     description: string;
     type: TransactionType;
@@ -1663,7 +1664,7 @@ export interface CategoryDetailPageProps {
 export interface LedgerRowData {
     id: string;
     line_id?: string | null;
-    entry_number: string;
+    entry_number: string | null;
     reference: string | null;
     entry_date: string;
     transaction_type: string;

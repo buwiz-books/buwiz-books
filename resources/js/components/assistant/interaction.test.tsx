@@ -156,7 +156,6 @@ describe('Draft journal card', () => {
             receipt_id: receiptId,
             review_id: reviewId,
             journal_id: journalId,
-            entry_number: 'JE-000010',
             replayed: false,
             can_discard: true,
             href: `/w/demo/transactions/${journalId}`,
@@ -169,7 +168,6 @@ describe('Draft journal card', () => {
             execution_status: 'approval_required',
             receipt_id: receiptId,
             journal_id: journalId,
-            entry_number: 'JE-000010',
             entry_date: '2026-12-20',
             description: 'Rent',
             binding_hash: hash,
@@ -186,7 +184,7 @@ describe('Draft journal card', () => {
         await show(<BooksCard card={{ type: 'ApprovalPreview', preview }} source={source} decide={vi.fn()} />);
         await press('Approve & create draft');
         await press('Discard unchanged draft');
-        await press('Confirm discard JE-000010');
+        await press('Confirm discard');
         expect(document.body.textContent).toContain('Draft discarded · $0.00 posted impact');
         expect(document.body.textContent).not.toContain('₱');
     });
