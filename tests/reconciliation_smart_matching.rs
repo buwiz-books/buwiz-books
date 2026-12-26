@@ -1245,6 +1245,28 @@ async fn a_line_that_can_still_get_an_entry_of_a_tie_waits_for_the_person(app: A
 }
 
 #[laravel::test]
+async fn an_entry_that_a_tie_can_leave_no_one_else_is_not_offered_to_a_third_line(app: Application) {
+    let sale = ("2026-11-10", "Alpha deposit", Some("SALE-7781"));
+    let november = november(
+        &app,
+        "tie-nothing-left",
+        &[sale, ("2026-11-14", "Alpha deposit", None)],
+        &[sale, sale, ("2026-11-11", "Alpha deposit", None)],
+    )
+    .await;
+
+    let shown = november.show(&app).await;
+    let third: Vec<&Value> = shown["match_suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["statement_line_id"] == json!(november.statement_lines[2]))
+        .collect();
+    assert_eq!(third.len(), 1);
+    assert_eq!(third[0]["journal_line_id"], json!(november.entry_lines[1]));
+}
+
+#[laravel::test]
 async fn an_old_entry_is_not_matched_automatically(app: Application) {
     let november = november(
         &app,

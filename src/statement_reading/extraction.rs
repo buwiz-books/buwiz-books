@@ -417,6 +417,48 @@ pub fn assemble_with_text_lines(
     extraction
 }
 
+/// What the statement prints as its currency. The first page that prints one decides: a later page can show the currency
+/// of a single purchase.
+fn printed_currency(pages: &[PageInput]) -> Option<String> {
+    pages
+        .iter()
+        .filter_map(|page| page.reading.as_ref())
+        .find_map(|reading| clean(reading.currency_code.as_deref()))
+}
+
+/// The currency that the text names: by its ISO code, also with other words around it, or by a sign that only one
+/// currency has. A name or a sign like "$" fits several, so it gives none.
+fn currency_code_in(printed: &str) -> Option<String> {
+    if let Ok(code) = normalize_currency(printed) {
+        return Some(code);
+    }
+    let mut codes: Vec<String> = printed
+        .split(|c: char| !c.is_alphabetic())
+        // These codes are English words too.
+        .filter(|word| !matches!(*word, "ALL" | "TOP" | "TRY"))
+        .filter(|word| word.chars().all(char::is_uppercase))
+        .filter_map(|word| normalize_currency(word).ok())
+        .collect();
+    codes.dedup();
+    if !codes.is_empty() {
+        return codes.pop().filter(|_| codes.is_empty());
+    }
+    printed.chars().find_map(|sign| {
+        Some(
+            match sign {
+                '₱' => "PHP",
+                '€' => "EUR",
+                '₹' => "INR",
+                '₩' => "KRW",
+                '₫' => "VND",
+                '฿' => "THB",
+                _ => return None,
+            }
+            .to_string(),
+        )
+    })
+}
+
 fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Date)>) {
     let readings: Vec<&PageReading> = pages.iter().filter_map(|p| p.reading.as_ref()).collect();
     let pick = |field: fn(&PageReading) -> &Option<String>| {
@@ -429,11 +471,7 @@ fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Da
             .map(|mask| digits(&mask))
             .filter(|mask| mask.len() >= 4)
             .map(|mask| mask[mask.len() - 4..].to_string()),
-        // A statement can print only a sign or a name. That does not say which currency it is, so it counts as not read.
-        currency_code: readings
-            .iter()
-            .filter_map(|reading| reading.currency_code.as_deref())
-            .find_map(|code| normalize_currency(code).ok()),
+        currency_code: printed_currency(pages).and_then(|printed| currency_code_in(&printed)),
         financial_account_id: None,
         financial_account_name: None,
     };
@@ -740,6 +778,19 @@ fn run_checks(
         Severity::Error,
         (!missing_pages.is_empty()).then(|| format!("Page(s) {} could not be read.", missing_pages.join(", "))),
     ));
+
+    if let Some(printed) = printed_currency(pages)
+        && extraction.account.currency_code.is_none()
+    {
+        checks.push(check(
+            "currency_code",
+            false,
+            Severity::Error,
+            Some(format!(
+                "The statement shows “{printed}” and no currency code. Make sure that it is in the currency of the account."
+            )),
+        ));
+    }
 
     checks.push(match (opening.clone(), closing) {
         (Some(opening), Some(closing)) => {

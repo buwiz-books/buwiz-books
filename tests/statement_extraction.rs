@@ -221,27 +221,66 @@ fn an_account_in_another_currency_is_not_matched() {
     assert_eq!(result.confidence, Confidence::Medium);
 }
 
+fn read_currency(printed: &[Option<&str>]) -> StatementExtraction {
+    let pages: Vec<PageInput> = (0..)
+        .zip(printed)
+        .map(|(index, printed)| {
+            let mut reading = november_page();
+            reading["currency_code"] = json!(printed);
+            page(index, reading)
+        })
+        .collect();
+    read(&pages, &[bpi_account()])
+}
+
 #[test]
-fn a_currency_sign_or_name_counts_as_a_currency_that_was_not_read() {
+fn a_currency_is_read_from_its_code_or_from_a_sign_that_only_it_has() {
     for (printed, code) in [
-        ("₱", None),
-        ("Philippine Peso", None),
-        ("XXX", None),
-        (" php ", Some("PHP")),
+        (" php ", "PHP"),
+        ("PHP - Philippine Peso", "PHP"),
+        ("USD (US Dollar)", "USD"),
+        ("USD $", "USD"),
+        ("ALL AMOUNTS IN PHP", "PHP"),
+        ("₱", "PHP"),
+        ("€", "EUR"),
     ] {
-        let mut reading = november_page();
-        reading["currency_code"] = json!(printed);
-        let account = bpi_account();
-        let result = read(&[page(0, reading)], std::slice::from_ref(&account));
-
-        assert_eq!(result.account.currency_code.as_deref(), code, "{printed}");
-        assert_eq!(result.account.financial_account_id, Some(account.id), "{printed}");
+        let result = read_currency(&[Some(printed)]);
+        assert_eq!(result.account.currency_code.as_deref(), Some(code), "{printed}");
+        assert!(result.check("currency_code").is_none(), "{printed}");
+        assert_eq!(
+            result.account.financial_account_id.is_some(),
+            code == "PHP",
+            "{printed}"
+        );
     }
+}
 
-    let mut sign_only = november_page();
-    sign_only["currency_code"] = json!("₱");
-    let result = read(&[page(0, sign_only), page(1, november_page())], &[bpi_account()]);
+#[test]
+fn an_unclear_currency_is_left_to_the_person() {
+    for printed in ["$", "US Dollar", "Philippine Peso", "XXX", "PHP / USD"] {
+        let result = read_currency(&[Some(printed)]);
+        assert_eq!(result.account.currency_code, None, "{printed}");
+        assert_eq!(result.confidence, Confidence::Medium, "{printed}");
+        assert!(result.has_failed_error_check(), "{printed}");
+        assert!(
+            result
+                .reasons
+                .iter()
+                .any(|reason| reason.contains(&format!("“{printed}”")))
+        );
+    }
+    let nothing_printed = read_currency(&[None]);
+    assert!(nothing_printed.check("currency_code").is_none());
+}
+
+#[test]
+fn the_first_page_that_prints_a_currency_decides() {
+    let result = read_currency(&[None, Some("₱"), Some("USD")]);
     assert_eq!(result.account.currency_code.as_deref(), Some("PHP"));
+
+    let result = read_currency(&[Some("$"), Some("PHP")]);
+    assert_eq!(result.account.currency_code, None);
+    assert!(result.check("currency_code").is_some());
 }
 
 #[test]

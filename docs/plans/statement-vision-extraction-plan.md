@@ -162,7 +162,7 @@ Never a signal on the vision path: **the filename**. It can only be shown as a h
 - **Account:** auto-selected only when `account_mask_last4` matches exactly one workspace `financial_accounts.account_mask`, or institution + name match uniquely using the existing scoring in `detect_statement_metadata`. Ties or no match leave it `null` with "Select account".
 - **Period:** taken from the statement header. If it is missing, derive it from min/max line dates only when they fall inside one calendar month, and mark it `medium`.
 - **Balances:** `opening` and `closing` are required for `high`.
-- **Currency:** must equal the `currency_code` of the chosen account when the statement names one by its ISO code. Otherwise the upload card says so and the commit is refused with `422`. A sign or a name, such as “$” or “Peso”, counts as not read.
+- **Currency:** must equal the `currency_code` of the chosen account when the statement names one by its ISO code. Otherwise the upload card says so and the commit is refused with `422`. The first page that prints a currency decides. A sign that only one currency has, such as “₱” or “€”, counts as its code. Another sign or a name, such as “$” or “Peso”, gives no code: the check `currency_code` fails as an error, so the person has to look, and auto-match starts off.
 
 ### 4.3 Arithmetic checks (exact `Decimal`)
 
