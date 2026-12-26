@@ -21,7 +21,7 @@ import { getJsonHeaders } from '@/lib/csrf';
 import { parseCsv, readCsvText, triggerBlobDownload } from '@/lib/csv';
 import type { AccountItem } from '@/types/books';
 import { workspacePath } from '@/types/books';
-import { isPossibleRepeat, selectedAfterValidation } from './bankImportSelection';
+import { hasReferenceConflict, isPossibleRepeat, selectedAfterValidation } from './bankImportSelection';
 import { type BankColumnMapping, detectBankColumns } from './importColumns';
 
 interface ImportBankTransactionsModalProps {
@@ -84,6 +84,12 @@ interface PossibleDuplicate {
     description: string;
 }
 
+interface ReferenceConflict {
+    message: string;
+    /** The entry in the books. Missing for another row of the file. */
+    journal_id?: string;
+}
+
 interface EditableBankRow {
     row: number;
     date: string;
@@ -105,6 +111,8 @@ interface EditableBankRow {
     reviewMessage?: string | null;
     reviewWarnings?: string[];
     possibleDuplicate?: PossibleDuplicate | null;
+    referenceConflict?: ReferenceConflict | null;
+    importAnyway?: boolean;
     categoryId?: string | null;
     aiSuggestion?: BankImportCategorySuggestion | null;
     aiSuggestionApplied?: boolean;
@@ -118,6 +126,7 @@ interface BankValidateRow extends BankImportResultMetadata {
     errors?: string[];
     category_suggestion?: BankImportCategorySuggestion | null;
     possible_duplicate?: PossibleDuplicate | null;
+    reference_conflict?: ReferenceConflict | null;
 }
 
 interface BankValidateResponse {
@@ -308,6 +317,8 @@ function markEditableRowDirty(item: EditableBankRow, patch: Partial<EditableBank
         reviewMessage: undefined,
         reviewWarnings: undefined,
         possibleDuplicate: undefined,
+        referenceConflict: undefined,
+        importAnyway: false,
         categoryId: item.aiSuggestionApplied ? undefined : item.categoryId,
         aiSuggestion: undefined,
         aiSuggestionApplied: false,
@@ -383,7 +394,12 @@ function editableReviewRowClass(row: EditableBankRow): string {
     if (!row.valid || row.dirty || row.reviewOutcome === 'conflict' || row.reviewOutcome === 'failed') {
         return 'bg-rose-50/50 dark:bg-rose-950/20';
     }
-    if (row.reviewOutcome === 'duplicate' || row.possibleDuplicate || (row.reviewWarnings?.length ?? 0) > 0) {
+    if (
+        row.reviewOutcome === 'duplicate' ||
+        row.possibleDuplicate ||
+        row.referenceConflict ||
+        (row.reviewWarnings?.length ?? 0) > 0
+    ) {
         return 'bg-amber-50/60 dark:bg-amber-950/20';
     }
     if (row.reviewOutcome === 'already_imported') return 'bg-sky-50/50 dark:bg-sky-950/20';
@@ -421,6 +437,7 @@ function bankImportRowPayload(row: EditableBankRow) {
         ...(row.location ? { location: row.location } : {}),
         ...(row.reference ? { reference: row.reference } : {}),
         ...(row.categoryId ? { category_id: row.categoryId } : {}),
+        ...(row.importAnyway ? { import_anyway: true } : {}),
     };
 }
 
@@ -793,18 +810,27 @@ export default function ImportBankTransactionsModal({
                 const merged = rowsToValidate.map((r) => {
                     const v = byRow.get(r.row);
                     const valid = v?.valid ?? false;
+                    const referenceConflict = v?.reference_conflict ?? null;
                     return {
                         ...r,
                         valid,
                         normalized_date: v?.normalized_date ?? null,
                         normalized_amount: v?.normalized_amount ?? null,
                         errors: v?.errors ?? [],
-                        selected: selectedAfterValidation({ valid, cleared: r.cleared, reviewOutcome: v?.outcome }),
+                        selected: selectedAfterValidation({
+                            valid,
+                            cleared: r.cleared,
+                            reviewOutcome: v?.outcome,
+                            referenceConflict,
+                            importAnyway: r.importAnyway,
+                        }),
                         dirty: false,
                         reviewOutcome: v?.outcome,
                         reviewMessage: v?.duplicate?.message ?? v?.conflict?.message ?? v?.error ?? null,
                         reviewWarnings: v?.warnings ?? [],
                         possibleDuplicate: v?.possible_duplicate ?? null,
+                        referenceConflict,
+                        importAnyway: Boolean(referenceConflict && r.importAnyway),
                         aiSuggestion: valid
                             ? (v?.category_suggestion ??
                               (r.aiSuggestionApplied && r.categoryId ? (r.aiSuggestion ?? null) : null))
@@ -854,6 +880,22 @@ export default function ImportBankTransactionsModal({
         repeatedRows.length === 1
             ? '1 row may already be in this account.'
             : `${repeatedRows.length} rows may already be in this account.`;
+
+    const conflictCount = editableRows.filter(hasReferenceConflict).length;
+
+    const selectRow = (rowNumber: number, selected: boolean) =>
+        setEditableRows((prev) =>
+            prev.map((item) =>
+                item.row === rowNumber
+                    ? {
+                          ...item,
+                          selected,
+                          cleared: !selected,
+                          importAnyway: selected && Boolean(item.referenceConflict),
+                      }
+                    : item,
+            ),
+        );
 
     const applyCategorySuggestion = useCallback((rowNumber: number) => {
         setEditableRows((prev) =>
@@ -1412,6 +1454,20 @@ export default function ImportBankTransactionsModal({
                             </div>
                         )}
 
+                        {conflictCount > 0 && (
+                            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <p className="min-w-0 flex-1">
+                                    <span className="font-semibold">
+                                        {conflictCount === 1
+                                            ? '1 row has the reference of another transaction.'
+                                            : `${conflictCount} rows have the reference of another transaction.`}
+                                    </span>{' '}
+                                    Tick “Import anyway” on each row that is a different transaction.
+                                </p>
+                            </div>
+                        )}
+
                         <div className="flex items-start gap-2 rounded-lg border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-[11px] text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
                             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <p>
@@ -1472,19 +1528,7 @@ export default function ImportBankTransactionsModal({
                                                     }
                                                     checked={r.selected}
                                                     aria-label={`Select row ${r.row} for import`}
-                                                    onChange={(e) =>
-                                                        setEditableRows((prev) =>
-                                                            prev.map((item) =>
-                                                                item.row === r.row
-                                                                    ? {
-                                                                          ...item,
-                                                                          selected: e.target.checked,
-                                                                          cleared: !e.target.checked,
-                                                                      }
-                                                                    : item,
-                                                            ),
-                                                        )
-                                                    }
+                                                    onChange={(e) => selectRow(r.row, e.target.checked)}
                                                     className="h-3.5 w-3.5 accent-[var(--color-app-header-teal,#1a6b3c)]"
                                                 />
                                             </td>
@@ -1584,6 +1628,46 @@ export default function ImportBankTransactionsModal({
                                                                 {r.reviewMessage}
                                                             </div>
                                                         )}
+                                                    </div>
+                                                ) : r.referenceConflict ? (
+                                                    <div className="min-w-0 space-y-1 text-amber-800 dark:text-amber-200">
+                                                        <span className="inline-flex items-center gap-1 font-medium">
+                                                            <AlertTriangle
+                                                                className="h-3.5 w-3.5 shrink-0"
+                                                                aria-hidden="true"
+                                                            />
+                                                            Same reference
+                                                        </span>
+                                                        <div className="break-words text-[11px]">
+                                                            {r.referenceConflict.message}{' '}
+                                                            {r.referenceConflict.journal_id && (
+                                                                <a
+                                                                    href={workspacePath(
+                                                                        slug,
+                                                                        `/transactions/${r.referenceConflict.journal_id}`,
+                                                                    )}
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="font-medium underline underline-offset-2"
+                                                                >
+                                                                    Open entry
+                                                                    <span className="sr-only">
+                                                                        {' '}
+                                                                        (opens in a new tab)
+                                                                    </span>
+                                                                </a>
+                                                            )}
+                                                        </div>
+                                                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={r.selected}
+                                                                onChange={(e) => selectRow(r.row, e.target.checked)}
+                                                                className="h-3.5 w-3.5 accent-[var(--color-app-header-teal,#1a6b3c)]"
+                                                            />
+                                                            Import anyway
+                                                            <span className="sr-only"> row {r.row}</span>
+                                                        </label>
                                                     </div>
                                                 ) : r.possibleDuplicate ? (
                                                     <div className="min-w-0 text-amber-800 dark:text-amber-200">

@@ -175,9 +175,10 @@ Request:
 
 ### 3.3 Bank Transactions CSV Import (RBAC: `draft_journals` / `post_journals`)
 - `POST /w/{slug}/transactions/import/bank/validate`:
-  - Request: `{ bank_account_id: UUID, default_category_id: UUID, date_format: string, positive_is_inflow: boolean, rows: Array<{ row: number, date: string, amount: string, description: string, party?: string, category_id?: UUID, department?: string, location?: string, reference?: string }> }`
+  - Request: `{ bank_account_id: UUID, default_category_id: UUID, date_format: string, positive_is_inflow: boolean, rows: Array<{ row: number, date: string, amount: string, description: string, party?: string, category_id?: UUID, department?: string, location?: string, reference?: string, import_anyway?: boolean }> }`
   - Validates dates (including period lock), decimal amounts, accounts, and dimensions without writing.
-  - Returns `{ rows: Array<{ row: number, valid: boolean, normalized_date: string | null, normalized_amount: string | null, errors: string[], warnings: string[] }>, valid_count: number, invalid_count: number }`.
+  - Returns `{ rows: Array<{ row: number, valid: boolean, normalized_date: string | null, normalized_amount: string | null, errors: string[], warnings: string[], reference_conflict: { message: string, mismatched_fields: string[], journal_id: string | null } | null }>, valid_count: number, invalid_count: number }`.
+  - `reference_conflict` says that another entry, or an earlier row of the file, has the same reference with a different amount, date or direction. The commit refuses such a row unless it has `import_anyway: true`. An exact repeat is refused in both cases.
   - The rows carry no exchange rate. When the bank account is kept in another currency than the books, every row is invalid with that reason, and the commit answers 422.
 - `POST /w/{slug}/transactions/import/bank/commit`:
   - Same payload + `post?: boolean` (default `false`, creates drafts unless `post: true` & user has `post_journals`).

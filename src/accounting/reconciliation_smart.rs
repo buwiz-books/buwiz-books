@@ -11,6 +11,9 @@ use crate::accounting::reconciliation::round_to_minor_units;
 use crate::models::{FinancialAccount, StatementLine};
 use crate::statement_reading::extraction::money_digits;
 
+/// An entry that is older than this is not matched automatically. A person can still choose it.
+pub const AUTO_MATCH_DAYS: i64 = 90;
+
 #[derive(Debug, Clone)]
 pub struct LedgerCandidate {
     pub journal_line_id: Uuid,
@@ -35,6 +38,8 @@ pub struct MatchSuggestion {
     pub confidence: &'static str,
     pub score: u8,
     pub exact_match: bool,
+    /// Another entry or another statement line fits as well, so a person has to choose.
+    pub tied: bool,
     pub reasons: Vec<MatchSuggestionReason>,
 }
 
@@ -151,6 +156,7 @@ fn clean_ref(s: Option<&str>) -> Option<String> {
     if norm.len() >= 3 { Some(norm) } else { None }
 }
 
+/// Pairs each statement line with the best entry. Of candidates that fit equally well all are returned, marked as tied.
 pub fn compute_match_suggestions(
     currency_code: &str,
     statement_lines: &[StatementLine],
@@ -161,6 +167,8 @@ pub fn compute_match_suggestions(
 ) -> Vec<MatchSuggestion> {
     struct ScoredCandidate {
         suggestion: MatchSuggestion,
+        /// The score before it is cut at 100.
+        full_score: u16,
         abs_days: i64,
     }
 
@@ -277,7 +285,7 @@ pub fn compute_match_suggestions(
             }
 
             let clamped = score.min(100) as u8;
-            let confidence = if clamped >= 80 {
+            let confidence = if clamped >= 80 && abs_days <= AUTO_MATCH_DAYS {
                 "high"
             } else if clamped >= 60 {
                 "medium"
@@ -293,17 +301,18 @@ pub fn compute_match_suggestions(
                     confidence,
                     score: clamped,
                     exact_match,
+                    tied: false,
                     reasons,
                 },
+                full_score: score,
                 abs_days,
             });
         }
     }
 
     candidates.sort_by(|a, b| {
-        b.suggestion
-            .score
-            .cmp(&a.suggestion.score)
+        b.full_score
+            .cmp(&a.full_score)
             .then_with(|| b.suggestion.exact_match.cmp(&a.suggestion.exact_match))
             .then_with(|| a.abs_days.cmp(&b.abs_days))
             .then_with(|| a.suggestion.statement_line_id.cmp(&b.suggestion.statement_line_id))
@@ -314,15 +323,30 @@ pub fn compute_match_suggestions(
     let mut used_journal: HashSet<Uuid> = HashSet::new();
     let mut selected = Vec::new();
 
-    for cand in candidates {
-        if used_stmt.contains(&cand.suggestion.statement_line_id)
-            || used_journal.contains(&cand.suggestion.journal_line_id)
-        {
-            continue;
+    for equals in candidates.chunk_by(|a, b| a.full_score == b.full_score) {
+        let open: Vec<&MatchSuggestion> = equals
+            .iter()
+            .map(|cand| &cand.suggestion)
+            .filter(|s| !used_stmt.contains(&s.statement_line_id) && !used_journal.contains(&s.journal_line_id))
+            .collect();
+        let mut uses: HashMap<Uuid, usize> = HashMap::new();
+        for id in open.iter().flat_map(|s| [s.statement_line_id, s.journal_line_id]) {
+            *uses.entry(id).or_insert(0) += 1;
         }
-        used_stmt.insert(cand.suggestion.statement_line_id);
-        used_journal.insert(cand.suggestion.journal_line_id);
-        selected.push(cand.suggestion);
+        for suggestion in open {
+            used_stmt.insert(suggestion.statement_line_id);
+            used_journal.insert(suggestion.journal_line_id);
+            let mut suggestion = suggestion.clone();
+            if uses[&suggestion.statement_line_id] > 1 || uses[&suggestion.journal_line_id] > 1 {
+                suggestion.tied = true;
+                suggestion.exact_match = false;
+                suggestion.reasons.push(MatchSuggestionReason {
+                    code: "tied",
+                    label: "Another match fits as well".to_string(),
+                });
+            }
+            selected.push(suggestion);
+        }
     }
 
     selected

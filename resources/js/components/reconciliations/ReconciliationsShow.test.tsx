@@ -1,7 +1,12 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ReconciliationsShow from '@/pages/Reconciliations/Show';
-import type { ReconciliationDetail, ReconciliationMatchItem, StatementLineItem } from '@/types/books';
+import type {
+    ReconciliationDetail,
+    ReconciliationLedgerLine,
+    ReconciliationMatchItem,
+    StatementLineItem,
+} from '@/types/books';
 import { mount } from './testMount';
 
 const { router, realtime } = vi.hoisted(() => ({
@@ -102,6 +107,20 @@ it('keeps an unsaved edit and the update notice when a colleague changes another
     expect(page.text()).toContain('Unsaved changes');
 });
 
+function ledgerLine(id: string): ReconciliationLedgerLine {
+    return {
+        journal_line_id: id,
+        journal_id: `journal-${id}`,
+        entry_number: id,
+        entry_date: '2026-11-05',
+        description: id,
+        reference: null,
+        debit: '0.00',
+        credit: '500.00',
+        signed_amount: '-500.00',
+    };
+}
+
 function lineWithVoidedEntry(id: string, amount: string): [StatementLineItem, ReconciliationMatchItem] {
     return [
         {
@@ -148,6 +167,51 @@ it('treats a line whose entry was voided as open, marks it, and lets the person 
     page.click('Go to Review & finalize');
     expect(page.text()).toContain('2 statement lines still need matching');
     expect(page.text().match(/Entry voided/g)).toHaveLength(2);
+});
+
+it('marks only a match that was made automatically', () => {
+    const [refund, refundMatch] = lineWithVoidedEntry('refund', '500.00');
+    const lines = { ...saved, statement_lines: [refund], ledger_lines: [ledgerLine('entry-refund')] };
+    const page = mount(<ReconciliationsShow reconciliation={{ ...lines, matches: [refundMatch] }} />);
+    page.click('All');
+    expect(page.text()).not.toContain('Automatic');
+
+    const automatic: ReconciliationMatchItem = { ...refundMatch, entry_status: 'posted', match_source: 'automatic' };
+    page.rerender(<ReconciliationsShow reconciliation={{ ...lines, matches: [automatic] }} />);
+    expect(page.text()).toContain('Automatic');
+});
+
+it('shows every entry that fits a line equally well and offers none for bulk matching', () => {
+    const line: StatementLineItem = {
+        id: 'fee',
+        reconciliation_id: 'rec-1',
+        transaction_date: '2026-11-05',
+        description: 'Bank fee',
+        amount: '-500.00',
+        status: 'unmatched',
+    };
+    const page = mount(
+        <ReconciliationsShow
+            reconciliation={{
+                ...saved,
+                statement_preview_image_url: '/statement.png',
+                statement_lines: [line],
+                ledger_lines: [ledgerLine('entry-1'), ledgerLine('entry-2'), ledgerLine('entry-3')],
+                match_suggestions: ['entry-1', 'entry-2'].map((journal_line_id) => ({
+                    statement_line_id: 'fee',
+                    journal_line_id,
+                    confidence: 'high',
+                    score: 80,
+                    exact_match: false,
+                    tied: true,
+                    reasons: [{ code: 'tied', label: 'Another match fits as well' }],
+                })),
+            }}
+        />,
+    );
+    const workbench = page.text();
+    expect(workbench.match(/Suggested · 80%/g)).toHaveLength(2);
+    expect(workbench).not.toContain('Auto-match high');
 });
 
 it('cancels an open reconciliation after the person confirms it', async () => {
