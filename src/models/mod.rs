@@ -13,8 +13,8 @@ pub use accounting::{
     Reconciliation, ReconciliationMatch, StatementLine, TaxCode,
 };
 pub use ai::{
-    AiCapabilities, AiCapability, AiCapabilityDefault, AiConnection, AiInvocation, AiModel, AiProviderKind,
-    encrypt_api_key, mask_api_key,
+    AiCapability, AiCapabilityDefault, AiConnection, AiInvocation, AiModel, AiProviderKind, encrypt_api_key,
+    mask_api_key,
 };
 pub use business_rule::{
     BusinessRule, BusinessRuleEvent, BusinessRuleOperationIdempotency, BusinessRuleVersion,

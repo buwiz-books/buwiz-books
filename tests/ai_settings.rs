@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use app::ai::Ai;
 use app::assistant::plan::ASSISTANT_PLAN;
-use app::models::{AiCapabilities, User, WorkspaceRole};
+use app::models::{User, WorkspaceRole};
 use app::tenancy::with_admin_context;
 use laravel::db;
 use laravel::foundation::Application;
@@ -97,7 +97,7 @@ async fn owner_sets_up_connections_models_defaults_and_budget_without_seeing_key
     app: Application,
 ) -> laravel::Result<()> {
     let owner = make_user("Owner", "owner@ai-settings.test").await?;
-    let ws_id = create_workspace(&app, &owner, "ai-settings").await;
+    create_workspace(&app, &owner, "ai-settings").await;
 
     let resp = app
         .post("/w/ai-settings/ai/connections")
@@ -147,7 +147,6 @@ async fn owner_sets_up_connections_models_defaults_and_budget_without_seeing_key
         .await;
     resp.assert_status(200);
     assert_eq!(resp.json()["defaults"]["vision"], json!([model_id]));
-    assert!(AiCapabilities::for_workspace(ws_id).await?.vision);
 
     let resp = app
         .patch(format!("/w/ai-settings/ai/models/{model_id}"))
@@ -156,7 +155,6 @@ async fn owner_sets_up_connections_models_defaults_and_budget_without_seeing_key
         .await;
     resp.assert_status(200);
     assert_eq!(resp.json()["defaults"]["vision"], json!([]));
-    assert!(!AiCapabilities::for_workspace(ws_id).await?.vision);
 
     let resp = app
         .patch("/w/ai-settings/ai")
@@ -1623,5 +1621,155 @@ async fn a_model_has_both_token_prices_or_none(app: Application) -> laravel::Res
     })
     .await?;
     update(json!({ "enabled": false })).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_limit_that_is_left_out_keeps_its_value_and_null_removes_it(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-limits.test").await?;
+    create_workspace(&app, &owner, "ai-limits").await;
+    for (body, budget, cap) in [
+        (
+            json!({ "monthly_budget_usd": "25", "monthly_request_cap": 500 }),
+            json!("25.00"),
+            json!(500),
+        ),
+        (json!({ "monthly_request_cap": 600 }), json!("25.00"), json!(600)),
+        (json!({ "monthly_budget_usd": "30" }), json!("30.00"), json!(600)),
+        (json!({ "monthly_budget_usd": null }), json!(null), json!(600)),
+        (json!({ "monthly_request_cap": null }), json!(null), json!(null)),
+    ] {
+        let saved = app.patch("/w/ai-limits/ai").acting_as(&owner).json(body).await;
+        saved.assert_status(200);
+        assert_eq!(
+            saved.json()["budget"],
+            json!({ "monthly_budget_usd": budget, "monthly_request_cap": cap })
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_key_clears_the_badges_of_its_models(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-new-key.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-new-key").await;
+    let connection_id = add_openai(&app, &owner, "ai-new-key").await;
+    add_model(&app, &owner, "ai-new-key", &connection_id, json!(["text"])).await;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET verified_capabilities = '[\"text\"]' WHERE workspace_id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    for (body, badges) in [
+        (json!({ "label": "Main" }), json!(["text"])),
+        (json!({ "api_key": "the-second-provider-key" }), json!([])),
+    ] {
+        let saved = app
+            .patch(format!("/w/ai-new-key/ai/connections/{connection_id}"))
+            .acting_as(&owner)
+            .json(body)
+            .await;
+        saved.assert_status(200);
+        assert_eq!(saved.json()["models"][0]["verified_capabilities"], badges);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_workspace_has_at_most_20_connections_and_100_models(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-most.test").await?;
+    let ws_id = create_workspace(&app, &owner, "ai-most").await;
+    let first = add_openai(&app, &owner, "ai-most").await;
+    let connection_id: Uuid = first.parse().unwrap();
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_connections (id, workspace_id, kind, label, api_key_encrypted, key_mask)
+             SELECT gen_random_uuid(), {ws_id}, 'openai', 'Copy', 'sealed', 'mask' FROM generate_series(1, 18)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_models (id, workspace_id, connection_id, model_id)
+             SELECT gen_random_uuid(), {ws_id}, {connection_id}, 'copy-' || n FROM generate_series(1, 99) n"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    for (path, name, body) in [
+        (
+            "connections",
+            "20 AI connections",
+            json!({ "kind": "openai", "label": "One more", "api_key": FAKE_KEY }),
+        ),
+        (
+            "models",
+            "100 AI models",
+            json!({ "connection_id": first, "model_id": "one-more", "capabilities": ["text"] }),
+        ),
+    ] {
+        let add = async |body: Value| {
+            app.post(format!("/w/ai-most/ai/{path}"))
+                .acting_as(&owner)
+                .json(body)
+                .await
+        };
+        add(body.clone()).await.assert_status(201);
+        let mut another = body;
+        another["model_id"] = json!("too-many");
+        let refused = add(another).await;
+        refused.assert_status(422);
+        assert_eq!(
+            refused.json()["message"],
+            format!("This workspace has {name}, which is the most it can have. Remove one first.")
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_needs_prices_under_a_money_limit_and_the_page_shows_the_month(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-month.test").await?;
+    create_workspace(&app, &owner, "ai-month").await;
+    let connection_id = add_openai(&app, &owner, "ai-month").await;
+    let model_id = add_model(&app, &owner, "ai-month", &connection_id, json!(["text"])).await;
+    let patch = async |path: String, body: Value| {
+        app.patch(format!("/w/ai-month/ai{path}"))
+            .acting_as(&owner)
+            .json(body)
+            .await
+            .assert_status(200);
+    };
+    let verify = async || {
+        let checked = app
+            .post(format!("/w/ai-month/ai/models/{model_id}/verifications"))
+            .acting_as(&owner)
+            .json(json!({ "capability": "text" }))
+            .await;
+        checked.assert_status(200);
+        checked.json()
+    };
+    patch(String::new(), json!({ "monthly_budget_usd": "5" })).await;
+
+    let http = client::fake()
+        .with("api.openai.com/*", openai_reply(r#"{"code":"wrong"}"#))
+        .prevent_stray_requests();
+    let checked = verify().await;
+    assert_eq!(checked["verification"]["error"], "wrong_answer");
+    assert_eq!(
+        checked["usage"],
+        json!({ "requests": 1, "known_cost_usd": "0.000424", "calls_without_cost": 0 })
+    );
+
+    let no_prices = json!({ "input_price_per_mtok": null, "output_price_per_mtok": null });
+    patch(format!("/models/{model_id}"), no_prices).await;
+    let checked = verify().await;
+    assert_eq!(checked["verification"]["error"], "no_price");
+    assert_eq!(checked["usage"]["requests"], 1);
+    http.assert_sent_count(1);
     Ok(())
 }

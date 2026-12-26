@@ -52,6 +52,7 @@ const settings: AiSettingsPayload = {
     task_overrides: { assistant_plan: ['embedder', 'writer'] },
     tasks: [{ name: 'assistant_plan', capability: 'text', label: 'Planning', hint: '' }],
     budget: { monthly_budget_usd: null, monthly_request_cap: null },
+    usage: { requests: 12, known_cost_usd: '0.041200', calls_without_cost: 1 },
     provider_kinds: [],
     capabilities: ['text', 'embeddings'],
 };
@@ -152,6 +153,14 @@ describe('A model whose provider cannot do the work', () => {
             ['/w/demo/ai/defaults/embeddings', { model_ids: ['embedder'] }],
             ['/w/demo/ai/tasks/assistant_plan', { model_ids: ['writer'] }],
         ]);
+    });
+});
+
+describe('Monthly limits', () => {
+    it('shows what was used this month', () => {
+        expect(document.body.textContent).toContain(
+            'This month: 12 requests. Known cost: $0.0412. No known cost: 1 call.',
+        );
     });
 });
 

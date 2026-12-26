@@ -69,14 +69,7 @@ export interface SharedProps {
     workspaces: WorkspaceSummary[];
     status?: string | null;
     realtime?: RealtimeConfig | null;
-    ai?: AiSharedProps | null;
     can_open_migration?: boolean;
-}
-
-export type AiCapability = 'text' | 'vision' | 'image_generation' | 'decision' | 'embeddings';
-
-export interface AiSharedProps {
-    capabilities: Record<AiCapability, boolean>;
 }
 
 export interface WorkspaceMember {

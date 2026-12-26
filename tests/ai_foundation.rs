@@ -1,5 +1,5 @@
 use app::http::outbound::validate_outbound_url;
-use app::models::{AiCapabilities, AiConnection, User, WorkspaceRole, encrypt_api_key, mask_api_key};
+use app::models::{AiConnection, User, WorkspaceRole, encrypt_api_key, mask_api_key};
 use app::tenancy::{with_admin_context, with_workspace_context};
 use laravel::db;
 use laravel::foundation::Application;
@@ -70,23 +70,6 @@ async fn insert_model(ws_id: Uuid, connection_id: Uuid, capabilities: serde_json
     })
     .await?;
     Ok(id)
-}
-
-async fn set_default(ws_id: Uuid, capability: &str, model_ids: &[Uuid]) -> laravel::Result<()> {
-    let id = str::uuid();
-    let capability = capability.to_string();
-    let model_ids = serde_json::to_string(model_ids).unwrap();
-    with_admin_context(async move || {
-        db::query!(
-            "INSERT INTO ai_capability_defaults (id, workspace_id, capability, model_ids)
-             VALUES ({id}, {ws_id}, {capability}, {model_ids}::jsonb)
-             ON CONFLICT (workspace_id, capability) DO UPDATE SET model_ids = EXCLUDED.model_ids"
-        )
-        .insert()
-        .await?;
-        Ok(())
-    })
-    .await
 }
 
 #[laravel::test]
@@ -192,100 +175,6 @@ async fn compatible_and_classifier_connections_require_a_base_url(app: Applicati
     );
     assert!(insert_connection(ws_id, "mystery", None).await.is_err());
     assert!(insert_connection(ws_id, "gemini", None).await.is_ok());
-    Ok(())
-}
-
-#[laravel::test]
-async fn capabilities_need_a_declared_enabled_default_on_a_live_connection(app: Application) -> laravel::Result<()> {
-    let owner = make_user("AI Caps", "ai-caps@example.com").await?;
-    let ws_id = create_workspace(&app, &owner, "ai-caps").await;
-
-    assert_eq!(AiCapabilities::for_workspace(ws_id).await?, AiCapabilities::default());
-
-    let connection_id = insert_connection(ws_id, "openai", None).await?;
-    let text_only = insert_model(ws_id, connection_id, json!(["text"])).await?;
-
-    // A default pointing at a model that does not declare the capability does not count.
-    set_default(ws_id, "vision", &[text_only]).await?;
-    set_default(ws_id, "text", &[text_only]).await?;
-    let caps = AiCapabilities::for_workspace(ws_id).await?;
-    assert!(caps.text);
-    assert!(!caps.vision);
-    assert!(!caps.decision);
-
-    let disabled_id = text_only;
-    with_admin_context(async move || {
-        db::query!("UPDATE ai_models SET enabled = FALSE WHERE id = {disabled_id}")
-            .update()
-            .await?;
-        Ok(())
-    })
-    .await?;
-    assert!(!AiCapabilities::for_workspace(ws_id).await?.text);
-
-    let vision_model = insert_model_named(ws_id, connection_id, "gpt-vision", json!(["text", "vision"])).await?;
-    set_default(ws_id, "vision", &[vision_model]).await?;
-    assert!(AiCapabilities::for_workspace(ws_id).await?.vision);
-
-    // A disabled primary still counts when a later model in the chain is ready.
-    set_default(ws_id, "text", &[text_only, vision_model]).await?;
-    assert!(AiCapabilities::for_workspace(ws_id).await?.text);
-
-    with_admin_context(async move || {
-        db::query!("UPDATE ai_connections SET revoked_at = now() WHERE id = {connection_id}")
-            .update()
-            .await?;
-        Ok(())
-    })
-    .await?;
-    assert_eq!(AiCapabilities::for_workspace(ws_id).await?, AiCapabilities::default());
-    Ok(())
-}
-
-async fn insert_model_named(
-    ws_id: Uuid,
-    connection_id: Uuid,
-    model_id: &str,
-    capabilities: serde_json::Value,
-) -> laravel::Result<Uuid> {
-    let id = str::uuid();
-    let model_id = model_id.to_string();
-    let capabilities = capabilities.to_string();
-    with_admin_context(async move || {
-        db::query!(
-            "INSERT INTO ai_models (id, workspace_id, connection_id, model_id, capabilities)
-             VALUES ({id}, {ws_id}, {connection_id}, {model_id}, {capabilities}::jsonb)"
-        )
-        .insert()
-        .await?;
-        Ok(())
-    })
-    .await?;
-    Ok(id)
-}
-
-#[laravel::test]
-async fn workspace_pages_share_ai_capabilities_all_false_by_default(app: Application) -> laravel::Result<()> {
-    let owner = make_user("AI Prop", "ai-prop@example.com").await?;
-    create_workspace(&app, &owner, "ai-prop").await;
-
-    let page = app
-        .get("/w/ai-prop/accounts")
-        .acting_as(&owner)
-        .header("X-Inertia", "true")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .await;
-    page.assert_status(200);
-    assert_eq!(
-        page.json()["props"]["ai"]["capabilities"],
-        json!({
-            "text": false,
-            "vision": false,
-            "image_generation": false,
-            "decision": false,
-            "embeddings": false
-        })
-    );
     Ok(())
 }
 

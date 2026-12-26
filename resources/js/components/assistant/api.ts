@@ -61,6 +61,7 @@ export function aiRefusal(error: string, model: 'text' | 'vision' = 'text') {
         unconfigured: `Ask an admin to set a default ${model} model in AI settings.`,
         turned_off: 'AI chat is turned off for this workspace.',
         budget: 'The workspace AI budget is exhausted.',
+        no_price: 'No AI model has a price yet. Ask an admin to add the prices in AI settings.',
         auth: 'Ask an admin to check the AI connection.',
         key_unreadable: 'Books can’t read the saved AI key. Ask an owner or admin to enter it again in AI settings.',
         rate_limited: 'The AI provider is busy. Try again shortly.',

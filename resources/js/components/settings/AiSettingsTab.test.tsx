@@ -181,6 +181,7 @@ describe('aiErrorText', () => {
         'refused',
         'unsupported',
         'budget',
+        'no_price',
         'provider',
     ])('has its own text for %s', (reason) => {
         expect(AI_ERROR_MESSAGES[reason]).toMatch(/\.$/);
