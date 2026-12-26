@@ -7,11 +7,17 @@ export interface MemberAccess {
     invitations: WorkspaceInvitation[];
 }
 
+export function hasEnded(token: WorkspaceApiTokenItem): boolean {
+    return Boolean(token.expires_at) && new Date(token.expires_at as string) <= new Date();
+}
+
 /** What a member set up that stops working in their new role, or without a role when they leave. */
 export function accessThatEnds(userId: string, role: WorkspaceRole | null, access: MemberAccess): MemberAccess {
     const keepsAccess = role !== null && canManageWorkspace(role);
     return {
-        tokens: keepsAccess ? [] : access.tokens.filter((token) => token.created_by === userId && !token.revoked_at),
+        tokens: keepsAccess
+            ? []
+            : access.tokens.filter((token) => token.created_by === userId && !token.revoked_at && !hasEnded(token)),
         webhooks: keepsAccess ? [] : access.webhooks.filter((hook) => hook.created_by === userId && hook.is_active),
         invitations: access.invitations.filter(
             (invite) =>

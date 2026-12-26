@@ -3,7 +3,7 @@ use laravel::db;
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::jobs::{DeliverWebhookJob, ProcessInboundWebhookJob};
@@ -15,6 +15,9 @@ pub const DEFAULT_REPLAY_WINDOW_SECS: i64 = 300;
 
 /// Every saved entry writes one delivery for each active webhook before the request ends.
 const MAX_ACTIVE_ENDPOINTS: i64 = 20;
+
+/// How long a delivery may stay without a job before the scheduler queues it.
+const QUEUE_AGAIN_AFTER: &str = "5 minutes";
 
 pub const ALLOWED_WEBHOOK_EVENTS: &[&str] = &[
     "journal.posted",
@@ -391,64 +394,99 @@ impl WebhookService {
         }
     }
 
-    /// Creates `webhook_deliveries` rows for every active endpoint subscribed to `event_name`
-    /// and dispatches `DeliverWebhookJob` onto the `webhooks` queue.
+    /// Writes a delivery for each active webhook that subscribes to `event_name`, in the caller's transaction, and
+    /// queues their jobs once it commits.
     pub async fn enqueue_for_event(workspace_id: Uuid, event_name: &str, payload: Value) -> laravel::Result<usize> {
-        let event_name_owned = event_name.to_string();
-        let delivery_ids: Vec<Uuid> =
-            with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
-                #[derive(db::FromRow)]
-                struct MatchingEndpoint {
-                    id: Uuid,
-                    #[db(json)]
-                    events: Vec<String>,
-                }
-
-                let endpoints: Vec<MatchingEndpoint> = db::query!(
-                    "SELECT id, to_json(events) AS events
-                     FROM webhook_endpoints
-                     WHERE workspace_id = {workspace_id} AND is_active = TRUE AND deleted_at IS NULL"
-                )
-                .select_as()
-                .await?;
-
-                let mut created_ids = Vec::new();
-                for ep in endpoints {
-                    let subscribed = ep.events.iter().any(|e| e == "*" || e == &event_name_owned);
-                    if !subscribed {
-                        continue;
-                    }
-                    let delivery_id = str::uuid();
-                    let ep_id = ep.id;
-                    let envelope = json!({
-                        "delivery_id": delivery_id,
-                        "event": event_name_owned,
-                        "workspace_id": workspace_id,
-                        "data": payload,
-                    });
-                    db::query!(
-                        "INSERT INTO webhook_deliveries (
-                             id, workspace_id, webhook_endpoint_id, event_name, payload, status, attempt_count
-                         )
-                         VALUES ({delivery_id}, {workspace_id}, {ep_id}, {event_name_owned}, {envelope}, 'pending', 0)"
-                    )
-                    .insert()
-                    .await?;
-                    created_ids.push(delivery_id);
-                }
-
-                Ok(created_ids)
-            })
-            .await?;
+        // A long import commits long after its transaction began, so the wait starts at the clock and not at `now()`.
+        let delivery_ids: Vec<Uuid> = db::query!(
+            "INSERT INTO webhook_deliveries (id, workspace_id, webhook_endpoint_id, event_name, payload, queue_again_at)
+             SELECT delivery.id, {workspace_id}, delivery.endpoint_id, {event_name},
+                    jsonb_build_object('delivery_id', delivery.id, 'event', {event_name}::text,
+                                       'workspace_id', {workspace_id}::uuid, 'data', {payload}::jsonb),
+                    clock_timestamp() + {QUEUE_AGAIN_AFTER}::interval
+             FROM (
+                 SELECT gen_random_uuid() AS id, id AS endpoint_id
+                 FROM webhook_endpoints
+                 WHERE workspace_id = {workspace_id} AND is_active AND deleted_at IS NULL
+                   AND events && ARRAY['*', {event_name}::text]
+             ) delivery
+             RETURNING id"
+        )
+        .insert_returning_all_as()
+        .await?;
 
         let count = delivery_ids.len();
+        if count > 0 {
+            db::after_commit(async move || {
+                Self::queue_deliveries(workspace_id, delivery_ids).await;
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(count)
+    }
+
+    /// Queues a job for each delivery. The change behind them is saved already, so a failure is only logged:
+    /// `queue_waiting_deliveries` tries again.
+    async fn queue_deliveries(workspace_id: Uuid, delivery_ids: Vec<Uuid>) {
+        let mut queued = Vec::with_capacity(delivery_ids.len());
         for delivery_id in delivery_ids {
-            DeliverWebhookJob {
+            let job = DeliverWebhookJob {
                 workspace_id,
                 delivery_id,
+            };
+            match job.dispatch().await {
+                Ok(_) => queued.push(delivery_id),
+                Err(error) => tracing::error!(%delivery_id, %error, "webhook delivery not queued"),
             }
-            .dispatch()
-            .await?;
+        }
+        if queued.is_empty() {
+            return;
+        }
+        let marked = with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
+            db::query!(
+                "UPDATE webhook_deliveries SET queue_again_at = NULL
+                 WHERE workspace_id = {workspace_id} AND id IN ({...queued})"
+            )
+            .update()
+            .await
+        })
+        .await;
+        if let Err(error) = marked {
+            tracing::error!(%workspace_id, %error, "queued webhook deliveries not marked");
+        }
+    }
+
+    /// Queues the deliveries whose job never reached the queue. Each run takes its rows for a few minutes, so two runs
+    /// at the same time share them, and a run that stops halfway leaves its rows to a later one.
+    pub async fn queue_waiting_deliveries() -> laravel::Result<usize> {
+        #[derive(db::FromRow)]
+        struct WaitingDelivery {
+            workspace_id: Uuid,
+            id: Uuid,
+        }
+
+        let waiting: Vec<WaitingDelivery> = with_admin_context(async || {
+            db::query!(
+                "UPDATE webhook_deliveries
+                 SET queue_again_at = clock_timestamp() + {QUEUE_AGAIN_AFTER}::interval
+                 WHERE id IN (
+                     SELECT id FROM webhook_deliveries
+                     WHERE status = 'pending' AND queue_again_at <= now()
+                     ORDER BY queue_again_at
+                     LIMIT 500
+                     FOR UPDATE SKIP LOCKED
+                 )
+                 RETURNING workspace_id, id"
+            )
+            .update_returning_all_as()
+            .await
+        })
+        .await?;
+
+        let count = waiting.len();
+        for delivery in waiting {
+            Self::queue_deliveries(delivery.workspace_id, vec![delivery.id]).await;
         }
         Ok(count)
     }
@@ -464,6 +502,7 @@ impl WebhookService {
             deleted_at: Option<Timestamp>,
         }
 
+        // A full `FOR UPDATE` would hold up an import that queues a delivery to this webhook.
         let state: Option<EndpointReplayState> = db::query!(
             "SELECT e.is_active, e.deleted_at
              FROM webhook_deliveries d
@@ -472,7 +511,7 @@ impl WebhookService {
                AND d.workspace_id = {workspace_id}
                AND d.webhook_endpoint_id = {endpoint_id}
                AND e.workspace_id = {workspace_id}
-             FOR UPDATE OF e"
+             FOR NO KEY UPDATE OF e"
         )
         .select_one_as()
         .await?;
@@ -489,7 +528,8 @@ impl WebhookService {
 
         let updated: WebhookDelivery = db::query!(
             "UPDATE webhook_deliveries
-             SET status = 'pending', attempt_count = 0, last_error = NULL, next_retry_at = NULL, updated_at = now()
+             SET status = 'pending', attempt_count = 0, last_error = NULL, next_retry_at = NULL,
+                 queue_again_at = clock_timestamp() + {QUEUE_AGAIN_AFTER}::interval, updated_at = now()
              WHERE id = {delivery_id} AND workspace_id = {workspace_id} AND webhook_endpoint_id = {endpoint_id}
              RETURNING id, workspace_id, webhook_endpoint_id, event_name, status, attempt_count,
                        last_http_status, last_error, next_retry_at, delivered_at, created_at, updated_at"
@@ -498,11 +538,10 @@ impl WebhookService {
         .await?
         .ok_or_else(|| laravel::Error::msg("Webhook delivery not found"))?;
 
-        DeliverWebhookJob {
-            workspace_id,
-            delivery_id,
-        }
-        .dispatch()
+        db::after_commit(async move || {
+            Self::queue_deliveries(workspace_id, vec![delivery_id]).await;
+            Ok(())
+        })
         .await?;
 
         Ok(updated)
@@ -594,6 +633,7 @@ pub struct WorkspaceApiTokenView {
     #[db(json)]
     pub scopes: Vec<String>,
     pub last_used_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
     pub revoked_at: Option<Timestamp>,
     pub created_by: Option<String>,
     pub created_by_name: Option<String>,
@@ -607,9 +647,37 @@ pub struct CreatedWorkspaceApiToken {
     pub plaintext_token: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub enum ApiTokenLifetime {
+    #[serde(rename = "90_days")]
+    NinetyDays,
+    #[default]
+    #[serde(rename = "1_year")]
+    OneYear,
+    #[serde(rename = "never")]
+    NoEnd,
+}
+
+impl ApiTokenLifetime {
+    fn interval(self) -> Option<&'static str> {
+        match self {
+            Self::NinetyDays => Some("90 days"),
+            Self::OneYear => Some("1 year"),
+            Self::NoEnd => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AuthenticatedApiToken {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+}
+
 pub struct WorkspaceApiTokenService;
 
-// Adding a scope here is a security contract change: pair it with a consuming endpoint and tests.
+// Adding a scope here is a security contract change: pair it with a consuming endpoint, tests and a migration that adds
+// it to `workspace_api_tokens_scopes_check`.
 pub const TAX_READ_API_TOKEN_SCOPE: &str = "tax:read";
 pub const CANONICAL_API_TOKEN_SCOPES: &[&str] = &[TAX_READ_API_TOKEN_SCOPE];
 
@@ -642,6 +710,7 @@ impl WorkspaceApiTokenService {
         actor_user_id: i64,
         name: &str,
         scopes: Vec<String>,
+        lifetime: ApiTokenLifetime,
     ) -> laravel::Result<CreatedWorkspaceApiToken> {
         let name = name.trim().to_string();
         if name.is_empty() {
@@ -655,12 +724,14 @@ impl WorkspaceApiTokenService {
         let id = str::uuid();
 
         let scopes_csv = scopes.join(",");
+        let interval = lifetime.interval();
         let token: WorkspaceApiTokenView = db::query!(
             "INSERT INTO workspace_api_tokens (
-                 id, workspace_id, name, token_hash, token_last4, scopes, created_by
+                 id, workspace_id, name, token_hash, token_last4, scopes, expires_at, created_by
              )
-             VALUES ({id}, {workspace_id}, {name}, {token_hash}, {token_last4}, string_to_array({scopes_csv}, ','), {actor_user_id})
-             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at,
+             VALUES ({id}, {workspace_id}, {name}, {token_hash}, {token_last4}, string_to_array({scopes_csv}, ','),
+                     now() + {interval}::interval, {actor_user_id})
+             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, expires_at, revoked_at, created_at,
                        created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .insert_returning_as()
@@ -672,7 +743,7 @@ impl WorkspaceApiTokenService {
 
     pub async fn list(workspace_id: Uuid) -> laravel::Result<Vec<WorkspaceApiTokenView>> {
         db::query!(
-            "SELECT id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at,
+            "SELECT id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, expires_at, revoked_at, created_at,
                     created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name
              FROM workspace_api_tokens
              WHERE workspace_id = {workspace_id}
@@ -687,7 +758,7 @@ impl WorkspaceApiTokenService {
             "UPDATE workspace_api_tokens
              SET revoked_at = now()
              WHERE id = {token_id} AND workspace_id = {workspace_id} AND revoked_at IS NULL
-             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, revoked_at, created_at,
+             RETURNING id, workspace_id, name, token_last4, to_json(scopes) AS scopes, last_used_at, expires_at, revoked_at, created_at,
                        created_by::text AS created_by, (SELECT name FROM users WHERE users.id = created_by) AS created_by_name"
         )
         .update_returning_as()
@@ -714,12 +785,13 @@ impl WorkspaceApiTokenService {
         Ok(())
     }
 
-    /// Authenticates a Bearer token for a workspace slug and verifies it carries `required_scope`.
+    /// Authenticates a Bearer token for a workspace slug and verifies it carries `required_scope`. The inner error is
+    /// the reason for the client.
     pub async fn authenticate_for_workspace(
         workspace_slug: &str,
         bearer_token: &str,
         required_scope: &str,
-    ) -> laravel::Result<Option<Uuid>> {
+    ) -> laravel::Result<Result<AuthenticatedApiToken, &'static str>> {
         let token_hash = sha256_hex(bearer_token.trim());
         let slug = workspace_slug.to_string();
         let required_scope = required_scope.to_string();
@@ -731,10 +803,12 @@ impl WorkspaceApiTokenService {
                 workspace_id: Uuid,
                 #[db(json)]
                 scopes: Vec<String>,
+                has_ended: bool,
             }
 
             let found: Option<VerifiedTokenRow> = db::query!(
-                "SELECT t.id AS token_id, t.workspace_id, to_json(t.scopes) AS scopes
+                "SELECT t.id AS token_id, t.workspace_id, to_json(t.scopes) AS scopes,
+                        COALESCE(t.expires_at <= now(), FALSE) AS has_ended
                  FROM workspace_api_tokens t
                  INNER JOIN workspaces w ON w.id = t.workspace_id
                  WHERE w.slug = {slug}
@@ -744,12 +818,11 @@ impl WorkspaceApiTokenService {
             .select_one_as()
             .await?;
 
-            let Some(found) = found else {
-                return Ok(None);
+            let Some(found) = found.filter(|token| token.scopes.contains(&required_scope)) else {
+                return Ok(Err("Invalid or revoked workspace API token"));
             };
-
-            if !found.scopes.iter().any(|s| s == "*" || s == &required_scope) {
-                return Ok(None);
+            if found.has_ended {
+                return Ok(Err("This API token has ended. Create a new one in Settings."));
             }
 
             let token_id = found.token_id;
@@ -757,7 +830,10 @@ impl WorkspaceApiTokenService {
                 .update()
                 .await?;
 
-            Ok(Some(found.workspace_id))
+            Ok(Ok(AuthenticatedApiToken {
+                id: token_id,
+                workspace_id: found.workspace_id,
+            }))
         })
         .await
     }

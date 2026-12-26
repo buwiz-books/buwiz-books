@@ -307,6 +307,7 @@ None. `page.make`, `routine.make`, `routine.try` and `routine.switch` come with 
 | When | What | How | If it did not run | Name in the code |
 |---|---|---|---|---|
 | Each minute | Repair bank papers and chats that got stuck | Three small jobs that are there today. The third goes when its table `assistant_runs` goes. | The next minute does it. | `sweep_stale_apply_proposals_task, recover_completed_extraction_bridges_task, recover_stale_assistant_runs_task` |
+| Each minute | Send news for other programs that got stuck | A delivery that has had no job for 5 minutes gets one again. | The next minute does it. | `queue_waiting_deliveries_task` |
 | Each hour | Throw away old bank papers and chats | There today. Chats will be kept. Only the sentence of an evening still goes after 30 days. | Next hour. | `purge_expired, sweep_expired_threads_task` |
 
 ## Old tables that go (8)

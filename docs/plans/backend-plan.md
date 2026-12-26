@@ -190,7 +190,7 @@ Recalibrates `buwiz-books`'s COA + `category_mappings` so other services (`buwiz
 ### 4.1 Real-Time Updates (Broadcasting + Reverb + SSE)
 
 - **Feature Flags**: enable `database-postgres`, `inertia`, `reverb` (and `redis` in production) on `laravel-rust = "0.5.0"`.
-- **Transaction-Safe Domain Events**: Core accounting actions dispatch `#[derive(Event)]` structs inside `with_workspace_context` (`db::transaction`). Per `laravel-rust` 0.5.0 semantics, listeners and `#[event(broadcast(..))]` delivery jobs **automatically wait for `COMMIT`** and are discarded on rollback.
+- **Transaction-Safe Domain Events**: Core accounting actions dispatch `#[derive(Event)]` structs inside `with_workspace_context` (`db::transaction`). Per `laravel-rust` 0.5.0 semantics, `#[event(broadcast(..))]` delivery jobs **automatically wait for `COMMIT`** and are discarded on rollback. The webhook listeners run `at_dispatch`, so their rows are saved or rolled back with the change.
 - **Broadcast Events** (carrying a monotonic `revision` / timestamp so clients ignore out-of-order delivery):
   - `JournalPosted`, `JournalVoided`, `JournalAmended`
   - `ReconciliationUpdated`, `ReconciliationFinalized`
@@ -211,7 +211,7 @@ Enables `buwiz-forms` and future companion services (`bills`, `payments`) to sub
   - `webhook_endpoints`: `id`, `workspace_id`, `url`, `description`, `secret_encrypted` (via `laravel::crypt`), `subscribed_events TEXT[]`, `is_active BOOLEAN`, `created_by`, `timestamps`.
   - `webhook_deliveries`: `id`, `workspace_id`, `webhook_endpoint_id`, `event_id UUID`, `event_type VARCHAR(64)`, `payload JSONB`, `attempt_count INT`, `status` (`pending`, `delivered`, `failed`), `last_http_status INT NULL`, `last_error TEXT NULL`, `delivered_at TIMESTAMPTZ NULL`, `timestamps`.
 - **Delivery Pipeline**:
-  1. A `#[listener]` on core domain events queries active matching `webhook_endpoints` and inserts `webhook_deliveries` rows + dispatches `DeliverWebhookJob` (`#[derive(Queueable)]`, `#[job(queue = "webhooks", tries = 5, backoff = [30.seconds(), 2.minutes(), 10.minutes(), 1.hours()])]`; each send has a limit of 10 seconds).
+  1. A `#[listener(at_dispatch)]` on core domain events inserts `webhook_deliveries` rows for the active matching `webhook_endpoints` in the transaction of the change. After the commit it dispatches `DeliverWebhookJob`, and a task that runs each minute dispatches it again for a delivery that has had no job for 5 minutes (`#[derive(Queueable)]`, `#[job(queue = "webhooks", tries = 5, backoff = [30.seconds(), 2.minutes(), 10.minutes(), 1.hours()])]`; each send has a limit of 10 seconds).
   2. Worker signs payload with **HMAC-SHA256** (`X-Books-Event-Id`, `X-Books-Event`, `X-Books-Timestamp`, `X-Books-Signature: t=<unix>,v1=<hex>`), sends via `laravel::http` client with SSRF guard (blocks private/link-local IPs in production), and records status/response in `webhook_deliveries`.
   3. Non-retryable `4xx` (except `408`/`409`/`429`) fail fast; `5xx`/timeouts retry with backoff; failed deliveries are inspectable and replayable by workspace `owner`/`admin`.
 

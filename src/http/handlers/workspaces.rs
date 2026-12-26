@@ -27,6 +27,7 @@ pub struct CreateWorkspaceInput {
     #[validate(required, max_length(120))]
     pub name: String,
     #[serde(default)]
+    #[validate(max_length(48))]
     pub slug: Option<String>,
     #[serde(default)]
     pub functional_currency: Option<String>,
@@ -551,6 +552,7 @@ pub async fn settings(
                 "token_last4": t.token_last4,
                 "scopes": t.scopes,
                 "last_used_at": t.last_used_at.map(|ts| ts.to_string()),
+                "expires_at": t.expires_at.map(|ts| ts.to_string()),
                 "revoked_at": t.revoked_at.map(|ts| ts.to_string()),
                 "created_by": t.created_by,
                 "created_by_name": t.created_by_name,
@@ -1059,5 +1061,6 @@ fn slugify(input: &str) -> String {
             prev_dash = true;
         }
     }
+    slug.truncate(48);
     slug.trim_end_matches('-').to_string()
 }

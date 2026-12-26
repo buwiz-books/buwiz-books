@@ -23,8 +23,8 @@ use app::models::{User, WorkspaceRole};
 use app::routes::channels::can_subscribe_workspace;
 use app::tenancy::{with_admin_context, with_workspace_context};
 use app::webhooks::{
-    CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookService, WorkspaceApiTokenService, is_blocked_ip,
-    sign_payload, validate_webhook_url, verify_signature,
+    ApiTokenLifetime, CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookService, WorkspaceApiTokenService,
+    is_blocked_ip, sign_payload, validate_webhook_url, verify_signature,
 };
 
 fn d(s: &str) -> Decimal {
@@ -675,7 +675,14 @@ async fn financial_reports_balance_sheet_cash_flow_exhaustiveness_and_tax_summar
             .expect("output_vat control delta");
         assert_eq!(out_vat_delta.period_delta, tax.output_vat_total);
 
-        let token = WorkspaceApiTokenService::create(ws_id, user_id, "buwiz-forms", vec!["tax:read".into()]).await?;
+        let token = WorkspaceApiTokenService::create(
+            ws_id,
+            user_id,
+            "buwiz-forms",
+            vec!["tax:read".into()],
+            ApiTokenLifetime::default(),
+        )
+        .await?;
         Ok(token)
     })
     .await?;

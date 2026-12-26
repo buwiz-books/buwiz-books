@@ -165,3 +165,26 @@ it('says which months this business year has', () => {
     expect(settings(1).text()).toContain('This year: 2026');
     vi.useRealTimers();
 });
+
+it('shows how long each API token works', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-26T00:00:00Z') });
+    const tokens = (expires_at: string | null) =>
+        mount(
+            <WorkspaceSettings initialTab="tokens" countryCodes={[]} apiTokens={[{ ...token, expires_at }]} />,
+        ).text();
+    expect(tokens('2027-12-26T08:00:00Z')).toMatch(/Active.*Last day 2027-12-26/);
+    expect(tokens('2026-12-25T08:00:00Z')).toMatch(/Ended.*Last day 2026-12-25/);
+    expect(tokens(null)).toMatch(/Active.*No end/);
+    vi.useRealTimers();
+});
+
+it('asks for a token of one year unless told otherwise', async () => {
+    const page = mount(<WorkspaceSettings initialTab="tokens" countryCodes={[]} apiTokens={[token]} />);
+    fetch.mockResolvedValueOnce(Response.json({ token, plaintext_token: 'bks_1' }, { status: 201 }));
+    page.click('New API Token');
+    page.change('api-token-name', 'Second');
+    page.click('Generate Token');
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalled());
+    const [, request] = fetch.mock.lastCall as [string, { body: string }];
+    expect(JSON.parse(request.body)).toMatchObject({ name: 'Second', expires_in: '1_year' });
+});

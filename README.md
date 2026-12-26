@@ -237,7 +237,7 @@ Run the scheduler every minute from cron, on one server only:
 * * * * * cd /path/to/books && ./target/release/books schedule:run >> /dev/null 2>&1
 ```
 
-It retries work that a stopped worker left behind, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
+It retries work that a stopped worker left behind, queues webhook deliveries that have no job, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
 
 ### 5. Reverse proxy & TLS
 

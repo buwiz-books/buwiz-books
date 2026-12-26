@@ -71,3 +71,31 @@ pub async fn finish_once_waited_for(colleague: &mut PgConnection, count: i64, la
         "the requests never waited for the open transaction",
     ))
 }
+
+/// The README's `CREATE ROLE` and `GRANT` statements for `role`, for a login with another name and password.
+fn documented_login_sql(role: &str, login: &str, password: &str) -> laravel::Result<String> {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))?;
+    let start = readme
+        .find(&format!("CREATE ROLE {role}"))
+        .ok_or_else(|| laravel::Error::msg(format!("README does not create the {role} login")))?;
+    let sql = &readme[start..];
+    Ok(sql[..sql.find("```").unwrap()]
+        .replace(role, login)
+        .replace("<strong-password>", password))
+}
+
+/// Creates the README's logins, named with `suffix`, and returns the values of `DATABASE_URL` and `ADMIN_DATABASE_URL`.
+pub async fn create_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<(String, String)> {
+    let (_, host_and_database) = superuser_url.rsplit_once('@').unwrap();
+    let (login, admin) = (format!("books_app_{suffix}"), format!("books_admin_{suffix}"));
+    admin_execute(documented_login_sql("books_app", &login, "local-test")?).await?;
+    admin_execute(documented_login_sql("books_admin", &admin, "local-test")?).await?;
+    Ok((
+        format!("postgres://{login}:local-test@{host_and_database}"),
+        format!("postgres://{admin}:local-test@{host_and_database}"),
+    ))
+}
+
+pub async fn drop_documented_logins(suffix: &str) -> laravel::Result<()> {
+    admin_execute(format!("DROP ROLE IF EXISTS books_app_{suffix}, books_admin_{suffix}")).await
+}

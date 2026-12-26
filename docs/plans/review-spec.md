@@ -156,7 +156,7 @@ Every invariant below must be enforced at **both** the Rust domain layer **and**
 - **Tenant scoping:** Webhook endpoints and delivery logs belong to `workspace_id` (RLS-enforced). Events only fire for the originating workspace.
 - **Signing & replay protection:** Every delivery is signed with `HMAC-SHA256(secret, "{timestamp}.{raw_body}")` sent via headers (`X-Books-Signature: t=<unix>,v1=<hex>`, `X-Books-Event`, `X-Books-Delivery-Id`).
 - **SSRF protection:** Endpoint URLs must be `https://` (except explicit local dev), resolved DNS must block private/loopback/link-local/metadata IP ranges (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.169.254`, `::1`, etc.) at connection time.
-- **Transactional outbox:** Webhook events are written to `webhook_outbox` inside the **same DB transaction** as the accounting mutation (e.g., `journal.posted`, `journal.reversed`, `reconciliation.finalized`, `period.closed`) and dispatched asynchronously with exponential backoff, bounded retries, and delivery log visibility. Rolled-back transactions never emit webhooks.
+- **Transactional outbox:** Webhook events are written to `webhook_deliveries` inside the **same DB transaction** as the accounting mutation (e.g., `journal.posted`, `journal.reversed`, `reconciliation.finalized`, `period.closed`) and dispatched asynchronously with exponential backoff, bounded retries, and delivery log visibility. Rolled-back transactions never emit webhooks.
 
 ### T7. Real-Time Updates Security
 - Channels are strictly workspace-scoped (e.g., `private-workspace.{workspace_id}`).
@@ -245,7 +245,7 @@ Agent 1 (Backend Rust) and Agent 2 (Frontend Inertia/React) plans and PRs will b
    - Cannot demote or remove the last `owner` of a workspace.
 7. **Concurrency, Sequences & Webhooks/Real-Time:**
    - Two concurrent journal creates allocate distinct `(workspace_id, transaction_number)` values without collision.
-   - Rolled-back journal transaction writes **zero** rows to `webhook_outbox` and emits **zero** real-time events; committed post writes outbox row atomically.
+   - Rolled-back journal transaction writes **zero** rows to `webhook_deliveries` and emits **zero** real-time events; committed post writes outbox row atomically.
    - Real-time channel auth rejects non-members and removed members.
 
 ### Gate 3 — Frontend Inertia/React & E2E Proof (Agent 2)
