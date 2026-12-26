@@ -34,7 +34,11 @@ pub async fn migrated_app(database_prefix: &str) -> laravel::Result<(Application
     let url = database_url(&database)?;
     let external_app = app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([("DATABASE_URL", url.clone()), ("ADMIN_DATABASE_URL", url)])
+        .with_envs([
+            ("DATABASE_URL", url.clone()),
+            ("ADMIN_DATABASE_URL", url),
+            ("BOOKS_QUICKBOOKS_MIGRATION", "true".into()),
+        ])
         .create();
     external_app.command("migrate").await.assert_successful();
     Ok((external_app, database))

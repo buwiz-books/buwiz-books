@@ -2240,6 +2240,7 @@ async fn ensure_reconciliation_with_matches(
            AND financial_account_id = {financial_account_id}
            AND statement_start_date = {statement_start_date}
            AND statement_end_date = {statement_end_date}
+           AND status <> 'cancelled'
          LIMIT 1"
     )
     .select_one_as::<ExistingRecRow>()

@@ -12,8 +12,34 @@ pub mod snapshot_import;
 pub mod verification;
 pub(crate) mod write_authority;
 
+use laravel::db;
+use laravel::str::Uuid;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use crate::config::services::QuickbooksMigration;
+use crate::tenancy::with_admin_context;
+
+pub const NOT_AVAILABLE: &str = "The move from QuickBooks is not available yet.";
+
+/// Whether this server offers the move from QuickBooks.
+pub fn is_enabled() -> bool {
+    laravel::config().section::<QuickbooksMigration>().enabled
+}
+
+/// A workspace that already has a batch can open the page even when the server doesn't offer the move.
+pub async fn can_open(workspace_id: Uuid) -> laravel::Result<bool> {
+    if is_enabled() {
+        return Ok(true);
+    }
+    let has_batch: Option<bool> = with_admin_context(async move || {
+        db::query!("SELECT EXISTS (SELECT 1 FROM migration_batches WHERE workspace_id = {workspace_id})")
+            .scalar()
+            .await
+    })
+    .await?;
+    Ok(has_batch.unwrap_or(false))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationBatchKind {

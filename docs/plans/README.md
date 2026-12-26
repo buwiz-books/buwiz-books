@@ -33,6 +33,7 @@ Where every plan in this folder stands, checked against `main` on 2026-12-19.
 
 ### QuickBooks migration — [quickbooks-migration-blueprint.md](quickbooks-migration-blueprint.md)
 
+- **Hidden:** the move stays hidden behind `BOOKS_QUICKBOOKS_MIGRATION` until the full move is finished.
 - **Lanes 33 and 34:** the optional QuickBooks API connection and API deltas.
 - **Rollout (§8):** the pilot-to-cutover steps are operational, not code.
 
@@ -58,7 +59,7 @@ Where every plan in this folder stands, checked against `main` on 2026-12-19.
 | [ai-inference-layer-plan.md](ai-inference-layer-plan.md) | PRs 1–3 and 5 built, PR 4 partly, PRs 6–8 not started |
 | [statement-vision-extraction-plan.md](statement-vision-extraction-plan.md) | PRs 1, 2, 4 and 5 built, PR 3 partly, PRs 6 and 7 not started |
 | [assistant-capability-tracker.md](assistant-capability-tracker.md) | F0–F13 built and merged; sign-offs and four write operations open |
-| [quickbooks-migration-blueprint.md](quickbooks-migration-blueprint.md) | Lanes 20–32 built; optional lanes 33 and 34 not started |
+| [quickbooks-migration-blueprint.md](quickbooks-migration-blueprint.md) | Lanes 20–32 built and hidden until the full move is finished; optional lanes 33 and 34 not started |
 | [frontend-plan.md](frontend-plan.md) | M1–M7 built, apart from the items above |
 | [backend-plan.md](backend-plan.md) | Build sequence built, apart from the two items above |
 

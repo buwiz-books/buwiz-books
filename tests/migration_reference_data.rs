@@ -466,7 +466,7 @@ async fn approve_reference_fixture(workspace_id: Uuid, user: &User) -> laravel::
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_creates_reuses_links_replays_and_writes_no_journals(
     app: Application,
 ) -> laravel::Result<()> {
@@ -657,7 +657,7 @@ async fn reference_data_application_creates_reuses_links_replays_and_writes_no_j
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_fails_closed_for_duplicate_active_party_create(
     app: Application,
 ) -> laravel::Result<()> {
@@ -877,7 +877,7 @@ async fn ownership_link_count_for_batch_objects(workspace_id: Uuid, batch_id: Uu
     .unwrap_or(0))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_carries_forward_nonmaterial_versions_and_reasserts_material_reapproval(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1026,7 +1026,7 @@ async fn signoff_reuse_mapping(
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_reuses_exact_existing_targets_without_duplicate_active_rows(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1208,7 +1208,7 @@ async fn reference_data_application_reuses_exact_existing_targets_without_duplic
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_fails_closed_when_reuse_target_mutates_after_signoff(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1235,7 +1235,7 @@ async fn reference_data_application_fails_closed_when_reuse_target_mutates_after
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_fails_closed_when_tax_effective_date_mutates_after_reuse_signoff(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1284,7 +1284,7 @@ async fn reference_data_application_fails_closed_when_tax_effective_date_mutates
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn financial_account_creation_requires_current_resolved_ledger_account_mapping(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1359,7 +1359,7 @@ async fn financial_account_creation_requires_current_resolved_ledger_account_map
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn tax_creation_uses_cutoff_date_as_explicit_signoff_evidence_when_source_date_is_absent(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1411,7 +1411,7 @@ async fn tax_creation_uses_cutoff_date_as_explicit_signoff_evidence_when_source_
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_application_fails_closed_when_financial_ledger_account_is_deactivated_after_signoff(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1465,7 +1465,7 @@ async fn reference_data_application_fails_closed_when_financial_ledger_account_i
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_duplicate_active_party_create_signoff_fails_closed(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "probe-party-collision-signoff").await;
     let batch_id = import_fixture(workspace_id, &user, "probe-party-collision-import").await?;
@@ -1488,7 +1488,7 @@ async fn reviewer_probe_duplicate_active_party_create_signoff_fails_closed(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn create_party_signoff_fails_closed_for_canonical_tax_id_duplicate(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "party-tax-collision-signoff").await;
     let batch_id = import_fixture(workspace_id, &user, "party-tax-collision-import").await?;
@@ -1511,7 +1511,7 @@ async fn create_party_signoff_fails_closed_for_canonical_tax_id_duplicate(app: A
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn create_party_signoff_allows_duplicate_in_a_different_party_type(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "party-type-collision-signoff").await;
     let batch_id = import_fixture(workspace_id, &user, "party-type-collision-import").await?;
@@ -1528,7 +1528,7 @@ async fn create_party_signoff_allows_duplicate_in_a_different_party_type(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_case_canonical_ledger_account_reuse_applies_financial_create(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1581,7 +1581,7 @@ async fn reviewer_probe_case_canonical_ledger_account_reuse_applies_financial_cr
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_case_canonical_financial_unique_key_signoff_fails_closed_independent(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1631,7 +1631,7 @@ async fn reviewer_probe_case_canonical_financial_unique_key_signoff_fails_closed
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn ordinary_party_creation_waits_for_reference_creation_lock(_app: Application) -> laravel::Result<()> {
     let (external_app, external_database) = external_test_app().await?;
     let fixture_app = external_app.clone();
@@ -1675,7 +1675,7 @@ async fn ordinary_party_creation_waits_for_reference_creation_lock(_app: Applica
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reference_data_party_application_waits_for_reference_creation_lock(_app: Application) -> laravel::Result<()> {
     let (external_app, external_database) = external_test_app().await?;
     let fixture_app = external_app.clone();
@@ -1813,7 +1813,7 @@ async fn insert_legacy_account_mapping(
     Ok((mapping_id, target_account_id))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn generation_refreshes_stale_proposal_evidence_without_dependency_change(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1870,7 +1870,7 @@ async fn generation_refreshes_stale_proposal_evidence_without_dependency_change(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn evidence_refresh_preserves_exact_approved_version_chain_for_application(
     app: Application,
 ) -> laravel::Result<()> {

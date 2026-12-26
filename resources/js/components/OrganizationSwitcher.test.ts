@@ -17,6 +17,10 @@ describe('getWorkspaceSubpath', () => {
         expect(getWorkspaceSubpath(`/w/a${page}?from=2026-01-01`, 'a')).toBe(page);
     });
 
+    it('leaves the migration page, which the other workspace may not have', () => {
+        expect(getWorkspaceSubpath('/w/a/migration?batch=1', 'a')).toBe('/transactions');
+    });
+
     it('starts with the transactions outside a workspace page', () => {
         expect(getWorkspaceSubpath('/w/a', 'a')).toBe('/transactions');
         expect(getWorkspaceSubpath('/workspaces/create', 'a')).toBe('/transactions');

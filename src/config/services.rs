@@ -15,3 +15,9 @@ pub struct Assistant {
     #[env("BOOKS_ASSISTANT_DRAFT_WRITES", default = false)]
     pub draft_writes_enabled: bool,
 }
+
+#[derive(Debug, Clone, Section)]
+pub struct QuickbooksMigration {
+    #[env("BOOKS_QUICKBOOKS_MIGRATION", default = false)]
+    pub enabled: bool,
+}

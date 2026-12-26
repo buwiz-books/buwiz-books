@@ -15,6 +15,7 @@ use crate::accounting::{
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
 use crate::lock_order::lock_financial_account_scopes;
+use crate::migration;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_admin_context, with_workspace_context};
@@ -155,6 +156,9 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     }
 
     let blank_for_migration = input.blank_for_migration;
+    if blank_for_migration && !migration::is_enabled() {
+        invalid!(blank_for_migration => migration::NOT_AVAILABLE);
+    }
     let chosen_preset = match input.coa_preset.as_deref().map(str::parse::<CoaPreset>) {
         Some(Ok(preset)) if !blank_for_migration => Some(preset),
         Some(Err(err)) if !blank_for_migration => invalid!(coa_preset => err),
@@ -239,6 +243,7 @@ pub async fn create(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Respo
             "Workspaces/Create",
             props! {
                 countryCodes => COUNTRY_CODES,
+                offersMigration => migration::is_enabled(),
                 defaultCurrency => "PHP",
                 defaultTimezone => "Asia/Manila",
             },
@@ -626,7 +631,7 @@ async fn has_reconciliation(ws_id: Uuid, currency: &str) -> laravel::Result<bool
         "SELECT EXISTS (
              SELECT 1 FROM reconciliations rec
              INNER JOIN financial_accounts fa ON fa.id = rec.financial_account_id AND fa.workspace_id = rec.workspace_id
-             WHERE rec.workspace_id = {ws_id} AND fa.currency_code = {currency}
+             WHERE rec.workspace_id = {ws_id} AND rec.status <> 'cancelled' AND fa.currency_code = {currency}
          )"
     )
     .scalar()

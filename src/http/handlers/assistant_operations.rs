@@ -5,7 +5,8 @@ use serde_json::json;
 
 use super::workspaces::current_workspace;
 use crate::assistant::periods::Calendar;
-use crate::assistant::tmp::{Operation, TokenKind, books_registry, needs_approval};
+use crate::assistant::tmp::{Operation, OperationPolicy, TokenKind, books_registry, needs_approval};
+use crate::migration;
 use crate::models::{User, WorkspacePolicy};
 
 #[derive(Serialize)]
@@ -55,6 +56,7 @@ pub async fn index(auth: Auth<User>, request: Request) -> laravel::Result<Respon
 
     let operations: Vec<_> = books_registry()
         .fillable_for_role(current.role)
+        .filter(|op| op.policy != OperationPolicy::ManageMigration || migration::is_enabled())
         .map(OperationPreview::from)
         .collect();
     Ok(Json(json!({

@@ -10,11 +10,12 @@ use crate::http::handlers::{
     ingestion, invitations, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches,
     migration_cutover, migration_imports, migration_initial_commit, migration_journal_history, migration_mappings,
     migration_parallel_run, migration_reference_data, migration_remediation, migration_verification, password_links,
-    passwords, periods, proposals, reconciliations, reference, reports, rule_feedback, statement_extractions,
-    transactions, webhooks, welcome, workspaces,
+    passwords, periods, proposals, reconciliation_cancellations, reconciliations, reference, reports, rule_feedback,
+    statement_extractions, statement_proof_pages, transactions, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
-    enforce_json_content_contract, normalize_machine_action_json, require_verified_email, resolve_workspace,
+    enforce_json_content_contract, normalize_machine_action_json, require_quickbooks_migration, require_verified_email,
+    resolve_workspace,
 };
 
 pub fn routes(route: &mut Router) {
@@ -254,185 +255,7 @@ pub fn routes(route: &mut Router) {
                 .middleware(Throttle::per_minute(20).bucket("ingestion-upload"))
                 .middleware(laravel::http::middleware::LimitBody::megabytes(25))
                 .middleware(Timeout::after(2.minutes()));
-            route.get("/migration", migration_batches::page);
-            route.get("/migration/batches", migration_batches::index);
-            route.get(
-                "/migration/target-snapshots/{target_type}/{target_id}",
-                migration_batches::target_snapshot,
-            );
-            route
-                .post("/migration/imports", migration_imports::store)
-                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
-            route.post("/migration/trial/abandon", migration_imports::abandon_trial);
-            route.get("/migration/batches/{batch_id}", migration_batches::show);
-            route
-                .get("/migration/batches/{batch_id}/mappings", migration_mappings::index)
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/mapping-proposals",
-                    migration_mappings::store_proposals,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/mappings/{mapping_id}/signoff",
-                    migration_mappings::store_signoff,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/initial-commit",
-                    migration_initial_commit::store,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/reference-data-application",
-                    migration_reference_data::store,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/journal-history-commit",
-                    migration_journal_history::store,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/bank-transaction-staging",
-                    migration_bank_staging::store,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/pre-commit-validation",
-                    migration_verification::store_pre_commit,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/post-commit-verification",
-                    migration_verification::store_post_commit,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/corrective-remediation",
-                    migration_remediation::store,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/corrective-remediation-commit",
-                    migration_remediation::store_commit,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/corrective-remediation-cancellation",
-                    migration_remediation::store_cancellation,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/terminal-remediation-rejection",
-                    migration_remediation::store_terminal_rejection,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/remediated-post-commit-verification",
-                    migration_remediation::store_remediated_verification,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/final-cutover-verification",
-                    migration_verification::store_final_cutover,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post("/migration/cutover", migration_cutover::store_cutover)
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/final-archive-import",
-                    migration_cutover::store_final_archive_import,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/final-archive-supersession",
-                    migration_cutover::store_final_archive_supersession,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/cutover-attestations",
-                    migration_cutover::store_attestation,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/exceptions/{exception_id}/resolutions",
-                    migration_cutover::store_exception_resolution,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/cutover-commit",
-                    migration_cutover::store_commit,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/parallel-run-activation",
-                    migration_parallel_run::store_activation,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route
-                .post(
-                    "/migration/batches/{batch_id}/delta-refresh-imports",
-                    migration_parallel_run::store_delta_import,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(35));
-            route
-                .post(
-                    "/migration/delta-refresh-batches/{batch_id}/parallel-comparisons",
-                    migration_parallel_run::store_comparison,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
-            route.get(
-                "/migration/batches/{batch_id}/parallel-comparisons",
-                migration_parallel_run::index_comparisons,
-            );
-            route.get(
-                "/migration/delta-refresh-batches/{batch_id}/parallel-comparisons",
-                migration_parallel_run::index_comparisons,
-            );
-            route.get(
-                "/migration/parallel-comparisons/{comparison_id}",
-                migration_parallel_run::show_comparison,
-            );
-            route.get(
-                "/migration/batches/{batch_id}/initial-commit-preview",
-                migration_initial_commit::preview,
-            );
-            route.get(
-                "/migration/batches/{batch_id}/verification-reports",
-                migration_verification::index,
-            );
-            route.get(
-                "/migration/verification-reports/{report_id}",
-                migration_verification::show,
-            );
-            route
-                .post(
-                    "/migration/verification-reports/{report_id}/acceptances",
-                    migration_verification::store_acceptance,
-                )
-                .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+            route.middleware(require_quickbooks_migration).group(migration_routes);
             route
                 .post("/ingestion/bank-import-commits", ingestion::store_bank_import_commit)
                 .middleware(Timeout::after(2.minutes()));
@@ -556,6 +379,10 @@ pub fn routes(route: &mut Router) {
                 reconciliations::statement_page,
             );
             route.get(
+                "/reconciliations/{id}/proof-pages/{page_id}",
+                statement_proof_pages::show,
+            );
+            route.get(
                 "/reconciliations/{id}/statement-document",
                 reconciliations::statement_document,
             );
@@ -593,6 +420,7 @@ pub fn routes(route: &mut Router) {
             );
             route.post("/reconciliations/{id}/finalize", reconciliations::finalize);
             route.post("/reconciliations/{id}/reopen", reconciliations::reopen);
+            route.post("/reconciliations/{id}/cancel", reconciliation_cancellations::store);
 
             // Core financial reports & buwiz-forms tax summary (Phase 3)
             route.get("/financials", reports::financials);
@@ -630,4 +458,186 @@ async fn throttle_by_network(
         .by(request.ip_network().to_string())
         .handle(request, next)
         .await
+}
+
+fn migration_routes(route: &mut Router) {
+    route.get("/migration", migration_batches::page);
+    route.get("/migration/batches", migration_batches::index);
+    route.get(
+        "/migration/target-snapshots/{target_type}/{target_id}",
+        migration_batches::target_snapshot,
+    );
+    route
+        .post("/migration/imports", migration_imports::store)
+        .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+    route.post("/migration/trial/abandon", migration_imports::abandon_trial);
+    route.get("/migration/batches/{batch_id}", migration_batches::show);
+    route
+        .get("/migration/batches/{batch_id}/mappings", migration_mappings::index)
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/mapping-proposals",
+            migration_mappings::store_proposals,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/mappings/{mapping_id}/signoff",
+            migration_mappings::store_signoff,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/initial-commit",
+            migration_initial_commit::store,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/reference-data-application",
+            migration_reference_data::store,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/journal-history-commit",
+            migration_journal_history::store,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/bank-transaction-staging",
+            migration_bank_staging::store,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/pre-commit-validation",
+            migration_verification::store_pre_commit,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/post-commit-verification",
+            migration_verification::store_post_commit,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/corrective-remediation",
+            migration_remediation::store,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/corrective-remediation-commit",
+            migration_remediation::store_commit,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/corrective-remediation-cancellation",
+            migration_remediation::store_cancellation,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/terminal-remediation-rejection",
+            migration_remediation::store_terminal_rejection,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/remediated-post-commit-verification",
+            migration_remediation::store_remediated_verification,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/final-cutover-verification",
+            migration_verification::store_final_cutover,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post("/migration/cutover", migration_cutover::store_cutover)
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/final-archive-import",
+            migration_cutover::store_final_archive_import,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+    route
+        .post(
+            "/migration/batches/{batch_id}/final-archive-supersession",
+            migration_cutover::store_final_archive_supersession,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+    route
+        .post(
+            "/migration/batches/{batch_id}/cutover-attestations",
+            migration_cutover::store_attestation,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/exceptions/{exception_id}/resolutions",
+            migration_cutover::store_exception_resolution,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/cutover-commit",
+            migration_cutover::store_commit,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/parallel-run-activation",
+            migration_parallel_run::store_activation,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route
+        .post(
+            "/migration/batches/{batch_id}/delta-refresh-imports",
+            migration_parallel_run::store_delta_import,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(35));
+    route
+        .post(
+            "/migration/delta-refresh-batches/{batch_id}/parallel-comparisons",
+            migration_parallel_run::store_comparison,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
+    route.get(
+        "/migration/batches/{batch_id}/parallel-comparisons",
+        migration_parallel_run::index_comparisons,
+    );
+    route.get(
+        "/migration/delta-refresh-batches/{batch_id}/parallel-comparisons",
+        migration_parallel_run::index_comparisons,
+    );
+    route.get(
+        "/migration/parallel-comparisons/{comparison_id}",
+        migration_parallel_run::show_comparison,
+    );
+    route.get(
+        "/migration/batches/{batch_id}/initial-commit-preview",
+        migration_initial_commit::preview,
+    );
+    route.get(
+        "/migration/batches/{batch_id}/verification-reports",
+        migration_verification::index,
+    );
+    route.get(
+        "/migration/verification-reports/{report_id}",
+        migration_verification::show,
+    );
+    route
+        .post(
+            "/migration/verification-reports/{report_id}/acceptances",
+            migration_verification::store_acceptance,
+        )
+        .middleware(laravel::http::middleware::LimitBody::megabytes(1));
 }

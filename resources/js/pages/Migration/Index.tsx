@@ -56,6 +56,7 @@ import { workspacePath, type SharedProps } from '@/types/books';
 
 interface MigrationPageProps extends SharedProps {
     can_manage_migration?: boolean;
+    offers_migration?: boolean;
 }
 
 interface MigrationBatchSummary {
@@ -270,7 +271,7 @@ function StatusBadge({ status }: { status: string }) {
     );
 }
 
-export default function MigrationIndex({ can_manage_migration = false }: MigrationPageProps) {
+export default function MigrationIndex({ can_manage_migration = false, offers_migration = false }: MigrationPageProps) {
     const { workspace } = usePage<SharedProps>().props;
     const { showToast } = useToast();
     const slug = workspace?.slug ?? '';
@@ -590,7 +591,14 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
                     </div>
                 </header>
 
-                {!can_manage_migration && (
+                {!offers_migration && (
+                    <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100">
+                        The move from QuickBooks is not available yet. You can look at the file you already uploaded,
+                        and the owner can still end the trial.
+                    </div>
+                )}
+
+                {offers_migration && !can_manage_migration && (
                     <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100">
                         You can review migration evidence, but only owner, admin, or accountant members can create
                         batches or sign off mappings. Tax/BIR and currency decisions additionally require owner or
@@ -616,109 +624,113 @@ export default function MigrationIndex({ can_manage_migration = false }: Migrati
 
                 <div className="grid gap-5 @7xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
                     <div className="space-y-5">
-                        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                            <div className="mb-4 flex items-start gap-3">
-                                <div className="rounded-xl bg-teal-100 p-2 text-teal-800 dark:bg-teal-950 dark:text-teal-200">
-                                    <FileUp className="h-5 w-5" />
-                                </div>
-                                <div>
-                                    <h2 className="text-base font-semibold text-slate-950 dark:text-slate-50">
-                                        Create migration batch
-                                    </h2>
-                                    <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                                        Upload one bounded QuickBooks file export. Import creates immutable source
-                                        evidence and starts no ledger effect.
-                                    </p>
-                                </div>
-                            </div>
-                            <form onSubmit={handleImport} className="space-y-4">
-                                <div>
-                                    <label htmlFor="migration-file" className={labelClass}>
-                                        QuickBooks export file
-                                    </label>
-                                    <input
-                                        id="migration-file"
-                                        type="file"
-                                        accept=".zip,.csv,.xlsx,application/zip,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                                        disabled={!can_manage_migration || importing}
-                                        onChange={(event) => setSelectedFile(event.currentTarget.files?.[0] ?? null)}
-                                        className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-800 hover:file:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-teal-100 dark:file:bg-teal-950 dark:file:text-teal-100"
-                                    />
-                                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                                        Accepted: ZIP, CSV, or XLSX. Large uploads are bounded by the backend import
-                                        contract.
-                                    </p>
-                                </div>
-                                <div>
-                                    <label htmlFor="migration-mode" className={labelClass}>
-                                        Declared history mode
-                                    </label>
-                                    <select
-                                        id="migration-mode"
-                                        value={migrationMode}
-                                        onChange={(event) => setMigrationMode(event.target.value)}
-                                        className={inputClass}
-                                        disabled={!can_manage_migration || importing}
-                                    >
-                                        <option value="full_history">Full journal history</option>
-                                        <option value="opening_balance_plus_archive">
-                                            Opening balances plus archived detail
-                                        </option>
-                                        <option value="opening_balance_only">Opening balances only</option>
-                                    </select>
-                                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                                        This declaration is stored as batch evidence for later validation. It does not
-                                        import or write journal history in this PR23 surface.
-                                    </p>
-                                </div>
-                                <div>
-                                    <label htmlFor="cutoff-date" className={labelClass}>
-                                        Migration cutoff date
-                                    </label>
-                                    <input
-                                        id="cutoff-date"
-                                        type="date"
-                                        required
-                                        value={cutoffDate}
-                                        onChange={(event) => setCutoffDate(event.target.value)}
-                                        className={inputClass}
-                                        disabled={!can_manage_migration || importing}
-                                    />
-                                </div>
-                                <div>
-                                    <label htmlFor="source-region" className={labelClass}>
-                                        QuickBooks product region{' '}
-                                        <span className="font-normal text-slate-400">optional</span>
-                                    </label>
-                                    <input
-                                        id="source-region"
-                                        type="text"
-                                        value={sourceRegion}
-                                        onChange={(event) => setSourceRegion(event.target.value)}
-                                        placeholder="For example: PH, US, global"
-                                        maxLength={64}
-                                        className={inputClass}
-                                        disabled={!can_manage_migration || importing}
-                                    />
-                                </div>
-                                {importError && (
-                                    <div
-                                        role="alert"
-                                        className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200"
-                                    >
-                                        {importError}
+                        {offers_migration && (
+                            <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                                <div className="mb-4 flex items-start gap-3">
+                                    <div className="rounded-xl bg-teal-100 p-2 text-teal-800 dark:bg-teal-950 dark:text-teal-200">
+                                        <FileUp className="h-5 w-5" />
                                     </div>
-                                )}
-                                <button
-                                    type="submit"
-                                    className={buttonPrimary}
-                                    disabled={!can_manage_migration || importing || !selectedFile || !cutoffDate}
-                                >
-                                    {importing && <Loader2 className="h-4 w-4 animate-spin" />}
-                                    {importing ? 'Importing source evidence…' : 'Import migration snapshot'}
-                                </button>
-                            </form>
-                        </section>
+                                    <div>
+                                        <h2 className="text-base font-semibold text-slate-950 dark:text-slate-50">
+                                            Create migration batch
+                                        </h2>
+                                        <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                                            Upload one bounded QuickBooks file export. Import creates immutable source
+                                            evidence and starts no ledger effect.
+                                        </p>
+                                    </div>
+                                </div>
+                                <form onSubmit={handleImport} className="space-y-4">
+                                    <div>
+                                        <label htmlFor="migration-file" className={labelClass}>
+                                            QuickBooks export file
+                                        </label>
+                                        <input
+                                            id="migration-file"
+                                            type="file"
+                                            accept=".zip,.csv,.xlsx,application/zip,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                            disabled={!can_manage_migration || importing}
+                                            onChange={(event) =>
+                                                setSelectedFile(event.currentTarget.files?.[0] ?? null)
+                                            }
+                                            className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-800 hover:file:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-teal-100 dark:file:bg-teal-950 dark:file:text-teal-100"
+                                        />
+                                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                            Accepted: ZIP, CSV, or XLSX. Large uploads are bounded by the backend import
+                                            contract.
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <label htmlFor="migration-mode" className={labelClass}>
+                                            Declared history mode
+                                        </label>
+                                        <select
+                                            id="migration-mode"
+                                            value={migrationMode}
+                                            onChange={(event) => setMigrationMode(event.target.value)}
+                                            className={inputClass}
+                                            disabled={!can_manage_migration || importing}
+                                        >
+                                            <option value="full_history">Full journal history</option>
+                                            <option value="opening_balance_plus_archive">
+                                                Opening balances plus archived detail
+                                            </option>
+                                            <option value="opening_balance_only">Opening balances only</option>
+                                        </select>
+                                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                            This declaration is stored as batch evidence for later validation. It does
+                                            not import or write journal history in this PR23 surface.
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <label htmlFor="cutoff-date" className={labelClass}>
+                                            Migration cutoff date
+                                        </label>
+                                        <input
+                                            id="cutoff-date"
+                                            type="date"
+                                            required
+                                            value={cutoffDate}
+                                            onChange={(event) => setCutoffDate(event.target.value)}
+                                            className={inputClass}
+                                            disabled={!can_manage_migration || importing}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label htmlFor="source-region" className={labelClass}>
+                                            QuickBooks product region{' '}
+                                            <span className="font-normal text-slate-400">optional</span>
+                                        </label>
+                                        <input
+                                            id="source-region"
+                                            type="text"
+                                            value={sourceRegion}
+                                            onChange={(event) => setSourceRegion(event.target.value)}
+                                            placeholder="For example: PH, US, global"
+                                            maxLength={64}
+                                            className={inputClass}
+                                            disabled={!can_manage_migration || importing}
+                                        />
+                                    </div>
+                                    {importError && (
+                                        <div
+                                            role="alert"
+                                            className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200"
+                                        >
+                                            {importError}
+                                        </div>
+                                    )}
+                                    <button
+                                        type="submit"
+                                        className={buttonPrimary}
+                                        disabled={!can_manage_migration || importing || !selectedFile || !cutoffDate}
+                                    >
+                                        {importing && <Loader2 className="h-4 w-4 animate-spin" />}
+                                        {importing ? 'Importing source evidence…' : 'Import migration snapshot'}
+                                    </button>
+                                </form>
+                            </section>
+                        )}
 
                         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                             <div className="mb-3 flex items-center justify-between gap-3">

@@ -619,7 +619,7 @@ async fn prepare_committed_bank_batch(app: &Application, slug: &str) -> laravel:
     Ok((workspace_id, user, batch_id))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_with_remediation(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1002,7 +1002,7 @@ async fn corrective_journal_remediation_reverses_reposts_and_root_chain_passes_w
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn corrective_bank_remediation_rejects_replaces_and_preserves_exact_lineage(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1229,7 +1229,7 @@ async fn corrective_bank_remediation_rejects_replaces_and_preserves_exact_lineag
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn corrective_bank_remediation_committed_statement_effect_fails_closed_without_mutation(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1398,7 +1398,7 @@ async fn corrective_bank_remediation_committed_statement_effect_fails_closed_wit
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn an_ended_correction_can_be_created_again_and_completed(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, parent_batch_id) = prepare_committed_bank_batch(&app, "remediate-ended").await?;
     let object_id = first_bank_object(workspace_id, parent_batch_id).await?;
@@ -1460,7 +1460,7 @@ async fn an_ended_correction_can_be_created_again_and_completed(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_correction_of_a_voided_journal_is_refused_when_it_is_created(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, parent_batch_id) =
         prepare_committed_journal_batch(&app, "remediate-voided-journal").await?;
@@ -1499,7 +1499,7 @@ async fn a_correction_of_a_voided_journal_is_refused_when_it_is_created(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn corrective_remediation_parent_state_and_input_truthfulness_fail_closed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1600,7 +1600,7 @@ async fn corrective_remediation_parent_state_and_input_truthfulness_fail_closed(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn corrective_journal_remediation_external_database_end_to_end() -> laravel::Result<()> {
     let (app, database) = external_remediation_app().await?;
     let scoped_app = app.clone();
@@ -1657,7 +1657,7 @@ async fn corrective_journal_remediation_external_database_end_to_end() -> larave
     result.and(cleanup)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_corrective_journal_replacement_uses_corrected_mapping_not_stale_links(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1769,7 +1769,7 @@ async fn reviewer_corrective_journal_replacement_uses_corrected_mapping_not_stal
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_second_corrective_bank_remediation_can_replace_a_defective_replacement(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1910,7 +1910,7 @@ async fn reviewer_second_corrective_bank_remediation_can_replace_a_defective_rep
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_second_corrective_journal_remediation_verifies_root_chain(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, parent_batch_id) =
         prepare_committed_journal_batch(&app, "reviewer-journal-second-remediation").await?;
@@ -2018,7 +2018,7 @@ async fn reviewer_second_corrective_journal_remediation_verifies_root_chain(app:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn terminal_remediation_rejection_is_evidence_bound_idempotent_and_immutable(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2126,7 +2126,7 @@ async fn terminal_remediation_rejection_is_evidence_bound_idempotent_and_immutab
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn terminal_remediation_rejection_requires_owner_or_accountant_capability(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2179,7 +2179,7 @@ async fn terminal_remediation_rejection_requires_owner_or_accountant_capability(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn terminal_remediation_rejection_http_endpoint_executes_owner_rejection(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2253,7 +2253,7 @@ async fn terminal_remediation_rejection_http_endpoint_executes_owner_rejection(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn terminal_remediation_rejection_can_close_remediating_parent_after_terminal_child(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2465,7 +2465,7 @@ async fn opening_effect_exception_rows(
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_opening_balance_effect_exception_carries_corrective_group_scope(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2537,7 +2537,7 @@ async fn reviewer_opening_balance_effect_exception_carries_corrective_group_scop
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_balance_corrective_remediation_commits_and_reverifies(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) =
         committed_opening_balance_fixture(&app, "opening-balanced-remediation").await?;
@@ -2614,7 +2614,7 @@ async fn root_chain_critical_cutover_blockers(workspace_id: Uuid, root_batch_id:
     .unwrap_or(0))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn remediated_post_commit_verification_closes_original_critical_exceptions_for_cutover(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2713,7 +2713,7 @@ async fn remediated_post_commit_verification_closes_original_critical_exceptions
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn stale_multi_hop_remediation_binding_is_rejected_and_latest_chain_can_close(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2874,7 +2874,7 @@ async fn stale_multi_hop_remediation_binding_is_rejected_and_latest_chain_can_cl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn stale_verified_corrective_binding_recovers_to_latest_report_without_reverification(
     app: Application,
 ) -> laravel::Result<()> {

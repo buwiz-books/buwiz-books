@@ -70,6 +70,7 @@ export interface SharedProps {
     status?: string | null;
     realtime?: RealtimeConfig | null;
     ai?: AiSharedProps | null;
+    can_open_migration?: boolean;
 }
 
 export type AiCapability = 'text' | 'vision' | 'image_generation' | 'decision' | 'embeddings';
@@ -1323,16 +1324,24 @@ export interface ReconciliationCommentItem {
     updated_at: string;
 }
 
+export interface StatementProofPage {
+    page_number: number;
+    url: string;
+}
+
 export interface ReconciliationDetail extends ReconciliationSummary {
     opening_balance: string;
     /** The closing balance of the account's last finalized statement before this one. */
     previous_closing_balance?: string | null;
+    cancelled_at?: string | null;
+    cancelled_by_name?: string | null;
     statement_lines: StatementLineItem[];
     ledger_lines: ReconciliationLedgerLine[];
     matches: ReconciliationMatchItem[];
     statement_preview_image_url?: string | null;
     statement_page_image_urls?: string[];
     statement_page_count?: number;
+    statement_proof_pages?: StatementProofPage[];
     statement_document_url?: string | null;
     statement_line_bounding_boxes?: StatementLineBoundingBoxItem[];
     match_suggestions?: MatchSuggestion[];

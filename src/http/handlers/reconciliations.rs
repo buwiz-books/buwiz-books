@@ -12,7 +12,7 @@ use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::accounting::reconciliation::{round_to_minor_units, statement_line_amount};
+use crate::accounting::reconciliation::{StatementPageImage, round_to_minor_units, statement_line_amount};
 use crate::accounting::{
     CreateFinancialAccountInput, CreateReconciliationInput, ExtractedStatementLineInput, FinancialAccountService,
     ImportedStatementLines, LedgerCandidate, ReconciliationService, ReconfigureReconciliationInput,
@@ -476,7 +476,10 @@ pub async fn show(
         let end_date = detail.reconciliation.statement_end_date;
         let rec_id = detail.reconciliation.id;
         let foreign_ccy_filter = (fa.currency_code != ws_currency_inner).then(|| fa.currency_code.clone());
-        let ledger_rows: Vec<ReconLedgerRow> = if let Some(ccy) = foreign_ccy_filter {
+        let is_cancelled = detail.reconciliation.status == "cancelled";
+        let ledger_rows: Vec<ReconLedgerRow> = if is_cancelled {
+            Vec::new()
+        } else if let Some(ccy) = foreign_ccy_filter {
             db::query!(
                 "SELECT jl.id AS journal_line_id,
                         jh.id AS journal_id,
@@ -559,6 +562,7 @@ pub async fn show(
         .await?;
 
         let pages = ReconciliationService::list_statement_pages(ws_id, id).await?;
+        let proof_pages = ReconciliationService::list_proof_pages(ws_id, id).await?;
         let statement_doc_version = ReconciliationService::statement_document_version(ws_id, id).await?;
         let comments = ReconciliationService::list_comments(ws_id, id).await?;
         let prior_history = ReconciliationService::load_prior_match_history(ws_id, id).await?;
@@ -569,6 +573,10 @@ pub async fn show(
             Some(rec_id),
         )
         .await?;
+        let cancelled_by = detail.reconciliation.cancelled_by;
+        let cancelled_by_name: Option<String> = db::query!("SELECT name FROM users WHERE id = {cancelled_by}")
+            .scalar()
+            .await?;
 
         Ok((
             detail,
@@ -577,10 +585,12 @@ pub async fn show(
             ledger_rows,
             matched_entries,
             pages,
+            proof_pages,
             statement_doc_version,
             comments,
             prior_history,
             previous_closing_balance,
+            cancelled_by_name,
         ))
     })
     .await;
@@ -592,10 +602,12 @@ pub async fn show(
         ledger_rows,
         matched_entries,
         pages,
+        proof_pages,
         statement_doc_version,
         comments,
         prior_history,
         previous_closing_balance,
+        cancelled_by_name,
     ) = map_domain_err(res)?;
     let entry_status_by_match: HashMap<Uuid, String> = matched_entries
         .into_iter()
@@ -623,6 +635,15 @@ pub async fn show(
         .collect();
     let statement_preview_image_url = statement_page_image_urls.first().cloned();
     let statement_page_count = statement_page_image_urls.len();
+    let statement_proof_pages: Vec<Value> = proof_pages
+        .iter()
+        .map(|page| {
+            json!({
+                "page_number": page.page_index + 1,
+                "url": format!("/w/{ws_slug}/reconciliations/{id}/proof-pages/{}", page.id),
+            })
+        })
+        .collect();
     let statement_document_url = statement_doc_version
         .as_deref()
         .or_else(|| pages.first().map(|p| p.version.as_str()))
@@ -692,13 +713,17 @@ pub async fn show(
         &matched_journal_ids,
         &prior_history,
     );
-    let exceptions = compute_exceptions(
-        &fa,
-        &detail.statement_lines,
-        &ledger_candidates,
-        &matched_stmt_ids,
-        &matched_journal_ids,
-    );
+    let exceptions = if detail.reconciliation.status == "cancelled" {
+        Vec::new()
+    } else {
+        compute_exceptions(
+            &fa,
+            &detail.statement_lines,
+            &ledger_candidates,
+            &matched_stmt_ids,
+            &matched_journal_ids,
+        )
+    };
 
     if is_inertia {
         let stmt_lines: Vec<Value> = detail
@@ -743,12 +768,15 @@ pub async fn show(
             "difference": detail.difference,
             "status": rec.status,
             "completed_at": rec.completed_at.map(|t| t.to_string()),
+            "cancelled_at": rec.cancelled_at.map(|t| t.to_string()),
+            "cancelled_by_name": cancelled_by_name,
             "statement_lines": stmt_lines,
             "ledger_lines": ledger_lines,
             "matches": matches,
             "statement_preview_image_url": statement_preview_image_url,
             "statement_page_image_urls": statement_page_image_urls,
             "statement_page_count": statement_page_count,
+            "statement_proof_pages": statement_proof_pages,
             "statement_document_url": statement_document_url,
             "statement_line_bounding_boxes": statement_line_bounding_boxes,
             "match_suggestions": match_suggestions,
@@ -771,11 +799,13 @@ pub async fn show(
 
     let mut payload = json!(detail);
     payload["previous_closing_balance"] = json!(previous_closing_balance);
+    payload["cancelled_by_name"] = json!(cancelled_by_name);
     payload["ledger_lines"] = Value::Array(ledger_lines);
     payload["matches"] = Value::Array(matches);
     payload["statement_preview_image_url"] = json!(statement_preview_image_url);
     payload["statement_page_image_urls"] = json!(statement_page_image_urls);
     payload["statement_page_count"] = json!(statement_page_count);
+    payload["statement_proof_pages"] = json!(statement_proof_pages);
     payload["statement_document_url"] = json!(statement_document_url);
     payload["statement_line_bounding_boxes"] = json!(statement_line_bounding_boxes);
     payload["match_suggestions"] = json!(match_suggestions);
@@ -1021,20 +1051,23 @@ pub async fn statement_page(
         laravel::abort!(404, "Statement page not found");
     };
 
-    let mut response = Response::new(page_img.image_data)
+    Ok(statement_page_response(page_img))
+}
+
+pub(super) fn statement_page_response(page: StatementPageImage) -> Response {
+    let response = Response::new(page.image_data)
         .with_status(StatusCode::OK)
-        .with_header("content-type", page_img.content_type.as_str())
+        .with_header("content-type", page.content_type.as_str())
         .with_header("cache-control", "private, no-store")
         .with_header("x-content-type-options", "nosniff");
 
-    if page_img.content_type.starts_with("image/svg") {
-        response = response.with_header(
+    if page.content_type.starts_with("image/svg") {
+        return response.with_header(
             "content-security-policy",
             "default-src 'none'; style-src 'unsafe-inline'; sandbox",
         );
     }
-
-    Ok(response)
+    response
 }
 
 pub async fn statement_document(
@@ -2060,7 +2093,7 @@ async fn commit_extraction_upload(input: ExtractionCommitInput) -> laravel::Resu
         };
         let Some(file_data) = file_data else {
             return Ok(Err(ExtractionCommitRejection::Invalid(
-                "The original statement file is no longer available for this extraction".to_string(),
+                "The file of this statement is no longer stored. Upload it again.".to_string(),
             )));
         };
 

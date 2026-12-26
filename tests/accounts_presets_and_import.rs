@@ -625,7 +625,7 @@ fn warns_about(preview: &Value, text: &str) -> bool {
         .any(|w| w.as_str().is_some_and(|w| w.contains(text)))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_template_uses_an_account_without_a_subtype_only_when_the_name_matches(
     app: Application,
 ) -> laravel::Result<()> {
@@ -686,7 +686,7 @@ async fn tax_code_account(slug: &str, code: &str) -> laravel::Result<Option<Stri
     Ok(account.expect("tax code").0)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_template_links_its_tax_codes_to_the_accounts_that_it_uses(app: Application) -> laravel::Result<()> {
     let slug = "template-tax-codes";
     let owner = blank_workspace(&app, slug).await?;
@@ -712,7 +712,7 @@ async fn a_template_links_its_tax_codes_to_the_accounts_that_it_uses(app: Applic
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_template_maps_an_account_with_another_name_only_when_its_subtype_is_the_same_kind(
     app: Application,
 ) -> laravel::Result<()> {
@@ -767,7 +767,7 @@ async fn a_template_maps_an_account_with_another_name_only_when_its_subtype_is_t
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_template_does_not_map_to_a_deactivated_account(app: Application) -> laravel::Result<()> {
     let slug = "template-inactive";
     let owner = blank_workspace(&app, slug).await?;
@@ -842,7 +842,7 @@ async fn a_template_adds_the_tax_codes_that_the_business_does_not_have(app: Appl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn an_import_names_the_row_number_that_was_sent(app: Application) -> laravel::Result<()> {
     let slug = "import-rows";
     let owner = blank_workspace(&app, slug).await?;

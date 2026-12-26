@@ -1260,7 +1260,9 @@ export default function SmartStatementUploadCard({
                         <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                             <p className="font-medium">
                                 The open reconciliation ({overlappingRecon.statement_start_date} –{' '}
-                                {overlappingRecon.statement_end_date}) already has a statement attached.
+                                {overlappingRecon.statement_end_date}) already has a statement attached. If you replace
+                                it, its stored file and pictures are deleted, and this can’t be undone. A page stays as
+                                proof while a line on it is matched or is a journal entry.
                             </p>
                             <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 font-semibold">
                                 <input

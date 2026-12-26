@@ -80,6 +80,12 @@
 //! financial-account token: the staging of a read, its import from the upload card, and the staged reconciliation commit.
 //! So each of them sees what the others did with another read of the file. No transaction takes both tokens.
 //!
+//! The removal of a statement and the cancellation of a reconciliation delete the pictures of its reads too. They lock
+//! those reads at level 1, in the order of their IDs, before the reconciliation. A cancellation and a finalization both
+//! check the status after they hold the reconciliation, so the first one decides and the other is refused. A replacement
+//! of the document finds its reads after it holds the reconciliation, so it does not wait for one that somebody holds,
+//! but refuses.
+//!
 //! Migration onboarding transitions the workspace authority state while holding that level-0 row
 //! lock and revalidates the empty-ledger precondition inside the serialization point. Later
 //! write-policy and cutover-freeze authority transitions use the same row as their serialization

@@ -5,7 +5,8 @@ use app::accounting::{
 };
 use app::events::ReconciliationUpdated;
 use app::ingestion::{
-    IngestionActor, IngestionService, IngestionTargetKind, ItemDirection, NewEnvelope, NewItem, SourceChannel,
+    EnvelopeIngestionState, IngestionActor, IngestionService, IngestionTargetKind, ItemDirection, NewEnvelope, NewItem,
+    SourceChannel,
 };
 use app::models::{User, WorkspaceRole};
 use app::statement_reading::extraction::{ExtractionStatus, PageInput, PageReading, assemble};
@@ -332,6 +333,11 @@ impl<'a> Books<'a> {
         )
     }
 
+    async fn cancel(&self, reconciliation_id: Uuid) -> TestResponse {
+        self.post(&format!("reconciliations/{reconciliation_id}/cancel"), json!({}))
+            .await
+    }
+
     async fn finalize(&self, reconciliation_id: Uuid) -> TestResponse {
         self.post(&format!("reconciliations/{reconciliation_id}/finalize"), json!({}))
             .await
@@ -342,30 +348,30 @@ impl<'a> Books<'a> {
         self.store_reading_of_file(reading, &str::uuid().to_string()).await
     }
 
-    async fn store_reading_of_file(&self, reading: Value, file_sha256: &str) -> laravel::Result<Uuid> {
-        let file_sha256 = file_sha256.to_string();
-        let page = PageInput {
-            index: 0,
-            width: 100,
-            height: 100,
-            reading: Some(serde_json::from_value::<PageReading>(reading).expect("page reading")),
-        };
-        let result = assemble(&[page], &[], |_, _| None);
+    async fn store_reading_of_file(&self, reading: Value, content: &str) -> laravel::Result<Uuid> {
+        self.store_reading_of_pages(vec![reading], content).await
+    }
+
+    async fn store_reading_of_pages(&self, readings: Vec<Value>, content: &str) -> laravel::Result<Uuid> {
+        let pages: Vec<PageInput> = (0..)
+            .zip(readings)
+            .map(|(index, reading)| PageInput {
+                index,
+                width: 100,
+                height: 100,
+                reading: Some(serde_json::from_value::<PageReading>(reading).expect("page reading")),
+            })
+            .collect();
+        let result = assemble(&pages, &[], |_, _| None);
         assert_eq!(result.status, ExtractionStatus::Completed);
-        let result = db::Json(result);
+        let (result, page_count) = (db::Json(result), pages.len() as i32);
         let (ws_id, owner_id) = (self.ws_id, self.owner.id as i64);
-        let (id, page_id, file) = (str::uuid(), str::uuid(), b"statement image".to_vec());
+        let (id, file) = (str::uuid(), content.as_bytes().to_vec());
         with_admin_context(async move || {
             db::query!(
                 "INSERT INTO statement_extractions
-                     (id, workspace_id, uploaded_by, file_sha256, filename, content_type, file_data, page_count)
-                 VALUES ({id}, {ws_id}, {owner_id}, {file_sha256}, 'statement.png', 'image/png', {file}, 1)"
-            )
-            .insert()
-            .await?;
-            db::query!(
-                "INSERT INTO statement_extraction_pages (id, workspace_id, extraction_id, page_index, png, width, height)
-                 VALUES ({page_id}, {ws_id}, {id}, 0, {file}, 100, 100)"
+                     (id, workspace_id, uploaded_by, file_sha256, filename, content_type, page_count)
+                 VALUES ({id}, {ws_id}, {owner_id}, encode(sha256({file}), 'hex'), 'statement.png', 'image/png', {page_count})"
             )
             .insert()
             .await?;
@@ -375,7 +381,29 @@ impl<'a> Books<'a> {
             Ok(())
         })
         .await?;
+        self.store_file_of_reading(id, content).await?;
         Ok(id)
+    }
+
+    /// Stores the file and the pages of a read, as an upload does.
+    async fn store_file_of_reading(&self, extraction_id: Uuid, content: &str) -> laravel::Result<()> {
+        let file = content.as_bytes().to_vec();
+        with_admin_context(async move || {
+            db::query!("UPDATE statement_extractions SET file_data = {file} WHERE id = {extraction_id}")
+                .update()
+                .await?;
+            db::query!(
+                "INSERT INTO statement_extraction_pages
+                     (id, workspace_id, extraction_id, page_index, png, width, height, status)
+                 SELECT gen_random_uuid(), workspace_id, id, page_index, {file}, 100, 100, 'completed'
+                 FROM statement_extractions, generate_series(0, page_count - 1) page_index
+                 WHERE id = {extraction_id}"
+            )
+            .insert()
+            .await?;
+            Ok(())
+        })
+        .await
     }
 
     async fn commit_reading(&self, extraction_id: Uuid, financial_account_id: Uuid, period: [&str; 2]) -> TestResponse {
@@ -540,6 +568,10 @@ async fn in_own_database(
 }
 
 async fn wait_for_a_lock_waiter(colleague: &mut PgConnection) -> laravel::Result<()> {
+    wait_for_lock_waiters(colleague, 1).await
+}
+
+async fn wait_for_lock_waiters(colleague: &mut PgConnection, count: i64) -> laravel::Result<()> {
     for _ in 0..500 {
         // A transaction keeps seeing the connections of its first look, unless it clears them.
         colleague.batch("SELECT pg_stat_clear_snapshot()").await?;
@@ -549,7 +581,7 @@ async fn wait_for_a_lock_waiter(colleague: &mut PgConnection) -> laravel::Result
         )
         .fetch_one(colleague)
         .await?;
-        if waiting == 1 {
+        if waiting == count {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -939,7 +971,7 @@ async fn a_statement_can_be_committed_again_after_its_document_and_lines_are_rem
     let books = Books::open(&app, "commit-again").await?;
     let savings = books.add_bank_account("10100", "Savings", "bank").await?;
     let november = ["2026-11-01", "2026-11-30"];
-    let extraction = books.store_reading(november_reading()).await?;
+    let extraction = books.store_reading_of_file(november_reading(), "november").await?;
     let first = books.commit_reading(extraction, books.fa_id, november).await;
     assert_eq!(first.status(), 200, "body: {}", first.text());
     let first_id = first.json()["reconciliation_id"].as_str().unwrap().to_string();
@@ -953,6 +985,14 @@ async fn a_statement_can_be_committed_again_after_its_document_and_lines_are_rem
     assert_eq!(removed.status(), 200, "body: {}", removed.text());
     assert_eq!(removed.json()["cleared_lines"], 2);
 
+    let without_file = books.commit_reading(extraction, savings, november).await;
+    assert_eq!(without_file.status(), 422, "body: {}", without_file.text());
+    assert_eq!(
+        without_file.json()["message"],
+        "The file of this statement is no longer stored. Upload it again."
+    );
+
+    books.store_file_of_reading(extraction, "november").await?;
     let second = books.commit_reading(extraction, savings, november).await;
     assert_eq!(second.status(), 200, "body: {}", second.text());
     let second = second.json();
@@ -1186,7 +1226,7 @@ async fn a_statement_uploaded_again_gets_its_document_and_missing_lines_back(app
     let books = Books::open(&app, "attach-again").await?;
     let deposit = books.post_entry("2026-11-03", "500").await?;
     let november = ["2026-11-01", "2026-11-30"];
-    let extraction = books.store_reading(november_reading()).await?;
+    let extraction = books.store_reading_of_file(november_reading(), "november").await?;
     let first = books.commit_reading(extraction, books.fa_id, november).await;
     assert_eq!(first.status(), 200, "body: {}", first.text());
     let rec = id_of(&first.json()["reconciliation_id"]);
@@ -1203,6 +1243,7 @@ async fn a_statement_uploaded_again_gets_its_document_and_missing_lines_back(app
             page["statement_lines"].as_array().unwrap().len(),
             if clear_lines { 1 } else { 2 }
         );
+        books.store_file_of_reading(extraction, "november").await?;
 
         for _ in 0..2 {
             let again = books.commit_reading(extraction, books.fa_id, november).await;
@@ -1226,6 +1267,170 @@ async fn a_statement_uploaded_again_gets_its_document_and_missing_lines_back(app
 }
 
 #[laravel::test]
+async fn a_page_of_a_removed_statement_stays_as_proof_while_a_line_on_it_is_matched(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "statement-proof").await?;
+    let bill = books.post_entry("2026-11-12", "-200").await?;
+    let page_of = |line: (&'static str, &'static str, &'static str)| {
+        page_reading("bank_statement", "1000.00", "1300.00", &[line])
+    };
+    let readings = vec![
+        page_of(("2026-11-03", "Client deposit", "500.00")),
+        page_of(("2026-11-12", "Power bill", "-200.00")),
+    ];
+    let extraction = books.store_reading_of_pages(readings, "two pages").await?;
+    let sent = books
+        .commit_reading(extraction, books.fa_id, ["2026-11-01", "2026-11-30"])
+        .await;
+    assert_eq!(sent.status(), 200, "body: {}", sent.text());
+    let rec = id_of(&sent.json()["reconciliation_id"]);
+    let show = format!("reconciliations/{rec}");
+    let page = books.get(&show).await.json();
+    assert_eq!(page["statement_page_count"], 2);
+    assert_eq!(page["statement_proof_pages"], json!([]));
+    let bill_line = id_of(&page["statement_lines"][1]["id"]);
+    books.match_line(rec, bill_line, &bill).await.assert_status(200);
+
+    books.remove_document(rec, true).await.assert_status(200);
+    let page = books.get(&show).await.json();
+    assert_eq!(page["statement_page_count"], 0);
+    assert!(page["statement_document_url"].is_null());
+    let proof = page["statement_proof_pages"].as_array().unwrap();
+    assert_eq!(proof.len(), 1);
+    assert_eq!(proof[0]["page_number"], 2);
+    let picture = app.get(proof[0]["url"].as_str().unwrap()).acting_as(&books.owner).await;
+    picture.assert_status(200);
+    assert_eq!(picture.text(), "two pages");
+    let stranger = create_user("proof-stranger@example.com").await;
+    let refused = app.get(proof[0]["url"].as_str().unwrap()).acting_as(&stranger).await;
+    refused.assert_status(403);
+
+    // The next statement has a page with the same number.
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let attach = async |filename: &str, content: Vec<u8>| {
+        let file =
+            json!({ "filename": filename, "content_type": "image/png", "data_base64": STANDARD.encode(content) });
+        let sent = books.post(&format!("{show}/statement-document"), file).await;
+        assert_eq!(sent.status(), 200, "body: {}", sent.text());
+        books.get(&show).await.json()
+    };
+    let first_scan = STANDARD.decode(pixel).unwrap();
+    let page = attach("scan.png", first_scan.clone()).await;
+    assert_eq!(page["statement_page_count"], 1);
+    assert_eq!(page["statement_proof_pages"].as_array().unwrap().len(), 1);
+
+    books.unmatch_line(rec, bill_line).await.assert_status(200);
+    let second_scan = [first_scan, b"another scan".to_vec()].concat();
+    let page = attach("scan-2.png", second_scan).await;
+    assert_eq!(page["statement_page_count"], 1);
+    assert_eq!(page["statement_proof_pages"], json!([]));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_page_of_a_removed_statement_stays_as_proof_of_an_entry_from_the_review_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "entry-proof").await?;
+    let page = || {
+        page_reading(
+            "bank_statement",
+            "1000.00",
+            "1300.00",
+            &[("2026-11-03", "Client deposit", "150.00")],
+        )
+    };
+    let extraction = books.store_reading_of_pages(vec![page(), page()], "two pages").await?;
+    let sent = books
+        .commit_reading(extraction, books.fa_id, ["2026-11-01", "2026-11-30"])
+        .await;
+    assert_eq!(sent.status(), 200, "body: {}", sent.text());
+    let rec = id_of(&sent.json()["reconciliation_id"]);
+    let entry = books.post_entry("2026-11-03", "150").await?;
+
+    let actor = || IngestionActor::system(str::uuid());
+    let (fa_id, entry_id) = (books.fa_id, entry.id);
+    let item = books
+        .run(async move |ws_id, owner_id| {
+            let envelope = NewEnvelope {
+                financial_account_id: Some(fa_id),
+                source_extraction_id: Some(extraction),
+                ..NewEnvelope::manual(
+                    ws_id,
+                    SourceChannel::PdfStatement,
+                    IngestionTargetKind::LedgerTransactionCandidate,
+                    "statement://two-pages".into(),
+                    "two-pages".into(),
+                    format!("{:064x}", 7),
+                    Some(owner_id),
+                )
+            };
+            let envelope = IngestionService::create_envelope(envelope, actor()).await?;
+            IngestionService::transition_envelope_ingestion_state(
+                ws_id,
+                envelope.id,
+                EnvelopeIngestionState::Normalizing,
+                actor(),
+                None,
+            )
+            .await?;
+            let item = NewItem {
+                workspace_id: ws_id,
+                envelope_id: envelope.id,
+                row_index: 0,
+                external_line_id: None,
+                transaction_date: dt("2026-11-03"),
+                description: "Client deposit".into(),
+                description_normalized: "client deposit".into(),
+                reference: None,
+                reference_normalized: None,
+                strong_reference: None,
+                amount: d("150"),
+                currency_code: "PHP".into(),
+                direction: ItemDirection::Inflow,
+                payee_name: None,
+                payee_normalized: None,
+                confidence: None,
+                extraction_id: Some(extraction),
+                page: Some(1),
+                bbox: None,
+                duplicate_metadata: json!({}),
+                raw_payload: None,
+            };
+            Ok(IngestionService::create_item(item, actor()).await?.id)
+        })
+        .await?;
+    with_admin_context(async move || {
+        db::query!("ALTER TABLE ingestion_items DISABLE TRIGGER USER")
+            .statement()
+            .await?;
+        db::query!(
+            "UPDATE ingestion_items item
+             SET commit_state = 'journal_post_committed', committed_journal_id = entry.id,
+                 committed_journal_status = entry.status, committed_entry_number = entry.entry_number
+             FROM journal_headers entry
+             WHERE item.id = {item} AND entry.id = {entry_id}"
+        )
+        .update()
+        .await?;
+        db::query!("ALTER TABLE ingestion_items ENABLE TRIGGER USER")
+            .statement()
+            .await?;
+        Ok(())
+    })
+    .await?;
+
+    books.remove_document(rec, true).await.assert_status(200);
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    assert_eq!(page["statement_page_count"], 0);
+    let proof = page["statement_proof_pages"].as_array().unwrap();
+    assert_eq!(proof.len(), 1);
+    assert_eq!(proof[0]["page_number"], 2);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_statement_is_not_attached_again_to_a_finalized_or_refilled_reconciliation(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1233,7 +1438,7 @@ async fn a_statement_is_not_attached_again_to_a_finalized_or_refilled_reconcilia
     let deposit = books.post_entry("2026-11-03", "500").await?;
     let bill = books.post_entry("2026-11-12", "-200").await?;
     let november = ["2026-11-01", "2026-11-30"];
-    let extraction = books.store_reading(november_reading()).await?;
+    let extraction = books.store_reading_of_file(november_reading(), "november").await?;
     let first = books.commit_reading(extraction, books.fa_id, november).await.json();
     let rec = id_of(&first["reconciliation_id"]);
     let show = format!("reconciliations/{rec}");
@@ -1242,6 +1447,7 @@ async fn a_statement_is_not_attached_again_to_a_finalized_or_refilled_reconcilia
     books.match_line(rec, deposit_line, &deposit).await.assert_status(200);
 
     books.remove_document(rec, true).await.assert_status(200);
+    books.store_file_of_reading(extraction, "november").await?;
     let typed = books.add_lines(rec, &[("2026-11-12", "-200")]).await?[0];
     let refilled = books.commit_reading(extraction, books.fa_id, november).await;
     assert_eq!(refilled.status(), 422, "body: {}", refilled.text());
@@ -2524,6 +2730,212 @@ async fn releasing_a_match_locks_its_entries_in_the_order_of_their_ids(_app: App
                 .post(&format!("{line_path}/ignore"), json!({ "ignored": false }))
                 .await
                 .assert_status(200);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_cancelled_reconciliation_frees_its_lines_and_the_month_can_be_started_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-restart").await?;
+    let deposit = books.post_entry("2026-11-03", "500").await?;
+    let bill = books.post_entry("2026-11-12", "-200").await?;
+    let november = ["2026-11-01", "2026-11-30"];
+    let extraction = books.store_reading_of_file(november_reading(), "november").await?;
+    let first = books.commit_reading(extraction, books.fa_id, november).await;
+    assert_eq!(first.status(), 200, "body: {}", first.text());
+    let rec = id_of(&first.json()["reconciliation_id"]);
+    let show = format!("reconciliations/{rec}");
+    let line = id_of(&books.get(&show).await.json()["statement_lines"][0]["id"]);
+    let entry_page = format!("transactions/{}", deposit.id);
+    let entry_before = books.get(&entry_page).await.json();
+    books.match_line(rec, line, &deposit).await.assert_status(200);
+
+    let cancelled = books.cancel(rec).await;
+    assert_eq!(cancelled.status(), 200, "body: {}", cancelled.text());
+    let cancelled = &cancelled.json()["reconciliation"];
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["cancelled_by"], books.owner.id);
+    assert!(cancelled["cancelled_at"].is_string());
+
+    let page = books.get(&show).await.json();
+    assert_eq!(page["cancelled_by_name"], books.owner.name);
+    assert_eq!(page["statement_lines"].as_array().unwrap().len(), 2);
+    for empty in [
+        "matches",
+        "ledger_lines",
+        "match_suggestions",
+        "exceptions",
+        "statement_proof_pages",
+    ] {
+        assert_eq!(page[empty], json!([]), "{empty}");
+    }
+    assert_eq!(page["statement_page_count"], 0);
+    assert!(page["statement_document_url"].is_null());
+    assert_eq!(books.reconciliations().await[0]["status"], "cancelled");
+    let logged = books.logged_actions(rec).await?;
+    let (actor, metadata) = &logged["reconciliation.cancelled"];
+    assert_eq!(*actor, books.owner.id as i64);
+    assert_eq!(metadata["removed_matches"], 1);
+    assert_eq!(books.get(&entry_page).await.json(), entry_before);
+
+    books.store_file_of_reading(extraction, "november").await?;
+    let second = books.commit_reading(extraction, books.fa_id, november).await;
+    assert_eq!(second.status(), 200, "body: {}", second.text());
+    let second = second.json();
+    assert_eq!(second["created"], true);
+    let again = id_of(&second["reconciliation_id"]);
+    assert_ne!(again, rec);
+    let page = books.get(&format!("reconciliations/{again}")).await.json();
+    assert_eq!(page["statement_page_count"], 1);
+    assert_eq!(offered_lines(&page).len(), 2);
+    for (line, entry) in [(0, &deposit), (1, &bill)] {
+        let line = id_of(&page["statement_lines"][line]["id"]);
+        books.match_line(again, line, entry).await.assert_status(200);
+    }
+    books.finalize(again).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cancelled_reconciliation_can_only_be_read(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-read").await?;
+    let entry = books.post_entry("2026-11-05", "100").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "100").await?;
+    let line = books.add_lines(rec, &[("2026-11-05", "100")]).await?[0];
+    let url = format!("reconciliations/{rec}");
+    let note = json!({ "body": "Started by mistake" });
+    let kept = books.post(&format!("{url}/comments"), note.clone()).await;
+    assert_eq!(kept.status(), 201, "body: {}", kept.text());
+    let kept = id_of(&books.get(&url).await.json()["comments"][0]["id"]);
+    books.cancel(rec).await.assert_status(200);
+
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let picture = json!({ "filename": "november.png", "content_type": "image/png", "data_base64": pixel });
+    let lines = json!({ "lines": [{ "transaction_date": "2026-11-06", "description": "Fee", "amount": "-5" }] });
+    let refusals = [
+        books.cancel(rec).await,
+        books.finalize(rec).await,
+        books.post(&format!("{url}/reopen"), json!({ "reason": "Again" })).await,
+        books.match_line(rec, line, &entry).await,
+        books.unmatch_line(rec, line).await,
+        books
+            .post(
+                &format!("{url}/statement-lines/{line}/ignore"),
+                json!({ "ignored": true }),
+            )
+            .await,
+        books.post(&format!("{url}/statement-lines"), lines).await,
+        books.post(&format!("{url}/auto-match"), json!({})).await,
+        books.post(&format!("{url}/statement-document"), picture).await,
+        books.remove_document(rec, true).await,
+        books.post(&format!("{url}/comments"), note).await,
+        app.delete(books.url(&format!("{url}/comments/{kept}")))
+            .acting_as(&books.owner)
+            .await,
+        app.patch(books.url(&url))
+            .acting_as(&books.owner)
+            .json(json!({ "statement_ending_balance": "50" }))
+            .await,
+    ];
+    for (index, refused) in refusals.iter().enumerate() {
+        assert_eq!(refused.status(), 422, "request {index}: {}", refused.text());
+    }
+    let page = books.get(&url).await.json();
+    assert_eq!(page["statement_lines"].as_array().unwrap().len(), 1);
+    assert_eq!(page["comments"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_an_open_reconciliation_is_cancelled_by_somebody_who_may_finalize_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-roles").await?;
+    let finalized = books.balanced(["2026-10-01", "2026-10-31"], "0", "100").await?;
+    books.finalize(finalized).await.assert_status(200);
+    let refused = books.cancel(finalized).await;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    assert_eq!(
+        refused.json()["message"],
+        "Only in-progress reconciliations can be cancelled"
+    );
+
+    let rec = books.start("2026-11-01", "2026-11-30", "100", "100").await?;
+    let url = books.url(&format!("reconciliations/{rec}/cancel"));
+    for (role, status) in [
+        (WorkspaceRole::Viewer, 403),
+        (WorkspaceRole::Bookkeeper, 403),
+        (WorkspaceRole::Accountant, 200),
+    ] {
+        let member = books
+            .add_member(&format!("cancel-{}@example.com", role.as_str()), role)
+            .await?;
+        let sent = app.post(url.clone()).acting_as(&member).json(json!({})).await;
+        assert_eq!(sent.status(), status, "{}: {}", role.as_str(), sent.text());
+    }
+
+    // The next opening balance still follows the finalized month.
+    let next = books.start("2026-11-01", "2026-11-30", "100", "100").await?;
+    let page = books.get(&format!("reconciliations/{next}")).await.json();
+    assert_eq!(d(page["previous_closing_balance"].as_str().unwrap()), d("100"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bank_account_can_change_currency_when_its_only_reconciliation_is_cancelled(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-currency").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "0").await?;
+    let account = format!("financial-accounts/{}", books.fa_id);
+    let in_dollars = json!({ "name": "Operating account", "currency_code": "USD" });
+    books.put(&account, in_dollars.clone()).await.assert_status(422);
+    books.cancel(rec).await.assert_status(200);
+    books.put(&account, in_dollars).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cancellation_and_another_decision_at_the_same_moment_end_in_one_result(
+    _app: Application,
+) -> laravel::Result<()> {
+    in_own_database("cancel-race", async |books, mut colleague| {
+        for (start, end, decision) in [
+            ("2026-10-01", "2026-10-31", "cancel"),
+            ("2026-11-01", "2026-11-30", "finalize"),
+        ] {
+            let entry = books.post_entry(start, "100").await?;
+            let rec = books.start(start, end, "0", "100").await?;
+            let line = books.add_lines(rec, &[(start, "100")]).await?[0];
+            books.match_line(rec, line, &entry).await.assert_status(200);
+
+            let hold = format!("BEGIN; SELECT id FROM reconciliations WHERE id = '{rec}' FOR UPDATE");
+            colleague.batch(&hold).await?;
+            let decided = format!("reconciliations/{rec}/{decision}");
+            let (cancelled, other, released) =
+                tokio::join!(books.cancel(rec), books.post(&decided, json!({})), async {
+                    wait_for_lock_waiters(&mut colleague, 2).await?;
+                    Ok::<_, laravel::Error>(colleague.batch("COMMIT").await?)
+                });
+            released?;
+            let mut statuses = [cancelled.status().as_u16(), other.status().as_u16()];
+            statuses.sort_unstable();
+            assert_eq!(statuses, [200, 422], "{} {}", cancelled.text(), other.text());
+
+            let page = books.get(&format!("reconciliations/{rec}")).await.json();
+            let was_finalized = decision == "finalize" && other.status() == 200;
+            let expected = if was_finalized { "completed" } else { "cancelled" };
+            assert_eq!(page["reconciliation"]["status"], expected);
+            assert_eq!(page["matches"].as_array().unwrap().len(), usize::from(was_finalized));
+            let logged = books.logged_actions(rec).await?;
+            assert_ne!(
+                logged.contains_key("reconciliation.cancelled"),
+                logged.contains_key("reconciliation.finalized")
+            );
         }
         Ok(())
     })

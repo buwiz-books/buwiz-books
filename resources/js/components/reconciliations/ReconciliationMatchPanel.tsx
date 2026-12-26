@@ -628,9 +628,11 @@ export default function ReconciliationMatchPanel({
                                                     <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                                                         No journal entry selected
                                                     </p>
-                                                    <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
-                                                        Pick an entry from the center list or create one.
-                                                    </p>
+                                                    {!readOnly && (
+                                                        <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
+                                                            Pick an entry from the center list or create one.
+                                                        </p>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>

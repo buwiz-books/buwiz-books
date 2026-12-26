@@ -14,12 +14,13 @@ export interface OrganizationSwitcherProps {
 
 const RECORD_ID = /\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/|$)/i;
 
-/** The page to open in another workspace. A record belongs to one workspace, so its list opens instead. */
+/** The page to open in another workspace. A record belongs to one workspace, so its list opens instead. Not every workspace has the migration page. */
 export function getWorkspaceSubpath(currentUrl: string, currentSlug: string): string {
     const prefix = `/w/${currentSlug}`;
     if (!currentUrl.startsWith(prefix)) return '/transactions';
     const rest = currentUrl.slice(prefix.length).split('?')[0];
     if (!rest.startsWith('/')) return '/transactions';
+    if (rest === '/migration') return '/transactions';
     return RECORD_ID.test(rest) ? `/${rest.split('/')[1]}` : rest;
 }
 

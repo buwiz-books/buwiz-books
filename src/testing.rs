@@ -6,6 +6,11 @@ pub fn create() -> Application {
     configure().create()
 }
 
+/// The application of a server that offers the move from QuickBooks.
+pub fn create_with_quickbooks_migration() -> Application {
+    configure().with_env("BOOKS_QUICKBOOKS_MIGRATION", "true").create()
+}
+
 pub fn configure() -> ApplicationBuilder {
     crate::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))

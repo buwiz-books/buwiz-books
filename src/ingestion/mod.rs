@@ -966,6 +966,17 @@ impl IngestionService {
         reason: Option<String>,
     ) -> laravel::Result<()> {
         assert_operational_write_allowed(workspace_id).await?;
+        Self::purge_artifact_in(workspace_id, artifact_id, actor, reason, false).await
+    }
+
+    /// `statement_removed`: a person took the statement away, so its pictures go also when some of its rows stay.
+    async fn purge_artifact_in(
+        workspace_id: Uuid,
+        artifact_id: Uuid,
+        actor: IngestionActor,
+        reason: Option<String>,
+        statement_removed: bool,
+    ) -> laravel::Result<()> {
         #[derive(db::FromRow)]
         struct ArtifactRetentionRow {
             envelope_id: Uuid,
@@ -991,7 +1002,8 @@ impl IngestionService {
         if row.retention_state == RetentionState::Purged.as_str() {
             return Err(laravel::Error::msg("ingestion artifact is already purged"));
         }
-        if row.envelope_source_extraction_id.is_some()
+        if !statement_removed
+            && row.envelope_source_extraction_id.is_some()
             && matches!(row.retention_state.as_str(), "retained" | "durable")
             && !matches!(row.envelope_ingestion_state.as_str(), "superseded" | "removed")
         {
