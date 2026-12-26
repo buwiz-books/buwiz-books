@@ -630,7 +630,7 @@ async fn has_reconciliation(ws_id: Uuid, currency: &str) -> laravel::Result<bool
         "SELECT EXISTS (
              SELECT 1 FROM reconciliations rec
              INNER JOIN financial_accounts fa ON fa.id = rec.financial_account_id AND fa.workspace_id = rec.workspace_id
-             WHERE rec.workspace_id = {ws_id} AND fa.currency_code = {currency}
+             WHERE rec.workspace_id = {ws_id} AND rec.status <> 'cancelled' AND fa.currency_code = {currency}
          )"
     )
     .scalar()

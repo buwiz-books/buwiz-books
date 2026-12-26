@@ -673,8 +673,8 @@ pub(crate) async fn lock_reads_of_file(workspace_id: Uuid, file_sha256: &str) ->
     Ok(())
 }
 
-/// Whether another read of a file is linked to a reconciliation or has committed lines. The caller holds
-/// `lock_reads_of_file`.
+/// Whether another read of a file is linked to a reconciliation or has committed lines. Those of a cancelled
+/// reconciliation do not count. The caller holds `lock_reads_of_file`.
 async fn is_another_read_imported(workspace_id: Uuid, extraction_id: Uuid, file_sha256: &str) -> laravel::Result<bool> {
     let imported = db::query!(
         "SELECT EXISTS (
@@ -683,8 +683,10 @@ async fn is_another_read_imported(workspace_id: Uuid, extraction_id: Uuid, file_
                AND read.id <> {extraction_id}
                AND (read.reconciliation_id IS NOT NULL OR EXISTS (
                    SELECT 1 FROM ingestion_items line
+                   JOIN reconciliations rec
+                     ON rec.workspace_id = line.workspace_id AND rec.id = line.committed_reconciliation_id
                    WHERE line.workspace_id = read.workspace_id AND line.extraction_id = read.id
-                     AND line.commit_state = 'statement_line_committed'
+                     AND line.commit_state = 'statement_line_committed' AND rec.status <> 'cancelled'
                ))
          )"
     )
@@ -740,7 +742,7 @@ pub(crate) async fn lines_added_by_other_reads(
          JOIN reconciliations rec ON rec.workspace_id = line.workspace_id AND rec.id = line.reconciliation_id
          CROSS JOIN LATERAL (SELECT substring(line.external_id FROM ':line:([0-9]+)$') AS position) place
          WHERE read.workspace_id = {workspace_id} AND read.file_sha256 = {file_sha256}
-           AND rec.financial_account_id = {financial_account_id}
+           AND rec.financial_account_id = {financial_account_id} AND rec.status <> 'cancelled'
          ORDER BY (read.result #>> ARRAY['lines', place.position, 'page'])::int, place.position::int,
                   read.created_at, read.id, line.id"
     )

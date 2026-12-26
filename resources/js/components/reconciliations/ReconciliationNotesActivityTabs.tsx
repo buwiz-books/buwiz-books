@@ -247,6 +247,12 @@ export function ReconciliationActivityTab({ reconciliation }: { reconciliation: 
                     )}
                 </li>
             ))}
+            {reconciliation.status === 'cancelled' && (
+                <li>
+                    <p className="font-semibold text-slate-700 dark:text-slate-200">Reconciliation cancelled</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Its matches were released.</p>
+                </li>
+            )}
             {reconciliation.status === 'completed' && (
                 <li>
                     <p className="font-semibold text-emerald-700 dark:text-emerald-400">Reconciliation finalized</p>

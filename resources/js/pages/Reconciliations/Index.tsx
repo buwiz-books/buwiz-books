@@ -157,7 +157,9 @@ export default function ReconciliationsIndex({
     );
 
     // An account keeps its currency from its first reconciliation on.
-    const canChangeCurrency = !reconciliations.some((r) => r.financial_account_id === editingFa?.id);
+    const canChangeCurrency = !reconciliations.some(
+        (r) => r.financial_account_id === editingFa?.id && r.status !== 'cancelled',
+    );
 
     const openCreateFinancialAccount = () => {
         setEditingFa(null);
@@ -228,7 +230,7 @@ export default function ReconciliationsIndex({
     const matrixByAccount = useMemo(() => {
         const map = new Map<string, Map<number, ReconciliationSummary>>();
         for (const r of reconciliations) {
-            if (!r.statement_end_date.startsWith(String(activeYear))) continue;
+            if (r.status === 'cancelled' || !r.statement_end_date.startsWith(String(activeYear))) continue;
             const monthIdx = Number.parseInt(r.statement_end_date.slice(5, 7), 10) - 1;
             if (monthIdx < 0 || monthIdx > 11) continue;
             const row = map.get(r.financial_account_id) ?? new Map<number, ReconciliationSummary>();
@@ -658,7 +660,13 @@ export default function ReconciliationsIndex({
                                                     className="cursor-pointer transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
                                                 >
                                                     <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100">
-                                                        {rec.financial_account_name}
+                                                        <Link
+                                                            href={workspacePath(slug, `/reconciliations/${rec.id}`)}
+                                                            onClick={(e) => e.stopPropagation()}
+                                                            className="hover:underline"
+                                                        >
+                                                            {rec.financial_account_name}
+                                                        </Link>
                                                     </td>
                                                     <td className="tabular-figures px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
                                                         {rec.statement_start_date} → {rec.statement_end_date}
@@ -675,12 +683,16 @@ export default function ReconciliationsIndex({
                                                     </td>
                                                     <td
                                                         className={`tabular-figures px-4 py-3 text-right font-mono font-semibold ${
-                                                            diffMinor === 0n
-                                                                ? 'text-emerald-600 dark:text-emerald-400'
-                                                                : 'text-amber-600 dark:text-amber-400'
+                                                            rec.status === 'cancelled'
+                                                                ? 'text-slate-400 dark:text-slate-500'
+                                                                : diffMinor === 0n
+                                                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                                                  : 'text-amber-600 dark:text-amber-400'
                                                         }`}
                                                     >
-                                                        {formatMoney(rec.difference ?? '0.00', recCur)}
+                                                        {rec.status === 'cancelled'
+                                                            ? '—'
+                                                            : formatMoney(rec.difference ?? '0.00', recCur)}
                                                     </td>
                                                 </tr>
                                             );

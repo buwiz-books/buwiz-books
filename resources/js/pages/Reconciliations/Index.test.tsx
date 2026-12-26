@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
-import type { FinancialAccountOption } from '@/types/books';
+import type { FinancialAccountOption, ReconciliationSummary } from '@/types/books';
 import ReconciliationsIndex from './Index';
 
 const showToast = vi.hoisted(() => vi.fn());
@@ -51,4 +51,28 @@ it('starts a reconciliation only with an ending balance that is a number', async
     submit();
     expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toMatchObject({ statement_ending_balance: '-1250.75' });
     await vi.waitFor(() => expect(showToast).toHaveBeenCalled());
+});
+
+it('lists a cancelled reconciliation and offers its month again', () => {
+    const cancelled = {
+        id: 'rec-1',
+        financial_account_id: 'fa-1',
+        financial_account_name: 'Operating account',
+        currency_code: 'PHP',
+        statement_start_date: '2026-11-01',
+        statement_end_date: '2026-11-30',
+        statement_ending_balance: '1300',
+        difference: '300',
+        status: 'cancelled',
+    } as ReconciliationSummary;
+    const page = mount(
+        <ReconciliationsIndex year={2026} financialAccounts={[account]} reconciliations={[cancelled]} />,
+    );
+    expect(page.text()).toContain('Cancelled');
+    expect(page.find((props) => String(props.href).endsWith('/reconciliations/rec-1')).children).toBe(
+        'Operating account',
+    );
+    expect(
+        page.find((props) => props['aria-label'] === 'Start Nov 2026 reconciliation for Operating account'),
+    ).toBeTruthy();
 });

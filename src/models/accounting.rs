@@ -173,6 +173,8 @@ pub struct Reconciliation {
     pub completed_by: Option<i64>,
     pub reopened_at: Option<Timestamp>,
     pub reopened_by: Option<i64>,
+    pub cancelled_at: Option<Timestamp>,
+    pub cancelled_by: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

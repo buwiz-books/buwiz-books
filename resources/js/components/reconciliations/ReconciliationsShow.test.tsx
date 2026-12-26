@@ -23,7 +23,10 @@ vi.mock('@inertiajs/react', () => ({
 }));
 vi.mock('@/layouts/AppLayout', () => ({ AppLayout: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast: vi.fn() }) }));
-vi.mock('@/components/ui/Modal', () => ({ Modal: () => null }));
+vi.mock('@/components/ui/Modal', () => ({
+    Modal: ({ open, children, footer }: { open: boolean; children: ReactNode; footer: ReactNode }) =>
+        open ? [children, footer] : null,
+}));
 vi.mock('@/hooks/useOverlayBehavior', () => ({ useEscapeKeyWithRestore: vi.fn() }));
 vi.mock('@/hooks/useWorkspaceRealtime', () => ({ useWorkspaceRealtime: () => realtime }));
 vi.mock('./ReconciliationDocumentViewer', () => ({ ReconciliationDocumentViewer: () => null }));
@@ -35,7 +38,7 @@ beforeEach(() => {
     fetchMock.mockImplementation(async () => Response.json({}));
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('window', new EventTarget());
-    vi.stubGlobal('document', { cookie: '', querySelector: () => null });
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { cookie: '', querySelector: () => null }));
 });
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -145,4 +148,56 @@ it('treats a line whose entry was voided as open, marks it, and lets the person 
     page.click('Go to Review & finalize');
     expect(page.text()).toContain('2 statement lines still need matching');
     expect(page.text().match(/Entry voided/g)).toHaveLength(2);
+});
+
+it('cancels an open reconciliation after the person confirms it', async () => {
+    const page = mount(<ReconciliationsShow reconciliation={saved} />);
+    const openMenu = page.find((props) => props['aria-label'] === 'More reconciliation actions').onClick as () => void;
+    openMenu();
+    page.click('Cancel reconciliation');
+    expect(page.text()).toContain('Your journal entries don’t change.');
+    expect(page.text()).toContain('deleted right away');
+    page.click('Keep it');
+    expect(page.text()).not.toContain('Your journal entries don’t change.');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    openMenu();
+    page.click('Cancel reconciliation');
+    const confirm = page.find((props) => props.children === 'Cancel reconciliation');
+    (confirm.onClick as () => void)();
+    await vi.waitFor(() => expect(router.reload).toHaveBeenCalled());
+    const [url, request] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toMatch(/\/reconciliations\/rec-1\/cancel$/);
+    expect(request.method).toBe('POST');
+});
+
+it('shows a cancelled reconciliation for reading only', () => {
+    const line: StatementLineItem = {
+        id: 'refund',
+        reconciliation_id: 'rec-1',
+        transaction_date: '2026-11-05',
+        description: 'refund',
+        amount: '500.00',
+        status: 'unmatched',
+    };
+    const page = mount(
+        <ReconciliationsShow
+            reconciliation={{
+                ...saved,
+                status: 'cancelled',
+                cancelled_at: '2026-12-01T08:00:00Z',
+                cancelled_by_name: 'Sam',
+                statement_lines: [line],
+            }}
+        />,
+    );
+    expect(page.text()).toContain('Reconciliation cancelled.');
+    expect(page.text()).toContain('Cancelled by Sam on 2026-12-01.');
+    expect(page.text()).toContain('refund');
+    for (const action of ['Finalize reconciliation', 'Back to matching', 'Add a note', 'still need']) {
+        expect(page.text()).not.toContain(action);
+    }
+    (page.find((props) => props['aria-label'] === 'More reconciliation actions').onClick as () => void)();
+    expect(page.text()).not.toContain('Cancel reconciliation');
+    expect(page.text()).not.toContain('Import Statement CSV');
 });

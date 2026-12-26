@@ -637,9 +637,12 @@ export function ReconciliationDocumentViewer({
                             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                                 No statement snapshot attached
                             </p>
-                            <p className="max-w-xs text-xs text-slate-500 dark:text-slate-400">
-                                Upload a PDF or image bank statement (up to 15 MB), or import statement lines via CSV.
-                            </p>
+                            {!readOnly && (
+                                <p className="max-w-xs text-xs text-slate-500 dark:text-slate-400">
+                                    Upload a PDF or image bank statement (up to 15 MB), or import statement lines via
+                                    CSV.
+                                </p>
+                            )}
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-2">
                             {!readOnly && onUploadStatement && (

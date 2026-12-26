@@ -1327,6 +1327,8 @@ export interface ReconciliationDetail extends ReconciliationSummary {
     opening_balance: string;
     /** The closing balance of the account's last finalized statement before this one. */
     previous_closing_balance?: string | null;
+    cancelled_at?: string | null;
+    cancelled_by_name?: string | null;
     statement_lines: StatementLineItem[];
     ledger_lines: ReconciliationLedgerLine[];
     matches: ReconciliationMatchItem[];

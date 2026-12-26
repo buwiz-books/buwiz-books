@@ -1,6 +1,7 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
+    Ban,
     ChevronRight,
     MoreHorizontal,
     PanelLeft,
@@ -17,6 +18,7 @@ import {
     type ParsedStatementCsvRow,
     type ReconfigureReconciliationPayload,
 } from '@/components/reconciliations/helpers';
+import { CancelReconciliationModal } from '@/components/reconciliations/CancelReconciliationModal';
 import { FinalizeReconciliationModal } from '@/components/reconciliations/FinalizeReconciliationModal';
 import {
     ImportStatementCsvModal,
@@ -98,6 +100,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     const allowFinalizeAndReopen = canClosePeriod(workspace?.role);
     const canDeleteAnyComment = canManageWorkspace(workspace?.role);
     const readOnly = !allowReconcile || reconciliation.status !== 'in_progress';
+    const allowComment = allowReconcile && reconciliation.status !== 'cancelled';
 
     const hasStatementSnapshot = Boolean(
         reconciliation.statement_preview_image_url ||
@@ -105,9 +108,9 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     );
     const statementConfirmed = hasStatementSnapshot || reconciliation.statement_lines.length > 0;
 
-    // Smart default step: Step 3 if finalized, Step 2 if statement already confirmed, else Step 1
+    // Smart default step: Step 3 if finalized or cancelled, Step 2 if statement already confirmed, else Step 1
     const [step, setStep] = useState<ReconciliationStep>(() => {
-        if (reconciliation.status === 'completed') return 3;
+        if (reconciliation.status !== 'in_progress') return 3;
         if (statementConfirmed) return 2;
         return 1;
     });
@@ -134,6 +137,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     const [importOpen, setImportOpen] = useState(false);
     const [reconfigureOpen, setReconfigureOpen] = useState(false);
     const [finalizeOpen, setFinalizeOpen] = useState(false);
+    const [cancelOpen, setCancelOpen] = useState(false);
     const [detailsDirty, setDetailsDirty] = useState(false);
     const [reopenOpen, setReopenOpen] = useState(false);
     const [reopenReason, setReopenReason] = useState('');
@@ -903,7 +907,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     };
 
     const handleAddComment = async (body: string, statementLineId: string | null): Promise<boolean> => {
-        if (!allowReconcile) return false;
+        if (!allowComment) return false;
         setIsBusy(true);
         try {
             await jsonMutation(workspacePath(slug, `/reconciliations/${reconciliation.id}/comments`), 'POST', {
@@ -921,7 +925,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     };
 
     const handleDeleteComment = async (commentId: string) => {
-        if (!allowReconcile) return;
+        if (!allowComment) return;
         setIsBusy(true);
         try {
             await jsonMutation(
@@ -948,6 +952,22 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
         } catch (err) {
             showToast(requestErrorMessage(err, 'Could not finalize reconciliation'), { icon: 'error' });
         } finally {
+            setIsBusy(false);
+        }
+    };
+
+    const handleCancel = async () => {
+        if (readOnly || !allowFinalizeAndReopen) return;
+        setIsBusy(true);
+        try {
+            await jsonMutation(workspacePath(slug, `/reconciliations/${reconciliation.id}/cancel`), 'POST', {});
+            setStep(3);
+            showToast('Reconciliation cancelled', { icon: 'info' });
+        } catch (err) {
+            showToast(requestErrorMessage(err, 'Could not cancel reconciliation'), { icon: 'error' });
+            router.reload();
+        } finally {
+            setCancelOpen(false);
             setIsBusy(false);
         }
     };
@@ -1134,23 +1154,29 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
     const matchedStatementCount = matchedStatementIds.size;
 
     const statusBadge =
-        reconciliation.status === 'completed'
+        reconciliation.status === 'cancelled'
             ? {
-                  label: 'Finalized',
-                  dot: 'bg-[#1E7E5F]',
-                  cls: 'bg-emerald-50 text-[#1E7E5F] ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800',
+                  label: 'Cancelled',
+                  dot: 'bg-slate-400',
+                  cls: 'bg-slate-100 text-slate-600 ring-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-600',
               }
-            : summary.isBalanced && unmatchedStatementLines.length === 0
+            : reconciliation.status === 'completed'
               ? {
-                    label: 'Ready to finalize',
+                    label: 'Finalized',
                     dot: 'bg-[#1E7E5F]',
                     cls: 'bg-emerald-50 text-[#1E7E5F] ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800',
                 }
-              : {
-                    label: 'In progress',
-                    dot: 'bg-amber-500',
-                    cls: 'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:ring-amber-800',
-                };
+              : summary.isBalanced && unmatchedStatementLines.length === 0
+                ? {
+                      label: 'Ready to finalize',
+                      dot: 'bg-[#1E7E5F]',
+                      cls: 'bg-emerald-50 text-[#1E7E5F] ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800',
+                  }
+                : {
+                      label: 'In progress',
+                      dot: 'bg-amber-500',
+                      cls: 'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:ring-amber-800',
+                  };
 
     return (
         <AppLayout>
@@ -1279,6 +1305,19 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                                 </button>
                                             </>
                                         )}
+                                        {!readOnly && allowFinalizeAndReopen && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setMenuOpen(false);
+                                                    setCancelOpen(true);
+                                                }}
+                                                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/40"
+                                            >
+                                                <Ban className="h-3.5 w-3.5" />
+                                                Cancel reconciliation
+                                            </button>
+                                        )}
                                         {reconciliation.status === 'completed' && allowFinalizeAndReopen && (
                                             <button
                                                 type="button"
@@ -1341,7 +1380,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                     pageCount={statementPageCount}
                                     matchedCount={matchedStatementCount}
                                     readOnly={readOnly}
-                                    allowComment={allowReconcile}
+                                    allowComment={allowComment}
                                     canDeleteAnyComment={canDeleteAnyComment}
                                     currentUserId={auth?.user?.id ?? null}
                                     comments={comments}
@@ -1587,7 +1626,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                             unmatchedStatementLines={unmatchedStatementLines}
                                             ignoredStatementLines={ignoredStatementLines}
                                             readOnly={readOnly}
-                                            allowComment={allowReconcile}
+                                            allowComment={allowComment}
                                             canDeleteAnyComment={canDeleteAnyComment}
                                             currentUserId={auth?.user?.id ?? null}
                                             comments={comments}
@@ -1686,7 +1725,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                             readOnly={readOnly}
                             allowFinalize={allowFinalizeAndReopen}
                             allowReopen={allowFinalizeAndReopen}
-                            allowComment={allowReconcile}
+                            allowComment={allowComment}
                             canDeleteAnyComment={canDeleteAnyComment}
                             currentUserId={auth?.user?.id ?? null}
                             comments={comments}
@@ -1738,6 +1777,13 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                 isBusy={isBusy}
                 onCancel={() => setFinalizeOpen(false)}
                 onConfirm={(reason) => void handleFinalize(reason)}
+            />
+
+            <CancelReconciliationModal
+                open={cancelOpen}
+                isBusy={isBusy}
+                onKeep={() => setCancelOpen(false)}
+                onConfirm={() => void handleCancel()}
             />
 
             <Modal

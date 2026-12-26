@@ -125,7 +125,7 @@ export function StatementLinesList({
                                                 <CheckCircle2 className="h-3 w-3" />
                                                 Matched
                                             </span>
-                                        ) : isSelected ? (
+                                        ) : isSelected && !readOnly ? (
                                             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-app-header-teal)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--color-app-header-teal)]">
                                                 <Link2 className="h-3 w-3" />
                                                 Pick ledger line →

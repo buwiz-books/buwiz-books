@@ -1,13 +1,21 @@
 //! Deletes the stored pictures of a bank statement that leaves a reconciliation, and keeps those that prove an entry.
 //!
 //! Every way to take a statement away goes through [`delete_statement_pictures`]: the removal and the replacement of the
-//! document. All pictures are rows of the database, so they go with the transaction of the caller.
+//! document, and the cancellation of the reconciliation. All pictures are rows of the database, so they go with the transaction of the caller.
 
 use laravel::db;
 use laravel::str::{self, Uuid};
 
 use crate::ingestion::IngestionActor;
 use crate::ingestion::uploads::withdraw_statement;
+
+pub(crate) enum StatementEnd<'a> {
+    Removed,
+    /// Another file takes its place. This is its hash.
+    ReplacedBy(&'a str),
+    /// The reconciliation is cancelled, so its matches prove nothing and none of its reads stay with it.
+    Cancelled,
+}
 
 /// The pages of a statement file that hold a line which is still in the books.
 pub(crate) struct ProofPages {
@@ -27,6 +35,7 @@ impl ProofPages {
         workspace_id: Uuid,
         reconciliation_id: Uuid,
         file_sha256: Option<String>,
+        matches_stay: bool,
     ) -> laravel::Result<ProofPages> {
         // A line without a read belongs to the attached statement only when it names a page. One from a CSV file does not.
         let pages: Vec<Option<i32>> = db::query!(
@@ -39,7 +48,8 @@ impl ProofPages {
                ON line.workspace_id = match.workspace_id AND line.id = match.statement_line_id
              LEFT JOIN statement_extractions read
                ON read.workspace_id = line.workspace_id AND read.id = line.extraction_id
-             WHERE match.workspace_id = {workspace_id} AND match.reconciliation_id = {reconciliation_id}
+             WHERE {matches_stay}
+               AND match.workspace_id = {workspace_id} AND match.reconciliation_id = {reconciliation_id}
                AND (read.file_sha256 = {file_sha256} OR (line.extraction_id IS NULL AND line.page IS NOT NULL))
              UNION
              SELECT item.page
@@ -90,13 +100,12 @@ pub(crate) async fn lock_statement_reads(workspace_id: Uuid, reconciliation_id: 
 }
 
 /// Deletes the pictures of the statement of a reconciliation, with the copies that its read and the review list have.
-/// `next_file` is the hash of the file that takes its place. The caller holds the reconciliation and deletes or replaces
-/// the document itself.
+/// The caller holds the reconciliation and deletes or replaces the document itself.
 pub(crate) async fn delete_statement_pictures(
     workspace_id: Uuid,
     reconciliation_id: Uuid,
     actor_user_id: i64,
-    next_file: Option<&str>,
+    end: StatementEnd<'_>,
 ) -> laravel::Result<()> {
     let attached: Option<String> = db::query!(
         "SELECT encode(sha256(file_data), 'hex') FROM reconciliation_statement_documents
@@ -104,7 +113,11 @@ pub(crate) async fn delete_statement_pictures(
     )
     .scalar()
     .await?;
-    let next_file = next_file.map(str::to_string);
+    let is_cancelled = matches!(end, StatementEnd::Cancelled);
+    let next_file = match end {
+        StatementEnd::ReplacedBy(file_sha256) => Some(file_sha256.to_string()),
+        StatementEnd::Removed | StatementEnd::Cancelled => None,
+    };
     let is_same_file = attached.is_some() && attached == next_file;
     if is_same_file {
         db::query!(
@@ -135,12 +148,15 @@ pub(crate) async fn delete_statement_pictures(
         "SELECT file_sha256 FROM reconciliation_statement_pages
          WHERE workspace_id = {workspace_id} AND reconciliation_id = {reconciliation_id} AND kept_as_proof
          UNION
-         SELECT {attached}::text WHERE {attached}::text IS NOT NULL AND NOT {is_same_file}"
+         SELECT {attached}::text WHERE {attached}::text IS NOT NULL AND NOT {is_same_file}
+         UNION
+         SELECT file_sha256 FROM statement_extractions
+         WHERE {is_cancelled} AND workspace_id = {workspace_id} AND reconciliation_id = {reconciliation_id}"
     )
     .select_as()
     .await?;
     for file_sha256 in files {
-        let proof = ProofPages::find(workspace_id, reconciliation_id, file_sha256.clone()).await?;
+        let proof = ProofPages::find(workspace_id, reconciliation_id, file_sha256.clone(), !is_cancelled).await?;
         let kept = proof.csv();
         db::query!(
             "DELETE FROM reconciliation_statement_pages

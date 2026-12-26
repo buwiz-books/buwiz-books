@@ -473,7 +473,10 @@ pub async fn show(
         let end_date = detail.reconciliation.statement_end_date;
         let rec_id = detail.reconciliation.id;
         let foreign_ccy_filter = (fa.currency_code != ws_currency_inner).then(|| fa.currency_code.clone());
-        let ledger_rows: Vec<ReconLedgerRow> = if let Some(ccy) = foreign_ccy_filter {
+        let is_cancelled = detail.reconciliation.status == "cancelled";
+        let ledger_rows: Vec<ReconLedgerRow> = if is_cancelled {
+            Vec::new()
+        } else if let Some(ccy) = foreign_ccy_filter {
             db::query!(
                 "SELECT jl.id AS journal_line_id,
                         jh.id AS journal_id,
@@ -567,6 +570,10 @@ pub async fn show(
             Some(rec_id),
         )
         .await?;
+        let cancelled_by = detail.reconciliation.cancelled_by;
+        let cancelled_by_name: Option<String> = db::query!("SELECT name FROM users WHERE id = {cancelled_by}")
+            .scalar()
+            .await?;
 
         Ok((
             detail,
@@ -580,6 +587,7 @@ pub async fn show(
             comments,
             prior_history,
             previous_closing_balance,
+            cancelled_by_name,
         ))
     })
     .await;
@@ -596,6 +604,7 @@ pub async fn show(
         comments,
         prior_history,
         previous_closing_balance,
+        cancelled_by_name,
     ) = map_domain_err(res)?;
     let entry_status_by_match: HashMap<Uuid, String> = matched_entries
         .into_iter()
@@ -701,13 +710,17 @@ pub async fn show(
         &matched_journal_ids,
         &prior_history,
     );
-    let exceptions = compute_exceptions(
-        &fa,
-        &detail.statement_lines,
-        &ledger_candidates,
-        &matched_stmt_ids,
-        &matched_journal_ids,
-    );
+    let exceptions = if detail.reconciliation.status == "cancelled" {
+        Vec::new()
+    } else {
+        compute_exceptions(
+            &fa,
+            &detail.statement_lines,
+            &ledger_candidates,
+            &matched_stmt_ids,
+            &matched_journal_ids,
+        )
+    };
 
     if is_inertia {
         let stmt_lines: Vec<Value> = detail
@@ -752,6 +765,8 @@ pub async fn show(
             "difference": detail.difference,
             "status": rec.status,
             "completed_at": rec.completed_at.map(|t| t.to_string()),
+            "cancelled_at": rec.cancelled_at.map(|t| t.to_string()),
+            "cancelled_by_name": cancelled_by_name,
             "statement_lines": stmt_lines,
             "ledger_lines": ledger_lines,
             "matches": matches,
@@ -781,6 +796,7 @@ pub async fn show(
 
     let mut payload = json!(detail);
     payload["previous_closing_balance"] = json!(previous_closing_balance);
+    payload["cancelled_by_name"] = json!(cancelled_by_name);
     payload["ledger_lines"] = Value::Array(ledger_lines);
     payload["matches"] = Value::Array(matches);
     payload["statement_preview_image_url"] = json!(statement_preview_image_url);

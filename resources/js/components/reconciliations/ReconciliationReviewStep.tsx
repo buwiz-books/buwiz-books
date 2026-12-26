@@ -1,6 +1,7 @@
 import {
     AlertCircle,
     ArrowRight,
+    Ban,
     Check,
     CheckCircle2,
     ChevronRight,
@@ -50,6 +51,11 @@ interface ReconciliationReviewStepProps {
 
 type ReviewSidebarTab = 'summary' | 'notes' | 'activity';
 
+function cancelledBy({ cancelled_by_name, cancelled_at }: ReconciliationDetail): string {
+    const day = cancelled_at ? ` on ${cancelled_at.slice(0, 10)}` : '';
+    return cancelled_by_name ? `Cancelled by ${cancelled_by_name}${day}.` : `Cancelled${day}.`;
+}
+
 export default function ReconciliationReviewStep({
     reconciliation,
     currency,
@@ -83,7 +89,8 @@ export default function ReconciliationReviewStep({
     const isCompleted = reconciliation.status === 'completed';
     const allLinesResolved = unmatchedStatementLines.length === 0;
     const withVoidedEntry = statementLineIdsWithVoidedEntry(reconciliation.matches);
-    const isReadyToFinalize = !isCompleted && summary.isBalanced && allLinesResolved;
+    const isCancelled = reconciliation.status === 'cancelled';
+    const isReadyToFinalize = !isCompleted && !isCancelled && summary.isBalanced && allLinesResolved;
 
     return (
         <div
@@ -112,7 +119,11 @@ export default function ReconciliationReviewStep({
                 <div className="flex-1 space-y-6 p-5 sm:p-6">
                     {/* Status callout */}
                     <div className="flex items-start gap-3">
-                        {isCompleted ? (
+                        {isCancelled ? (
+                            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                                <Ban className="h-4 w-4" />
+                            </span>
+                        ) : isCompleted ? (
                             <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[#1E7E5F] dark:bg-emerald-950/60 dark:text-emerald-300">
                                 <Lock className="h-4 w-4" />
                             </span>
@@ -127,22 +138,26 @@ export default function ReconciliationReviewStep({
                         )}
                         <div className="min-w-0">
                             <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                                {isCompleted
-                                    ? 'Reconciliation finalized.'
-                                    : isReadyToFinalize
-                                      ? 'Your statement and books agree.'
-                                      : unmatchedStatementLines.length > 0
-                                        ? `${unmatchedStatementLines.length} statement ${unmatchedStatementLines.length === 1 ? 'line still needs' : 'lines still need'} matching`
-                                        : 'Your statement and cleared books do not agree yet.'}
+                                {isCancelled
+                                    ? 'Reconciliation cancelled.'
+                                    : isCompleted
+                                      ? 'Reconciliation finalized.'
+                                      : isReadyToFinalize
+                                        ? 'Your statement and books agree.'
+                                        : unmatchedStatementLines.length > 0
+                                          ? `${unmatchedStatementLines.length} statement ${unmatchedStatementLines.length === 1 ? 'line still needs' : 'lines still need'} matching`
+                                          : 'Your statement and cleared books do not agree yet.'}
                             </h3>
                             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                {isCompleted
-                                    ? 'All matched ledger lines for this period are locked.'
-                                    : isReadyToFinalize
-                                      ? `All ${totalCount} lines are matched. Review the totals, then finalize.`
-                                      : unmatchedStatementLines.length > 0
-                                        ? 'Match or ignore each remaining line before finalizing.'
-                                        : 'Review the ending balance or check matched entries to bring the difference to zero.'}
+                                {isCancelled
+                                    ? `${cancelledBy(reconciliation)} Its matches were released. You can only read it.`
+                                    : isCompleted
+                                      ? 'All matched ledger lines for this period are locked.'
+                                      : isReadyToFinalize
+                                        ? `All ${totalCount} lines are matched. Review the totals, then finalize.`
+                                        : unmatchedStatementLines.length > 0
+                                          ? 'Match or ignore each remaining line before finalizing.'
+                                          : 'Review the ending balance or check matched entries to bring the difference to zero.'}
                             </p>
                         </div>
                     </div>
@@ -222,7 +237,7 @@ export default function ReconciliationReviewStep({
                         <div>
                             <div className="mb-2.5 flex items-center justify-between gap-2">
                                 <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                                    Remaining matches
+                                    {isCancelled ? 'Statement lines' : 'Remaining matches'}
                                 </h4>
                                 <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
                                     {unmatchedStatementLines.length}{' '}
@@ -263,14 +278,16 @@ export default function ReconciliationReviewStep({
                                                 >
                                                     {formatMoney(line.amount, currency)}
                                                 </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onGoToMatching(line.id)}
-                                                    className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-semibold text-[#1E7E5F] hover:underline dark:text-emerald-400"
-                                                >
-                                                    Match
-                                                    <ChevronRight className="h-3.5 w-3.5" />
-                                                </button>
+                                                {!isCancelled && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onGoToMatching(line.id)}
+                                                        className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-semibold text-[#1E7E5F] hover:underline dark:text-emerald-400"
+                                                    >
+                                                        Match
+                                                        <ChevronRight className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
                                             </div>
                                         </div>
                                     );
@@ -331,7 +348,7 @@ export default function ReconciliationReviewStep({
                                     onClick={() => setTab('notes')}
                                     className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                                 >
-                                    {comments.length > 0 ? 'View notes' : 'Add a note'}
+                                    {comments.length > 0 || !allowComment ? 'View notes' : 'Add a note'}
                                     <Plus className="h-3.5 w-3.5" />
                                 </button>
                             </div>
@@ -340,16 +357,20 @@ export default function ReconciliationReviewStep({
                 </div>
 
                 {/* Footer lock note */}
-                <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/50 px-5 py-2.5 text-[11px] text-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-500">
-                    <Lock className="h-3.5 w-3.5 shrink-0" />
-                    <span>Finalizing locks the matched ledger lines for this period.</span>
-                </div>
+                {!isCancelled && (
+                    <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/50 px-5 py-2.5 text-[11px] text-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-500">
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span>Finalizing locks the matched ledger lines for this period.</span>
+                    </div>
+                )}
             </section>
 
             {/* Right: Finalize reconciliation sidebar */}
             <aside data-recon-finalize-sidebar className="flex min-w-0 flex-col bg-white dark:bg-slate-900">
                 <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Finalize reconciliation</h2>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {isCancelled ? 'Cancelled reconciliation' : 'Finalize reconciliation'}
+                    </h2>
                     {!readOnly && (
                         <button
                             type="button"
@@ -397,7 +418,12 @@ export default function ReconciliationReviewStep({
                         <div className="space-y-4">
                             {/* Status pill */}
                             <div>
-                                {isCompleted ? (
+                                {isCancelled ? (
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-600">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                                        Cancelled
+                                    </span>
+                                ) : isCompleted ? (
                                     <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-[#1E7E5F] ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800">
                                         <span className="h-1.5 w-1.5 rounded-full bg-[#1E7E5F]" />
                                         Finalized
@@ -416,26 +442,28 @@ export default function ReconciliationReviewStep({
                             </div>
 
                             {/* Big difference figure */}
-                            <div>
-                                <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
-                                    Reconciliation difference
-                                </p>
-                                <p
-                                    data-recon-difference
-                                    className={`tabular-figures mt-1 font-mono text-2xl font-bold ${
-                                        summary.isBalanced
-                                            ? 'text-[#1E7E5F] dark:text-emerald-400'
-                                            : 'text-amber-600 dark:text-amber-400'
-                                    }`}
-                                >
-                                    {formatMoney(summary.difference, currency)}
-                                </p>
-                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                                    {summary.isBalanced
-                                        ? 'Statement and books agree.'
-                                        : 'Difference between statement and cleared books.'}
-                                </p>
-                            </div>
+                            {!isCancelled && (
+                                <div>
+                                    <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+                                        Reconciliation difference
+                                    </p>
+                                    <p
+                                        data-recon-difference
+                                        className={`tabular-figures mt-1 font-mono text-2xl font-bold ${
+                                            summary.isBalanced
+                                                ? 'text-[#1E7E5F] dark:text-emerald-400'
+                                                : 'text-amber-600 dark:text-amber-400'
+                                        }`}
+                                    >
+                                        {formatMoney(summary.difference, currency)}
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                        {summary.isBalanced
+                                            ? 'Statement and books agree.'
+                                            : 'Difference between statement and cleared books.'}
+                                    </p>
+                                </div>
+                            )}
 
                             {/* Account metadata */}
                             <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/40">
@@ -459,51 +487,57 @@ export default function ReconciliationReviewStep({
                                 </div>
                             </div>
 
-                            {/* Final checks */}
-                            <div className="space-y-2">
-                                <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
-                                    Final checks
-                                </p>
-                                <ul className="space-y-1.5 text-xs">
-                                    <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                                        {statementConfirmed ? (
-                                            <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
-                                        ) : (
-                                            <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                                        )}
-                                        <span>Statement confirmed</span>
-                                    </li>
-                                    <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                                        {allLinesResolved ? (
-                                            <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
-                                        ) : (
-                                            <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                                        )}
-                                        <span>
-                                            {matchedCount} of {totalCount} lines matched
-                                        </span>
-                                    </li>
-                                    <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                                        {summary.isBalanced ? (
-                                            <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
-                                        ) : (
-                                            <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                                        )}
-                                        <span>
-                                            {summary.isBalanced ? 'Difference is zero' : 'Difference needs resolving'}
-                                        </span>
-                                    </li>
-                                </ul>
-                            </div>
+                            {!isCancelled && (
+                                <>
+                                    {/* Final checks */}
+                                    <div className="space-y-2">
+                                        <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+                                            Final checks
+                                        </p>
+                                        <ul className="space-y-1.5 text-xs">
+                                            <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                                                {statementConfirmed ? (
+                                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                                ) : (
+                                                    <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                                )}
+                                                <span>Statement confirmed</span>
+                                            </li>
+                                            <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                                                {allLinesResolved ? (
+                                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                                ) : (
+                                                    <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                                )}
+                                                <span>
+                                                    {matchedCount} of {totalCount} lines matched
+                                                </span>
+                                            </li>
+                                            <li className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                                                {summary.isBalanced ? (
+                                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#1E7E5F]" />
+                                                ) : (
+                                                    <Circle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                                )}
+                                                <span>
+                                                    {summary.isBalanced
+                                                        ? 'Difference is zero'
+                                                        : 'Difference needs resolving'}
+                                                </span>
+                                            </li>
+                                        </ul>
+                                    </div>
 
-                            {/* Lock info callout */}
-                            <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400">
-                                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                <span>
-                                    Finalizing locks this reconciliation and its matched ledger lines. You can reopen it
-                                    if changes are needed.
-                                </span>
-                            </div>
+                                    {/* Lock info callout */}
+                                    <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400">
+                                        <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                        <span>
+                                            Finalizing locks this reconciliation and its matched ledger lines. You can
+                                            reopen it if changes are needed.
+                                        </span>
+                                    </div>
+                                </>
+                            )}
                         </div>
                     )}
 
@@ -527,76 +561,78 @@ export default function ReconciliationReviewStep({
                 </div>
 
                 {/* Footer CTAs */}
-                <div className="space-y-2 border-t border-slate-200 p-4 dark:border-slate-800">
-                    {isCompleted ? (
-                        <>
-                            {allowReopen && (
+                {!isCancelled && (
+                    <div className="space-y-2 border-t border-slate-200 p-4 dark:border-slate-800">
+                        {isCompleted ? (
+                            <>
+                                {allowReopen && (
+                                    <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={onOpenReopenModal}
+                                        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                                    >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                        Reopen reconciliation
+                                    </button>
+                                )}
                                 <button
                                     type="button"
-                                    disabled={isBusy}
-                                    onClick={onOpenReopenModal}
-                                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                                    onClick={() => onGoToMatching()}
+                                    className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                                 >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                    Reopen reconciliation
+                                    View matched entries
                                 </button>
-                            )}
-                            <button
-                                type="button"
-                                onClick={() => onGoToMatching()}
-                                className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                            >
-                                View matched entries
-                            </button>
-                        </>
-                    ) : isReadyToFinalize && !readOnly && allowFinalize ? (
-                        <>
-                            <button
-                                type="button"
-                                data-finalize-reconciliation
-                                disabled={isBusy}
-                                onClick={onOpenFinalizeModal}
-                                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1E7E5F] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#17654c] disabled:opacity-50"
-                            >
-                                <Lock className="h-3.5 w-3.5" />
-                                Finalize reconciliation
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => onGoToMatching()}
-                                className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                            >
-                                Back to matching
-                            </button>
-                        </>
-                    ) : (
-                        <>
-                            <button
-                                type="button"
-                                onClick={() => onGoToMatching()}
-                                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1E7E5F] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#17654c]"
-                            >
-                                <span>Back to matching</span>
-                                <ArrowRight className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                                type="button"
-                                disabled
-                                className="inline-flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-400 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-500"
-                            >
-                                <Lock className="h-3.5 w-3.5" />
-                                Finalize reconciliation
-                            </button>
-                            <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
-                                {isReadyToFinalize
-                                    ? 'An owner, admin or accountant can finalize it.'
-                                    : unmatchedStatementLines.length > 0
-                                      ? `Resolve the ${unmatchedStatementLines.length} remaining ${unmatchedStatementLines.length === 1 ? 'line' : 'lines'} first.`
-                                      : 'Bring the difference to zero first.'}
-                            </p>
-                        </>
-                    )}
-                </div>
+                            </>
+                        ) : isReadyToFinalize && !readOnly && allowFinalize ? (
+                            <>
+                                <button
+                                    type="button"
+                                    data-finalize-reconciliation
+                                    disabled={isBusy}
+                                    onClick={onOpenFinalizeModal}
+                                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1E7E5F] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#17654c] disabled:opacity-50"
+                                >
+                                    <Lock className="h-3.5 w-3.5" />
+                                    Finalize reconciliation
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => onGoToMatching()}
+                                    className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                >
+                                    Back to matching
+                                </button>
+                            </>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => onGoToMatching()}
+                                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1E7E5F] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#17654c]"
+                                >
+                                    <span>Back to matching</span>
+                                    <ArrowRight className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled
+                                    className="inline-flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-400 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-500"
+                                >
+                                    <Lock className="h-3.5 w-3.5" />
+                                    Finalize reconciliation
+                                </button>
+                                <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
+                                    {isReadyToFinalize
+                                        ? 'An owner, admin or accountant can finalize it.'
+                                        : unmatchedStatementLines.length > 0
+                                          ? `Resolve the ${unmatchedStatementLines.length} remaining ${unmatchedStatementLines.length === 1 ? 'line' : 'lines'} first.`
+                                          : 'Bring the difference to zero first.'}
+                                </p>
+                            </>
+                        )}
+                    </div>
+                )}
             </aside>
         </div>
     );

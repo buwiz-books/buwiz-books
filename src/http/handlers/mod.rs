@@ -39,6 +39,7 @@ pub mod password_links;
 pub mod passwords;
 pub mod periods;
 pub mod proposals;
+pub mod reconciliation_cancellations;
 pub mod reconciliations;
 pub mod reference;
 pub mod reports;

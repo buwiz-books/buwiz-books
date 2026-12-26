@@ -3043,6 +3043,68 @@ async fn a_read_is_not_imported_elsewhere_after_staged_lines_of_the_file_are_com
 }
 
 #[laravel::test]
+async fn a_file_can_be_imported_again_after_the_reconciliation_of_its_staged_lines_is_cancelled(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "statement-cancelled-staged";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    let account_id = create_financial_account(ws_id, owner).await?;
+    permit_staged_commits(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let post = async |path: String, body: Value| {
+        let sent = app
+            .post(format!("/w/{slug}/{path}"))
+            .acting_as(&owner_user)
+            .json(body)
+            .await;
+        assert_eq!(sent.status(), 200, "{path}: {}", sent.text());
+        sent.json()
+    };
+    let original = png(400, 500);
+    let read = upload(ws_id, owner, &original, false).await?;
+    StatementReading::run(ws_id, read).await?;
+    stage(ws_id, read).await?;
+    let (envelope_id, item_ids) = ready_to_commit(ws_id, owner, read).await?;
+    let cancelled = november_reconciliation(ws_id, account_id).await?;
+    let commit = json!({ "envelope_id": envelope_id, "reconciliation_id": cancelled, "item_ids": item_ids });
+    post("ingestion/reconciliation-commits".into(), commit).await;
+
+    post(format!("reconciliations/{cancelled}/cancel"), json!({})).await;
+    let none = StoredPictures {
+        attached: 0,
+        read: 0,
+        staged: 0,
+    };
+    assert_eq!(stored_pictures(ws_id).await?, none);
+
+    // The kept reading, and a new one, can both be used for the same month.
+    assert_eq!(upload(ws_id, owner, &original, false).await?, read);
+    let import = |extraction_id: Uuid| json!({ "extraction_id": extraction_id, "commit": true, "auto_match": false });
+    let imported = post("reconciliations/smart-upload".into(), import(read)).await;
+    assert_eq!(imported["created"], true);
+    assert_ne!(imported["reconciliation_id"], cancelled.to_string());
+    assert_eq!(statement_line_count(ws_id).await?, 4);
+    let second = imported["reconciliation_id"].as_str().unwrap();
+    post(format!("reconciliations/{second}/cancel"), json!({})).await;
+
+    let new_read = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, new_read).await?;
+    stage(ws_id, new_read).await?;
+    assert_eq!(lines_waiting_after_an_import(ws_id, new_read).await?, 0);
+    let imported = post("reconciliations/smart-upload".into(), import(new_read)).await;
+    assert_eq!(imported["created"], true);
+    assert_eq!(statement_line_count(ws_id).await?, 6);
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_import_and_a_staged_commit_of_two_reads_at_the_same_moment_store_the_lines_once(
     _app: Application,
 ) -> laravel::Result<()> {

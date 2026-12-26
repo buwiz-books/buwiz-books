@@ -333,6 +333,11 @@ impl<'a> Books<'a> {
         )
     }
 
+    async fn cancel(&self, reconciliation_id: Uuid) -> TestResponse {
+        self.post(&format!("reconciliations/{reconciliation_id}/cancel"), json!({}))
+            .await
+    }
+
     async fn finalize(&self, reconciliation_id: Uuid) -> TestResponse {
         self.post(&format!("reconciliations/{reconciliation_id}/finalize"), json!({}))
             .await
@@ -563,6 +568,10 @@ async fn in_own_database(
 }
 
 async fn wait_for_a_lock_waiter(colleague: &mut PgConnection) -> laravel::Result<()> {
+    wait_for_lock_waiters(colleague, 1).await
+}
+
+async fn wait_for_lock_waiters(colleague: &mut PgConnection, count: i64) -> laravel::Result<()> {
     for _ in 0..500 {
         // A transaction keeps seeing the connections of its first look, unless it clears them.
         colleague.batch("SELECT pg_stat_clear_snapshot()").await?;
@@ -572,7 +581,7 @@ async fn wait_for_a_lock_waiter(colleague: &mut PgConnection) -> laravel::Result
         )
         .fetch_one(colleague)
         .await?;
-        if waiting == 1 {
+        if waiting == count {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -2721,6 +2730,212 @@ async fn releasing_a_match_locks_its_entries_in_the_order_of_their_ids(_app: App
                 .post(&format!("{line_path}/ignore"), json!({ "ignored": false }))
                 .await
                 .assert_status(200);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_cancelled_reconciliation_frees_its_lines_and_the_month_can_be_started_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-restart").await?;
+    let deposit = books.post_entry("2026-11-03", "500").await?;
+    let bill = books.post_entry("2026-11-12", "-200").await?;
+    let november = ["2026-11-01", "2026-11-30"];
+    let extraction = books.store_reading_of_file(november_reading(), "november").await?;
+    let first = books.commit_reading(extraction, books.fa_id, november).await;
+    assert_eq!(first.status(), 200, "body: {}", first.text());
+    let rec = id_of(&first.json()["reconciliation_id"]);
+    let show = format!("reconciliations/{rec}");
+    let line = id_of(&books.get(&show).await.json()["statement_lines"][0]["id"]);
+    let entry_page = format!("transactions/{}", deposit.id);
+    let entry_before = books.get(&entry_page).await.json();
+    books.match_line(rec, line, &deposit).await.assert_status(200);
+
+    let cancelled = books.cancel(rec).await;
+    assert_eq!(cancelled.status(), 200, "body: {}", cancelled.text());
+    let cancelled = &cancelled.json()["reconciliation"];
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["cancelled_by"], books.owner.id);
+    assert!(cancelled["cancelled_at"].is_string());
+
+    let page = books.get(&show).await.json();
+    assert_eq!(page["cancelled_by_name"], books.owner.name);
+    assert_eq!(page["statement_lines"].as_array().unwrap().len(), 2);
+    for empty in [
+        "matches",
+        "ledger_lines",
+        "match_suggestions",
+        "exceptions",
+        "statement_proof_pages",
+    ] {
+        assert_eq!(page[empty], json!([]), "{empty}");
+    }
+    assert_eq!(page["statement_page_count"], 0);
+    assert!(page["statement_document_url"].is_null());
+    assert_eq!(books.reconciliations().await[0]["status"], "cancelled");
+    let logged = books.logged_actions(rec).await?;
+    let (actor, metadata) = &logged["reconciliation.cancelled"];
+    assert_eq!(*actor, books.owner.id as i64);
+    assert_eq!(metadata["removed_matches"], 1);
+    assert_eq!(books.get(&entry_page).await.json(), entry_before);
+
+    books.store_file_of_reading(extraction, "november").await?;
+    let second = books.commit_reading(extraction, books.fa_id, november).await;
+    assert_eq!(second.status(), 200, "body: {}", second.text());
+    let second = second.json();
+    assert_eq!(second["created"], true);
+    let again = id_of(&second["reconciliation_id"]);
+    assert_ne!(again, rec);
+    let page = books.get(&format!("reconciliations/{again}")).await.json();
+    assert_eq!(page["statement_page_count"], 1);
+    assert_eq!(offered_lines(&page).len(), 2);
+    for (line, entry) in [(0, &deposit), (1, &bill)] {
+        let line = id_of(&page["statement_lines"][line]["id"]);
+        books.match_line(again, line, entry).await.assert_status(200);
+    }
+    books.finalize(again).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cancelled_reconciliation_can_only_be_read(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-read").await?;
+    let entry = books.post_entry("2026-11-05", "100").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "100").await?;
+    let line = books.add_lines(rec, &[("2026-11-05", "100")]).await?[0];
+    let url = format!("reconciliations/{rec}");
+    let note = json!({ "body": "Started by mistake" });
+    let kept = books.post(&format!("{url}/comments"), note.clone()).await;
+    assert_eq!(kept.status(), 201, "body: {}", kept.text());
+    let kept = id_of(&books.get(&url).await.json()["comments"][0]["id"]);
+    books.cancel(rec).await.assert_status(200);
+
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let picture = json!({ "filename": "november.png", "content_type": "image/png", "data_base64": pixel });
+    let lines = json!({ "lines": [{ "transaction_date": "2026-11-06", "description": "Fee", "amount": "-5" }] });
+    let refusals = [
+        books.cancel(rec).await,
+        books.finalize(rec).await,
+        books.post(&format!("{url}/reopen"), json!({ "reason": "Again" })).await,
+        books.match_line(rec, line, &entry).await,
+        books.unmatch_line(rec, line).await,
+        books
+            .post(
+                &format!("{url}/statement-lines/{line}/ignore"),
+                json!({ "ignored": true }),
+            )
+            .await,
+        books.post(&format!("{url}/statement-lines"), lines).await,
+        books.post(&format!("{url}/auto-match"), json!({})).await,
+        books.post(&format!("{url}/statement-document"), picture).await,
+        books.remove_document(rec, true).await,
+        books.post(&format!("{url}/comments"), note).await,
+        app.delete(books.url(&format!("{url}/comments/{kept}")))
+            .acting_as(&books.owner)
+            .await,
+        app.patch(books.url(&url))
+            .acting_as(&books.owner)
+            .json(json!({ "statement_ending_balance": "50" }))
+            .await,
+    ];
+    for (index, refused) in refusals.iter().enumerate() {
+        assert_eq!(refused.status(), 422, "request {index}: {}", refused.text());
+    }
+    let page = books.get(&url).await.json();
+    assert_eq!(page["statement_lines"].as_array().unwrap().len(), 1);
+    assert_eq!(page["comments"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_an_open_reconciliation_is_cancelled_by_somebody_who_may_finalize_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-roles").await?;
+    let finalized = books.balanced(["2026-10-01", "2026-10-31"], "0", "100").await?;
+    books.finalize(finalized).await.assert_status(200);
+    let refused = books.cancel(finalized).await;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    assert_eq!(
+        refused.json()["message"],
+        "Only in-progress reconciliations can be cancelled"
+    );
+
+    let rec = books.start("2026-11-01", "2026-11-30", "100", "100").await?;
+    let url = books.url(&format!("reconciliations/{rec}/cancel"));
+    for (role, status) in [
+        (WorkspaceRole::Viewer, 403),
+        (WorkspaceRole::Bookkeeper, 403),
+        (WorkspaceRole::Accountant, 200),
+    ] {
+        let member = books
+            .add_member(&format!("cancel-{}@example.com", role.as_str()), role)
+            .await?;
+        let sent = app.post(url.clone()).acting_as(&member).json(json!({})).await;
+        assert_eq!(sent.status(), status, "{}: {}", role.as_str(), sent.text());
+    }
+
+    // The next opening balance still follows the finalized month.
+    let next = books.start("2026-11-01", "2026-11-30", "100", "100").await?;
+    let page = books.get(&format!("reconciliations/{next}")).await.json();
+    assert_eq!(d(page["previous_closing_balance"].as_str().unwrap()), d("100"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bank_account_can_change_currency_when_its_only_reconciliation_is_cancelled(
+    app: Application,
+) -> laravel::Result<()> {
+    let books = Books::open(&app, "cancel-currency").await?;
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "0").await?;
+    let account = format!("financial-accounts/{}", books.fa_id);
+    let in_dollars = json!({ "name": "Operating account", "currency_code": "USD" });
+    books.put(&account, in_dollars.clone()).await.assert_status(422);
+    books.cancel(rec).await.assert_status(200);
+    books.put(&account, in_dollars).await.assert_status(200);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cancellation_and_another_decision_at_the_same_moment_end_in_one_result(
+    _app: Application,
+) -> laravel::Result<()> {
+    in_own_database("cancel-race", async |books, mut colleague| {
+        for (start, end, decision) in [
+            ("2026-10-01", "2026-10-31", "cancel"),
+            ("2026-11-01", "2026-11-30", "finalize"),
+        ] {
+            let entry = books.post_entry(start, "100").await?;
+            let rec = books.start(start, end, "0", "100").await?;
+            let line = books.add_lines(rec, &[(start, "100")]).await?[0];
+            books.match_line(rec, line, &entry).await.assert_status(200);
+
+            let hold = format!("BEGIN; SELECT id FROM reconciliations WHERE id = '{rec}' FOR UPDATE");
+            colleague.batch(&hold).await?;
+            let decided = format!("reconciliations/{rec}/{decision}");
+            let (cancelled, other, released) =
+                tokio::join!(books.cancel(rec), books.post(&decided, json!({})), async {
+                    wait_for_lock_waiters(&mut colleague, 2).await?;
+                    Ok::<_, laravel::Error>(colleague.batch("COMMIT").await?)
+                });
+            released?;
+            let mut statuses = [cancelled.status().as_u16(), other.status().as_u16()];
+            statuses.sort_unstable();
+            assert_eq!(statuses, [200, 422], "{} {}", cancelled.text(), other.text());
+
+            let page = books.get(&format!("reconciliations/{rec}")).await.json();
+            let was_finalized = decision == "finalize" && other.status() == 200;
+            let expected = if was_finalized { "completed" } else { "cancelled" };
+            assert_eq!(page["reconciliation"]["status"], expected);
+            assert_eq!(page["matches"].as_array().unwrap().len(), usize::from(was_finalized));
+            let logged = books.logged_actions(rec).await?;
+            assert_ne!(
+                logged.contains_key("reconciliation.cancelled"),
+                logged.contains_key("reconciliation.finalized")
+            );
         }
         Ok(())
     })

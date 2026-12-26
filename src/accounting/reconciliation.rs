@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::accounting::journal::JournalWithLines;
 use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
-use crate::accounting::statement_pictures::{delete_statement_pictures, lock_statement_reads};
+use crate::accounting::statement_pictures::{StatementEnd, delete_statement_pictures, lock_statement_reads};
 use crate::batch_item;
 use crate::events::{ReconciliationFinalized, ReconciliationUpdated, now_iso8601};
 use crate::lock_order::lock_financial_account_scope;
@@ -426,6 +426,7 @@ impl FinancialAccountService {
                     SELECT 1 FROM reconciliations
                     WHERE workspace_id = {workspace_id}
                       AND financial_account_id = {financial_account_id}
+                      AND status <> 'cancelled'
                 )"
             )
             .scalar()
@@ -550,7 +551,7 @@ impl ReconciliationService {
             db::query!(
                 "SELECT id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                         beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                        status, completed_at, completed_by, reopened_at, reopened_by,
+                        status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                         created_at, updated_at
                  FROM reconciliations
                  WHERE workspace_id = {workspace_id} AND financial_account_id = {fa_id}
@@ -562,7 +563,7 @@ impl ReconciliationService {
             db::query!(
                 "SELECT id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                         beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                        status, completed_at, completed_by, reopened_at, reopened_by,
+                        status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                         created_at, updated_at
                  FROM reconciliations
                  WHERE workspace_id = {workspace_id}
@@ -686,7 +687,7 @@ impl ReconciliationService {
              )
              RETURNING id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                        beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                       status, completed_at, completed_by, reopened_at, reopened_by,
+                       status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                        created_at, updated_at"
         )
         .insert_returning_as()
@@ -1679,7 +1680,7 @@ impl ReconciliationService {
              WHERE id = {reconciliation_id} AND workspace_id = {workspace_id}
              RETURNING id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                        beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                       status, completed_at, completed_by, reopened_at, reopened_by,
+                       status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                        created_at, updated_at"
         )
         .update_returning_as()
@@ -1747,7 +1748,7 @@ impl ReconciliationService {
              WHERE id = {reconciliation_id} AND workspace_id = {workspace_id}
              RETURNING id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                        beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                       status, completed_at, completed_by, reopened_at, reopened_by,
+                       status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                        created_at, updated_at"
         )
         .update_returning_as()
@@ -1776,11 +1777,85 @@ impl ReconciliationService {
         Ok(reopened)
     }
 
+    /// Ends a reconciliation that was started by mistake. Its matches are released and its statement is taken away, so
+    /// that the account and the month can be started again. Its own lines stay to be read. No entry is changed.
+    pub async fn cancel(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        reconciliation_id: Uuid,
+    ) -> laravel::Result<Reconciliation> {
+        assert_operational_write_allowed(workspace_id).await?;
+        let read_ids = lock_statement_reads(workspace_id, reconciliation_id).await?;
+        let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
+        if rec.status != "in_progress" {
+            return Err(laravel::Error::msg("Only in-progress reconciliations can be cancelled"));
+        }
+        Self::assert_reads_are_locked(workspace_id, reconciliation_id, &read_ids).await?;
+
+        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, StatementEnd::Cancelled).await?;
+        db::query!(
+            "DELETE FROM reconciliation_statement_documents
+             WHERE workspace_id = {workspace_id} AND reconciliation_id = {reconciliation_id}"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "UPDATE statement_extractions
+             SET reconciliation_id = NULL, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND reconciliation_id = {reconciliation_id}"
+        )
+        .update()
+        .await?;
+
+        Self::lock_matched_entries(workspace_id, reconciliation_id, None, &[]).await?;
+        let released = db::query!(
+            "DELETE FROM reconciliation_matches
+             WHERE workspace_id = {workspace_id} AND reconciliation_id = {reconciliation_id}"
+        )
+        .delete()
+        .await?;
+        Self::clear_places_on_statement(workspace_id, reconciliation_id, None).await?;
+
+        let cancelled: Reconciliation = db::query!(
+            "UPDATE reconciliations
+             SET status = 'cancelled',
+                 cleared_balance = NULL,
+                 uncleared_total = NULL,
+                 cancelled_at = now(),
+                 cancelled_by = {actor_user_id},
+                 updated_at = now()
+             WHERE id = {reconciliation_id} AND workspace_id = {workspace_id}
+             RETURNING id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
+                       beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
+                       status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
+                       created_at, updated_at"
+        )
+        .update_returning_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("Reconciliation not found"))?;
+
+        Self::log_activity(
+            workspace_id,
+            actor_user_id,
+            reconciliation_id,
+            "reconciliation.cancelled",
+            json!({
+                "financial_account_id": cancelled.financial_account_id,
+                "statement_start_date": cancelled.statement_start_date.to_string(),
+                "statement_end_date": cancelled.statement_end_date.to_string(),
+                "removed_matches": released,
+            }),
+        )
+        .await?;
+        Self::announce_update(&cancelled, "cancelled").await?;
+        Ok(cancelled)
+    }
+
     async fn fetch_reconciliation(workspace_id: Uuid, id: Uuid) -> laravel::Result<Reconciliation> {
         db::query!(
             "SELECT id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                     beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                    status, completed_at, completed_by, reopened_at, reopened_by,
+                    status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                     created_at, updated_at
              FROM reconciliations
              WHERE id = {id} AND workspace_id = {workspace_id}"
@@ -1797,7 +1872,7 @@ impl ReconciliationService {
         db::query!(
             "SELECT id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                     beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                    status, completed_at, completed_by, reopened_at, reopened_by,
+                    status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                     created_at, updated_at
              FROM reconciliations
              WHERE id = {id} AND workspace_id = {workspace_id}
@@ -2163,7 +2238,8 @@ impl ReconciliationService {
         }
 
         let file_sha256 = hex::encode(Sha256::digest(&file_data));
-        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, Some(&file_sha256)).await?;
+        let next_file = StatementEnd::ReplacedBy(&file_sha256);
+        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, next_file).await?;
 
         let doc_id = str::uuid();
         let saved_id: Uuid = db::query!(
@@ -2219,6 +2295,27 @@ impl ReconciliationService {
         })
     }
 
+    /// A read that was linked while the caller waited for the reconciliation is not locked.
+    async fn assert_reads_are_locked(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        locked_ids: &[Uuid],
+    ) -> laravel::Result<()> {
+        let linked_ids: Vec<Uuid> = db::query!(
+            "SELECT id FROM statement_extractions
+             WHERE workspace_id = {workspace_id}
+               AND reconciliation_id = {reconciliation_id}"
+        )
+        .select_as()
+        .await?;
+        if linked_ids.iter().any(|id| !locked_ids.contains(id)) {
+            return Err(laravel::Error::msg(
+                "Someone else imported a statement here at the same moment. Try again.",
+            ));
+        }
+        Ok(())
+    }
+
     /// The lines no longer point to a place on the attached statement, apart from those of `kept_read` and those that were
     /// committed from the review list. A matched line without a read keeps its page number, which names its proof.
     async fn clear_places_on_statement(
@@ -2267,18 +2364,7 @@ impl ReconciliationService {
                 "Statement documents can only be removed on in-progress reconciliations",
             ));
         }
-        let linked_extraction_ids: Vec<Uuid> = db::query!(
-            "SELECT id FROM statement_extractions
-             WHERE workspace_id = {workspace_id}
-               AND reconciliation_id = {reconciliation_id}"
-        )
-        .select_as()
-        .await?;
-        if linked_extraction_ids.iter().any(|id| !extraction_ids.contains(id)) {
-            return Err(laravel::Error::msg(
-                "Someone else imported a statement here at the same moment. Try again.",
-            ));
-        }
+        Self::assert_reads_are_locked(workspace_id, reconciliation_id, &extraction_ids).await?;
         PeriodCloseService::assert_date_open(workspace_id, rec.statement_end_date).await?;
 
         if clear_lines {
@@ -2331,7 +2417,7 @@ impl ReconciliationService {
             }
         }
 
-        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, None).await?;
+        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, StatementEnd::Removed).await?;
         let removed_filename: Option<String> = db::query!(
             "DELETE FROM reconciliation_statement_documents
              WHERE workspace_id = {workspace_id}
@@ -2465,7 +2551,7 @@ impl ReconciliationService {
              WHERE id = {reconciliation_id} AND workspace_id = {workspace_id}
              RETURNING id, workspace_id, financial_account_id, statement_start_date, statement_end_date,
                        beginning_balance, statement_ending_balance, cleared_balance, uncleared_total,
-                       status, completed_at, completed_by, reopened_at, reopened_by,
+                       status, completed_at, completed_by, reopened_at, reopened_by, cancelled_at, cancelled_by,
                        created_at, updated_at"
         )
         .update_returning_as()
@@ -2549,6 +2635,15 @@ impl ReconciliationService {
             .collect())
     }
 
+    fn assert_takes_notes(rec: &Reconciliation) -> laravel::Result<()> {
+        if rec.status == "cancelled" {
+            return Err(laravel::Error::msg(
+                "This reconciliation is cancelled and can only be read",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn add_comment(
         workspace_id: Uuid,
         reconciliation_id: Uuid,
@@ -2566,6 +2661,7 @@ impl ReconciliationService {
         }
 
         let rec = Self::fetch_reconciliation(workspace_id, reconciliation_id).await?;
+        Self::assert_takes_notes(&rec)?;
 
         if let Some(sl_id) = statement_line_id {
             let line_exists: i64 = db::query!(
@@ -2662,6 +2758,8 @@ impl ReconciliationService {
                 "Only the comment author or workspace owner/admin can delete this comment",
             ));
         }
+        let rec = Self::fetch_reconciliation(workspace_id, reconciliation_id).await?;
+        Self::assert_takes_notes(&rec)?;
 
         let deleted = db::query!(
             "DELETE FROM reconciliation_comments
@@ -2673,7 +2771,6 @@ impl ReconciliationService {
         .await?;
 
         if deleted > 0 {
-            let rec = Self::fetch_reconciliation(workspace_id, reconciliation_id).await?;
             Self::announce_update(&rec, "comment_deleted").await?;
         }
 
