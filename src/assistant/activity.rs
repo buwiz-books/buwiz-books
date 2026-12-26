@@ -889,128 +889,138 @@ async fn dispatch_using(
     {
         take_review(id, owner).await?;
     }
-    let result = match request.message {
-        Message::Approve { action_id, nonce } => {
-            Box::pin(approve(
-                owner,
-                registry,
-                action_id,
-                &nonce,
-                calendar,
-                &current.workspace.functional_currency,
-            ))
-            .await?
-        }
-        Message::Revoke { action_id, nonce } => {
-            if owner.gate(registry, action_id).revoke(&nonce).await? {
-                take_review(action_id, owner).await?;
-                json!({"kind":"revoked"})
-            } else {
-                unavailable()
+    let answer: laravel::Result<Value> = async {
+        Ok(match request.message {
+            Message::Approve { action_id, nonce } => {
+                Box::pin(approve(
+                    owner,
+                    registry,
+                    action_id,
+                    &nonce,
+                    calendar,
+                    &current.workspace.functional_currency,
+                ))
+                .await?
             }
-        }
-        Message::Dismiss { draft } => {
-            if !live_role_matches(owner).await? {
-                json!({"kind":"denied"})
-            } else if dismiss(draft, owner).await? {
-                json!({"kind":"dismissed"})
-            } else {
-                unavailable()
-            }
-        }
-        Message::Cancel => {
-            if !live_role_matches(owner).await? {
-                json!({"kind":"denied"})
-            } else {
-                mark_turn_cancelled(owner).await?;
-                json!({"kind":"cancelled"})
-            }
-        }
-        Message::Question { question, view, scope } => {
-            match Box::pin(plan_v2_question(owner, question, view, scope, calendar)).await? {
-                QuestionPlanResult::Stop(stop) => stop,
-                QuestionPlanResult::Draft(draft) => {
-                    Box::pin(execute_drafts(
-                        registry,
-                        owner,
-                        &current.workspace.slug,
-                        &current.workspace.functional_currency,
-                        calendar,
-                        vec![Some(draft)],
-                    ))
-                    .await?
+            Message::Revoke { action_id, nonce } => {
+                if owner.gate(registry, action_id).revoke(&nonce).await? {
+                    take_review(action_id, owner).await?;
+                    json!({"kind":"revoked"})
+                } else {
+                    unavailable()
                 }
             }
-        }
-        Message::Operation(action) => {
-            Box::pin(execute_drafts(
-                registry,
-                owner,
-                &current.workspace.slug,
-                &current.workspace.functional_currency,
-                calendar,
-                vec![IntentDraft::from_action(action)],
-            ))
-            .await?
-        }
-        Message::Batch { actions } => {
-            if !(2..=MAX_ACTIONS).contains(&actions.len()) {
-                laravel::abort!(422, "Choose two to four actions")
+            Message::Dismiss { draft } => {
+                if !live_role_matches(owner).await? {
+                    json!({"kind":"denied"})
+                } else if dismiss(draft, owner).await? {
+                    json!({"kind":"dismissed"})
+                } else {
+                    unavailable()
+                }
             }
-            let drafts = actions.into_iter().map(IntentDraft::from_action).collect();
-            Box::pin(execute_drafts(
-                registry,
-                owner,
-                &current.workspace.slug,
-                &current.workspace.functional_currency,
-                calendar,
-                drafts,
-            ))
-            .await?
+            Message::Cancel => {
+                if !live_role_matches(owner).await? {
+                    json!({"kind":"denied"})
+                } else {
+                    mark_turn_cancelled(owner).await?;
+                    json!({"kind":"cancelled"})
+                }
+            }
+            Message::Question { question, view, scope } => {
+                match Box::pin(plan_v2_question(owner, question, view, scope, calendar)).await? {
+                    QuestionPlanResult::Stop(stop) => stop,
+                    QuestionPlanResult::Draft(draft) => {
+                        Box::pin(execute_drafts(
+                            registry,
+                            owner,
+                            &current.workspace.slug,
+                            &current.workspace.functional_currency,
+                            calendar,
+                            vec![Some(draft)],
+                        ))
+                        .await?
+                    }
+                }
+            }
+            Message::Operation(action) => {
+                Box::pin(execute_drafts(
+                    registry,
+                    owner,
+                    &current.workspace.slug,
+                    &current.workspace.functional_currency,
+                    calendar,
+                    vec![IntentDraft::from_action(action)],
+                ))
+                .await?
+            }
+            Message::Batch { actions } => {
+                if !(2..=MAX_ACTIONS).contains(&actions.len()) {
+                    laravel::abort!(422, "Choose two to four actions")
+                }
+                let drafts = actions.into_iter().map(IntentDraft::from_action).collect();
+                Box::pin(execute_drafts(
+                    registry,
+                    owner,
+                    &current.workspace.slug,
+                    &current.workspace.functional_currency,
+                    calendar,
+                    drafts,
+                ))
+                .await?
+            }
+            Message::Workflow { steps } => {
+                Box::pin(execute_workflow(
+                    registry,
+                    owner,
+                    &current.workspace.functional_currency,
+                    calendar,
+                    steps,
+                    WORKFLOW_LATENCY_CAP_MS,
+                ))
+                .await?
+            }
+            Message::Resume { draft, fields } => {
+                let resumed = if is_turn_cancelled(owner).await? {
+                    None
+                } else {
+                    consume(draft, owner, Some(fields)).await?
+                };
+                Box::pin(execute_drafts(
+                    registry,
+                    owner,
+                    &current.workspace.slug,
+                    &current.workspace.functional_currency,
+                    calendar,
+                    vec![resumed],
+                ))
+                .await?
+            }
+            Message::FollowUp { scope } => {
+                let resumed = if is_turn_cancelled(owner).await? {
+                    None
+                } else {
+                    consume(scope, owner, None).await?
+                };
+                Box::pin(execute_drafts(
+                    registry,
+                    owner,
+                    &current.workspace.slug,
+                    &current.workspace.functional_currency,
+                    calendar,
+                    vec![resumed],
+                ))
+                .await?
+            }
+        })
+    }
+    .await;
+    let result = match answer {
+        Err(error) if super::took_too_long(&error) => {
+            tracing::warn!(%error, "an assistant read was stopped at its limit");
+            unavailable_because("too_slow")
         }
-        Message::Workflow { steps } => {
-            Box::pin(execute_workflow(
-                registry,
-                owner,
-                &current.workspace.functional_currency,
-                calendar,
-                steps,
-                WORKFLOW_LATENCY_CAP_MS,
-            ))
-            .await?
-        }
-        Message::Resume { draft, fields } => {
-            let resumed = if is_turn_cancelled(owner).await? {
-                None
-            } else {
-                consume(draft, owner, Some(fields)).await?
-            };
-            Box::pin(execute_drafts(
-                registry,
-                owner,
-                &current.workspace.slug,
-                &current.workspace.functional_currency,
-                calendar,
-                vec![resumed],
-            ))
-            .await?
-        }
-        Message::FollowUp { scope } => {
-            let resumed = if is_turn_cancelled(owner).await? {
-                None
-            } else {
-                consume(scope, owner, None).await?
-            };
-            Box::pin(execute_drafts(
-                registry,
-                owner,
-                &current.workspace.slug,
-                &current.workspace.functional_currency,
-                calendar,
-                vec![resumed],
-            ))
-            .await?
-        }
+        answer => answer?,
     };
 
     let invocation = str::uuid();
@@ -1683,6 +1693,7 @@ async fn prepare(
     calendar: Calendar,
     batch: bool,
 ) -> laravel::Result<Preflight> {
+    super::limit_reads_in_context().await?;
     let record_field = match op.id.as_str() {
         ACCOUNT => Some("account"),
         CATEGORY => Some("category"),

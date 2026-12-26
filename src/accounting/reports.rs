@@ -1613,18 +1613,22 @@ impl TaxExportService {
                     a.account_number,
                     a.name AS account_name,
                     a.normal_balance,
-                    COALESCE(SUM(CASE WHEN jh.id IS NOT NULL THEN jl.debit ELSE 0 END), 0) AS total_debit,
-                    COALESCE(SUM(CASE WHEN jh.id IS NOT NULL THEN jl.credit ELSE 0 END), 0) AS total_credit
+                    COALESCE(period.total_debit, 0) AS total_debit,
+                    COALESCE(period.total_credit, 0) AS total_credit
              FROM category_mappings cm
              INNER JOIN accounts a ON a.id = cm.account_id
-             LEFT JOIN journal_lines jl ON jl.account_id = a.id AND jl.workspace_id = {workspace_id}
-             LEFT JOIN journal_headers jh ON jh.id = jl.journal_header_id
-                  AND jh.status = 'posted'
-                  AND jh.entry_date >= {from}
-                  AND jh.entry_date <= {to}
+             LEFT JOIN (
+                 SELECT jl.account_id, SUM(jl.debit) AS total_debit, SUM(jl.credit) AS total_credit
+                 FROM journal_headers jh
+                 INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id
+                 WHERE jh.workspace_id = {workspace_id}
+                   AND jh.status = 'posted'
+                   AND jh.entry_date >= {from}
+                   AND jh.entry_date <= {to}
+                 GROUP BY jl.account_id
+             ) period ON period.account_id = a.id
              WHERE cm.workspace_id = {workspace_id}
                AND cm.mapping_type = 'tax'
-             GROUP BY cm.source_key, a.id, a.account_number, a.name, a.normal_balance
              ORDER BY cm.source_key ASC"
         )
         .select_as()

@@ -370,7 +370,7 @@ async fn a_refused_deletion_leaves_the_other_entries_deleted(app: Application) {
     assert_eq!(result["deleted_count"], 2, "{result}");
     assert_eq!(
         result["errors"],
-        json!([{ "id": drafts[1], "message": "Someone else was changing it at the same moment. Try again." }])
+        json!([{ "id": drafts[1], "message": "Someone else was saving at the same time. Try again." }])
     );
     assert_eq!(books.descriptions().await, ["Linked"]);
 }

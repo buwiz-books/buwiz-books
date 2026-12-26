@@ -242,7 +242,7 @@ One feature at a time, **BE then FE**, one PR per feature (stacked if the previo
 
 **F3 pilot evidence · 15 Dec 2026:** 743 Rust and 130 frontend tests passed locally. [Chrome reads and source links](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=f9406533-2e21-4c9e-b091-8ab35c9a1acf) and [390 px fix and retest](https://app.devin.ai/sessions/d3521f36334f4b65a6af15a241807294?testRecording=214e5d46-6f33-466c-84a6-869550bec611). Permission denial verified by HTTP, not a viewer browser session. A split-line fixture verified 12 journals counted, 10 cited, 2 omitted. No model calls or demo financial writes.
 
-**Pending release review:** human sign-off on both operations before production enablement. `BOOKS_ACTIVITY_PILOT` is local-only. Five-minute draft/scope references are single-use and process-local; another worker or restart requires a fresh read. Decide shared storage before multi-worker rollout.
+**Pending release review:** human sign-off on both operations before production enablement. `BOOKS_ACTIVITY_PILOT` is local-only. Five-minute draft/scope references are single-use rows in PostgreSQL, so another worker or a restart can still use them.
 
 **Release boundary:** F3 can ship direct reads only after the F2 policy tests and F3 history isolation pass. Keep `question` disabled until F5. The shared draft is a typed data contract in F3; F4 adds the direct builder and F5 adds the language adapter.
 

@@ -506,3 +506,44 @@ async fn income_without_tax_labels_is_listed_and_stops_the_export(app: Applicati
     assert_eq!(accepted.json()["income_sources"].as_array().expect("sources").len(), 3);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_control_account_moves_only_by_the_posted_entries_of_the_period(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let sale = [
+            ("10200", None, "1120", "0"),
+            ("40100", None, "0", "1000"),
+            ("21100", Some("VAT12"), "0", "120"),
+        ];
+        let first = post(ws_id, user_id, &sale).await?;
+        post(ws_id, user_id, &sale).await?;
+        reverse(ws_id, user_id, first, "2026-07-05").await?;
+
+        let mut accounts = None;
+        for (from, to, output_vat) in [
+            ("2026-05-01", "2026-05-31", "0"),
+            ("2026-06-01", "2026-06-30", "240"),
+            ("2026-07-01", "2026-07-31", "-120"),
+            ("2026-06-15", "2026-07-05", "120"),
+        ] {
+            let deltas = TaxExportService::tax_summary(ws_id, dt(from), dt(to))
+                .await?
+                .control_account_deltas;
+            for delta in &deltas {
+                let expected = if delta.source_key == "output_vat" {
+                    output_vat
+                } else {
+                    "0"
+                };
+                assert_eq!(delta.period_delta, d(expected), "{} from {from}", delta.source_key);
+            }
+            // Every mapped account is listed, also without a line in the period.
+            let listed: Vec<_> = deltas.into_iter().map(|delta| delta.source_key).collect();
+            assert!(listed.iter().any(|key| key == "output_vat"));
+            assert_eq!(*accounts.get_or_insert_with(|| listed.clone()), listed);
+        }
+        Ok(())
+    })
+    .await
+}
