@@ -2610,6 +2610,102 @@ async fn a_read_imported_from_the_upload_card_stays_and_marks_the_lines_of_a_new
     Ok(())
 }
 
+/// How many pictures and files of statements are stored, by the place that holds them.
+#[derive(db::FromRow, Debug, PartialEq)]
+struct StoredPictures {
+    attached: i64,
+    read: i64,
+    staged: i64,
+}
+
+async fn stored_pictures(ws_id: Uuid) -> laravel::Result<StoredPictures> {
+    with_admin_context(async move || {
+        Ok(db::query!(
+            "SELECT (SELECT COUNT(*) FROM reconciliation_statement_documents WHERE workspace_id = {ws_id})
+                  + (SELECT COUNT(*) FROM reconciliation_statement_pages WHERE workspace_id = {ws_id}) AS attached,
+                    (SELECT COUNT(file_data) FROM statement_extractions WHERE workspace_id = {ws_id})
+                  + (SELECT COUNT(*) FROM statement_extraction_pages WHERE workspace_id = {ws_id}) AS read,
+                    (SELECT COUNT(data) FROM ingestion_artifacts
+                     WHERE workspace_id = {ws_id} AND artifact_kind IN ('original_upload', 'rendered_page')) AS staged"
+        )
+        .select_one_as()
+        .await?
+        .expect("one row"))
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_removed_statement_leaves_no_picture_and_no_waiting_line(app: Application) -> laravel::Result<()> {
+    let slug = "statement-removed-pictures";
+    let (ws_id, owner) = configured_reader(&app, slug).await?;
+    create_financial_account(ws_id, owner).await?;
+    let owner_user = User::find_or_fail(owner as u64).await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(400, 500);
+    let import = async |extraction_id: Uuid| {
+        let sent = app
+            .post(format!("/w/{slug}/reconciliations/smart-upload"))
+            .acting_as(&owner_user)
+            .json(json!({ "extraction_id": extraction_id, "commit": true, "auto_match": false }))
+            .await;
+        assert_eq!(sent.status(), 200, "body: {}", sent.text());
+        sent.json()["reconciliation_id"].as_str().unwrap().to_string()
+    };
+    let remove = async |reconciliation_id: &str| {
+        let removed = app
+            .delete(format!(
+                "/w/{slug}/reconciliations/{reconciliation_id}/statement-document?clear_lines=true"
+            ))
+            .acting_as(&owner_user)
+            .await;
+        assert_eq!(removed.status(), 200, "body: {}", removed.text());
+    };
+    let none = StoredPictures {
+        attached: 0,
+        read: 0,
+        staged: 0,
+    };
+
+    // The statement is removed before the job that stages it has run.
+    let read = upload(ws_id, owner, &original, false).await?;
+    StatementReading::run(ws_id, read).await?;
+    let first = import(read).await;
+    remove(&first).await;
+    assert_eq!(stored_pictures(ws_id).await?, none);
+    StatementReading::run(ws_id, read).await?;
+    stage(ws_id, read).await?;
+    assert_eq!(stored_pictures(ws_id).await?, none);
+    assert!(staged_states(ws_id).await?.is_empty());
+
+    // The same file can be uploaded again. Its reading is still there.
+    assert_eq!(upload(ws_id, owner, &original, false).await?, read);
+    assert_eq!(import(read).await, first);
+    remove(&first).await;
+    assert_eq!(stored_pictures(ws_id).await?, none);
+
+    // A new read that is staged, and an older one that it replaced.
+    let older = upload(ws_id, owner, &original, true).await?;
+    backdate_read(ws_id, older, 60).await?;
+    StatementReading::run(ws_id, older).await?;
+    stage(ws_id, older).await?;
+    let staged = upload(ws_id, owner, &original, true).await?;
+    StatementReading::run(ws_id, staged).await?;
+    stage(ws_id, staged).await?;
+    assert_eq!(staged_states(ws_id).await?[&older], ("superseded".to_string(), 0));
+    import(staged).await;
+    remove(&first).await;
+    assert_eq!(stored_pictures(ws_id).await?, none);
+    assert_eq!(staged_states(ws_id).await?[&staged], ("removed".to_string(), 0));
+    Ok(())
+}
+
 /// How many open staged lines of a read wait for a review because another read of the file is imported.
 async fn lines_waiting_after_an_import(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<i64> {
     with_admin_context(async move || {

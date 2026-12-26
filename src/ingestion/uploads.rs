@@ -6,9 +6,14 @@ use laravel::http::StatusCode;
 use laravel::str::{self, Uuid};
 use laravel::time::{Dates, ToSpan};
 
-use super::{EnvelopeIngestionState, IngestionActor, IngestionService, lock_items_in_canonical_order};
+use super::{
+    CommitState, EnvelopeIngestionState, IngestionActor, IngestionService, ItemIngestionState,
+    lock_items_in_canonical_order,
+};
+use crate::accounting::statement_pictures::ProofPages;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::WorkspaceRole;
+use crate::proposals::lock_assignment_advisory_in_canonical_order;
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 /// A person can look at a refused file for this long, to see what was wrong with it.
@@ -81,6 +86,92 @@ pub async fn remove_upload(workspace_id: Uuid, envelope_id: Uuid, actor: Ingesti
     .await?;
     for artifact_id in artifact_ids {
         IngestionService::purge_artifact(workspace_id, artifact_id, actor, reason()).await?;
+    }
+    Ok(())
+}
+
+/// Takes the rows of a removed statement out of the review list, apart from those that are committed, and deletes the file
+/// and its pictures. The pages in `proof` stay.
+pub(crate) async fn withdraw_statement(
+    workspace_id: Uuid,
+    envelope_id: Uuid,
+    proof: &ProofPages,
+    actor: IngestionActor,
+) -> laravel::Result<()> {
+    #[derive(db::FromRow)]
+    struct OpenRow {
+        id: Uuid,
+        commit_state: String,
+    }
+
+    let item_ids: Vec<Uuid> = db::query!(
+        "SELECT id FROM ingestion_items
+         WHERE workspace_id = {workspace_id} AND envelope_id = {envelope_id}
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    lock_assignment_advisory_in_canonical_order(workspace_id, &item_ids).await?;
+    let envelope_state: Option<String> = db::query!(
+        "SELECT ingestion_state FROM ingestion_envelopes
+         WHERE workspace_id = {workspace_id} AND id = {envelope_id}
+         FOR UPDATE"
+    )
+    .scalar()
+    .await?;
+    let row_count = item_ids.len();
+    lock_items_in_canonical_order(workspace_id, item_ids).await?;
+
+    let reason = || Some("the statement was removed".to_string());
+    let open_rows: Vec<OpenRow> = db::query!(
+        "SELECT id, commit_state FROM ingestion_items
+         WHERE workspace_id = {workspace_id} AND envelope_id = {envelope_id}
+           AND ingestion_state IN ('normalized', 'quarantined')
+           AND commit_state NOT IN (
+               'commit_in_progress', 'journal_draft_committed', 'journal_post_committed', 'statement_line_committed'
+           )
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    let all_open = open_rows.len() == row_count;
+    for row in open_rows {
+        if row.commit_state == CommitState::ReadyToCommit.as_str() {
+            IngestionService::transition_commit_state(workspace_id, row.id, CommitState::NotReady, actor, reason())
+                .await?;
+        }
+        IngestionService::transition_item_ingestion_state(
+            workspace_id,
+            row.id,
+            ItemIngestionState::Removed,
+            actor,
+            reason(),
+        )
+        .await?;
+    }
+    if all_open && matches!(envelope_state.as_deref(), Some("normalized" | "quarantined")) {
+        IngestionService::transition_envelope_ingestion_state(
+            workspace_id,
+            envelope_id,
+            EnvelopeIngestionState::Removed,
+            actor,
+            reason(),
+        )
+        .await?;
+    }
+
+    let kept_pages = proof.csv();
+    let picture_ids: Vec<Uuid> = db::query!(
+        "SELECT id FROM ingestion_artifacts
+         WHERE workspace_id = {workspace_id} AND envelope_id = {envelope_id} AND retention_state <> 'purged'
+           AND (artifact_kind = 'original_upload'
+                OR (artifact_kind = 'rendered_page' AND NOT page_index = ANY(string_to_array({kept_pages}, ',')::int[])))
+         ORDER BY id"
+    )
+    .select_as()
+    .await?;
+    for picture_id in picture_ids {
+        IngestionService::purge_artifact_in(workspace_id, picture_id, actor, reason(), true).await?;
     }
     Ok(())
 }

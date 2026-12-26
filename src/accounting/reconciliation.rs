@@ -6,10 +6,12 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::accounting::journal::JournalWithLines;
 use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
+use crate::accounting::statement_pictures::{delete_statement_pictures, lock_statement_reads};
 use crate::batch_item;
 use crate::events::{ReconciliationFinalized, ReconciliationUpdated, now_iso8601};
 use crate::lock_order::lock_financial_account_scope;
@@ -129,11 +131,17 @@ impl StatementDocumentInput {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, db::FromRow)]
 pub struct StatementPageImage {
     pub page_index: i32,
     pub content_type: String,
     pub image_data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, db::FromRow)]
+pub struct ProofPage {
+    pub id: Uuid,
+    pub page_index: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -1971,7 +1979,7 @@ impl ReconciliationService {
                  id, workspace_id, reconciliation_id, page_index, content_type, image_data
              )
              VALUES ({id}, {workspace_id}, {reconciliation_id}, {page_index}, {content_type}, {image_data})
-             ON CONFLICT (reconciliation_id, page_index)
+             ON CONFLICT (reconciliation_id, page_index) WHERE NOT kept_as_proof
              DO UPDATE SET
                  content_type = EXCLUDED.content_type,
                  image_data = EXCLUDED.image_data,
@@ -1997,6 +2005,7 @@ impl ReconciliationService {
              FROM reconciliation_statement_pages
              WHERE workspace_id = {workspace_id}
                AND reconciliation_id = {reconciliation_id}
+               AND NOT kept_as_proof
              ORDER BY page_index ASC"
         )
         .select_as()
@@ -2034,7 +2043,8 @@ impl ReconciliationService {
              FROM reconciliation_statement_pages
              WHERE workspace_id = {workspace_id}
                AND reconciliation_id = {reconciliation_id}
-               AND page_index = {page_index}"
+               AND page_index = {page_index}
+               AND NOT kept_as_proof"
         )
         .select_one_as()
         .await?;
@@ -2043,6 +2053,35 @@ impl ReconciliationService {
             content_type: r.content_type,
             image_data: r.image_data,
         }))
+    }
+
+    /// The pages of removed or replaced statements that stay, because a line on them is still in the books.
+    pub async fn list_proof_pages(workspace_id: Uuid, reconciliation_id: Uuid) -> laravel::Result<Vec<ProofPage>> {
+        db::query!(
+            "SELECT id, page_index FROM reconciliation_statement_pages
+             WHERE workspace_id = {workspace_id}
+               AND reconciliation_id = {reconciliation_id}
+               AND kept_as_proof
+             ORDER BY created_at, page_index"
+        )
+        .select_as()
+        .await
+    }
+
+    pub async fn get_proof_page(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        page_id: Uuid,
+    ) -> laravel::Result<Option<StatementPageImage>> {
+        db::query!(
+            "SELECT page_index, content_type, image_data FROM reconciliation_statement_pages
+             WHERE workspace_id = {workspace_id}
+               AND reconciliation_id = {reconciliation_id}
+               AND id = {page_id}
+               AND kept_as_proof"
+        )
+        .select_one_as()
+        .await
     }
 
     pub async fn statement_document_version(
@@ -2123,6 +2162,9 @@ impl ReconciliationService {
             return Err(laravel::Error::msg("Uploaded statement file cannot be empty"));
         }
 
+        let file_sha256 = hex::encode(Sha256::digest(&file_data));
+        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, Some(&file_sha256)).await?;
+
         let doc_id = str::uuid();
         let saved_id: Uuid = db::query!(
             "INSERT INTO reconciliation_statement_documents (
@@ -2147,54 +2189,7 @@ impl ReconciliationService {
         .await?
         .ok_or_else(|| laravel::Error::msg("Failed to persist statement document"))?;
 
-        db::query!(
-            "DELETE FROM reconciliation_statement_pages
-             WHERE workspace_id = {workspace_id}
-               AND reconciliation_id = {reconciliation_id}"
-        )
-        .delete()
-        .await?;
-
-        if let Some(extraction_id) = preserved_extraction_id {
-            db::query!(
-                "UPDATE statement_lines
-                 SET bbox = NULL,
-                     page = NULL,
-                     updated_at = now()
-                 WHERE workspace_id = {workspace_id}
-                   AND reconciliation_id = {reconciliation_id}
-                   AND (bbox IS NOT NULL OR page IS NOT NULL)
-                   AND (extraction_id IS NULL OR extraction_id <> {extraction_id})
-                   AND NOT EXISTS (
-                       SELECT 1
-                         FROM ingestion_items committed_item
-                        WHERE committed_item.workspace_id = statement_lines.workspace_id
-                          AND committed_item.committed_statement_line_id = statement_lines.id
-                          AND committed_item.commit_state = 'statement_line_committed'
-                   )"
-            )
-            .update()
-            .await?;
-        } else {
-            db::query!(
-                "UPDATE statement_lines
-                 SET bbox = NULL,
-                     page = NULL,
-                     updated_at = now()
-                 WHERE workspace_id = {workspace_id}
-                   AND reconciliation_id = {reconciliation_id}
-                   AND (bbox IS NOT NULL OR page IS NOT NULL)
-                   AND NOT EXISTS (
-                       SELECT 1
-                         FROM ingestion_items committed_item
-                        WHERE committed_item.workspace_id = statement_lines.workspace_id
-                          AND committed_item.committed_statement_line_id = statement_lines.id
-                          AND committed_item.commit_state = 'statement_line_committed'
-                   )"
-            )
-            .update()
-            .await?;
-        }
+        Self::clear_places_on_statement(workspace_id, reconciliation_id, preserved_extraction_id).await?;
 
         let page_count = rendered_pages.len();
         for (idx, (page_ct, page_bytes)) in rendered_pages.into_iter().enumerate() {
@@ -2224,6 +2219,40 @@ impl ReconciliationService {
         })
     }
 
+    /// The lines no longer point to a place on the attached statement, apart from those of `kept_read` and those that were
+    /// committed from the review list. A matched line without a read keeps its page number, which names its proof.
+    async fn clear_places_on_statement(
+        workspace_id: Uuid,
+        reconciliation_id: Uuid,
+        kept_read: Option<Uuid>,
+    ) -> laravel::Result<()> {
+        db::query!(
+            "UPDATE statement_lines line
+             SET bbox = NULL,
+                 page = CASE WHEN line.extraction_id IS NULL AND EXISTS (
+                     SELECT 1 FROM reconciliation_matches match
+                     WHERE match.workspace_id = line.workspace_id AND match.statement_line_id = line.id
+                 ) THEN line.page END,
+                 updated_at = now()
+             WHERE line.workspace_id = {workspace_id}
+               AND line.reconciliation_id = {reconciliation_id}
+               AND (line.bbox IS NOT NULL OR line.page IS NOT NULL)
+               AND ({kept_read}::uuid IS NULL OR line.extraction_id IS DISTINCT FROM {kept_read})
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM ingestion_items committed_item
+                    WHERE committed_item.workspace_id = line.workspace_id
+                      AND committed_item.committed_statement_line_id = line.id
+                      AND committed_item.commit_state = 'statement_line_committed'
+               )"
+        )
+        .update()
+        .await?;
+        Ok(())
+    }
+
+    /// Takes the attached statement away, with its stored pictures. A page stays as proof while a line on it is in the
+    /// books.
     pub async fn remove_statement_document(
         workspace_id: Uuid,
         actor_user_id: i64,
@@ -2231,16 +2260,7 @@ impl ReconciliationService {
         clear_lines: bool,
     ) -> laravel::Result<u64> {
         assert_operational_write_allowed(workspace_id).await?;
-        // Extraction rows come before the reconciliation row in the lock order.
-        let extraction_ids: Vec<Uuid> = db::query!(
-            "SELECT id FROM statement_extractions
-             WHERE workspace_id = {workspace_id}
-               AND reconciliation_id = {reconciliation_id}
-             ORDER BY id
-             FOR UPDATE"
-        )
-        .select_as()
-        .await?;
+        let extraction_ids = lock_statement_reads(workspace_id, reconciliation_id).await?;
         let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
         if rec.status != "in_progress" {
             return Err(laravel::Error::msg(
@@ -2311,6 +2331,7 @@ impl ReconciliationService {
             }
         }
 
+        delete_statement_pictures(workspace_id, reconciliation_id, actor_user_id, None).await?;
         let removed_filename: Option<String> = db::query!(
             "DELETE FROM reconciliation_statement_documents
              WHERE workspace_id = {workspace_id}
@@ -2318,14 +2339,6 @@ impl ReconciliationService {
              RETURNING filename"
         )
         .delete_returning_as()
-        .await?;
-
-        db::query!(
-            "DELETE FROM reconciliation_statement_pages
-             WHERE workspace_id = {workspace_id}
-               AND reconciliation_id = {reconciliation_id}"
-        )
-        .delete()
         .await?;
 
         let cleared_lines = if clear_lines {
@@ -2347,24 +2360,7 @@ impl ReconciliationService {
             0
         };
 
-        db::query!(
-            "UPDATE statement_lines
-             SET bbox = NULL,
-                 page = NULL,
-                 updated_at = now()
-             WHERE workspace_id = {workspace_id}
-               AND reconciliation_id = {reconciliation_id}
-               AND (bbox IS NOT NULL OR page IS NOT NULL)
-               AND NOT EXISTS (
-                   SELECT 1
-                     FROM ingestion_items committed_item
-                    WHERE committed_item.workspace_id = statement_lines.workspace_id
-                      AND committed_item.committed_statement_line_id = statement_lines.id
-                      AND committed_item.commit_state = 'statement_line_committed'
-               )"
-        )
-        .update()
-        .await?;
+        Self::clear_places_on_statement(workspace_id, reconciliation_id, None).await?;
 
         // A reading with no lines left here can be committed again, to any account.
         for extraction_id in extraction_ids {
@@ -2791,6 +2787,7 @@ impl ReconciliationService {
                         SELECT 1 FROM reconciliation_statement_pages p
                         WHERE p.workspace_id = {workspace_id}
                           AND p.reconciliation_id = r.id
+                          AND NOT p.kept_as_proof
                     )) AS has_statement_document
              FROM reconciliations r
              WHERE r.workspace_id = {workspace_id}"

@@ -350,6 +350,15 @@ pub async fn recover_completed_extraction_bridges() -> laravel::Result<usize> {
              LEFT JOIN ingestion_envelopes i
                  ON i.workspace_id = e.workspace_id AND i.source_extraction_id = e.id
              WHERE e.status = 'completed' AND i.id IS NULL
+               AND (e.file_data IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM statement_extraction_pages page
+                   WHERE page.workspace_id = e.workspace_id AND page.extraction_id = e.id
+               ))
+               AND NOT EXISTS (
+                   SELECT 1 FROM statement_extraction_pages page
+                   WHERE page.workspace_id = e.workspace_id AND page.extraction_id = e.id
+                     AND page.status = 'completed' AND page.result IS NULL
+               )
                AND lower(e.content_type) IN ('application/pdf', 'image/png', 'image/jpeg')
                AND m.migration_interaction_mode NOT IN ('migration_trial', 'cutover_frozen')
                AND (m.migration_interaction_mode <> 'quickbooks_authoritative_shadow'

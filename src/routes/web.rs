@@ -10,8 +10,8 @@ use crate::http::handlers::{
     invitations, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches, migration_cutover,
     migration_imports, migration_initial_commit, migration_journal_history, migration_mappings, migration_parallel_run,
     migration_reference_data, migration_remediation, migration_verification, password_links, passwords, periods,
-    proposals, reconciliations, reference, reports, rule_feedback, statement_extractions, transactions, webhooks,
-    welcome, workspaces,
+    proposals, reconciliations, reference, reports, rule_feedback, statement_extractions, statement_proof_pages,
+    transactions, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_quickbooks_migration, require_verified_email,
@@ -376,6 +376,10 @@ pub fn routes(route: &mut Router) {
             route.get(
                 "/reconciliations/{id}/statement-pages/{page}",
                 reconciliations::statement_page,
+            );
+            route.get(
+                "/reconciliations/{id}/proof-pages/{page_id}",
+                statement_proof_pages::show,
             );
             route.get(
                 "/reconciliations/{id}/statement-document",

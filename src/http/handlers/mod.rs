@@ -45,6 +45,7 @@ pub mod reports;
 pub mod rule_feedback;
 pub mod rule_scans;
 pub mod statement_extractions;
+pub mod statement_proof_pages;
 pub mod transactions;
 pub mod webhooks;
 pub mod welcome;

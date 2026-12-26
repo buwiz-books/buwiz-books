@@ -247,7 +247,7 @@ Nothing is ever finalized automatically. Model-sourced match suggestions keep to
 
 - New table `statement_extractions`:
   - `id`, `workspace_id`, `uploaded_by`;
-  - file data: `file_sha256`, `filename`, `content_type`, `file_data BYTEA` (purged after 24 h if uncommitted), `page_count`;
+  - file data: `file_sha256`, `filename`, `content_type`, `file_data BYTEA` (purged after 24 h if uncommitted, and deleted with its pages when the statement is removed), `page_count`;
   - run state: `status`, `source`, `model`, `prompt_version`, `result JSONB`, `error`;
   - cost: `tokens_in`, `tokens_out`, `cost_usd NUMERIC`;
   - links: `reconciliation_id` (set on commit);

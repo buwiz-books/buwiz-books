@@ -17,6 +17,7 @@ pub mod reconciliation;
 pub mod reconciliation_smart;
 pub mod reports;
 pub mod sequences;
+pub(crate) mod statement_pictures;
 
 pub use accounts_service::{
     AccountService, CategoryMappingService, CreateAccountInput, ImportAccountRowInput, UpdateAccountInput,

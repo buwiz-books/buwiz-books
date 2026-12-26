@@ -2044,7 +2044,8 @@ async fn a_matched_line_that_stayed_when_its_statement_was_removed_is_recognized
     let fa = financial_account(ws, user_id).await?;
     let rec = reconciliation(ws, user_id, fa).await?;
     let lines = vec![line(0, "10.00"), line(1, "20.00")];
-    let (extraction_id, envelope_id, item_ids) = stage_ready_rows(ws, user_id, fa, lines).await?;
+    let (extraction_id, envelope_id, item_ids) =
+        stage_ready_rows_of_file(ws, user_id, fa, lines.clone(), "one file").await?;
     let imported = commit_from_reconciliations_page(&app, &user, slug, fa, extraction_id, "2025-11-30").await;
     imported.assert_status(200);
     let kept: Option<Uuid> =
@@ -2066,13 +2067,18 @@ async fn a_matched_line_that_stayed_when_its_statement_was_removed_is_recognized
     .assert_status(200);
     assert_eq!(line_count(ws, rec).await?, 1);
 
-    for outcomes in [["existing", "inserted"], ["existing", "existing"]] {
-        let commit = commit_from_review_page(&app, &user, slug, envelope_id, rec, &item_ids).await;
-        let results = &commit["results"];
-        assert_eq!([&results[0]["outcome"], &results[1]["outcome"]], outcomes, "{commit}");
-        assert_eq!(results[0]["statement_line_id"], json!(kept));
-        assert_eq!(line_count(ws, rec).await?, 2);
-    }
+    // The rows of the removed statement are out of the review list. A new read of its file knows the line that stayed.
+    app.post(format!("/w/{slug}/ingestion/reconciliation-commits"))
+        .acting_as(&user)
+        .json(payload(envelope_id, rec, &item_ids))
+        .await
+        .assert_status(422);
+    let (_, envelope_id, item_ids) = stage_ready_rows_of_file(ws, user_id, fa, lines, "one file").await?;
+    let (outcomes, errors) =
+        commit_from_review_page_after_another_read(&app, &user, slug, rec, (envelope_id, &item_ids)).await;
+    assert_eq!(outcomes, ["failed", "inserted"], "{errors:?}");
+    assert_eq!(errors[0], IN_THE_BOOKS);
+    assert_eq!(line_count(ws, rec).await?, 2);
     Ok(())
 }
 

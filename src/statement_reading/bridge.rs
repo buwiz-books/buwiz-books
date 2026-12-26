@@ -152,6 +152,20 @@ impl StatementExtractionBridge {
         )
         .select_as()
         .await?;
+        // A statement that was removed before it was staged has lost its pages, or has them again without their reading.
+        let was_removed = if pages.is_empty() {
+            extraction.file_data.is_none()
+        } else {
+            pages
+                .iter()
+                .all(|page| page.status == "completed" && page.result.is_none())
+        };
+        if was_removed {
+            return Ok(BridgeOutcome {
+                disposition: BridgeDisposition::NotApplicable,
+                envelope_id: None,
+            });
+        }
 
         let normalized_payload_sha256 = match &parsed_result {
             Ok(result) => {

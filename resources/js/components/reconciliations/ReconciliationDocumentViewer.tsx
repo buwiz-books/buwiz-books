@@ -16,6 +16,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react';
 
+import type { StatementProofPage } from '@/types/books';
+
 export interface StatementBoundingBox {
     statementLineId: string;
     label: string;
@@ -35,6 +37,8 @@ export interface BboxMatchCandidate {
 }
 
 interface ReconciliationDocumentViewerProps {
+    /** Pages of a removed statement that stay, because a line on them is still in the books */
+    proofPages?: StatementProofPage[];
     imageUrl: string | null;
     imageUrls?: string[];
     documentUrl?: string | null;
@@ -71,6 +75,7 @@ const MAX_ZOOM = 3.5;
 const ZOOM_STEP = 0.25;
 
 export function ReconciliationDocumentViewer({
+    proofPages = [],
     imageUrl,
     imageUrls,
     documentUrl,
@@ -409,7 +414,7 @@ export function ReconciliationDocumentViewer({
                             disabled={isBusy}
                             onClick={triggerFilePicker}
                             aria-label="Replace statement document"
-                            title="Replace statement document (PDF or image)"
+                            title="Replace statement document (PDF or image). The pictures of this one are deleted."
                             className="shrink-0 cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
                         >
                             <Upload className="h-3.5 w-3.5" />
@@ -456,9 +461,16 @@ export function ReconciliationDocumentViewer({
                 >
                     <p className="font-semibold text-red-800 dark:text-red-200">
                         {hasDocument
-                            ? 'Remove attached bank statement document?'
+                            ? 'Remove this bank statement?'
                             : `Delete ${unmatchedLineCount} unmatched statement ${unmatchedLineCount === 1 ? 'line' : 'lines'}? Matched and ignored lines stay.`}
                     </p>
+                    {hasDocument && (
+                        <p className="text-red-700 dark:text-red-300">
+                            The stored file and the pictures of its pages are deleted right away. This can’t be undone.
+                            Lines that still wait in the review list go too. A page stays as proof while a line on it is
+                            matched or is a journal entry.
+                        </p>
+                    )}
                     {hasDocument && (
                         <label className="flex cursor-pointer items-center gap-2 text-[11px] text-red-700 dark:text-red-300">
                             <input
@@ -495,6 +507,26 @@ export function ReconciliationDocumentViewer({
                             Cancel
                         </button>
                     </div>
+                </div>
+            )}
+
+            {proofPages.length > 0 && (
+                <div
+                    data-statement-proof-pages
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                >
+                    <span>Kept as proof from a removed statement:</span>
+                    {proofPages.map((page) => (
+                        <a
+                            key={page.url}
+                            href={page.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-[var(--color-app-header-teal)] underline underline-offset-2"
+                        >
+                            Page {page.page_number}
+                        </a>
+                    ))}
                 </div>
             )}
 

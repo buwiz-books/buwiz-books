@@ -1318,6 +1318,11 @@ export interface ReconciliationCommentItem {
     updated_at: string;
 }
 
+export interface StatementProofPage {
+    page_number: number;
+    url: string;
+}
+
 export interface ReconciliationDetail extends ReconciliationSummary {
     opening_balance: string;
     /** The closing balance of the account's last finalized statement before this one. */
@@ -1328,6 +1333,7 @@ export interface ReconciliationDetail extends ReconciliationSummary {
     statement_preview_image_url?: string | null;
     statement_page_image_urls?: string[];
     statement_page_count?: number;
+    statement_proof_pages?: StatementProofPage[];
     statement_document_url?: string | null;
     statement_line_bounding_boxes?: StatementLineBoundingBoxItem[];
     match_suggestions?: MatchSuggestion[];

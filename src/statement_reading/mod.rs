@@ -370,6 +370,7 @@ impl StatementReading {
                     .update()
                     .await?;
                 }
+                Self::store_missing_pages(workspace_id, reused_id, pages).await?;
                 return Ok(Some(reused_id));
             }
             db::query!(
@@ -379,18 +380,8 @@ impl StatementReading {
             )
             .insert()
             .await?;
-            for (index, page) in pages.into_iter().enumerate() {
-                let page_id = str::uuid();
-                let index = index as i32;
-                let png = page.png;
-                let width = page.width as i32;
-                let height = page.height as i32;
-                db::query!(
-                    "INSERT INTO statement_extraction_pages (id, workspace_id, extraction_id, page_index, png, width, height)
-                     VALUES ({page_id}, {workspace_id}, {id}, {index}, {png}, {width}, {height})"
-                )
-                .insert()
-                .await?;
+            for (index, page) in (0..).zip(pages) {
+                Self::insert_page(workspace_id, id, index, page, "pending").await?;
             }
             Ok(None)
         })
@@ -412,6 +403,51 @@ impl StatementReading {
             extraction_id: id,
             reused: false,
         }))
+    }
+
+    /// A finished read whose statement was removed gets its pictures again from the new upload.
+    async fn store_missing_pages(
+        workspace_id: Uuid,
+        extraction_id: Uuid,
+        pages: Vec<NormalizedImage>,
+    ) -> laravel::Result<()> {
+        let has_no_pages: Option<bool> = db::query!(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM statement_extraction_pages page
+                 WHERE page.workspace_id = read.workspace_id AND page.extraction_id = read.id
+             )
+             FROM statement_extractions read
+             WHERE read.workspace_id = {workspace_id} AND read.id = {extraction_id} AND read.status = 'completed'
+             FOR UPDATE OF read"
+        )
+        .scalar()
+        .await?;
+        if has_no_pages == Some(true) {
+            for (index, page) in (0..).zip(pages) {
+                Self::insert_page(workspace_id, extraction_id, index, page, "completed").await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn insert_page(
+        workspace_id: Uuid,
+        extraction_id: Uuid,
+        page_index: i32,
+        page: NormalizedImage,
+        status: &str,
+    ) -> laravel::Result<()> {
+        let id = str::uuid();
+        let NormalizedImage { png, width, height } = page;
+        let (width, height) = (width as i32, height as i32);
+        db::query!(
+            "INSERT INTO statement_extraction_pages
+                 (id, workspace_id, extraction_id, page_index, png, width, height, status)
+             VALUES ({id}, {workspace_id}, {extraction_id}, {page_index}, {png}, {width}, {height}, {status})"
+        )
+        .insert()
+        .await?;
+        Ok(())
     }
 
     /// An unfinished read is reused for one hour; after that a new upload starts a new read.
