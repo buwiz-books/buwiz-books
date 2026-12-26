@@ -436,7 +436,7 @@ async fn prepare_verification_batch(
     Ok((workspace_id, user, batch_id))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_materializes_exact_rows_links_replays_and_writes_no_journals(
     app: Application,
 ) -> laravel::Result<()> {
@@ -714,7 +714,7 @@ async fn bank_transaction_staging_materializes_exact_rows_links_replays_and_writ
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_flags_exact_duplicates_for_review_without_merging(
     app: Application,
 ) -> laravel::Result<()> {
@@ -754,7 +754,7 @@ async fn bank_transaction_staging_flags_exact_duplicates_for_review_without_merg
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_resolves_multiple_financial_account_scopes(app: Application) -> laravel::Result<()> {
     let multi_bank = concat!(
         "transaction_id,date,description,amount,reference,account,currency\n",
@@ -795,7 +795,7 @@ async fn bank_transaction_staging_resolves_multiple_financial_account_scopes(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_fail_closed_for_missing_scope_currency_and_malformed_rows(
     app: Application,
 ) -> laravel::Result<()> {
@@ -845,7 +845,7 @@ async fn bank_transaction_staging_fail_closed_for_missing_scope_currency_and_mal
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_requires_immutable_financial_target_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -875,7 +875,7 @@ async fn bank_transaction_staging_requires_immutable_financial_target_evidence(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_resolves_complementary_scope_evidence_and_rejects_conflicts(
     app: Application,
 ) -> laravel::Result<()> {
@@ -923,7 +923,7 @@ async fn bank_transaction_staging_resolves_complementary_scope_evidence_and_reje
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_rolls_back_partial_rows_when_any_row_is_malformed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -972,7 +972,7 @@ async fn bank_transaction_staging_rolls_back_partial_rows_when_any_row_is_malfor
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_replay_fails_closed_if_target_content_is_mutated(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1004,7 +1004,7 @@ async fn bank_transaction_staging_replay_fails_closed_if_target_content_is_mutat
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_succeeds_as_zero_row_operation_when_export_has_no_bank_rows(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1023,7 +1023,7 @@ async fn bank_transaction_staging_succeeds_as_zero_row_operation_when_export_has
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_transaction_staging_rejects_premature_batches(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "bank-stage-premature").await;
     let batch_id = import_bytes(
@@ -1040,7 +1040,7 @@ async fn bank_transaction_staging_rejects_premature_batches(app: Application) ->
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_strong_reference_only_within_batch_duplicates_are_flagged(app: Application) -> laravel::Result<()> {
     let strong_reference_conflicts = concat!(
         "transaction_id,date,description,amount,reference,payee,account,currency\n",
@@ -1081,7 +1081,7 @@ async fn reviewer_strong_reference_only_within_batch_duplicates_are_flagged(app:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn strong_reference_duplicate_grouping_is_scoped_to_the_financial_account(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1159,7 +1159,7 @@ async fn mapping_ids_for_subject_key(
     Ok(ids)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_journal_history_commit_must_precede_bank_staging_and_exposes_duplicate(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1308,7 +1308,7 @@ async fn verify_postcommit(
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_matches_exact_bank_counts_and_scale8_flow_totals(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1348,7 +1348,7 @@ async fn postcommit_verification_matches_exact_bank_counts_and_scale8_flow_total
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_effect_drift_fails_closed_instead_of_becoming_acceptable_difference(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1433,7 +1433,7 @@ async fn bank_effect_drift_fails_closed_instead_of_becoming_acceptable_differenc
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn documented_difference_acceptance_remains_exact_scoped_replayable_and_status_truthful(
     app: Application,
 ) -> laravel::Result<()> {

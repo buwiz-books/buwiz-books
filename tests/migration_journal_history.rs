@@ -516,7 +516,7 @@ async fn prepare_full_history_batch(app: &Application, slug: &str, csv: &str) ->
     Ok((workspace_id, user, batch_id))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_posts_exact_scale8_import_and_replays_exactly(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) =
         prepare_full_history_batch(&app, "journal-basic", balanced_journal_csv()).await?;
@@ -720,7 +720,7 @@ async fn journal_history_commit_posts_exact_scale8_import_and_replays_exactly(ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_fails_closed_for_unbalanced_source_without_partial_writes(
     app: Application,
 ) -> laravel::Result<()> {
@@ -751,7 +751,7 @@ async fn journal_history_commit_fails_closed_for_unbalanced_source_without_parti
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_preserves_explicit_reversal_and_voided_states(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) =
         prepare_full_history_batch(&app, "journal-reversal", reversal_and_voided_csv()).await?;
@@ -805,7 +805,7 @@ async fn journal_history_commit_preserves_explicit_reversal_and_voided_states(ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_never_bypasses_period_locks(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "journal-period").await;
     with_workspace_context(
@@ -842,7 +842,7 @@ async fn journal_history_commit_never_bypasses_period_locks(app: Application) ->
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_balance_commit_uses_approved_policy_cutoff_and_replays(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "journal-opening").await;
     let batch_id = import_bytes(
@@ -885,7 +885,7 @@ async fn opening_balance_commit_uses_approved_policy_cutoff_and_replays(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_provenance_is_import_sourced_linked_and_posted_rows_are_immutable(
     app: Application,
 ) -> laravel::Result<()> {
@@ -947,7 +947,7 @@ async fn assert_no_commit_effects(workspace_id: Uuid, batch_id: Uuid) -> laravel
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_over_scale_amounts_without_writes(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,memo,account,debit,credit\n",
@@ -965,7 +965,7 @@ async fn journal_history_commit_rejects_over_scale_amounts_without_writes(app: A
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_unvalidated_home_amount_basis(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,memo,account,debit,credit,home_debit,home_credit,currency,exchange_rate\n",
@@ -980,7 +980,7 @@ async fn journal_history_commit_rejects_unvalidated_home_amount_basis(app: Appli
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_conflicting_grouping_key_evidence(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,journal_number,memo,account,debit,credit\n",
@@ -995,7 +995,7 @@ async fn journal_history_commit_rejects_conflicting_grouping_key_evidence(app: A
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_reversal_dated_before_original(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,memo,account,debit,credit,status,reversal_of\n",
@@ -1012,7 +1012,7 @@ async fn journal_history_commit_rejects_reversal_dated_before_original(app: Appl
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_plus_archive_posts_opening_and_marks_journal_detail_lossy_without_posting_it(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1081,7 +1081,7 @@ async fn opening_plus_archive_posts_opening_and_marks_journal_detail_lossy_witho
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn full_history_rejects_separate_opening_objects_instead_of_silently_ignoring_them(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1105,7 +1105,7 @@ async fn full_history_rejects_separate_opening_objects_instead_of_silently_ignor
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_reference_target_mutation_since_application(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1124,7 +1124,7 @@ async fn journal_history_commit_rejects_reference_target_mutation_since_applicat
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_posts_explicit_foreign_currency_rate_exactly(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,memo,account,debit,credit,currency,exchange_rate\n",
@@ -1257,7 +1257,7 @@ async fn journal_history_commit_posts_explicit_foreign_currency_rate_exactly(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_import_source_provenance_cannot_be_rewritten(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) =
         prepare_full_history_batch(&app, "journal-source-immutable", balanced_journal_csv()).await?;
@@ -1486,7 +1486,7 @@ async fn manual_foreign_opening_amounts(app: &Application) -> laravel::Result<Fo
     Ok(amounts)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_balance_commit_preserves_foreign_currency_exactly_and_matches_manual_journal(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1605,7 +1605,7 @@ async fn fx_location_amounts(
     Ok(amounts)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_balance_fx_residual_is_order_invariant_across_locations(app: Application) -> laravel::Result<()> {
     let forward = fx_location_amounts(&app, "opening-fx-location-forward", false).await?;
     let reversed = fx_location_amounts(&app, "opening-fx-location-reversed", true).await?;
@@ -1624,7 +1624,7 @@ async fn opening_balance_fx_residual_is_order_invariant_across_locations(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_balance_commit_rejects_contradictory_currency_evidence(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "account,debit,credit,currency,exchange_rate\n",
@@ -1657,7 +1657,7 @@ async fn opening_balance_commit_rejects_contradictory_currency_evidence(app: App
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn opening_balance_commit_rejects_duplicate_account_grains(app: Application) -> laravel::Result<()> {
     let duplicate_opening = concat!(
         "account,debit,credit\n",
@@ -1686,7 +1686,7 @@ async fn opening_balance_commit_rejects_duplicate_account_grains(app: Applicatio
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_makes_parallel_migration_trial_roots_mutually_exclusive(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1811,7 +1811,7 @@ async fn journal_history_commit_makes_parallel_migration_trial_roots_mutually_ex
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_batches_before_committing_status(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "journal-premature").await;
     let batch_id = import_bytes(
@@ -1829,7 +1829,7 @@ async fn journal_history_commit_rejects_batches_before_committing_status(app: Ap
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_orders_reversals_after_sources_regardless_of_group_key_sort(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1860,7 +1860,7 @@ async fn journal_history_commit_orders_reversals_after_sources_regardless_of_gro
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_reversal_that_is_not_exact_scale8_inverse(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1879,7 +1879,7 @@ async fn journal_history_commit_rejects_reversal_that_is_not_exact_scale8_invers
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_mixed_strong_and_reference_only_grouping_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1900,7 +1900,7 @@ async fn journal_history_commit_rejects_mixed_strong_and_reference_only_grouping
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_reversed_claim_without_reversing_journal(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1917,7 +1917,7 @@ async fn journal_history_commit_rejects_reversed_claim_without_reversing_journal
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_reversed_denial_with_reversing_journal(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1936,7 +1936,7 @@ async fn journal_history_commit_rejects_reversed_denial_with_reversing_journal(
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_cross_row_voided_state_conflicts(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,account,debit,credit,voided\n",
@@ -1951,7 +1951,7 @@ async fn journal_history_commit_rejects_cross_row_voided_state_conflicts(app: Ap
     assert_no_commit_effects(workspace_id, batch_id).await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_rejects_mixed_strong_identity_field_evidence(app: Application) -> laravel::Result<()> {
     let csv = concat!(
         "date,transaction_type,transaction_id,journal_number,account,debit,credit\n",
@@ -2091,7 +2091,7 @@ async fn operational_write_input(workspace_id: Uuid) -> laravel::Result<app::acc
     })
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_operational_journal_writes_after_import_are_hard_blocked_before_commit(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2230,7 +2230,7 @@ async fn reviewer_operational_journal_writes_after_import_are_hard_blocked_befor
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn shadow_hard_read_only_blocks_every_ordinary_journal_mutation_path(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) =
         prepare_full_history_batch(&app, "shadow-hard-readonly", balanced_journal_csv()).await?;
@@ -2644,7 +2644,7 @@ async fn wait_for_workspace_lock_before_journal_wait(app: &Application) -> larav
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_mutation_serializes_with_cutover_freeze_authority_transition(
     _app: Application,
 ) -> laravel::Result<()> {
@@ -2733,7 +2733,7 @@ async fn journal_mutation_serializes_with_cutover_freeze_authority_transition(
     result
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_mutation_locks_workspace_before_journal_row(_app: Application) -> laravel::Result<()> {
     let (external_app, external_database) = external_journal_history_app().await?;
     let result = async {
@@ -2813,7 +2813,7 @@ async fn journal_mutation_locks_workspace_before_journal_row(_app: Application) 
     result
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_history_commit_revalidates_no_operational_ledger_effects_fail_closed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2910,7 +2910,7 @@ async fn insert_unsigned_policy_successor(
     Ok(successor)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn journal_policy_prerequisites_use_latest_approved_chain_after_evidence_refresh(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3132,7 +3132,7 @@ fn create_new_account_fixture_zip() -> Vec<u8> {
     zip_files(files)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn precommit_validation_materializes_create_new_reference_targets(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "verify-pre-create-new").await;
     let batch_id = import_bytes(
@@ -3183,7 +3183,7 @@ async fn precommit_validation_materializes_create_new_reference_targets(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn precommit_validation_passes_truthfully_replays_and_preserves_immutable_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3297,7 +3297,7 @@ async fn precommit_validation_passes_truthfully_replays_and_preserves_immutable_
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn verification_report_detail_exposes_exact_object_identity_evidence(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "verify-bank-object-evidence").await;
     let mut files = reference_files();
@@ -3404,7 +3404,7 @@ async fn verification_report_detail_exposes_exact_object_identity_evidence(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn precommit_validation_surfaces_critical_mapping_exceptions_and_retries_after_approval(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3478,7 +3478,7 @@ async fn precommit_validation_surfaces_critical_mapping_exceptions_and_retries_a
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_partitions_report_controls_by_calendar_period(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3557,7 +3557,7 @@ async fn postcommit_verification_partitions_report_controls_by_calendar_period(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_compares_exact_scale8_controls_and_replays_truthfully(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3655,7 +3655,7 @@ async fn postcommit_verification_compares_exact_scale8_controls_and_replays_trut
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_serializes_concurrent_runs_to_exactly_one_report(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3693,7 +3693,7 @@ async fn postcommit_verification_serializes_concurrent_runs_to_exactly_one_repor
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn verification_reports_enforce_state_and_operation_prerequisites(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) =
         import_generate_and_approve(&app, "verify-truth", balanced_journal_csv()).await?;
@@ -3730,7 +3730,7 @@ async fn verification_reports_enforce_state_and_operation_prerequisites(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_fails_closed_when_reference_target_mutates_after_commit(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3779,7 +3779,7 @@ async fn postcommit_verification_fails_closed_when_reference_target_mutates_afte
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_fails_when_reference_link_departs_from_immutable_oracle(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3887,7 +3887,7 @@ async fn postcommit_verification_fails_when_reference_link_departs_from_immutabl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_fails_when_journal_reference_usage_link_departs_from_oracle(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3981,7 +3981,7 @@ async fn postcommit_verification_fails_when_journal_reference_usage_link_departs
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_matches_reversal_and_voided_lifecycle_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -4011,7 +4011,7 @@ async fn postcommit_verification_matches_reversal_and_voided_lifecycle_evidence(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn postcommit_verification_snapshot_carries_forward_links_across_nonmaterial_object_versions(
     app: Application,
 ) -> laravel::Result<()> {
@@ -4112,7 +4112,7 @@ async fn import_two_journal_files(
     Ok((workspace_id, user, batch_id))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_journal_in_two_files_is_refused_before_the_commit(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) = import_two_journal_files(
         &app,
@@ -4138,7 +4138,7 @@ async fn a_journal_in_two_files_is_refused_before_the_commit(app: Application) -
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn two_files_with_different_journals_are_both_posted(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) = import_two_journal_files(
         &app,
@@ -4166,7 +4166,7 @@ fn journal_numbered_like_an_account(account: &str) -> String {
     )
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn the_number_of_a_journal_does_not_name_an_account(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "journal-num").await;
     let mut files = reference_files();
@@ -4206,7 +4206,7 @@ async fn the_number_of_a_journal_does_not_name_an_account(app: Application) -> l
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_journal_line_with_an_unknown_account_is_refused_before_the_commit(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, batch_id) = import_generate_and_approve(
         &app,
@@ -4228,7 +4228,7 @@ async fn a_journal_line_with_an_unknown_account_is_refused_before_the_commit(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_journal_after_the_cutoff_date_is_refused_before_an_opening_balance_commit(
     app: Application,
 ) -> laravel::Result<()> {
@@ -4268,7 +4268,7 @@ async fn a_journal_after_the_cutoff_date_is_refused_before_an_opening_balance_co
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_journal_line_names_an_account_by_its_number_and_its_quickbooks_path(
     app: Application,
 ) -> laravel::Result<()> {

@@ -204,6 +204,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET` | Production Reverb credentials |
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
 | `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP, password links & workspace invitations). Set `MAIL_MAILER` to `resend` or `ses`: without it, nobody gets an email, and new people can't create or join a workspace. `MAIL_FROM_ADDRESS` must use a domain or address that you verified at Resend or SES. `ses` needs `AWS_DEFAULT_REGION`, and `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless the server has an IAM role |
+| `BOOKS_QUICKBOOKS_MIGRATION` | Optional. `true` offers the move from QuickBooks. Leave it out: the move stays hidden until it is finished |
 
 Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 

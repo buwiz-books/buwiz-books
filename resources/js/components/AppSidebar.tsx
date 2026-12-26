@@ -45,7 +45,7 @@ interface NavItem {
 
 export function AppSidebar() {
     const page = usePage<SharedProps>();
-    const { auth, workspace, workspaces } = page.props;
+    const { auth, workspace, workspaces, can_open_migration } = page.props;
     const currentUrl = page.url ?? '';
     const { collapsed, toggle } = useSidebar();
     const { mode, cycle } = useTheme();
@@ -133,13 +133,17 @@ export function AppSidebar() {
 
     const workspaceItems: NavItem[] = slug
         ? [
-              {
-                  key: 'migration',
-                  label: 'QB Migration',
-                  href: workspacePath(slug, '/migration'),
-                  icon: FileUp,
-                  matchPrefix: workspacePath(slug, '/migration'),
-              },
+              ...(can_open_migration
+                  ? [
+                        {
+                            key: 'migration',
+                            label: 'QB Migration',
+                            href: workspacePath(slug, '/migration'),
+                            icon: FileUp,
+                            matchPrefix: workspacePath(slug, '/migration'),
+                        },
+                    ]
+                  : []),
               {
                   key: 'reference',
                   label: 'Directory & FX',

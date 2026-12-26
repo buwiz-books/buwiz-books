@@ -33,7 +33,7 @@ fn build_qbo_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     cursor.into_inner()
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_c_end_to_end_http_initial_commit_and_post_commit_verification_without_sql_shortcuts(
     app: Application,
 ) -> laravel::Result<()> {
@@ -252,7 +252,7 @@ async fn pr_c_end_to_end_http_initial_commit_and_post_commit_verification_withou
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_c_resumes_partial_committing_batch_and_blocks_viewer(app: Application) -> laravel::Result<()> {
     let owner = create_user("pr-c-resume-owner@example.com").await;
     let viewer = create_user("pr-c-resume-viewer@example.com").await;
@@ -483,7 +483,7 @@ async fn pr_c_resumes_partial_committing_batch_and_blocks_viewer(app: Applicatio
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_c_unmatched_bank_account_rolls_back_atomically_without_stranding(app: Application) -> laravel::Result<()> {
     let owner = create_user("pr-c-atomic-owner@example.com").await;
 
@@ -629,7 +629,7 @@ async fn pr_c_unmatched_bank_account_rolls_back_atomically_without_stranding(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_d_reconciliation_summary_report_only_match_and_mismatch_without_fabricated_matches(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1048,7 +1048,7 @@ const CHART_FILE: (&str, &[u8]) = (
     b"Account Number,Account Name,Account Type,Detail Type,Currency\n1010,Operating Bank,asset,bank,PHP\n4000,Sales Revenue,revenue,Sales of Product Income,PHP\n",
 );
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_database_failure_during_the_initial_commit_is_a_server_error(app: Application) -> laravel::Result<()> {
     let owner = create_user("commit-failure@example.com").await;
     for (slug, table) in [("journal-failure", "journal_headers"), ("account-failure", "accounts")] {
@@ -1105,7 +1105,7 @@ async fn a_database_failure_during_the_initial_commit_is_a_server_error(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bank_rows_up_to_the_cutoff_stay_in_the_opening_balance(app: Application) -> laravel::Result<()> {
     let owner = create_user("opening-bank@example.com").await;
     let slug = "opening-bank";

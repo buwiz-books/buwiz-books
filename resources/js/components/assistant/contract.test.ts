@@ -29,7 +29,7 @@ describe('A recorded sample of what the server sends', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const operations = parseOperations(listed);
         expect(operations.map((op) => op.id)).toEqual(listed.operations.map((op) => op.id));
-        expect(operations).toHaveLength(14);
+        expect(operations).toHaveLength(13);
         expect(released.operations).toHaveLength(12);
         // Items to review have their own list outside the chat.
         const withCard = released.operations.map((op) => op.id).filter((id) => !id.startsWith('exceptions.'));

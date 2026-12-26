@@ -391,7 +391,7 @@ async fn activity_pilot_rechecks_identity_role_and_tenant_on_resume(app: Applica
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn assistant_operations_enforces_auth_and_per_operation_policies(app: Application) -> laravel::Result<()> {
     let (ws, owner) = workspace_with_owner(&app, "tmp-ops").await?;
     let (_, outsider) = workspace_with_owner(&app, "tmp-ops-outside").await?;

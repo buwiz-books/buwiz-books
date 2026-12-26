@@ -548,7 +548,7 @@ async fn insert_account_ownership_link(
     Ok(id)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_batch_operations_preserve_lineage_idempotency_and_immutable_requests(
     app: Application,
 ) -> laravel::Result<()> {
@@ -722,7 +722,7 @@ async fn migration_batch_operations_preserve_lineage_idempotency_and_immutable_r
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn terminal_supersession_requires_same_operation_scope_and_window(app: Application) -> laravel::Result<()> {
     let _ = app;
     let (ws, user) = setup_workspace("migration-terminal-scope").await?;
@@ -815,7 +815,7 @@ async fn terminal_supersession_requires_same_operation_scope_and_window(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_object_versions_are_exactly_one_linear_chain(app: Application) -> laravel::Result<()> {
     let _ = app;
     let (ws, user) = setup_workspace("migration-objects").await?;
@@ -849,7 +849,7 @@ async fn migration_object_versions_are_exactly_one_linear_chain(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn target_links_enforce_typed_targets_ownership_exclusivity_and_usage_many_to_one(
     app: Application,
 ) -> laravel::Result<()> {
@@ -986,7 +986,7 @@ async fn target_links_enforce_typed_targets_ownership_exclusivity_and_usage_many
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn mapping_versions_decisions_and_states_enforce_exact_dependency_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1372,7 +1372,7 @@ async fn activate_shadow_candidate(workspace_id: Uuid, state_id: Uuid, candidate
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn verification_reports_acceptances_and_candidate_chain_validity_are_exact(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1515,7 +1515,7 @@ async fn verification_reports_acceptances_and_candidate_chain_validity_are_exact
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_mapping_and_object_head_boundaries_now_fail_closed(app: Application) -> laravel::Result<()> {
     let _ = app;
 
@@ -1686,7 +1686,7 @@ async fn reviewer_probe_mapping_and_object_head_boundaries_now_fail_closed(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_round2_reused_collision_and_human_signoff_boundaries(app: Application) -> laravel::Result<()> {
     let _ = app;
 
@@ -1834,7 +1834,7 @@ async fn reviewer_round2_reused_collision_and_human_signoff_boundaries(app: Appl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_tables_enforce_force_rls_for_control_plane_rows(app: Application) -> laravel::Result<()> {
     let _ = app;
     let (ws_a, user_a) = setup_workspace("migration-rls-a").await?;
@@ -1896,7 +1896,7 @@ async fn migration_tables_enforce_force_rls_for_control_plane_rows(app: Applicat
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_domain_rules_encode_blueprint_truthfulness_boundaries(app: Application) -> laravel::Result<()> {
     let _ = app;
 
@@ -1991,7 +1991,7 @@ async fn migration_domain_rules_encode_blueprint_truthfulness_boundaries(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn object_state_transitions_require_exact_append_only_event_evidence(app: Application) -> laravel::Result<()> {
     let _ = app;
     let (ws, user) = setup_workspace("migration-object-events").await?;
@@ -2074,7 +2074,7 @@ async fn object_state_transitions_require_exact_append_only_event_evidence(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn batch_chain_status_transitions_and_workspace_initialization_are_truthful(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2123,7 +2123,7 @@ async fn batch_chain_status_transitions_and_workspace_initialization_are_truthfu
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn corrective_remediation_requires_child_operations_and_exact_remediated_report(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2286,7 +2286,7 @@ async fn corrective_remediation_requires_child_operations_and_exact_remediated_r
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn workspace_migration_onboarding_requires_empty_production_ledger(app: Application) -> laravel::Result<()> {
     let _ = app;
     let (empty_ws, user) = setup_workspace("migration-empty-onboarding").await?;
@@ -2365,7 +2365,7 @@ async fn workspace_migration_onboarding_requires_empty_production_ledger(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(app: Application) -> laravel::Result<()> {
     use external_database::raw_postgres::{Error, PgConnection, query, query_scalar, reason};
 
@@ -2499,7 +2499,7 @@ async fn object_state_must_advance_to_inserted_chain_head_in_same_transaction(ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parallel_comparisons_carry_exact_epoch_policy_event_provenance(app: Application) -> laravel::Result<()> {
     let _ = app;
     let (ws, user) = setup_workspace("migration-comparison").await?;

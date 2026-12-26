@@ -575,35 +575,6 @@
                 }
             },
             {
-                "id": "migration.blockers",
-                "label": "Migration blockers",
-                "slash": "/migration",
-                "description": "Inspect authorized migration batch counts, evidence freshness and missing mappings.",
-                "surface": "service",
-                "intent": ["what blocks migration", "migration readiness"],
-                "parameters": [],
-                "policy": "manage_migration",
-                "effect": "read_only",
-                "risk": "low",
-                "approval": "not_required",
-                "limits": {
-                    "max_days": 366,
-                    "max_ranges": 1,
-                    "max_refs": 10,
-                    "max_bytes": 32768
-                },
-                "output_policy": {
-                    "mode": "exceptions_card"
-                },
-                "metric_version": 1,
-                "preview_only": true,
-                "verified": false,
-                "enabled": false,
-                "evidence": [],
-                "requires_approval": false,
-                "controls": {}
-            },
-            {
                 "id": "codemode.query",
                 "label": "Exploratory ledger query",
                 "slash": "/query",

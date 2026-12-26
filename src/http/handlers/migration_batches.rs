@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::migration;
 use crate::migration::mapping_review::load_reference_target_snapshot_for_read;
 use crate::migration::redact_internal_parallel_comparison_sequences;
 use crate::models::{User, WorkspacePolicy};
@@ -43,7 +44,8 @@ pub async fn page(auth: Auth<User>, inertia: Inertia, request: Request) -> larav
             props! {
                 workspace => workspace,
                 realtime => realtime,
-                can_manage_migration => current.role.can_manage_migration(),
+                can_manage_migration => migration::is_enabled() && current.role.can_manage_migration(),
+                offers_migration => migration::is_enabled(),
             },
         )
         .into_response())

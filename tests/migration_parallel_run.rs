@@ -571,7 +571,7 @@ fn nov(day: i8) -> Date {
     Date::new(2026, 11, day).expect("November date")
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parallel_activation_delta_import_and_matching_comparison_are_epoch_stamped_and_idempotent(
     app: Application,
 ) -> laravel::Result<()> {
@@ -776,7 +776,7 @@ async fn parallel_activation_delta_import_and_matching_comparison_are_epoch_stam
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn delta_watermark_and_hash_only_missing_changed_semantics_are_fail_closed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -931,7 +931,7 @@ fn assert_hard_read_only_block<T>(result: laravel::Result<T>, label: &str) {
     );
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn hard_read_only_shadow_blocks_operational_write_families(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-hard-readonly").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -1534,7 +1534,7 @@ async fn hard_read_only_shadow_blocks_operational_write_families(app: Applicatio
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn hash_ordering_instability_is_exception_evidence_not_exact_object_lineage(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1599,7 +1599,7 @@ async fn hash_ordering_instability_is_exception_evidence_not_exact_object_lineag
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn operational_write_bypass_is_critical_drift_incident(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-write-drift").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -1668,7 +1668,7 @@ async fn operational_write_bypass_is_critical_drift_incident(app: Application) -
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parallel_run_http_endpoints_activate_import_compare_list_and_show(app: Application) -> laravel::Result<()> {
     let (_workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-http").await?;
     let slug = "parallel-http";
@@ -1772,7 +1772,7 @@ async fn parallel_run_http_endpoints_activate_import_compare_list_and_show(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn unmapped_delta_oracle_evidence_is_unresolved_not_absorbed(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-unresolved").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -1866,7 +1866,7 @@ async fn unmapped_delta_oracle_evidence_is_unresolved_not_absorbed(app: Applicat
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_effect_tampering_without_corrective_evidence_is_operational_incident(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1917,7 +1917,7 @@ async fn migration_effect_tampering_without_corrective_evidence_is_operational_i
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn repeated_weekly_and_monthly_cycles_keep_epoch_and_scope_specific_prior_links(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1972,7 +1972,7 @@ async fn repeated_weekly_and_monthly_cycles_keep_epoch_and_scope_specific_prior_
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn changed_reference_row_is_missing_plus_new_hash_evidence_not_lineage(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-reference-change").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -2016,7 +2016,7 @@ async fn changed_reference_row_is_missing_plus_new_hash_evidence_not_lineage(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn empty_bank_member_is_missing_evidence_not_an_omitted_file(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-empty-bank").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -2067,7 +2067,7 @@ async fn empty_bank_member_is_missing_evidence_not_an_omitted_file(app: Applicat
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn correct_schema_empty_core_members_count_as_empty_coverage(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "parallel-correct-schema-empty-core").await?;
@@ -2117,7 +2117,7 @@ async fn correct_schema_empty_core_members_count_as_empty_coverage(app: Applicat
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn wrong_schema_empty_bank_member_is_malformed_coverage_not_no_drift(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "parallel-wrong-schema-bank").await?;
@@ -2165,7 +2165,7 @@ async fn wrong_schema_empty_bank_member_is_malformed_coverage_not_no_drift(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn omitted_core_transaction_member_is_machine_readable_incomplete_coverage(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2207,7 +2207,7 @@ async fn omitted_core_transaction_member_is_machine_readable_incomplete_coverage
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn partially_malformed_delta_input_is_unresolved_not_silently_excluded(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "parallel-malformed").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -2241,7 +2241,7 @@ async fn partially_malformed_delta_input_is_unresolved_not_silently_excluded(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn aggregate_preserving_bank_target_tampering_is_exact_lineage_incident(app: Application) -> laravel::Result<()> {
     let fixture = full_fixture_zip_with_bank(two_inflow_bank_csv());
     let (workspace_id, user, root_batch_id) =
@@ -2289,7 +2289,7 @@ async fn aggregate_preserving_bank_target_tampering_is_exact_lineage_incident(ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn concurrent_identical_delta_imports_create_exactly_one_child_batch(app: Application) -> laravel::Result<()> {
     let slug = "parallel-import-race";
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
@@ -2331,7 +2331,7 @@ async fn concurrent_identical_delta_imports_create_exactly_one_child_batch(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_journal_typed_empty_bank_member_cannot_count_as_bank_coverage(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2375,7 +2375,7 @@ async fn reviewer_journal_typed_empty_bank_member_cannot_count_as_bank_coverage(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn ambiguous_core_typed_empty_bank_member_fails_closed(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "parallel-ambiguous-bank-schema").await?;
@@ -2410,7 +2410,7 @@ async fn ambiguous_core_typed_empty_bank_member_fails_closed(app: Application) -
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn novel_weak_core_typed_empty_bank_member_fails_closed(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "parallel-novel-bank-schema").await?;
@@ -2867,7 +2867,7 @@ async fn account_id(workspace_id: Uuid, user: &User, account_number: &str) -> la
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_terminal_archive_cutover_flips_authority_and_unblocks_writes(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-cutover").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -3434,7 +3434,7 @@ async fn insert_scale_probe_objects(workspace_id: Uuid, root_batch_id: Uuid, row
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_final_verification_object_chain_evidence_survives_large_delta_accumulation(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3542,7 +3542,7 @@ async fn assert_exact_post_commit_replays(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_does_not_satisfy(
     app: Application,
 ) -> laravel::Result<()> {
@@ -3644,7 +3644,7 @@ async fn pr31_terminal_archive_hash_mismatch_fails_closed_and_acknowledgment_doe
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app: Application) -> laravel::Result<()> {
     let slug = "pr32-archive-recovery";
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
@@ -4286,7 +4286,7 @@ async fn pr32_failed_terminal_archive_supersession_rebinds_exact_replacement(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr32_supersession_stale_cutover_signoffs_do_not_satisfy_replacement_readiness(
     app: Application,
 ) -> laravel::Result<()> {
@@ -4657,7 +4657,7 @@ async fn pr32_supersession_stale_cutover_signoffs_do_not_satisfy_replacement_rea
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr32_concurrent_terminal_archive_supersessions_are_serialized(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr32-concurrent-supersession").await?;
@@ -4745,7 +4745,7 @@ async fn pr32_concurrent_terminal_archive_supersessions_are_serialized(app: Appl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr32_failed_replacement_terminal_archive_can_be_superseded_again(app: Application) -> laravel::Result<()> {
     let slug = "pr32-archive-recovery-chain";
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
@@ -5064,7 +5064,7 @@ async fn resolve_exception_with_comparison_evidence(
     .map(|_| ())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_acceptance_closes_q4(
     app: Application,
 ) -> laravel::Result<()> {
@@ -5349,7 +5349,7 @@ async fn pr31_parallel_drift_acknowledgment_is_visibility_only_but_exact_accepta
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr32_target_correction_acceptance_evidence_is_projected_eligible(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr32-target-acceptance-projection").await?;
@@ -5466,7 +5466,7 @@ async fn pr32_target_correction_acceptance_evidence_is_projected_eligible(app: A
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -5748,7 +5748,7 @@ async fn pr31_parallel_drift_resolution_requires_exact_clean_comparison_evidence
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_stale_clean_comparison_cannot_resolve_later_drift_or_satisfy_q4(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-stale-resolution").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -5862,7 +5862,7 @@ async fn pr31_stale_clean_comparison_cannot_resolve_later_drift_or_satisfy_q4(ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_stale_clean_comparison_cannot_resolve_later_critical_incomplete_evidence(
     app: Application,
 ) -> laravel::Result<()> {
@@ -5965,7 +5965,7 @@ async fn pr31_stale_clean_comparison_cannot_resolve_later_critical_incomplete_ev
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_exact_acceptance_cannot_be_relinked_to_later_drift(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-acceptance-relink").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -6040,7 +6040,7 @@ async fn pr31_exact_acceptance_cannot_be_relinked_to_later_drift(app: Applicatio
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_cutover_start_requires_complete_q4_coverage_before_freeze(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-premature-start").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -6063,7 +6063,7 @@ async fn pr31_cutover_start_requires_complete_q4_coverage_before_freeze(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_concurrent_cutover_start_is_serialized_and_exactly_replayable(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-concurrent-start").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -6094,7 +6094,7 @@ async fn pr31_concurrent_cutover_start_is_serialized_and_exactly_replayable(app:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_unresolved_latest_evidence_cannot_freeze_or_be_accepted_but_later_clean_supersedes(
     app: Application,
 ) -> laravel::Result<()> {
@@ -6239,7 +6239,7 @@ async fn pr31_unresolved_latest_evidence_cannot_freeze_or_be_accepted_but_later_
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_unresolved_scoped_latest_evidence_outside_q4_windows_still_blocks_freeze(
     app: Application,
 ) -> laravel::Result<()> {
@@ -6339,7 +6339,7 @@ async fn pr31_unresolved_scoped_latest_evidence_outside_q4_windows_still_blocks_
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_superseded_unresolved_month_with_evaluable_exact_drift_can_close_during_freeze(
     app: Application,
 ) -> laravel::Result<()> {
@@ -6513,7 +6513,7 @@ async fn pr31_superseded_unresolved_month_with_evaluable_exact_drift_can_close_d
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_direct_sql_resolved_unclosable_incident_cannot_pass_prefreeze(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr31-direct-sql-prefreeze").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -6585,7 +6585,7 @@ async fn pr31_direct_sql_resolved_unclosable_incident_cannot_pass_prefreeze(app:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_unresolved_or_operational_evidence_cannot_resolve_prior_proof_failure(
     app: Application,
 ) -> laravel::Result<()> {
@@ -6681,7 +6681,7 @@ async fn pr31_unresolved_or_operational_evidence_cannot_resolve_prior_proof_fail
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_bare_resolved_superseded_proof_failure_cannot_pass_prefreeze(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr31-bare-resolved-superseded").await?;
@@ -6736,7 +6736,7 @@ async fn pr31_bare_resolved_superseded_proof_failure_cannot_pass_prefreeze(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_ordering_instability_evidence_cannot_resolve_prior_proof_failure(
     app: Application,
 ) -> laravel::Result<()> {
@@ -6840,7 +6840,7 @@ async fn pr31_ordering_instability_evidence_cannot_resolve_prior_proof_failure(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_drifted_evidence_cannot_manually_resolve_business_drift(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr31-business-drift-strict-resolution").await?;
@@ -7197,7 +7197,7 @@ fn verification_acceptance_evidence(
     })
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_orphaned_acceptance_eligible_critical_cannot_pass_prefreeze(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr31-orphan-eligible-critical").await?;
@@ -7265,7 +7265,7 @@ async fn pr31_orphaned_acceptance_eligible_critical_cannot_pass_prefreeze(app: A
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_self_referenced_failed_verification_report_cannot_close_exception(
     app: Application,
 ) -> laravel::Result<()> {
@@ -7309,7 +7309,7 @@ async fn pr31_self_referenced_failed_verification_report_cannot_close_exception(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_report(
     app: Application,
 ) -> laravel::Result<()> {
@@ -7452,7 +7452,7 @@ async fn pr31_verification_supersession_requires_distinct_evaluable_omitting_rep
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr31-acceptance-scope-closure").await?;
@@ -7610,7 +7610,7 @@ async fn pr31_verification_acceptance_scope_controls_exact_exception_closure(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_recover_during_freeze(
     app: Application,
 ) -> laravel::Result<()> {
@@ -7801,7 +7801,7 @@ async fn pr31_acceptance_eligible_critical_with_exact_evaluable_evidence_can_rec
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_transaction_start_inverted(
     app: Application,
 ) -> laravel::Result<()> {
@@ -8035,7 +8035,7 @@ async fn pr118_reviewer_verification_backfill_must_preserve_retry_order_when_tra
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr118_reviewer_passed_verification_report_must_not_be_acceptance_evidence_for_critical_exception(
     app: Application,
 ) -> laravel::Result<()> {
@@ -8357,7 +8357,7 @@ async fn assert_conflicting_remediation_operation_identity_fails_closed(
     );
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_closed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -8369,7 +8369,7 @@ async fn pr118_reviewer_conflicting_remediation_operation_identity_must_fail_clo
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr118_reviewer_malformed_remediation_operation_identity_must_fail_closed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -8381,7 +8381,7 @@ async fn pr118_reviewer_malformed_remediation_operation_identity_must_fail_close
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr118_reviewer_zero_attempt_count_must_not_be_causal_topology(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "pr118-reviewer-zero-attempt-topology").await?;
@@ -8452,7 +8452,7 @@ async fn pr118_reviewer_zero_attempt_count_must_not_be_causal_topology(app: Appl
     );
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn malformed_attempt_count_topology_is_not_absent_causal_evidence(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_verified_parallel_root(&app, "malformed-attempt-count-topology").await?;
@@ -8540,7 +8540,7 @@ async fn malformed_attempt_count_topology_is_not_absent_causal_evidence(app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn malformed_terminal_archive_is_recoverable_by_exact_supersession(app: Application) -> laravel::Result<()> {
     let slug = "malformed-terminal-archive-recovery";
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, slug).await?;
@@ -8622,7 +8622,7 @@ async fn malformed_terminal_archive_is_recoverable_by_exact_supersession(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_d_elapsed_parallel_run_blocks_backfilled_and_incomplete_windows(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "pr-d-elapsed-q4").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -8671,7 +8671,7 @@ async fn pr_d_elapsed_parallel_run_blocks_backfilled_and_incomplete_windows(app:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_cutover_does_not_start_while_rows_of_later_files_are_not_in_books(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) = prepare_verified_parallel_root(&app, "later-rows").await?;
     activate(workspace_id, root_batch_id, &user).await?;
@@ -8916,7 +8916,7 @@ async fn prepare_opening_root_with_later_journal(app: &Application, slug: &str) 
     Ok((workspace_id, user, batch_id))
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn an_archived_journal_after_the_cutoff_date_is_not_in_books(app: Application) -> laravel::Result<()> {
     let (workspace_id, user, root_batch_id) =
         prepare_opening_root_with_later_journal(&app, "archived-later-journal").await?;

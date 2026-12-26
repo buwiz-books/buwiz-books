@@ -363,7 +363,7 @@ async fn insert_child_delta_batch(
     Ok(batch_id)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn proposals_detect_collision_and_signoff_is_immutable_and_idempotent(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-review-basic").await;
     let batch_id = import_fixture(workspace_id, &user, "basic-import").await?;
@@ -543,7 +543,7 @@ async fn proposals_detect_collision_and_signoff_is_immutable_and_idempotent(app:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn signoff_rejects_cross_tenant_reuse_targets_and_unauthorized_roles(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-review-security").await;
     let (other_workspace_id, _other_user) = workspace(&app, "map-review-other").await;
@@ -672,7 +672,7 @@ async fn signoff_rejects_cross_tenant_reuse_targets_and_unauthorized_roles(app: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn material_source_change_supersedes_approval_and_stale_signoff_fails_closed(
     app: Application,
 ) -> laravel::Result<()> {
@@ -838,7 +838,7 @@ async fn material_source_change_supersedes_approval_and_stale_signoff_fails_clos
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn child_delta_batches_inherit_root_mappings_and_refresh_child_object_versions(
     app: Application,
 ) -> laravel::Result<()> {
@@ -928,7 +928,7 @@ async fn child_delta_batches_inherit_root_mappings_and_refresh_child_object_vers
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn mapping_review_http_requires_manage_permission_and_supports_list_generate_signoff(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1190,7 +1190,7 @@ async fn insert_object_version(
     Ok(new_object_id)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_atc_code_copied_to_target_is_material(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-probe-atc").await;
     let zip = zip_files(vec![(
@@ -1302,7 +1302,7 @@ async fn reviewer_probe_atc_code_copied_to_target_is_material(app: Application) 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_invalid_tax_rate_cannot_be_approved_for_create(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-probe-rate").await;
     let zip = zip_files(vec![(
@@ -1360,7 +1360,7 @@ async fn reviewer_probe_invalid_tax_rate_cannot_be_approved_for_create(app: Appl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn bir_classification_populates_target_atc_when_explicit_atc_is_absent(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-probe-bir-fallback").await;
     let zip = zip_files(vec![(
@@ -1442,7 +1442,7 @@ async fn invalid_tax_rate_signoff_rejected(app: &Application, slug: &str, rate: 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn create_new_rejects_noncanonical_or_out_of_range_tax_rates(app: Application) -> laravel::Result<()> {
     invalid_tax_rate_signoff_rejected(&app, "rate-exp", "1e2").await?;
     invalid_tax_rate_signoff_rejected(&app, "rate-negative", "-1").await?;
@@ -1451,7 +1451,7 @@ async fn create_new_rejects_noncanonical_or_out_of_range_tax_rates(app: Applicat
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_invalid_tax_effective_date_cannot_be_approved_for_create(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1510,7 +1510,7 @@ async fn reviewer_probe_invalid_tax_effective_date_cannot_be_approved_for_create
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_create_new_rejects_unique_key_collision(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-probe-unique").await;
     let batch_id = import_fixture(workspace_id, &user, "unique-collision-import").await?;
@@ -1550,7 +1550,7 @@ async fn reviewer_probe_create_new_rejects_unique_key_collision(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn collision_evidence_distinguishes_exact_raw_unique_keys_from_canonical_similarity(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1618,7 +1618,7 @@ async fn collision_evidence_distinguishes_exact_raw_unique_keys_from_canonical_s
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn create_new_rejects_tax_and_dimension_unique_key_collisions(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-unique-tax-dimension").await;
     let zip = zip_files(vec![
@@ -1768,7 +1768,7 @@ async fn invalid_target_attributes(workspace_id: Uuid, mapping_id: Uuid) -> Vec<
         .collect()
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn typed_target_attributes_are_canonicalized_or_fail_closed_for_create(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-typed-targets").await;
     let long_account_number = "1".repeat(21);
@@ -1970,7 +1970,7 @@ async fn typed_target_attributes_are_canonicalized_or_fail_closed_for_create(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn reviewer_probe_non_iso_currency_cannot_be_approved_for_create(app: Application) -> laravel::Result<()> {
     let (workspace_id, user) = workspace(&app, "map-probe-iso").await;
     let zip = zip_files(vec![(
@@ -2008,7 +2008,7 @@ async fn reviewer_probe_non_iso_currency_cannot_be_approved_for_create(app: Appl
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_batch_inventory_http_exposes_readonly_batch_source_inventory(
     app: Application,
 ) -> laravel::Result<()> {

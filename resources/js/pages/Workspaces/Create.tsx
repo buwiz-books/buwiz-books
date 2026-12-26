@@ -48,12 +48,14 @@ const VAT_REGISTRATION_OPTIONS = [
 
 export interface WorkspaceCreateProps {
     countryCodes: string[];
+    offersMigration?: boolean;
     defaultCurrency?: string;
     defaultTimezone?: string;
 }
 
 export default function WorkspaceCreate({
     countryCodes,
+    offersMigration = false,
     defaultCurrency = 'PHP',
     defaultTimezone = 'Asia/Manila',
 }: WorkspaceCreateProps) {
@@ -298,59 +300,61 @@ export default function WorkspaceCreate({
                         </div>
                     </div>
 
-                    <fieldset className="space-y-2">
-                        <legend className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Workspace Setup
-                        </legend>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                            <label
-                                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition-colors ${
-                                    !form.data.blank_for_migration
-                                        ? 'border-[#2a9d8f] bg-emerald-50/50 dark:border-[#2a9d8f] dark:bg-emerald-950/30'
-                                        : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950'
-                                }`}
-                            >
-                                <input
-                                    type="radio"
-                                    name="workspace_setup"
-                                    checked={!form.data.blank_for_migration}
-                                    onChange={() => form.setData('blank_for_migration', false)}
-                                    className="mt-0.5 accent-[#2a9d8f]"
-                                />
-                                <div>
-                                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                        Standard workspace
+                    {offersMigration && (
+                        <fieldset className="space-y-2">
+                            <legend className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                Workspace Setup
+                            </legend>
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                <label
+                                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition-colors ${
+                                        !form.data.blank_for_migration
+                                            ? 'border-[#2a9d8f] bg-emerald-50/50 dark:border-[#2a9d8f] dark:bg-emerald-950/30'
+                                            : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950'
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="workspace_setup"
+                                        checked={!form.data.blank_for_migration}
+                                        onChange={() => form.setData('blank_for_migration', false)}
+                                        className="mt-0.5 accent-[#2a9d8f]"
+                                    />
+                                    <div>
+                                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                            Standard workspace
+                                        </div>
+                                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                            Seeds default Chart of Accounts and tax codes for immediate use.
+                                        </p>
                                     </div>
-                                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                        Seeds default Chart of Accounts and tax codes for immediate use.
-                                    </p>
-                                </div>
-                            </label>
-                            <label
-                                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition-colors ${
-                                    form.data.blank_for_migration
-                                        ? 'border-[#2a9d8f] bg-emerald-50/50 dark:border-[#2a9d8f] dark:bg-emerald-950/30'
-                                        : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950'
-                                }`}
-                            >
-                                <input
-                                    type="radio"
-                                    name="workspace_setup"
-                                    checked={form.data.blank_for_migration}
-                                    onChange={() => form.setData('blank_for_migration', true)}
-                                    className="mt-0.5 accent-[#2a9d8f]"
-                                />
-                                <div>
-                                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                        Blank for QuickBooks migration
+                                </label>
+                                <label
+                                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition-colors ${
+                                        form.data.blank_for_migration
+                                            ? 'border-[#2a9d8f] bg-emerald-50/50 dark:border-[#2a9d8f] dark:bg-emerald-950/30'
+                                            : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950'
+                                    }`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="workspace_setup"
+                                        checked={form.data.blank_for_migration}
+                                        onChange={() => form.setData('blank_for_migration', true)}
+                                        className="mt-0.5 accent-[#2a9d8f]"
+                                    />
+                                    <div>
+                                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                            Blank for QuickBooks migration
+                                        </div>
+                                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                            Empty workspace with no seeded accounts or tax codes for v1 QBO import.
+                                        </p>
                                     </div>
-                                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                        Empty workspace with no seeded accounts or tax codes for v1 QBO import.
-                                    </p>
-                                </div>
-                            </label>
-                        </div>
-                    </fieldset>
+                                </label>
+                            </div>
+                        </fieldset>
+                    )}
 
                     {asksVat && (
                         <fieldset className="space-y-2">

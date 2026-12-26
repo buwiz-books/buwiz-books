@@ -529,7 +529,7 @@ fn input(workspace_id: Uuid, user: &User, filename: &str, bytes: Vec<u8>, key: &
     }
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_normalizes_exact_unicode_csv_and_disambiguates_duplicate_rows() -> laravel::Result<()> {
     let csv = concat!(
         "QuickBooks Journal Export\n",
@@ -572,7 +572,7 @@ async fn parser_normalizes_exact_unicode_csv_and_disambiguates_duplicate_rows() 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_quarantines_malformed_rows_and_workbook_cap_violations() -> laravel::Result<()> {
     let csv = "date,description,amount\nnot-a-date,bad,10\n2026-11-02,missing amount,\n2026-11-01,good,10.25\n2026-11-03,bad\u{0000}control,1\n";
     let parsed = parse_qbo_export("Journal.csv", None, csv.as_bytes()).expect("parse malformed row");
@@ -623,7 +623,7 @@ async fn parser_quarantines_malformed_rows_and_workbook_cap_violations() -> lara
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_reads_bounded_xlsx_without_formula_execution() -> laravel::Result<()> {
     let xlsx = xlsx_fixture(&[
         vec!["date", "description", "amount"],
@@ -645,7 +645,7 @@ async fn parser_reads_bounded_xlsx_without_formula_execution() -> laravel::Resul
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_quarantines_inconsistent_totals_zero_or_negative_debit_and_encoding_ambiguity() -> laravel::Result<()> {
     let csv = concat!(
         "transaction_id,date,description,debit,credit\n",
@@ -685,7 +685,7 @@ async fn parser_quarantines_inconsistent_totals_zero_or_negative_debit_and_encod
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_reads_qbo_report_sections_and_skips_calculated_totals() -> laravel::Result<()> {
     let csv = concat!(
         "QuickBooks Online\n",
@@ -726,7 +726,7 @@ async fn parser_reads_qbo_report_sections_and_skips_calculated_totals() -> larav
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_preserves_exact_xlsx_numeric_money_and_requires_journal_groups() -> laravel::Result<()> {
     let exact_xml_amount = "999999999999.12345678";
     let xlsx = numeric_xlsx_money_fixture(exact_xml_amount);
@@ -761,7 +761,7 @@ async fn parser_preserves_exact_xlsx_numeric_money_and_requires_journal_groups()
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_rejects_scoped_cell_markup_poisoning_and_exponent_money_lexemes() -> laravel::Result<()> {
     let malicious_suffix = r#"<extLst><ext><x:c xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" r="C2"><x:v>1</x:v></x:c></ext></extLst>"#;
     let poisoned_xlsx = numeric_xlsx_money_fixture_with_suffix("1234.12345678", malicious_suffix);
@@ -812,7 +812,7 @@ async fn parser_rejects_scoped_cell_markup_poisoning_and_exponent_money_lexemes(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_rejects_workbook_metadata_poisoning_and_non_unique_inventory() -> laravel::Result<()> {
     let relationships = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
     let extension_poisoned = (
@@ -912,7 +912,7 @@ async fn parser_rejects_workbook_metadata_poisoning_and_non_unique_inventory() -
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_resolves_validated_package_root_without_hybrid_cell_evidence() -> laravel::Result<()> {
     let selected_root = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook2.xml"/></Relationships>"#;
     let xlsx = package_root_probe_fixture(selected_root);
@@ -967,7 +967,7 @@ async fn parser_resolves_validated_package_root_without_hybrid_cell_evidence() -
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_preserves_nonstandard_package_base_and_rejects_trailing_slash() -> laravel::Result<()> {
     let xlsx = simple_xlsx_fixture(
         "custom/books/workbook.xml",
@@ -1004,7 +1004,7 @@ async fn parser_preserves_nonstandard_package_base_and_rejects_trailing_slash() 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_validates_opc_content_type_identity() -> laravel::Result<()> {
     let valid = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
     let xlsx = content_types_probe_fixture(Some(valid));
@@ -1070,7 +1070,7 @@ async fn parser_validates_opc_content_type_identity() -> laravel::Result<()> {
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_enforces_styles_and_theme_auxiliary_identity() -> laravel::Result<()> {
     let relationship = |id: &str, relationship_type: &str, target: &str| {
         format!(r#"<Relationship Id="{id}" Type="{relationship_type}" Target="{target}"/>"#)
@@ -1188,7 +1188,7 @@ async fn parser_enforces_styles_and_theme_auxiliary_identity() -> laravel::Resul
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_enforces_validated_shared_strings_identity() -> laravel::Result<()> {
     let xlsx = shared_strings_probe_fixture(Some("sharedStrings.xml"), true, false, true);
     let parsed = parse_qbo_export("journal.xlsx", None, &xlsx).expect("conventional shared-strings xlsx parses");
@@ -1238,7 +1238,7 @@ async fn parser_enforces_validated_shared_strings_identity() -> laravel::Result<
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_enforces_cell_member_count_and_workbook_caps() -> laravel::Result<()> {
     let oversized = format!("date,description,amount\n2026-11-01,{},1\n", "x".repeat(4097));
     let parsed = parse_qbo_export("Journal.csv", None, oversized.as_bytes()).expect("cell cap");
@@ -1303,7 +1303,7 @@ async fn parser_enforces_cell_member_count_and_workbook_caps() -> laravel::Resul
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_reads_valid_zip_inventory_and_skips_non_goal_objects() -> laravel::Result<()> {
     let journal = b"date,description,amount\n2026-11-01,One,1\n".to_vec();
     let accounts = b"name,type\nOperating Cash,Bank\n".to_vec();
@@ -1360,7 +1360,7 @@ async fn parser_reads_valid_zip_inventory_and_skips_non_goal_objects() -> larave
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn parser_enforces_snapshot_object_cap_incrementally_across_workbook_sheets() -> laravel::Result<()> {
     let workbook = xlsx_multisheet_fixture_with_rows_and_malformed(7, 9_000, Some(7));
     let parsed = parse_qbo_export("journal.xlsx", None, &workbook).expect("oversized workbook parses");
@@ -1373,7 +1373,7 @@ async fn parser_enforces_snapshot_object_cap_incrementally_across_workbook_sheet
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn initial_snapshot_import_persists_immutable_inventory_and_exactly_replays(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1495,7 +1495,7 @@ async fn initial_snapshot_import_persists_immutable_inventory_and_exactly_replay
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn malformed_snapshot_import_stores_evidence_and_marks_batch_quarantined(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1521,7 +1521,7 @@ async fn malformed_snapshot_import_stores_evidence_and_marks_batch_quarantined(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_import_rows_are_isolated_under_workspace_rls(app: Application) -> laravel::Result<()> {
     let (ws, user) = workspace(&app, "migration-isolation").await;
     let (other_ws, other_user) = workspace(&app, "migration-isolation-other").await;
@@ -1555,7 +1555,7 @@ async fn migration_import_rows_are_isolated_under_workspace_rls(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_import_rejects_existing_operational_writes(app: Application) -> laravel::Result<()> {
     let user = create_user("migration-nonempty@example.com").await;
     let response = app
@@ -1608,7 +1608,7 @@ async fn migration_import_rejects_existing_operational_writes(app: Application) 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_import_http_creates_and_exactly_replays_snapshot(app: Application) -> laravel::Result<()> {
     let (_ws, owner) = workspace(&app, "migration-http").await;
     let csv = "date,description,amount\n2026-11-01,One,1\n";
@@ -1668,7 +1668,7 @@ async fn migration_import_http_creates_and_exactly_replays_snapshot(app: Applica
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn concurrent_identical_migration_imports_create_exactly_one_batch(app: Application) -> laravel::Result<()> {
     let (_ws, owner) = workspace(&app, "migration-concurrent").await;
     let csv = "date,description,amount\n2026-11-01,One,1\n";
@@ -1716,7 +1716,7 @@ async fn concurrent_identical_migration_imports_create_exactly_one_batch(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn migration_import_http_requires_authorized_human_role(app: Application) -> laravel::Result<()> {
     let (_ws, owner) = workspace(&app, "migration-authz").await;
     let viewer = create_user("migration-authz-viewer@example.com").await;
@@ -1751,7 +1751,7 @@ async fn migration_import_http_requires_authorized_human_role(app: Application) 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_a_regression_preserves_valid_rows_and_tracks_row_inventory() -> laravel::Result<()> {
     let bank_csv = concat!(
         "Description,Date,Amount\n",
@@ -1838,7 +1838,7 @@ async fn pr_a_regression_preserves_valid_rows_and_tracks_row_inventory() -> lara
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_a_regression_rejects_conflicting_bank_amounts_malformed_decimals_and_accepts_equal_dates()
 -> laravel::Result<()> {
     let conflicting = concat!(
@@ -1952,7 +1952,7 @@ async fn pr_a_regression_rejects_conflicting_bank_amounts_malformed_decimals_and
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_a_regression_independent_inventory_detects_dropped_source_object(app: Application) -> laravel::Result<()> {
     let (ws_id, owner) = workspace(&app, "migration-dropped-row").await;
     let csv = concat!(
@@ -2040,7 +2040,7 @@ async fn pr_a_regression_independent_inventory_detects_dropped_source_object(app
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_b_regression_blank_workspace_vs_seeded_and_custom_reference_rejection(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2165,7 +2165,7 @@ async fn pr_b_regression_blank_workspace_vs_seeded_and_custom_reference_rejectio
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_b_regression_unusable_upload_stays_normal_and_owner_can_abandon_no_effect_trial(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2283,7 +2283,7 @@ async fn pr_b_regression_unusable_upload_stays_normal_and_owner_can_abandon_no_e
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn pr_b_regression_early_validation_does_not_strand_and_failed_no_effect_recovers(
     app: Application,
 ) -> laravel::Result<()> {
@@ -2400,7 +2400,7 @@ async fn pr_b_regression_early_validation_does_not_strand_and_failed_no_effect_r
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn a_rule_neither_changes_in_a_trial_nor_blocks_the_next_import(app: Application) -> laravel::Result<()> {
     let (ws_id, owner) = workspace(&app, "rule-in-trial").await;
     let send = async |path: String, body: serde_json::Value| {

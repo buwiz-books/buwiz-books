@@ -68,6 +68,7 @@ export interface SharedProps {
     status?: string | null;
     realtime?: RealtimeConfig | null;
     ai?: AiSharedProps | null;
+    can_open_migration?: boolean;
 }
 
 export type AiCapability = 'text' | 'vision' | 'image_generation' | 'decision' | 'embeddings';

@@ -2,6 +2,7 @@
 
 Revised: 2026-12-11
 Status (2026-12-19): lanes 20–32 are built and on `main`; the optional API lanes 33 and 34 are not started. The Status column in §5 marks each lane, and [README.md](README.md) lists what is left. The rollout steps in §8 are operational and are not tracked here.
+Hidden (2026-12-26): the move stays hidden until the full move is finished: every old entry, a test run beside QuickBooks, and an undo. The server setting `BOOKS_QUICKBOOKS_MIGRATION` turns it on and is off by default. While it is off, a workspace that already has a batch can open the page and end its trial, and nothing else.
 Repository baseline inspected: `fullstackcrabs/books` `main` at `ab709e4` after the ingestion/rules/approval lanes through PR19.
 
 ## 0. Positioning
@@ -474,7 +475,7 @@ Cutover is blocked until:
 5. **Cutover:** final archive, verification, acknowledgment, Books-authoritative flip.
 6. **Post-cutover:** QuickBooks read-only/archive only; monitor exceptions; no write-back sync.
 
-Feature rollout uses `workspace_migration_states` rather than a global flag. A workspace can have multiple trial batches and multiple child delta batches, but at most one active cutover candidate. Q10 write-policy enforcement is part of that state transition, not UI copy alone.
+`BOOKS_QUICKBOOKS_MIGRATION` decides whether a server offers the move at all. The rollout in each workspace uses `workspace_migration_states`. A workspace can have multiple trial batches and multiple child delta batches, but at most one active cutover candidate. Q10 write-policy enforcement is part of that state transition, not UI copy alone.
 
 ## 9. Trust boundaries and threat model
 
