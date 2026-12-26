@@ -1196,9 +1196,10 @@ impl LedgerTransferService {
                     ));
                 }
             }
+            let net_income = format!("Net income for {}", bs.year_label);
             for (label, amount) in [
                 ("Retained earnings, earlier years", &bs.retained_earnings),
-                ("Net income, this fiscal year", &bs.current_earnings),
+                (net_income.as_str(), &bs.current_earnings),
             ] {
                 csv.push_str(&format!(
                     "Equity,,{},{}\r\n",

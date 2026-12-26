@@ -25,11 +25,13 @@ import {
 import { EndingTokensAndWebhooks, accessThatEnds, endsAnything } from '@/components/settings/AccessThatEnds';
 import { AiSettingsTab } from '@/components/settings/AiSettingsTab';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
+import { todayInTimezone } from '@/components/transactions/helpers';
 import { Combobox } from '@/components/ui/Combobox';
 import { Modal } from '@/components/ui/Modal';
 import { MultiCheckboxCombobox } from '@/components/ui/MultiCheckboxCombobox';
 import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
+import { businessYear, periodLabel } from '@/lib/businessYear';
 import { COMMON_TIMEZONES, SUPPORTED_CURRENCIES, WEBHOOK_EVENT_OPTIONS, WORKSPACE_ROLE_META } from '@/lib/constants';
 import { countryOptions } from '@/lib/country';
 import { getCsrfHeaders } from '@/lib/csrf';
@@ -188,6 +190,8 @@ export default function WorkspaceSettings({
     });
     const countries = useMemo(() => countryOptions(countryCodes), [countryCodes]);
     const isPhilippine = generalForm.data.country_code === 'PH';
+    const startMonth = Number(generalForm.data.fiscal_year_start_month);
+    const thisYear = businessYear(todayInTimezone(generalForm.data.timezone), startMonth);
 
     const inviteForm = useForm({
         email: '',
@@ -698,7 +702,7 @@ export default function WorkspaceSettings({
                                 General Workspace Profile
                             </h2>
                             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                Configure workspace identity, reporting currency, timezone, and fiscal calendar.
+                                Configure workspace identity, reporting currency, timezone, and business year.
                             </p>
                         </div>
 
@@ -818,16 +822,34 @@ export default function WorkspaceSettings({
                                 </div>
 
                                 <div>
-                                    <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                        Fiscal Year Start
+                                    <label
+                                        htmlFor="settings-year-start"
+                                        className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                                    >
+                                        Your business year starts in
                                     </label>
                                     <Combobox
+                                        id="settings-year-start"
                                         options={MONTHS}
                                         value={generalForm.data.fiscal_year_start_month}
-                                        ariaLabel="Fiscal year start month"
+                                        ariaLabel="Your business year starts in"
+                                        ariaDescribedBy="settings-this-year settings-year-start-help"
                                         onChange={(val) => generalForm.setData('fiscal_year_start_month', val)}
                                         disabled={!canManage}
                                     />
+                                    <p
+                                        id="settings-this-year"
+                                        aria-live="polite"
+                                        className="mt-1 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                                    >
+                                        This year: {periodLabel(thisYear.from, thisYear.to, startMonth)}
+                                    </p>
+                                    <p
+                                        id="settings-year-start-help"
+                                        className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400"
+                                    >
+                                        This changes what the date buttons and reports mean. Entries stay the same.
+                                    </p>
                                 </div>
                             </div>
 

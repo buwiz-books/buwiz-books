@@ -6,11 +6,12 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::{Date, Weekday};
 use serde::Serialize;
 
+use crate::accounting::business_year::{business_quarter, business_year, period_label, year_start_month};
 use crate::accounting::ledger_read::JournalRef;
 use crate::accounting::reconciliation_smart::{date_diff_days, last_day_of_month};
 use crate::accounting::reports::date_in_timezone;
 use crate::migration::write_authority::assert_operational_write_allowed;
-use crate::models::{Account, WorkspaceRole};
+use crate::models::{Account, Workspace, WorkspaceRole};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,12 +108,11 @@ pub fn signed_normal_amount(account_type: &str, debit: Decimal, credit: Decimal)
     }
 }
 
-pub fn default_category_date_range(tz_name: &str) -> (Date, Date) {
-    let today = date_in_timezone(laravel::time::Timestamp::now(), tz_name);
-    let from = Date::new(today.year(), 1, 1).unwrap_or(today);
-    let last_day = last_day_of_month(i32::from(today.year()), today.month() as u8) as i8;
-    let to = Date::new(today.year(), today.month(), last_day).unwrap_or(today);
-    (from, to)
+/// From the start of the business year to the end of this month.
+pub fn default_category_date_range(workspace: &Workspace) -> (Date, Date) {
+    let today = date_in_timezone(laravel::now().timestamp(), &workspace.timezone);
+    let (year_start, _) = business_year(today, workspace.year_start_month());
+    (year_start, today.last_of_month())
 }
 
 pub fn resolve_granularity(from: Date, to: Date) -> TimeGranularity {
@@ -188,7 +188,7 @@ struct BucketSpec {
     tx_ids: HashSet<Uuid>,
 }
 
-fn generate_bucket_specs(from: Date, to: Date, granularity: TimeGranularity) -> Vec<BucketSpec> {
+fn generate_bucket_specs(from: Date, to: Date, granularity: TimeGranularity, year_start_month: i8) -> Vec<BucketSpec> {
     if from > to {
         return Vec::new();
     }
@@ -270,32 +270,20 @@ fn generate_bucket_specs(from: Date, to: Date, granularity: TimeGranularity) -> 
         }
         TimeGranularity::Quarter => {
             let mut out = Vec::new();
-            let mut y = from.year();
-            let mut q: i8 = ((from.month() - 1) / 3) + 1;
-            let end_y = to.year();
-            let end_q: i8 = ((to.month() - 1) / 3) + 1;
-            loop {
-                let start_month = (q - 1) * 3 + 1;
-                let end_month = q * 3;
-                let start = Date::new(y, start_month, 1).unwrap_or(from);
-                let end_day = last_day_of_month(y as i32, end_month as u8) as i8;
-                let end = Date::new(y, end_month, end_day).unwrap_or(to);
+            let mut cursor = from;
+            while cursor <= to {
+                let (start, end) = business_quarter(cursor, year_start_month);
                 out.push(BucketSpec {
-                    label: format!("Q{q} {y}"),
+                    label: period_label(start, end, year_start_month),
                     start,
                     end,
                     value: Decimal::from(0),
                     tx_ids: HashSet::new(),
                 });
-                if y > end_y || (y == end_y && q >= end_q) {
+                let Ok(next) = end.tomorrow() else {
                     break;
-                }
-                if q == 4 {
-                    y += 1;
-                    q = 1;
-                } else {
-                    q += 1;
-                }
+                };
+                cursor = next;
             }
             out
         }
@@ -411,7 +399,7 @@ impl CategoryActivityService {
         limit: usize,
     ) -> laravel::Result<(CategorySummary, Vec<JournalRef>)> {
         let granularity = resolve_granularity(from, to);
-        let mut buckets = generate_bucket_specs(from, to, granularity);
+        let mut buckets = generate_bucket_specs(from, to, granularity, year_start_month(workspace_id).await?);
 
         #[derive(laravel::db::FromRow)]
         struct DailyJournalRow {

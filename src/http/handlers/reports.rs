@@ -506,6 +506,7 @@ pub async fn financials(
         "liabilities": bs.liabilities.iter().map(map_line).collect::<Vec<_>>(),
         "total_liabilities": bs.total_liabilities,
         "equity": bs.equity.iter().map(map_line).collect::<Vec<_>>(),
+        "year_label": bs.year_label,
         "retained_earnings": bs.retained_earnings,
         "current_period_net_income": bs.current_earnings,
         "total_equity": bs.total_equity,

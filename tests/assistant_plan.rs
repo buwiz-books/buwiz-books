@@ -1211,10 +1211,10 @@ fn period_hint_parser_handles_relative_iso_month_quarter_and_fiscal_boundaries()
         parse_period_hint("this quarter", cal),
         Some(Period::ThisQuarter {})
     ));
-    assert!(matches!(
-        parse_period_hint("last quarter", cal),
-        Some(Period::Quarter { year: 2025, quarter: 3 })
-    ));
+    assert_eq!(
+        hint_ranges("last quarter", cal),
+        Some(vec![range("2025-10-01", "2025-12-31")])
+    );
     assert!(matches!(
         parse_period_hint("yesterday", cal),
         Some(Period::Date { date }) if date == Date::new(2026, 1, 14).unwrap()
@@ -1251,16 +1251,43 @@ fn range(from: &str, to: &str) -> Range {
 }
 
 #[test]
-fn period_hint_parser_reads_calendar_years_day_counts_and_abbreviated_months() {
-    // Years follow the calendar like the app's date filter, also when the fiscal year starts in April.
+fn period_hint_parser_reads_years_that_start_in_the_month_of_the_business() {
+    let january = fixed_calendar(2026, 12, 25, 1);
+    let july = fixed_calendar(2026, 12, 25, 7);
+    let before_july = fixed_calendar(2026, 6, 30, 7);
+    let on_the_first_day = fixed_calendar(2026, 7, 1, 7);
+    for (text, cal, from, to) in [
+        ("this year", january, "2026-01-01", "2026-12-25"),
+        ("last year", january, "2025-01-01", "2025-12-31"),
+        ("2024", january, "2024-01-01", "2024-12-31"),
+        ("this year", july, "2026-07-01", "2026-12-25"),
+        ("Year to date", july, "2026-07-01", "2026-12-25"),
+        ("YTD", july, "2026-07-01", "2026-12-25"),
+        ("last year", july, "2025-07-01", "2026-06-30"),
+        ("this quarter", july, "2026-10-01", "2026-12-25"),
+        ("last quarter", july, "2026-07-01", "2026-09-30"),
+        ("this year", before_july, "2025-07-01", "2026-06-30"),
+        ("last year", before_july, "2024-07-01", "2025-06-30"),
+        ("this year", on_the_first_day, "2026-07-01", "2026-07-01"),
+        // A year number is the year that starts in it, as in "Q2 2026".
+        ("2026", july, "2026-07-01", "2027-06-30"),
+        ("2027", july, "2027-07-01", "2028-06-30"),
+    ] {
+        assert_eq!(
+            hint_ranges(text, cal),
+            Some(vec![range(from, to)]),
+            "{text} on {} from month {}",
+            cal.today,
+            cal.fiscal_start
+        );
+    }
+}
+
+#[test]
+fn period_hint_parser_reads_day_counts_and_abbreviated_months() {
     for fiscal_start in [1, 4] {
         let cal = fixed_calendar(2026, 12, 25, fiscal_start);
         for (text, from, to) in [
-            ("this year", "2026-01-01", "2026-12-25"),
-            ("Year to date", "2026-01-01", "2026-12-25"),
-            ("YTD", "2026-01-01", "2026-12-25"),
-            ("last year", "2025-01-01", "2025-12-31"),
-            ("2024", "2024-01-01", "2024-12-31"),
             ("last 30 days", "2026-11-26", "2026-12-25"),
             ("last 366 days", "2025-12-25", "2026-12-25"),
             ("Dec. 2026", "2026-12-01", "2026-12-31"),

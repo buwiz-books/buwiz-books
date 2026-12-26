@@ -36,6 +36,7 @@ import {
     X,
 } from 'lucide-react';
 import { useSidebar } from '@/components/SidebarContext';
+import { periodLabel } from '@/lib/businessYear';
 import { canDraftJournals, workspacePath, type WorkspaceRole } from '@/types/books';
 import { BooksCard, RememberCard, ReviewCard, WorkflowChecklist } from './Cards';
 import {
@@ -379,13 +380,14 @@ function Conversation({
                                 {message.request &&
                                     message.readings?.map((r) => (
                                         <div key={r.scope}>
-                                            {metricTitle(r)} · {r.metrics.map((m) => `${m.from} – ${m.to}`).join(', ')}
+                                            {metricTitle(r)} ·{' '}
+                                            {r.metrics.map((m) => periodLabel(m.from, m.to)).join(', ')}
                                         </div>
                                     ))}
                                 {message.request && message.queryResult && (
                                     <div>
-                                        {message.queryResult.measure_label} · {message.queryResult.from} –{' '}
-                                        {message.queryResult.to}
+                                        {message.queryResult.measure_label} ·{' '}
+                                        {periodLabel(message.queryResult.from, message.queryResult.to)}
                                     </div>
                                 )}
                                 {message.request && !message.readings && !message.queryResult && (

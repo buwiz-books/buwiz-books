@@ -21,7 +21,7 @@ use super::tmp::{
     check_invocation_gate,
 };
 use super::tokens::{Binding, Candidate, Lookup, Resolution, Resolver, Token, TokenResolver, check_range_count};
-use crate::accounting::{CategoryActivityService, LedgerReadService, ReportService};
+use crate::accounting::{CategoryActivityService, LedgerReadService, ReportService, period_label};
 use crate::config::services::Assistant;
 use crate::models::WorkspaceRole;
 use crate::tenancy::{CurrentWorkspace, WorkspaceContext, with_workspace_context};
@@ -1143,7 +1143,7 @@ async fn execute_codemode_query(
     };
     plan.validate()?;
 
-    let period_label = format!("{} to {}", range.from, range.to);
+    let period_label = period_label(range.from, range.to, calendar.fiscal_start);
     let mut query_result = super::codemode_query::execute_query_plan(
         owner.workspace,
         workspace_slug,
