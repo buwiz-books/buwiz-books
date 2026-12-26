@@ -242,7 +242,7 @@ fn a_currency_is_read_from_its_code_or_from_a_sign_that_only_it_has() {
         ("USD $", "USD"),
         ("US$", "USD"),
         ("Php (Philippine Peso)", "PHP"),
-        ("ALL AMOUNTS IN PHP", "PHP"),
+        ("TRY - Turkish Lira", "TRY"),
         ("₱", "PHP"),
         ("€", "EUR"),
     ] {
@@ -270,6 +270,14 @@ fn an_unclear_currency_is_left_to_the_person() {
         "$ / ₱",
         "PHP / $",
         "₱ / USD",
+        "USD / £",
+        "HK$ / USD",
+        "A$ / US$",
+        "TRY / USD",
+        "Usd / PHP",
+        "Philippine Peso / USD",
+        "USD (US Dollar) and Euro",
+        "ALL ACCOUNTS",
     ] {
         let result = read_currency(&[Some(printed)]);
         assert_eq!(result.account.currency_code, None, "{printed}");

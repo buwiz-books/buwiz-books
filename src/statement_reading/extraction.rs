@@ -439,30 +439,39 @@ const CURRENCY_SIGNS: [(char, &str); 6] = [
     ('฿', "THB"),
 ];
 
-/// The currency that the text names: by its ISO code, also with other words around it, by "US$", or by a sign that only
-/// one currency has. A name, a sign like "$" or two currencies give none.
+/// The currency of a text that names exactly one: an ISO code, also with its name or sign after it, "US$", or a sign
+/// that only one currency has. Any other text gives none, and the person chooses.
 fn currency_code_in(printed: &str) -> Option<String> {
     if let Ok(code) = normalize_currency(printed) {
         return Some(code);
     }
-    let words = printed
-        .split(|c: char| !c.is_alphabetic() && c != '$')
-        // These codes are English words too.
-        .filter(|word| !matches!(*word, "ALL" | "TOP" | "TRY"))
-        .filter(|word| *word == "Php" || !word.chars().any(char::is_lowercase))
-        .map(|word| if word == "US$" { "USD" } else { word })
-        .filter_map(|word| normalize_currency(word).ok());
-    let signs = CURRENCY_SIGNS
-        .iter()
-        .filter(|(sign, _)| printed.contains(*sign))
-        .map(|(_, code)| code.to_string());
-    let named: HashSet<String> = words.chain(signs).collect();
-    let mut named = named.into_iter();
-    let code = named.next().filter(|_| named.next().is_none())?;
+    if printed == "US$" {
+        return Some("USD".to_string());
+    }
+    let own_sign = |code: &str| {
+        CURRENCY_SIGNS
+            .iter()
+            .find(|(_, own)| *own == code)
+            .map(|(sign, _)| *sign)
+    };
+    if let Some((_, code)) = CURRENCY_SIGNS.iter().find(|(sign, _)| printed == sign.to_string()) {
+        return Some(code.to_string());
+    }
 
-    // Beside a currency that has its own sign, one of these is a second currency.
-    let other_sign = printed.contains(['$', '£', '¥']) && CURRENCY_SIGNS.iter().any(|(_, own)| *own == code);
-    (!other_sign).then_some(code)
+    let (word, rest) = printed.split_at_checked(3)?;
+    let code = normalize_currency(word)
+        .ok()
+        .filter(|code| word == code || word == "Php")?;
+    let rest = rest.trim();
+    // "ALL ACCOUNTS" starts with a code too, but goes on with a word.
+    let describes_code = rest.starts_with(|c: char| !c.is_alphanumeric())
+        && rest.chars().all(|c| {
+            c.is_alphabetic() || " ()-–".contains(c) || Some(c) == own_sign(&code) || (c == '$' && code == "USD")
+        })
+        && !rest
+            .split(|c: char| !c.is_alphabetic())
+            .any(|word| normalize_currency(word).is_ok() || word.eq_ignore_ascii_case("and"));
+    describes_code.then_some(code)
 }
 
 fn merge_header(pages: &[PageInput]) -> (AccountInfo, Balances, Option<(Date, Date)>) {
