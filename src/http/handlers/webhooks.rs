@@ -12,7 +12,7 @@ use crate::http::handlers::workspaces::current_workspace;
 use crate::models::{User, WorkspaceMember, WorkspacePolicy};
 use crate::tenancy::with_workspace_context;
 use crate::webhooks::{
-    CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookEndpointView, WebhookService,
+    ApiTokenLifetime, CreateWebhookEndpointInput, DEFAULT_REPLAY_WINDOW_SECS, WebhookEndpointView, WebhookService,
     WorkspaceApiTokenService, WorkspaceApiTokenView, canonicalize_api_token_scopes, verify_signature,
 };
 
@@ -56,6 +56,8 @@ struct CreateApiTokenPayload {
     name: String,
     #[serde(default)]
     scopes: Vec<String>,
+    #[serde(default)]
+    expires_in: ApiTokenLifetime,
 }
 
 #[derive(Deserialize)]
@@ -328,7 +330,8 @@ pub async fn tokens_store(auth: Auth<User>, request: Request) -> laravel::Result
 
     let res = with_workspace_context(ws_id, Some(actor_id), role, async move |_ctx| {
         WorkspaceMember::hold_role(ws_id, actor_id, role).await?;
-        let created = WorkspaceApiTokenService::create(ws_id, actor_id, &payload.name, scopes).await?;
+        let created =
+            WorkspaceApiTokenService::create(ws_id, actor_id, &payload.name, scopes, payload.expires_in).await?;
         log_token(actor_id, "api_token.created", &created.token).await?;
         Ok(created)
     })

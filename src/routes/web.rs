@@ -107,7 +107,8 @@ pub fn routes(route: &mut Router) {
                 .middleware(require_verified_email);
             route
                 .post("/workspaces", workspaces::store)
-                .middleware(require_verified_email);
+                .middleware(require_verified_email)
+                .middleware(Throttle::per_hour(20).bucket("workspaces"));
         });
 
     route

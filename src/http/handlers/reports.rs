@@ -2,6 +2,7 @@ use laravel::auth::{Auth, Authorizable};
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::inertia::{Inertia, props};
 use laravel::prelude::{Params, Query};
+use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
@@ -344,10 +345,16 @@ pub async fn api_tax_summary(
         laravel::abort!(401, "Bearer API token required");
     };
 
-    let Some(ws_id) = WorkspaceApiTokenService::authenticate_for_workspace(&workspace, bearer, "tax:read").await?
-    else {
-        laravel::abort!(401, "Invalid or revoked workspace API token");
+    let token = match WorkspaceApiTokenService::authenticate_for_workspace(&workspace, bearer, "tax:read").await? {
+        Ok(token) => token,
+        Err(reason) => {
+            let network = format!("api-token-refused:{}", request.ip_network());
+            rate_limit::attempt(&network, Limit::per_minute(20)).await??;
+            laravel::abort!(401, "{reason}");
+        }
     };
+    rate_limit::attempt(&format!("api-token:{}", token.id), Limit::per_minute(60)).await??;
+    let ws_id = token.workspace_id;
 
     let given = |value: Option<String>| value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let (Some(from), Some(to)) = (

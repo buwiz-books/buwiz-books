@@ -5,7 +5,7 @@ use app::accounting::{
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
-use app::webhooks::WorkspaceApiTokenService;
+use app::webhooks::{ApiTokenLifetime, WorkspaceApiTokenService};
 use laravel::db;
 use laravel::hash;
 use laravel::numeric::Decimal;
@@ -458,7 +458,14 @@ async fn income_without_tax_labels_is_listed_and_stops_the_export(app: Applicati
             )
             .await?;
         }
-        WorkspaceApiTokenService::create(ws_id, user_id, "buwiz-forms", vec!["tax:read".into()]).await
+        WorkspaceApiTokenService::create(
+            ws_id,
+            user_id,
+            "buwiz-forms",
+            vec!["tax:read".into()],
+            ApiTokenLifetime::default(),
+        )
+        .await
     })
     .await?;
 

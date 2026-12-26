@@ -1635,7 +1635,7 @@ async fn reviewer_probe_case_canonical_financial_unique_key_signoff_fails_closed
 async fn ordinary_party_creation_waits_for_reference_creation_lock(_app: Application) -> laravel::Result<()> {
     let (external_app, external_database) = external_test_app().await?;
     let fixture_app = external_app.clone();
-    let slug = format!("party-lock-{}", str::uuid().simple());
+    let slug = format!("party-lock-{}", &str::uuid().simple().to_string()[..12]);
     let (slug, workspace_id, user) = external_app
         .scope(async move || {
             let (workspace_id, user) = workspace(&fixture_app, &slug).await;
@@ -1679,7 +1679,7 @@ async fn ordinary_party_creation_waits_for_reference_creation_lock(_app: Applica
 async fn reference_data_party_application_waits_for_reference_creation_lock(_app: Application) -> laravel::Result<()> {
     let (external_app, external_database) = external_test_app().await?;
     let fixture_app = external_app.clone();
-    let slug = format!("migration-party-lock-{}", str::uuid().simple());
+    let slug = format!("migration-party-lock-{}", &str::uuid().simple().to_string()[..12]);
     let (workspace_id, batch_id, user) = external_app
         .scope(async move || {
             let (workspace_id, user) = workspace(&fixture_app, &slug).await;

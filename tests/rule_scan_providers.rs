@@ -212,7 +212,12 @@ fn app_without_a_cache_table() -> Application {
 
 #[laravel::test(app = app_without_a_cache_table)]
 async fn a_scan_keeps_its_result_when_the_ai_requests_cannot_be_counted(app: Application) -> laravel::Result<()> {
+    // The limit for new businesses is counted in the cache too, so the table is missing only after that.
+    db::query!("CREATE TABLE missing_cache (LIKE cache INCLUDING ALL)")
+        .statement()
+        .await?;
     let (owner, ws_id) = open_workspace(&app, "scan-uncounted").await?;
+    db::query!("DROP TABLE missing_cache").statement().await?;
     let item_id = stage_line(&app, &owner, ws_id, "scan-uncounted").await?;
     let http = client::fake().prevent_stray_requests();
     let scan = async |explain: bool| {

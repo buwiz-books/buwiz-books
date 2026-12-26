@@ -12,7 +12,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
 }
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -24,13 +24,22 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 100 && (64..=127).contains(&b))
         // Cloud metadata / link-local 169.254.0.0/16
         || (a == 169 && b == 254)
+        // IETF protocol assignments 192.0.0.0/24
+        || (a == 192 && b == 0 && c == 0)
+        // Network tests 198.18.0.0/15
+        || (a == 198 && (18..=19).contains(&b))
+        // Reserved 240.0.0.0/4
+        || a >= 240
 }
 
 fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return is_blocked_ipv4(mapped);
+    let segments = ip.segments();
+    // An IPv4 address inside an IPv6 one: compatible ::/96, mapped ::ffff:0:0/96 and translated ::ffff:0:0:0/96.
+    if let [0, 0, 0, 0, 0, 0 | 0xffff, ..] | [0, 0, 0, 0, 0xffff, 0, ..] = segments {
+        let [.., a, b, c, d] = ip.octets();
+        return is_blocked_ipv4(Ipv4Addr::new(a, b, c, d));
     }
-    let seg0 = ip.segments()[0];
+    let seg0 = segments[0];
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
@@ -38,6 +47,12 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         || (seg0 & 0xfe00) == 0xfc00
         // Link-local fe80::/10
         || (seg0 & 0xffc0) == 0xfe80
+        // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+        || matches!(segments, [0x64, 0xff9b, 0, 0, 0, 0, ..] | [0x64, 0xff9b, 1, ..])
+        // Teredo 2001::/32
+        || (seg0 == 0x2001 && segments[1] == 0)
+        // 6to4 2002::/16
+        || seg0 == 0x2002
 }
 
 #[derive(Debug, Clone)]
@@ -53,59 +68,35 @@ pub struct ParsedOutboundUrl {
 /// cloud metadata, and local hostnames).
 pub fn validate_outbound_url(raw_url: &str, allow_local_dev: bool) -> laravel::Result<ParsedOutboundUrl> {
     let url = raw_url.trim();
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| laravel::Error::msg("URL must include scheme (https://)"))?;
-
-    let scheme_lower = scheme.to_ascii_lowercase();
-    let default_port = match scheme_lower.as_str() {
-        "https" => 443u16,
-        "http" if allow_local_dev => 80u16,
+    if !url.contains("://") {
+        return Err(laravel::Error::msg("URL must include scheme (https://)"));
+    }
+    // The HTTP client parses the URL the same way, so the host checked here is the host it connects to.
+    let parsed = reqwest::Url::parse(url).map_err(|err| laravel::Error::msg(format!("Invalid URL: {err}")))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" if allow_local_dev => {}
         "http" => return Err(laravel::Error::msg("URL must use https://")),
         other => return Err(laravel::Error::msg(format!("Unsupported URL scheme '{other}'"))),
-    };
-
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err(laravel::Error::msg("Invalid URL authority"));
     }
-
-    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-        let (ipv6_host, after) = bracketed
-            .split_once(']')
-            .ok_or_else(|| laravel::Error::msg("Invalid IPv6 host in URL"))?;
-        let port = if let Some(p) = after.strip_prefix(':') {
-            p.parse::<u16>()
-                .map_err(|_| laravel::Error::msg("Invalid port in URL"))?
-        } else if after.is_empty() {
-            default_port
-        } else {
-            return Err(laravel::Error::msg("Invalid authority in URL"));
-        };
-        (ipv6_host.to_string(), port)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        let port = p
-            .parse::<u16>()
-            .map_err(|_| laravel::Error::msg("Invalid port in URL"))?;
-        (h.to_string(), port)
-    } else {
-        (authority.to_string(), default_port)
-    };
-
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower.is_empty() {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(laravel::Error::msg("URL must not contain a user name or password"));
+    }
+    let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) else {
         return Err(laravel::Error::msg("URL host cannot be empty"));
-    }
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
 
     if !allow_local_dev {
-        if host_lower == "localhost"
-            || host_lower.ends_with(".localhost")
-            || host_lower.ends_with(".local")
-            || host_lower.ends_with(".internal")
+        let name = host.trim_end_matches('.');
+        if name == "localhost"
+            || name.ends_with(".localhost")
+            || name.ends_with(".local")
+            || name.ends_with(".internal")
         {
             return Err(laravel::Error::msg(format!("Host '{host}' is blocked by SSRF policy")));
         }
-        if let Ok(ip) = host_lower.parse::<IpAddr>()
+        if let Ok(ip) = host.parse::<IpAddr>()
             && is_blocked_ip(ip)
         {
             return Err(laravel::Error::msg(format!("IP '{ip}' is blocked by SSRF policy")));
@@ -114,7 +105,7 @@ pub fn validate_outbound_url(raw_url: &str, allow_local_dev: bool) -> laravel::R
 
     Ok(ParsedOutboundUrl {
         normalized: url.to_string(),
-        host: host_lower,
+        host: host.to_string(),
         port,
         addrs: Vec::new(),
     })

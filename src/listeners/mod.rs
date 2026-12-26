@@ -7,7 +7,9 @@ use crate::events::{
 };
 use crate::webhooks::WebhookService;
 
-#[listener]
+// These run in the transaction of the change, so that a saved change always has its deliveries.
+
+#[listener(at_dispatch)]
 pub async fn webhook_on_journal_posted(event: Event<JournalPosted>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -24,7 +26,7 @@ pub async fn webhook_on_journal_posted(event: Event<JournalPosted>) -> laravel::
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_journal_voided(event: Event<JournalVoided>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -39,7 +41,7 @@ pub async fn webhook_on_journal_voided(event: Event<JournalVoided>) -> laravel::
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_journal_amended(event: Event<JournalAmended>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -55,7 +57,7 @@ pub async fn webhook_on_journal_amended(event: Event<JournalAmended>) -> laravel
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_reconciliation_finalized(event: Event<ReconciliationFinalized>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -72,7 +74,7 @@ pub async fn webhook_on_reconciliation_finalized(event: Event<ReconciliationFina
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_period_closed(event: Event<PeriodClosed>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -86,7 +88,7 @@ pub async fn webhook_on_period_closed(event: Event<PeriodClosed>) -> laravel::Re
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_period_reopened(event: Event<PeriodReopened>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -100,7 +102,7 @@ pub async fn webhook_on_period_reopened(event: Event<PeriodReopened>) -> laravel
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_reconciliation_updated(event: Event<ReconciliationUpdated>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -116,7 +118,7 @@ pub async fn webhook_on_reconciliation_updated(event: Event<ReconciliationUpdate
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_account_updated(event: Event<AccountUpdated>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -131,7 +133,7 @@ pub async fn webhook_on_account_updated(event: Event<AccountUpdated>) -> laravel
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_category_mapping_updated(event: Event<CategoryMappingUpdated>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,
@@ -148,7 +150,7 @@ pub async fn webhook_on_category_mapping_updated(event: Event<CategoryMappingUpd
     Ok(())
 }
 
-#[listener]
+#[listener(at_dispatch)]
 pub async fn webhook_on_member_updated(event: Event<MemberUpdated>) -> laravel::Result<()> {
     WebhookService::enqueue_for_event(
         event.workspace_id,

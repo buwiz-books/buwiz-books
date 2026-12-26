@@ -236,7 +236,7 @@ async fn external_test_app() -> laravel::Result<Application> {
 
 async fn external_fixture(app: &Application, slug: &str, row_count: usize) -> laravel::Result<BankExternalFixture> {
     let fixture_app = app.clone();
-    let slug_owned = format!("{slug}-{}", str::uuid().simple());
+    let slug_owned = format!("{slug}-{}", &str::uuid().simple().to_string()[..12]);
     app.scope(async move || {
         let (ws, user) = workspace(&fixture_app, &slug_owned).await;
         let user_id = user.id as i64;

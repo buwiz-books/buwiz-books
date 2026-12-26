@@ -22,7 +22,7 @@ import {
     Users,
     Webhook,
 } from 'lucide-react';
-import { EndingTokensAndWebhooks, accessThatEnds, endsAnything } from '@/components/settings/AccessThatEnds';
+import { EndingTokensAndWebhooks, accessThatEnds, endsAnything, hasEnded } from '@/components/settings/AccessThatEnds';
 import { AiSettingsTab } from '@/components/settings/AiSettingsTab';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { todayInTimezone } from '@/components/transactions/helpers';
@@ -89,6 +89,11 @@ const EMPTY_MAPPINGS: CategoryMappingItem[] = [];
 const EMPTY_ACCOUNTS: AccountOptionSummary[] = [];
 const EMPTY_WEBHOOKS: WebhookEndpointItem[] = [];
 const EMPTY_API_TOKENS: WorkspaceApiTokenItem[] = [];
+const TOKEN_LIFETIMES = [
+    { value: '90_days', label: '90 days' },
+    { value: '1_year', label: '1 year' },
+    { value: 'never', label: 'No end' },
+];
 const EMPTY_DELIVERIES_MAP: Record<string, WebhookDeliveryItem[]> = {};
 
 function webhookSecretPreview(hook: WebhookEndpointItem): string | null {
@@ -141,6 +146,7 @@ export default function WorkspaceSettings({
     const [tokenList, setTokenList] = useState<WorkspaceApiTokenItem[]>(apiTokens);
     const [tokenModalOpen, setTokenModalOpen] = useState(false);
     const [tokenName, setTokenName] = useState('');
+    const [tokenLifetime, setTokenLifetime] = useState('1_year');
     const [tokenBusy, setTokenBusy] = useState(false);
     const [newlyCreatedToken, setNewlyCreatedToken] = useState<{ name: string; plaintext: string } | null>(null);
     const [tokenToRevoke, setTokenToRevoke] = useState<WorkspaceApiTokenItem | null>(null);
@@ -568,6 +574,7 @@ export default function WorkspaceSettings({
                 body: JSON.stringify({
                     name: tokenName.trim(),
                     scopes: ['tax:read'],
+                    expires_in: tokenLifetime,
                 }),
             });
             const data = await readMachineJson<{ token?: WorkspaceApiTokenItem; plaintext_token?: string }>(res);
@@ -578,6 +585,7 @@ export default function WorkspaceSettings({
                 setNewlyCreatedToken({ name: tokenName.trim(), plaintext: data.plaintext_token });
             }
             setTokenName('');
+            setTokenLifetime('1_year');
             setTokenModalOpen(false);
             showToast('API token created — copy it now', { icon: 'success' });
         } catch (error) {
@@ -614,7 +622,7 @@ export default function WorkspaceSettings({
         }
     };
 
-    const activeTokenCount = useMemo(() => tokenList.filter((t) => !t.revoked_at).length, [tokenList]);
+    const activeTokenCount = useMemo(() => tokenList.filter((t) => !t.revoked_at && !hasEnded(t)).length, [tokenList]);
 
     const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings; count?: number }> = [
         { id: 'general', label: 'General', icon: Settings },
@@ -1538,6 +1546,7 @@ export default function WorkspaceSettings({
                                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                                     {tokenList.map((tok) => {
                                         const isRevoked = Boolean(tok.revoked_at);
+                                        const isOver = isRevoked || hasEnded(tok);
                                         return (
                                             <div
                                                 key={tok.id}
@@ -1553,12 +1562,12 @@ export default function WorkspaceSettings({
                                                         </code>
                                                         <span
                                                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                                                isRevoked
+                                                                isOver
                                                                     ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                                                                     : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                                             }`}
                                                         >
-                                                            {isRevoked ? 'Revoked' : 'Active'}
+                                                            {isRevoked ? 'Revoked' : isOver ? 'Ended' : 'Active'}
                                                         </span>
                                                     </div>
                                                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -1577,9 +1586,17 @@ export default function WorkspaceSettings({
                                                         {tok.last_used_at && (
                                                             <span>· Last used {tok.last_used_at.slice(0, 10)}</span>
                                                         )}
+                                                        {!isRevoked && (
+                                                            <span>
+                                                                ·{' '}
+                                                                {tok.expires_at
+                                                                    ? `Last day ${tok.expires_at.slice(0, 10)}`
+                                                                    : 'No end'}
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 </div>
-                                                {!isRevoked && (
+                                                {!isOver && (
                                                     <button
                                                         type="button"
                                                         onClick={() => setTokenToRevoke(tok)}
@@ -1889,6 +1906,21 @@ export default function WorkspaceSettings({
                             onChange={(e) => setTokenName(e.target.value)}
                             placeholder="e.g. buwiz-forms Desktop (Finance)"
                             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                    </div>
+                    <div>
+                        <label
+                            htmlFor="api-token-lifetime"
+                            className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                            Works for
+                        </label>
+                        <Combobox
+                            id="api-token-lifetime"
+                            options={TOKEN_LIFETIMES}
+                            value={tokenLifetime}
+                            ariaLabel="Works for"
+                            onChange={setTokenLifetime}
                         />
                     </div>
                     <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">

@@ -215,6 +215,10 @@ impl DeliverWebhookJob {
     }
 }
 
+pub async fn queue_waiting_deliveries_task() -> laravel::Result<()> {
+    WebhookService::queue_waiting_deliveries().await.map(|_| ())
+}
+
 #[derive(Debug, Clone, Queueable)]
 pub struct ProcessInboundWebhookJob {
     pub inbound_event_id: Uuid,

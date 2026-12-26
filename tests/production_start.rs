@@ -17,31 +17,7 @@ use serde_json::Value;
 
 #[path = "support/external_database.rs"]
 mod external_database;
-use external_database::raw_postgres as raw;
-
-/// The README's `CREATE ROLE` and `GRANT` statements for `role`, for a login with another name and password.
-fn documented_login_sql(role: &str, login: &str, password: &str) -> laravel::Result<String> {
-    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))?;
-    let start = readme
-        .find(&format!("CREATE ROLE {role}"))
-        .ok_or_else(|| laravel::Error::msg(format!("README does not create the {role} login")))?;
-    let sql = &readme[start..];
-    Ok(sql[..sql.find("```").unwrap()]
-        .replace(role, login)
-        .replace("<strong-password>", password))
-}
-
-/// Creates the README's logins, named with `suffix`, and returns the values of `DATABASE_URL` and `ADMIN_DATABASE_URL`.
-async fn create_documented_logins(suffix: &str, superuser_url: &str) -> laravel::Result<(String, String)> {
-    let (_, host_and_database) = superuser_url.rsplit_once('@').unwrap();
-    let (login, admin) = (format!("books_app_{suffix}"), format!("books_admin_{suffix}"));
-    external_database::admin_execute(documented_login_sql("books_app", &login, "local-test")?).await?;
-    external_database::admin_execute(documented_login_sql("books_admin", &admin, "local-test")?).await?;
-    Ok((
-        format!("postgres://{login}:local-test@{host_and_database}"),
-        format!("postgres://{admin}:local-test@{host_and_database}"),
-    ))
-}
+use external_database::{create_documented_logins, drop_documented_logins, raw_postgres as raw};
 
 /// The README's code for a migration login that isn't a superuser, from `first_words` on. It names the login
 /// `<migrator>`.
@@ -52,10 +28,6 @@ fn documented_migrator_sql(first_words: &str) -> laravel::Result<String> {
         .ok_or_else(|| laravel::Error::msg(format!("README does not say {first_words}")))?;
     let sql = &readme[start..];
     Ok(sql[..sql.find('`').unwrap()].to_string())
-}
-
-async fn drop_documented_logins(suffix: &str) -> laravel::Result<()> {
-    external_database::admin_execute(format!("DROP ROLE IF EXISTS books_app_{suffix}, books_admin_{suffix}")).await
 }
 
 /// Runs the built app in production, and stops it if it is still running after a minute.

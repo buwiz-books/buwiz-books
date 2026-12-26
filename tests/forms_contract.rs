@@ -4,7 +4,7 @@ use app::accounting::{
 };
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
-use app::webhooks::WorkspaceApiTokenService;
+use app::webhooks::{ApiTokenLifetime, WorkspaceApiTokenService};
 use laravel::db;
 use laravel::hash;
 use laravel::numeric::Decimal;
@@ -65,7 +65,14 @@ async fn books() -> laravel::Result<Books> {
         post(ws_id, user_id, "10200", "40100", "1000.50").await?;
         post(ws_id, user_id, "10200", "40200", "300.25").await?;
         post(ws_id, user_id, "12100", "10200", "20").await?;
-        WorkspaceApiTokenService::create(ws_id, user_id, "buwiz-forms", vec!["tax:read".into()]).await
+        WorkspaceApiTokenService::create(
+            ws_id,
+            user_id,
+            "buwiz-forms",
+            vec!["tax:read".into()],
+            ApiTokenLifetime::default(),
+        )
+        .await
     })
     .await?
     .plaintext_token;

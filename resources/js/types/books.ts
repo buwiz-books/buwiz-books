@@ -1593,6 +1593,7 @@ export interface WorkspaceApiTokenItem {
     token_last4: string;
     scopes: string[];
     last_used_at?: string | null;
+    expires_at?: string | null;
     revoked_at?: string | null;
     created_by?: string | null;
     created_by_name?: string | null;

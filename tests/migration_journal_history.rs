@@ -2651,7 +2651,7 @@ async fn journal_mutation_serializes_with_cutover_freeze_authority_transition(
     let (external_app, external_database) = external_journal_history_app().await?;
     let result = async {
         let fixture_app = external_app.clone();
-        let slug = format!("cutover-freeze-race-{}", str::uuid().simple());
+        let slug = format!("cutover-freeze-race-{}", &str::uuid().simple().to_string()[..12]);
         let (workspace_id, actor_user_id, migration_journal_id) = external_app
             .scope(async move || {
                 let (workspace_id, user, batch_id) =
@@ -2738,7 +2738,7 @@ async fn journal_mutation_locks_workspace_before_journal_row(_app: Application) 
     let (external_app, external_database) = external_journal_history_app().await?;
     let result = async {
         let fixture_app = external_app.clone();
-        let slug = format!("workspace-journal-lock-order-{}", str::uuid().simple());
+        let slug = format!("workspace-journal-lock-order-{}", &str::uuid().simple().to_string()[..12]);
         let (workspace_id, actor_user_id, migration_journal_id) = external_app
             .scope(async move || {
                 let (workspace_id, user, batch_id) =
