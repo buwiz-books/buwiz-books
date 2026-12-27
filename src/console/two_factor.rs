@@ -1,6 +1,10 @@
 use laravel::console::{Console, command};
 use laravel::db;
 
+use crate::http::handlers::two_factor::tell_owner;
+use crate::mail::TwoFactorChange;
+use crate::models::User;
+
 /// Turn off two-factor sign-in for someone who lost their phone and their recovery codes.
 #[command("two-factor:reset")]
 pub async fn reset(
@@ -24,6 +28,9 @@ pub async fn reset(
     db::query!("DELETE FROM sessions WHERE user_id = {user_id}")
         .delete()
         .await?;
+    if let Some(user) = User::find(user_id as u64).await? {
+        tell_owner(&user, TwoFactorChange::TurnedOff).await;
+    }
     console.success(format!(
         "Two-factor sign-in is off for {email}, and the account is signed out everywhere."
     ));

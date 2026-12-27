@@ -297,6 +297,12 @@ async fn it_can_be_turned_off_by_its_owner_or_by_the_operator(app: Application) 
     app.command(&format!("two-factor:reset {}", user.email))
         .await
         .assert_successful();
+    assert!(
+        mail.queued::<TwoFactorChangedMailable>()
+            .last()
+            .unwrap()
+            .has_to(&user.email)
+    );
     give_password(&app, &user)
         .await
         .assert_redirect_to("/workspaces/create");
@@ -361,6 +367,45 @@ async fn codes_refused_within_a_minute_do_not_use_up_the_hour(app: Application) 
     post(&app, Some(&asked), CHALLENGE, code)
         .await
         .assert_redirect_to("/workspaces/create");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_stranger_cannot_use_up_the_minute_of_a_known_browser(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let (user, credentials) = enrolled().await?;
+    let asked = give_password(&app, &user).await;
+    let code = json!({ "code": credentials.recovery_codes()[0].to_string() });
+    let known = post(&app, Some(&asked), CHALLENGE, code).await;
+    app.post("/auth/logout")
+        .with_cookies_from(&known)
+        .json(json!({}))
+        .await
+        .assert_ok();
+
+    let stranger = give_password(&app, &user).await;
+    for _ in 0..10 {
+        app.travel(15.seconds());
+        post(&app, Some(&stranger), CHALLENGE, json!({ "code": "no code" }))
+            .await
+            .assert_invalid(&["code"]);
+    }
+    app.travel(1.minutes());
+    for _ in 0..6 {
+        post(&app, Some(&stranger), CHALLENGE, json!({ "code": "no code" }))
+            .await
+            .assert_status(429);
+    }
+
+    let body = json!({ "email": user.email, "password": "password" });
+    let asked = post(&app, Some(&known), "/login", body).await;
+    // The answer sets only the cookies that changed.
+    app.post(CHALLENGE)
+        .with_cookies_from(&known)
+        .with_cookies_from(&asked)
+        .json(json!({ "code": credentials.current_code() }))
+        .await
+        .assert_ok();
     Ok(())
 }
 

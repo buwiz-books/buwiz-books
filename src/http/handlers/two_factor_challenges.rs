@@ -32,8 +32,10 @@ pub async fn store(two_factor: TwoFactor<User>, input: ValidRequest<ChallengeInp
         Some(user) => {
             // The framework refuses a sixth code in a minute unread, so that one must not count for the hour.
             let minute = format!("two-factor-codes:minute:{}", user.id);
-            rate_limit::attempt(&minute, Limit::per_minute(5)).await??;
+            rate_limit::check(&minute, Limit::per_minute(5)).await??;
             let limit = AccountLimit::count(AccountAction::TryTwoFactorCode, &user.email, request).await?;
+            // All browsers share the minute, so a try that the hour refuses must not take a place in it.
+            rate_limit::attempt(&minute, Limit::per_minute(5)).await??;
             Some((minute, limit))
         }
         None => None,
