@@ -53,6 +53,21 @@ impl Mailable for PasswordLinkMailable {
     }
 }
 
+/// Tells the owner when somebody else who knows the password turns it on.
+#[derive(Debug, Clone)]
+pub struct TwoFactorEnabledMailable;
+
+impl Mailable for TwoFactorEnabledMailable {
+    fn build(&self) -> laravel::Result<Message> {
+        Ok(Message::new()
+            .subject("Two-factor sign-in is on for Books")
+            .text(
+                "Signing in to your Books account now also asks for a code from an authenticator app. Your other devices are signed out.\n\nIf you didn't turn this on, somebody else knows your password. Ask the people who run Books for you to turn it off, and then set a new password.",
+            )
+            .tag("category", "auth_two_factor_enabled"))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkspaceInvitationMailable {
     pub workspace_name: String,

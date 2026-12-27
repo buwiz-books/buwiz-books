@@ -1,7 +1,7 @@
-use app::mail::{EmailOtpMailable, PasswordLinkMailable};
+use app::mail::{EmailOtpMailable, PasswordLinkMailable, TwoFactorEnabledMailable};
 use app::models::User;
 use laravel::auth::TwoFactorCredentials;
-use laravel::mail;
+use laravel::mail::{self, MailFake};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -50,8 +50,31 @@ async fn is_signed_in(app: &Application, browser: &TestResponse) -> bool {
         == 200
 }
 
+/// What the page of a new password link sends.
+async fn new_password(app: &Application, mail: &MailFake, user: &User) -> Value {
+    app.post("/forgot-password")
+        .json(json!({ "email": user.email }))
+        .await
+        .assert_ok();
+    let url = mail
+        .queued::<PasswordLinkMailable>()
+        .last()
+        .expect("an email")
+        .mailable()
+        .url
+        .clone();
+    let token = url.rsplit('/').next().unwrap().split('?').next().unwrap();
+    json!({
+        "token": token,
+        "email": user.email,
+        "password": "a-new-password",
+        "password_confirmation": "a-new-password",
+    })
+}
+
 #[laravel::test]
 async fn an_app_is_paired_with_its_first_code(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
     let user = User::factory().create().await?;
     let elsewhere = give_password(&app, &user).await;
 
@@ -94,7 +117,12 @@ async fn an_app_is_paired_with_its_first_code(app: Application) -> laravel::Resu
     confirm("no code".into()).await.assert_invalid(&["code"]);
     assert!(!User::find_or_fail(user.id).await?.has_two_factor());
 
-    confirm(setup.two_factor_code()).await.assert_redirect_to(PAGE);
+    assert!(mail.queued::<TwoFactorEnabledMailable>().is_empty());
+
+    let code = setup.two_factor_code();
+    let as_the_app_shows_it = format!("{} {}", &code[..3], &code[3..]);
+    confirm(as_the_app_shows_it).await.assert_redirect_to(PAGE);
+    assert!(mail.queued::<TwoFactorEnabledMailable>()[0].has_to(&user.email));
     let user = User::find_or_fail(user.id).await?;
     assert_eq!(user.two_factor.as_ref().expect("credentials").recovery_codes().len(), 8);
     assert!(!is_signed_in(&app, &elsewhere).await);
@@ -143,23 +171,8 @@ async fn a_password_an_email_code_and_a_password_link_all_ask_for_the_second_cod
     )
     .await;
 
-    app.post("/forgot-password")
-        .json(json!({ "email": user.email }))
-        .await
-        .assert_ok();
-    let url = mail
-        .queued::<PasswordLinkMailable>()
-        .last()
-        .expect("an email")
-        .mailable()
-        .url
-        .clone();
-    let token = url.rsplit('/').next().unwrap().split('?').next().unwrap().to_string();
-    let new_password = json!({
-        "token": token, "email": user.email,
-        "password": "a-new-password", "password_confirmation": "a-new-password",
-    });
-    let by_link = post(&app, None, "/reset-password", new_password).await;
+    let body = new_password(&app, &mail, &user).await;
+    let by_link = post(&app, None, "/reset-password", body).await;
 
     for browser in [&by_password, &by_email, &by_link] {
         browser.assert_redirect_to(CHALLENGE);
@@ -283,5 +296,45 @@ async fn it_can_be_turned_off_by_its_owner_or_by_the_operator(app: Application) 
     app.command(&format!("two-factor:reset {}", user.email))
         .await
         .assert_failed();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_password_keeps_a_known_browser_apart_from_the_tries_of_strangers(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_time();
+    let (user, credentials) = enrolled().await?;
+    let asked = give_password(&app, &user).await;
+    let known = post(
+        &app,
+        Some(&asked),
+        CHALLENGE,
+        json!({ "code": credentials.current_code() }),
+    )
+    .await;
+    app.post("/auth/logout")
+        .with_cookies_from(&known)
+        .json(json!({}))
+        .await
+        .assert_ok();
+
+    let stranger = give_password(&app, &user).await;
+    for _ in 0..10 {
+        app.travel(15.seconds());
+        post(&app, Some(&stranger), CHALLENGE, json!({ "code": "no code" }))
+            .await
+            .assert_invalid(&["code"]);
+    }
+    app.travel(1.minutes());
+
+    for (browser, answer) in [(Some(&known), 303), (None, 429)] {
+        let body = new_password(&app, &mail, &user).await;
+        let saved = post(&app, browser, "/reset-password", body).await;
+        saved.assert_redirect_to(CHALLENGE);
+        let code = json!({ "code": credentials.current_code() });
+        post(&app, Some(&saved), CHALLENGE, code).await.assert_status(answer);
+    }
     Ok(())
 }

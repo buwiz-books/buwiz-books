@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::auth::{see_other, signed_in};
+use crate::http::handlers::two_factor::without_spaces;
 use crate::models::User;
 
 #[derive(Deserialize, Validate)]
@@ -30,7 +31,7 @@ pub async fn store(two_factor: TwoFactor<User>, input: ValidRequest<ChallengeInp
         Some(user) => Some(AccountLimit::count(AccountAction::TryTwoFactorCode, &user.email, request).await?),
         None => None,
     };
-    let user = two_factor.challenge(&input.code).await?;
+    let user = two_factor.challenge(&without_spaces(&input.code)).await?;
     if let Some(limit) = limit {
         limit.clear().await?;
     }

@@ -307,7 +307,7 @@ async fn end_to_end_inertia_smoke_register_workspace_post_and_reports(app: Appli
 
     let user = db::query!(
         "UPDATE users SET email_verified_at = now() WHERE email = 'smoke@example.com'
-         RETURNING id, name, email, email_verified_at, password, remember_token, created_at, updated_at"
+         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
     )
     .update_returning_as::<User>()
     .await?

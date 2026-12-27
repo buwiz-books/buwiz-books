@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::account_limit::AccountLimit;
 use crate::http::handlers::auth::signed_in;
 use crate::http::handlers::password_links;
+use crate::http::middleware::{known_mark, renew_known_mark};
 use crate::models::User;
 
 #[laravel::query]
@@ -51,6 +52,7 @@ pub async fn update(
     inertia: Inertia,
     input: ValidRequest<NewPasswordInput>,
 ) -> laravel::Result<Response> {
+    let is_known_browser = known_mark(input.request(), &input.email).await?.is_some();
     let mut user = links.reset(&input.email, &input.token, &input.password).await?;
     if !user.has_verified_email() {
         update!(user {
@@ -59,6 +61,9 @@ pub async fn update(
         .await?;
     }
     AccountLimit::clear_password_tries(&user.email).await?;
+    if is_known_browser {
+        renew_known_mark(input.request(), &user)?;
+    }
 
     // Someone else's "keep me signed in" cookie would sign them in here again after this session.
     if auth.user().await?.is_some_and(|current| current.id != user.id) {
