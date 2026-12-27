@@ -1,4 +1,4 @@
-use app::mail::{EmailOtpMailable, PasswordLinkMailable, TwoFactorEnabledMailable};
+use app::mail::{EmailOtpMailable, PasswordLinkMailable, TwoFactorChange, TwoFactorChangedMailable};
 use app::models::User;
 use laravel::auth::TwoFactorCredentials;
 use laravel::mail::{self, MailFake};
@@ -117,12 +117,12 @@ async fn an_app_is_paired_with_its_first_code(app: Application) -> laravel::Resu
     confirm("no code".into()).await.assert_invalid(&["code"]);
     assert!(!User::find_or_fail(user.id).await?.has_two_factor());
 
-    assert!(mail.queued::<TwoFactorEnabledMailable>().is_empty());
+    assert!(mail.queued::<TwoFactorChangedMailable>().is_empty());
 
     let code = setup.two_factor_code();
     let as_the_app_shows_it = format!("{} {}", &code[..3], &code[3..]);
     confirm(as_the_app_shows_it).await.assert_redirect_to(PAGE);
-    assert!(mail.queued::<TwoFactorEnabledMailable>()[0].has_to(&user.email));
+    assert!(mail.queued::<TwoFactorChangedMailable>()[0].has_to(&user.email));
     let user = User::find_or_fail(user.id).await?;
     assert_eq!(user.two_factor.as_ref().expect("credentials").recovery_codes().len(), 8);
     assert!(!is_signed_in(&app, &elsewhere).await);
@@ -258,6 +258,7 @@ async fn an_expired_challenge_starts_over(app: Application) -> laravel::Result<(
 
 #[laravel::test]
 async fn it_can_be_turned_off_by_its_owner_or_by_the_operator(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
     let (user, credentials) = enrolled().await?;
     let codes = credentials.recovery_codes().to_vec();
     app.delete(PAGE)
@@ -285,11 +286,23 @@ async fn it_can_be_turned_off_by_its_owner_or_by_the_operator(app: Application) 
         .await
         .assert_redirect_to(PAGE);
     assert!(!User::find_or_fail(user.id).await?.has_two_factor());
+    let told: Vec<_> = mail
+        .queued::<TwoFactorChangedMailable>()
+        .iter()
+        .map(|email| email.mailable().change)
+        .collect();
+    assert_eq!(told, [TwoFactorChange::CodesReplaced, TwoFactorChange::TurnedOff]);
 
     let (user, _) = enrolled().await?;
     app.command(&format!("two-factor:reset {}", user.email))
         .await
         .assert_successful();
+    assert!(
+        mail.queued::<TwoFactorChangedMailable>()
+            .last()
+            .unwrap()
+            .has_to(&user.email)
+    );
     give_password(&app, &user)
         .await
         .assert_redirect_to("/workspaces/create");
@@ -336,5 +349,92 @@ async fn a_new_password_keeps_a_known_browser_apart_from_the_tries_of_strangers(
         let code = json!({ "code": credentials.current_code() });
         post(&app, Some(&saved), CHALLENGE, code).await.assert_status(answer);
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn codes_refused_within_a_minute_do_not_use_up_the_hour(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let (user, credentials) = enrolled().await?;
+    let asked = give_password(&app, &user).await;
+    for answer in [302, 302, 302, 302, 302, 429, 429, 429, 429, 429] {
+        post(&app, Some(&asked), CHALLENGE, json!({ "code": "no code" }))
+            .await
+            .assert_status(answer);
+    }
+    app.travel(61.seconds());
+    let code = json!({ "code": credentials.current_code() });
+    post(&app, Some(&asked), CHALLENGE, code)
+        .await
+        .assert_redirect_to("/workspaces/create");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_stranger_cannot_use_up_the_minute_of_a_known_browser(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let (user, credentials) = enrolled().await?;
+    let asked = give_password(&app, &user).await;
+    let code = json!({ "code": credentials.recovery_codes()[0].to_string() });
+    let known = post(&app, Some(&asked), CHALLENGE, code).await;
+    app.post("/auth/logout")
+        .with_cookies_from(&known)
+        .json(json!({}))
+        .await
+        .assert_ok();
+
+    let stranger = give_password(&app, &user).await;
+    for _ in 0..10 {
+        app.travel(15.seconds());
+        post(&app, Some(&stranger), CHALLENGE, json!({ "code": "no code" }))
+            .await
+            .assert_invalid(&["code"]);
+    }
+    app.travel(1.minutes());
+    for _ in 0..6 {
+        post(&app, Some(&stranger), CHALLENGE, json!({ "code": "no code" }))
+            .await
+            .assert_status(429);
+    }
+
+    let body = json!({ "email": user.email, "password": "password" });
+    let asked = post(&app, Some(&known), "/login", body).await;
+    // The answer sets only the cookies that changed.
+    app.post(CHALLENGE)
+        .with_cookies_from(&known)
+        .with_cookies_from(&asked)
+        .json(json!({ "code": credentials.current_code() }))
+        .await
+        .assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn cancelling_an_old_setup_does_not_turn_it_off(app: Application) -> laravel::Result<()> {
+    let (user, _) = enrolled().await?;
+    app.delete(format!("{PAGE}/setup"))
+        .acting_as(&user)
+        .password_confirmed()
+        .await
+        .assert_redirect_to(PAGE);
+    assert!(User::find_or_fail(user.id).await?.has_two_factor());
+
+    let user = User::factory().create().await?;
+    let started = app.post(PAGE).acting_as(&user).password_confirmed().await;
+    let cancelled = app
+        .delete(format!("{PAGE}/setup"))
+        .acting_as(&user)
+        .password_confirmed()
+        .with_cookies_from(&started)
+        .await;
+    cancelled.assert_redirect_to(PAGE);
+    app.get(PAGE)
+        .acting_as(&user)
+        .password_confirmed()
+        .with_cookies_from(&cancelled)
+        .header("X-Inertia", "true")
+        .await
+        .assert_inertia()
+        .equals("setup", Value::Null);
     Ok(())
 }

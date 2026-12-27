@@ -12,7 +12,7 @@ use crate::http::handlers::{
     migration_parallel_run, migration_reference_data, migration_remediation, migration_verification,
     password_confirmations, password_links, passwords, periods, proposals, reconciliation_cancellations,
     reconciliations, recovery_codes, reference, reports, rule_feedback, statement_extractions, statement_proof_pages,
-    transactions, two_factor, two_factor_challenges, webhooks, welcome, workspaces,
+    transactions, two_factor, two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_quickbooks_migration, require_verified_email,
@@ -124,6 +124,7 @@ pub fn routes(route: &mut Router) {
                     route.post("/", two_factor::store);
                     route.patch("/", two_factor::update);
                     route.delete("/", two_factor::destroy);
+                    route.delete("/setup", two_factor_setups::destroy);
                     route.post("/recovery-codes", recovery_codes::store);
                 });
             route.get("/workspaces", workspaces::index);
