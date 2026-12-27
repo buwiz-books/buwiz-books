@@ -53,6 +53,7 @@ pub mod statement_proof_pages;
 pub mod transactions;
 pub mod two_factor;
 pub mod two_factor_challenges;
+pub mod two_factor_setups;
 pub mod webhooks;
 pub mod welcome;
 pub mod workspaces;

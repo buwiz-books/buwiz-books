@@ -2,6 +2,7 @@ use laravel::auth::TwoFactor;
 use laravel::hash::Password;
 use laravel::http::{IntoResponse, Response};
 use laravel::inertia::{Inertia, props};
+use laravel::rate_limit::{self, Limit};
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 
@@ -27,12 +28,19 @@ pub async fn create(two_factor: TwoFactor<User>, inertia: Inertia) -> laravel::R
 
 pub async fn store(two_factor: TwoFactor<User>, input: ValidRequest<ChallengeInput>) -> laravel::Result<Response> {
     let request = input.request();
-    let limit = match two_factor.challenged_user().await? {
-        Some(user) => Some(AccountLimit::count(AccountAction::TryTwoFactorCode, &user.email, request).await?),
+    let limits = match two_factor.challenged_user().await? {
+        Some(user) => {
+            // The framework refuses a sixth code in a minute unread, so that one must not count for the hour.
+            let minute = format!("two-factor-codes:minute:{}", user.id);
+            rate_limit::attempt(&minute, Limit::per_minute(5)).await??;
+            let limit = AccountLimit::count(AccountAction::TryTwoFactorCode, &user.email, request).await?;
+            Some((minute, limit))
+        }
         None => None,
     };
     let user = two_factor.challenge(&without_spaces(&input.code)).await?;
-    if let Some(limit) = limit {
+    if let Some((minute, limit)) = limits {
+        rate_limit::clear(&minute).await?;
         limit.clear().await?;
     }
     AccountLimit::forget_password_tries(&user.email, request).await?;

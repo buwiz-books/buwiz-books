@@ -239,7 +239,7 @@ Run the scheduler every minute from cron, on one server only:
 
 It retries work that a stopped worker left behind, queues webhook deliveries that have no job, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
 
-If someone with two-factor sign-in lost both their phone and their recovery codes, check that the request comes from them, and then turn it off:
+If someone with two-factor sign-in lost both their phone and their recovery codes, check that the request comes from them, and then turn it off. If somebody else turned it on, the owner must set a new password first, or that person can do it again:
 
 ```bash
 ./target/release/books two-factor:reset person@example.com

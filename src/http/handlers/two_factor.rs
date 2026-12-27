@@ -1,4 +1,4 @@
-use laravel::auth::{Authenticated, TwoFactor};
+use laravel::auth::{Authenticated, TwoFactor, TwoFactorAuthenticatable};
 use laravel::hash::Password;
 use laravel::http::{IntoResponse, Redirect, Response};
 use laravel::inertia::{Inertia, props};
@@ -7,7 +7,7 @@ use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::mail::TwoFactorEnabledMailable;
+use crate::mail::{TwoFactorChange, TwoFactorChangedMailable};
 use crate::models::User;
 
 const PAGE: &str = "/account/two-factor";
@@ -52,11 +52,16 @@ pub async fn update(
     input: ValidRequest<FirstCodeInput>,
 ) -> laravel::Result<Redirect> {
     two_factor.confirm(&without_spaces(&input.code)).await?;
-    // It is on by now, so a failed email must not hide the recovery codes.
-    if let Err(error) = mail::to(&user.email).queue(TwoFactorEnabledMailable).await {
+    tell_owner(&user, TwoFactorChange::TurnedOn).await;
+    Ok(Redirect::to(PAGE))
+}
+
+/// The change is saved by now, so a failed email must not look like a failed change.
+pub(crate) async fn tell_owner(user: &User, change: TwoFactorChange) {
+    let email = TwoFactorChangedMailable { change };
+    if let Err(error) = mail::to(&user.email).queue(email).await {
         laravel::report(error);
     }
-    Ok(Redirect::to(PAGE))
 }
 
 /// Many apps show a code as `123 456`.
@@ -64,7 +69,13 @@ pub(crate) fn without_spaces(code: &Password) -> Password {
     code.as_str().split_whitespace().collect::<String>().into()
 }
 
-pub async fn destroy(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    two_factor: TwoFactor<User>,
+) -> laravel::Result<Redirect> {
     two_factor.disable().await?;
+    if user.has_two_factor() {
+        tell_owner(&user, TwoFactorChange::TurnedOff).await;
+    }
     Ok(Redirect::to(PAGE))
 }

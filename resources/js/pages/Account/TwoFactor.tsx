@@ -174,7 +174,12 @@ export default function TwoFactor({ setup, recoveryCodes }: TwoFactorPageProps) 
                     <button type="submit" disabled={form.processing} className={PRIMARY_BUTTON}>
                         {form.processing ? 'Saving...' : 'Turn on'}
                     </button>
-                    <button type="button" disabled={form.processing} onClick={turnOff} className={SECONDARY_BUTTON}>
+                    <button
+                        type="button"
+                        disabled={form.processing}
+                        onClick={() => form.delete(`${PAGE}/setup`, { ...inPlace, onSuccess: () => form.reset() })}
+                        className={SECONDARY_BUTTON}
+                    >
                         Cancel
                     </button>
                     <p className="text-center text-xs text-slate-500 dark:text-slate-400">

@@ -53,18 +53,45 @@ impl Mailable for PasswordLinkMailable {
     }
 }
 
-/// Tells the owner when somebody else who knows the password turns it on.
-#[derive(Debug, Clone)]
-pub struct TwoFactorEnabledMailable;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoFactorChange {
+    TurnedOn,
+    TurnedOff,
+    CodesReplaced,
+}
 
-impl Mailable for TwoFactorEnabledMailable {
+/// Tells the owner, in case somebody else who knows the password changed it.
+#[derive(Debug, Clone)]
+pub struct TwoFactorChangedMailable {
+    pub change: TwoFactorChange,
+}
+
+impl Mailable for TwoFactorChangedMailable {
     fn build(&self) -> laravel::Result<Message> {
+        let (subject, news, help) = match self.change {
+            TwoFactorChange::TurnedOn => (
+                "Two-factor sign-in is on for Books",
+                "Signing in to your Books account now also asks for a code from an authenticator app. Your other devices are signed out.",
+                "Then ask the people who run Books for you to turn two-factor sign-in off.",
+            ),
+            TwoFactorChange::TurnedOff => (
+                "Two-factor sign-in is off for Books",
+                "Signing in to your Books account no longer asks for a code from an authenticator app. Your other devices are signed out.",
+                "Then turn two-factor sign-in on again.",
+            ),
+            TwoFactorChange::CodesReplaced => (
+                "You have new recovery codes for Books",
+                "The recovery codes of your Books account were replaced. The old ones no longer work.",
+                "Then sign in and replace the recovery codes again.",
+            ),
+        };
+        let password_page = format!("{}/forgot-password", laravel::config().app.url);
         Ok(Message::new()
-            .subject("Two-factor sign-in is on for Books")
-            .text(
-                "Signing in to your Books account now also asks for a code from an authenticator app. Your other devices are signed out.\n\nIf you didn't turn this on, somebody else knows your password. Ask the people who run Books for you to turn it off, and then set a new password.",
-            )
-            .tag("category", "auth_two_factor_enabled"))
+            .subject(subject)
+            .text(format!(
+                "{news}\n\nIf this wasn't you, somebody else knows your password. Set a new one right away, which signs them out: {password_page}\n{help}"
+            ))
+            .tag("category", "auth_two_factor_changed"))
     }
 }
 
