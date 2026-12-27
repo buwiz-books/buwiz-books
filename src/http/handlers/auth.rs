@@ -210,7 +210,7 @@ async fn start_page(user_id: i64) -> laravel::Result<String> {
     })
 }
 
-fn see_other(location: impl Into<String>) -> Response {
+pub(crate) fn see_other(location: impl Into<String>) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location.into())]).into_response()
 }
 
@@ -265,6 +265,7 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
 }
 
 pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel::Result<Response> {
+    stash_redirect(input.request(), input.redirect.as_deref());
     let limit = AccountLimit::count(AccountAction::TryPassword, &input.email, input.request()).await?;
     let user = auth
         .attempt(&input.email, &input.password)
@@ -371,7 +372,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     }
 
     let user: Option<User> = db::query!(
-        "SELECT id, name, email, email_verified_at, password, remember_token, created_at, updated_at
+        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at
          FROM users
          WHERE email = {email}"
     )
@@ -391,7 +392,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
                      remember_token = NULL,
                      updated_at = now()
                  WHERE id = {existing_id}
-                 RETURNING id, name, email, email_verified_at, password, remember_token, created_at, updated_at"
+                 RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
             )
             .update_returning_as::<User>()
             .await?
@@ -411,14 +412,15 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
         db::query!(
             "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
              VALUES ({display_name}, {email}, now(), {random_pw}, now(), now())
-             RETURNING id, name, email, email_verified_at, password, remember_token, created_at, updated_at"
+             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
         )
         .insert_returning_as::<User>()
         .await?
         .ok_or_else(|| laravel::Error::msg("Failed to create user via OTP"))?
     };
 
-    auth.login(&user).await?;
+    stash_redirect(input.request(), input.redirect.as_deref());
+    auth.login(&user).with_two_factor().await?;
     signed_in(&user, input.request(), input.redirect.as_deref()).await
 }
 

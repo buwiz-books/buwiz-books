@@ -17,6 +17,14 @@ const TEXTS = {
         limited: (wait: string) => `Too many codes were tried. Try again in ${wait}.`,
         failed: "We couldn't check the code.",
     },
+    confirmPassword: {
+        limited: (wait: string) => `Too many passwords were tried. Try again in ${wait}.`,
+        failed: "We couldn't check your password.",
+    },
+    changeTwoFactor: {
+        limited: (wait: string) => `Too many tries. Try again in ${wait}.`,
+        failed: "We couldn't save the change.",
+    },
     sendLink: {
         limited: (wait: string) =>
             `Too many links were requested. If you got one in the last hour, the newest one still works. Otherwise, try again in ${wait}.`,

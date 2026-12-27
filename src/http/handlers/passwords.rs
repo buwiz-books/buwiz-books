@@ -65,7 +65,7 @@ pub async fn update(
         auth.logout_current_device().await?;
         inertia.clear_history();
     }
-    auth.login(&user).await?;
     inertia.flash("success", "Your new password is saved.");
+    auth.login(&user).with_two_factor().await?;
     signed_in(&user, input.request(), None).await
 }
