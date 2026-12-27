@@ -61,14 +61,14 @@ pub async fn update(
         .await?;
     }
     AccountLimit::clear_password_tries(&user.email).await?;
-    if is_known_browser {
-        renew_known_mark(input.request(), &user)?;
-    }
 
     // Someone else's "keep me signed in" cookie would sign them in here again after this session.
     if auth.user().await?.is_some_and(|current| current.id != user.id) {
         auth.logout_current_device().await?;
         inertia.clear_history();
+    }
+    if is_known_browser {
+        renew_known_mark(input.request(), &user)?;
     }
     inertia.flash("success", "Your new password is saved.");
     auth.login(&user).with_two_factor().await?;
