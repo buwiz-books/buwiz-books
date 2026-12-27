@@ -100,6 +100,26 @@ async fn is_signed_in(app: &Application, browser: &TestResponse) -> bool {
 }
 
 #[laravel::test]
+async fn one_network_can_use_all_ten_tries_of_an_account(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let user = User::factory().create().await?;
+    let wrong = json!({ "email": user.email, "password": "wrong" });
+    for _ in 0..9 {
+        post(&app, 1, None, "/auth/login", &wrong).await.assert_status(422);
+    }
+    post(
+        &app,
+        1,
+        None,
+        "/auth/login",
+        &json!({ "email": user.email, "password": "password" }),
+    )
+    .await
+    .assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
 async fn passwords_are_limited_by_account_whatever_the_network(app: Application) -> laravel::Result<()> {
     app.freeze_time();
     let user = User::factory().create().await?;

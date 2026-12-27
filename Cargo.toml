@@ -10,7 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
-laravel-rust = { version = "0.5", features = ["database-postgres", "reverb", "ses"] }
+laravel-rust = { version = "0.7", features = ["database-postgres", "reverb", "ses"] }
 base64 = "0.22"
 calamine = { version = "0.40", features = ["dates"] }
 caseless = "0.2.2"

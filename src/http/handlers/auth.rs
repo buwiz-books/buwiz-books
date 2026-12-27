@@ -6,6 +6,7 @@ use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode,
 use laravel::inertia::{self, Inertia, props};
 use laravel::model::create;
 use laravel::prelude::Query;
+use laravel::rate_limit::Limit;
 use laravel::str;
 use laravel::validation::{InvalidInput, ValidRequest, Validate};
 use serde::{Deserialize, Serialize};
@@ -268,6 +269,8 @@ pub async fn login(auth: Auth<User>, input: ValidRequest<LoginInput>) -> laravel
     let user = auth
         .attempt(&input.email, &input.password)
         .remember(input.remember)
+        // The route's limit for each network. The framework's default of 5 would refuse tries that `limit` allows.
+        .throttle(Limit::per_minute(10))
         .await?;
     limit.clear().await?;
 
