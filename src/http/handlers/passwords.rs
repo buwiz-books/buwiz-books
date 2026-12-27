@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::account_limit::AccountLimit;
 use crate::http::handlers::auth::signed_in;
 use crate::http::handlers::password_links;
+use crate::http::middleware::{known_mark, renew_known_mark};
 use crate::models::User;
 
 #[laravel::query]
@@ -51,6 +52,7 @@ pub async fn update(
     inertia: Inertia,
     input: ValidRequest<NewPasswordInput>,
 ) -> laravel::Result<Response> {
+    let is_known_browser = known_mark(input.request(), &input.email).await?.is_some();
     let mut user = links.reset(&input.email, &input.token, &input.password).await?;
     if !user.has_verified_email() {
         update!(user {
@@ -65,7 +67,10 @@ pub async fn update(
         auth.logout_current_device().await?;
         inertia.clear_history();
     }
-    auth.login(&user).await?;
+    if is_known_browser {
+        renew_known_mark(input.request(), &user)?;
+    }
     inertia.flash("success", "Your new password is saved.");
+    auth.login(&user).with_two_factor().await?;
     signed_in(&user, input.request(), None).await
 }

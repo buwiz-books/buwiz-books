@@ -1,4 +1,5 @@
 mod benchmark;
+mod two_factor;
 
 use laravel::schedule::{self, Schedule};
 

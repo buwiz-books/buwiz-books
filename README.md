@@ -192,7 +192,7 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | --- | --- |
 | `APP_ENV` | `production` |
 | `APP_DEBUG` | `false` |
-| `APP_KEY` | Unique production key from `key:generate --show` |
+| `APP_KEY` | Unique production key from `key:generate --show`. It also encrypts the keys of two-factor sign-in, so to change it, keep the old one in `APP_PREVIOUS_KEYS` |
 | `APP_URL` | `https://books.example.com`. The links in emails start with it |
 | `DB_CONNECTION` | `postgres` |
 | `DATABASE_URL` | Non-owner `books_app` (`app_runtime`) connection string |
@@ -238,6 +238,12 @@ Run the scheduler every minute from cron, on one server only:
 ```
 
 It retries work that a stopped worker left behind, queues webhook deliveries that have no job, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
+
+If someone with two-factor sign-in lost both their phone and their recovery codes, check that the request comes from them, and then turn it off:
+
+```bash
+./target/release/books two-factor:reset person@example.com
+```
 
 ### 5. Reverse proxy & TLS
 

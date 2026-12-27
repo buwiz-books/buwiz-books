@@ -1,4 +1,4 @@
-use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::auth::{Authenticate, RedirectIfAuthenticated, RequirePassword};
 use laravel::http::middleware::{Throttle, Timeout};
 use laravel::http::{Next, middleware};
 use laravel::prelude::*;
@@ -9,9 +9,10 @@ use crate::http::handlers::{
     ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes, email_verifications,
     ingestion, invitations, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches,
     migration_cutover, migration_imports, migration_initial_commit, migration_journal_history, migration_mappings,
-    migration_parallel_run, migration_reference_data, migration_remediation, migration_verification, password_links,
-    passwords, periods, proposals, reconciliation_cancellations, reconciliations, reference, reports, rule_feedback,
-    statement_extractions, statement_proof_pages, transactions, webhooks, welcome, workspaces,
+    migration_parallel_run, migration_reference_data, migration_remediation, migration_verification,
+    password_confirmations, password_links, passwords, periods, proposals, reconciliation_cancellations,
+    reconciliations, recovery_codes, reference, reports, rule_feedback, statement_extractions, statement_proof_pages,
+    transactions, two_factor, two_factor_challenges, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_quickbooks_migration, require_verified_email,
@@ -37,6 +38,10 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/login/otp/verify", auth::verify_otp)
                 .middleware(throttle_by_network(10, "auth-otp-verify"));
+            route.get("/two-factor-challenge", two_factor_challenges::create);
+            route
+                .post("/two-factor-challenge", two_factor_challenges::store)
+                .middleware(throttle_by_network(10, "auth-two-factor"));
             route.get("/register", auth::show_register);
             route
                 .post("/register", auth::register)
@@ -101,6 +106,26 @@ pub fn routes(route: &mut Router) {
                 .post("/verify-email", email_verifications::store)
                 .middleware(Throttle::per_minute(10).bucket("email-verification"));
             route.post("/verify-email/code", email_verification_codes::store);
+            route.get("/confirm-password", password_confirmations::create);
+            route
+                .post("/confirm-password", password_confirmations::store)
+                .middleware(
+                    Throttle::per_minute(5)
+                        .and(Limit::per_day(30))
+                        .bucket("confirm-password"),
+                );
+            // Without a confirmed address, whoever signed up with it could lock its owner out.
+            route
+                .prefix("/account/two-factor")
+                .middleware(require_verified_email)
+                .middleware(RequirePassword::within(15.minutes()))
+                .group(|route| {
+                    route.get("/", two_factor::show);
+                    route.post("/", two_factor::store);
+                    route.patch("/", two_factor::update);
+                    route.delete("/", two_factor::destroy);
+                    route.post("/recovery-codes", recovery_codes::store);
+                });
             route.get("/workspaces", workspaces::index);
             route
                 .get("/workspaces/create", workspaces::create)

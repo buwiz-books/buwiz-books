@@ -1,0 +1,31 @@
+use laravel::console::{Console, command};
+use laravel::db;
+
+/// Turn off two-factor sign-in for someone who lost their phone and their recovery codes.
+#[command("two-factor:reset")]
+pub async fn reset(
+    /// Email address of the account. Check first that the request really comes from its owner.
+    email: String,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let email = email.trim().to_lowercase();
+    let user_id: Option<i64> = db::query!(
+        "UPDATE users SET two_factor = NULL, remember_token = NULL, updated_at = now()
+         WHERE email = {email} AND two_factor IS NOT NULL
+         RETURNING id"
+    )
+    .scalar()
+    .await?;
+    let Some(user_id) = user_id else {
+        return Err(laravel::Error::msg(format!(
+            "{email} has no account with two-factor sign-in."
+        )));
+    };
+    db::query!("DELETE FROM sessions WHERE user_id = {user_id}")
+        .delete()
+        .await?;
+    console.success(format!(
+        "Two-factor sign-in is off for {email}, and the account is signed out everywhere."
+    ));
+    Ok(())
+}

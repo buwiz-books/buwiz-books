@@ -6,6 +6,7 @@ use crate::http::handlers::auth::sha256_hex;
 use crate::models::User;
 
 const COOKIE: &str = "known_browser";
+const RENEWED: &str = "auth.renewed_mark";
 const ACCOUNTS: usize = 5;
 
 /// The mark of the account with this address, if someone was signed in to it here.
@@ -17,15 +18,26 @@ pub(crate) async fn known_mark(request: &Request, email: &str) -> laravel::Resul
     Ok(user.map(|user| mark(&user)).filter(|mark| holds(&marks, mark)))
 }
 
+/// Keeps a known browser known after a new password, even while its sign-in still waits for a two-factor code.
+pub(crate) fn renew_known_mark(request: &Request, user: &User) -> laravel::Result<()> {
+    request.session()?.put(RENEWED, mark(user));
+    Ok(())
+}
+
 /// Remembers the last few accounts in this browser, also after signing out.
 #[middleware]
 pub async fn remember_known_browser(auth: Auth<User>, request: Request, next: Next) -> Response {
     let marks = request.cookie(COOKIE).unwrap_or_default();
+    let session = request.session().ok().cloned();
     let response = next.run(request).await;
-    let Ok(Some(user)) = auth.user().await else {
-        return response;
+    let renewed: Option<String> = session.and_then(|session| session.pull(RENEWED));
+    let mark = match auth.user().await {
+        Ok(Some(user)) => mark(&user),
+        _ => match renewed {
+            Some(mark) => mark,
+            None => return response,
+        },
     };
-    let mark = mark(&user);
     if holds(&marks, &mark) {
         return response;
     }

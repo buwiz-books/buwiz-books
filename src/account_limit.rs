@@ -8,6 +8,7 @@ use crate::http::middleware::known_mark;
 #[derive(Clone, Copy)]
 pub enum AccountAction {
     TryPassword,
+    TryTwoFactorCode,
     SendCode,
     SendPasswordLink,
     SendInvitation,
@@ -41,6 +42,7 @@ impl AccountLimit {
     fn new(action: AccountAction, email: &str, known_mark: Option<&str>) -> Self {
         let action = match action {
             AccountAction::TryPassword => "password-tries",
+            AccountAction::TryTwoFactorCode => "two-factor-codes",
             AccountAction::SendCode => "email-codes",
             AccountAction::SendPasswordLink => "password-links",
             AccountAction::SendInvitation => "invitations",
@@ -55,6 +57,14 @@ impl AccountLimit {
     pub async fn clear(&self) -> laravel::Result<()> {
         rate_limit::clear(&self.hourly).await?;
         rate_limit::clear(&self.daily).await
+    }
+
+    /// Forgets the tries of this browser once the code of the authenticator app completes the sign-in.
+    pub async fn forget_password_tries(email: &str, request: &Request) -> laravel::Result<()> {
+        let known_mark = known_mark(request, email).await?;
+        Self::new(AccountAction::TryPassword, email, known_mark.as_deref())
+            .clear()
+            .await
     }
 
     /// Lets the owner sign in from any browser with a new password. Known browsers get a new mark with it, and so a new

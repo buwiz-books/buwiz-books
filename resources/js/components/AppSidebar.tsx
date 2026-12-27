@@ -21,6 +21,7 @@ import {
     Plus,
     Scale,
     Settings,
+    ShieldCheck,
     Sun,
     Users,
     X,
@@ -365,6 +366,14 @@ export function AppSidebar() {
                                     className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                                 >
                                     <KeyRound className="h-3.5 w-3.5" />
+                                </Link>
+                                <Link
+                                    href="/account/two-factor"
+                                    title="Two-factor sign-in"
+                                    aria-label="Two-factor sign-in"
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                    <ShieldCheck className="h-3.5 w-3.5" />
                                 </Link>
                                 <button
                                     type="button"
