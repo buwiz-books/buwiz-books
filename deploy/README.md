@@ -11,6 +11,8 @@ One Ubuntu 24.04 server on Amazon runs two copies of Books: a **test copy** and 
 
 A version that failed isn't tried again. After fixing the cause on the server, remove `/srv/books/<copy>/failed/<build>` to retry it.
 
+If GitHub cancelled the *Publish* job of the newest merge because another one queued behind it, run that job again.
+
 ## Create the server
 
 1. Verify the sending domain in Amazon SES, and ask for production access in that region. Until then, SES only sends to addresses that you verified.
@@ -39,7 +41,7 @@ To install changes to this folder, run `sudo git -C /opt/books-setup pull` and t
 
 ## Backups
 
-Every day at 2:30 in the Philippines, and before each new version, the live database, its uploaded files and its settings go to the backup bucket. They stay there for 35 days, and an overwritten or deleted one can be recovered for one more day. The server can add backups but not read or delete them, so somebody who breaks into it can't reach the old ones. If a backup fails, the founders get an email.
+Every day at 2:30 in the Philippines, and before each new version, the live database, its uploaded files and its settings go to the backup bucket. They stay there for 35 days, and an expired or overwritten one can be recovered for 35 more. The server can add backups but not read or delete them, so somebody who breaks into it can't reach the old ones. If a backup fails, the founders get an email.
 
 The settings in a backup include `APP_KEY`. Treat the bucket like the database itself.
 

@@ -55,7 +55,7 @@ Resources:
                       Status: Enabled
                       ExpirationInDays: 35
                       NoncurrentVersionExpiration:
-                          NoncurrentDays: 1
+                          NoncurrentDays: 35
 
     Role:
         Type: AWS::IAM::Role
