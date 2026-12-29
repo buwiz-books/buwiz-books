@@ -405,8 +405,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
             existing
         }
     } else {
-        // Only here, and not when the code is requested: by now the person has proved that the mailbox is theirs, so
-        // nobody else can find out who has an account or an invitation.
+        // Only here, and not when the code is requested: that answer would tell anyone who has an account.
         if !sign_up::may_open_account(&email).await? {
             if is_inertia {
                 input.request().session()?.put("auth.code_email", &email);
