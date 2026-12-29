@@ -26,6 +26,10 @@ The server makes its own passwords and keys, in `/etc/books/test.env` and `/etc/
 
 Don't update the stack to change the server: a newer Ubuntu image in the template makes Amazon create a new, empty one. The old one and its disk are kept.
 
+## Change its size
+
+`free -m` on the server shows how much memory is available. When little is left, or the swap keeps growing, pick a bigger size. In the EC2 console: stop the server, choose *Actions > Instance settings > Change instance type*, pick another `t4g` type, and start it again. The site is closed for a few minutes; the data and the address stay.
+
 ## Look after it
 
 Open a shell with *Connect > Session Manager* in the EC2 console.
