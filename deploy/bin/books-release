@@ -62,6 +62,8 @@ release=$root/releases/$build
 rm -rf "$release"
 install -d "$release"
 tar -xzf "$work/books.tar.gz" -C "$release" --no-same-owner
+# The build comes from a private folder, and the archive carries that over.
+chmod 0755 "$release"
 rm -rf "$release/storage"
 ln -s "/var/lib/books/$copy" "$release/storage"
 
