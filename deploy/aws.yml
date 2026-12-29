@@ -25,9 +25,9 @@ Parameters:
         AllowedPattern: '[a-z0-9-]+'
     InstanceType:
         Type: String
-        Description: 4 GB of memory. The builds are for ARM, so it must be a type with a g, such as t4g
-        Default: t4g.medium
-        AllowedValues: [t4g.medium, t4g.large]
+        Description: 2, 4 or 8 GB of memory. The builds are for ARM, so it must be a type with a g, such as t4g
+        Default: t4g.small
+        AllowedValues: [t4g.small, t4g.medium, t4g.large]
     Image:
         Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
         Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
