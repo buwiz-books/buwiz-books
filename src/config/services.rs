@@ -17,6 +17,14 @@ pub struct Assistant {
 }
 
 #[derive(Debug, Clone, Section)]
+pub struct SignUp {
+    #[env("BOOKS_SIGN_UP")]
+    pub mode: Option<String>,
+    #[env("BOOKS_FOUNDERS", separator = ",")]
+    pub founders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Section)]
 pub struct QuickbooksMigration {
     #[env("BOOKS_QUICKBOOKS_MIGRATION", default = false)]
     pub enabled: bool,

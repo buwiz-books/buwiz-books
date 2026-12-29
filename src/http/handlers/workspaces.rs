@@ -18,6 +18,7 @@ use crate::lock_order::lock_financial_account_scopes;
 use crate::migration;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspacePolicy, WorkspaceRole};
+use crate::sign_up;
 use crate::tenancy::{CurrentWorkspace, with_admin_context, with_workspace_context};
 use crate::webhooks::{WebhookService, WorkspaceApiTokenService};
 
@@ -118,6 +119,9 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         laravel::abort!(401, "Authentication required");
     };
     let is_inertia = input.request().headers().contains_key("x-inertia");
+    if !sign_up::may_create_workspace(&user) {
+        laravel::abort!(403, "Only the people who run this server can create a workspace");
+    }
 
     let chosen_country: Option<String> = match input.country_code.as_deref() {
         Some(raw) => match normalize_country(raw) {

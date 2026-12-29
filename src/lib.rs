@@ -23,6 +23,7 @@ pub mod rule_proposals;
 pub mod rules;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
+mod sign_up;
 pub mod statement_reading;
 pub mod tenancy;
 pub mod testing;

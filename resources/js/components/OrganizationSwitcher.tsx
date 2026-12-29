@@ -30,7 +30,8 @@ export function OrganizationSwitcher({
     collapsed = false,
     currentUrl = '',
 }: OrganizationSwitcherProps) {
-    const { auth } = usePage<SharedProps>().props;
+    const { auth, can_create_workspace: canCreateWorkspace } = usePage<SharedProps>().props;
+    const canManage = workspace !== null && canManageWorkspace(workspace.role);
     const [open, setOpen] = useState(false);
     const [search, setSearch] = useState('');
     const containerRef = useRef<HTMLDivElement>(null);
@@ -182,30 +183,34 @@ export function OrganizationSwitcher({
                         )}
                     </div>
 
-                    <div className="border-t border-slate-100 bg-slate-50/70 p-1.5 dark:border-slate-800 dark:bg-slate-900/80">
-                        {workspace && canManageWorkspace(workspace.role) && (
-                            <Link
-                                href={workspacePath(workspace.slug, '/settings')}
-                                onClick={() => setOpen(false)}
-                                className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200/60 dark:text-slate-200 dark:hover:bg-slate-800"
-                            >
-                                <Settings className="h-3.5 w-3.5 text-slate-500" />
-                                Workspace Settings
-                            </Link>
-                        )}
-                        <Link
-                            href={
-                                auth.user?.email_verified
-                                    ? '/workspaces/create'
-                                    : '/verify-email?redirect=/workspaces/create'
-                            }
-                            onClick={() => setOpen(false)}
-                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-[#2a9d8f] transition-colors hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                        >
-                            <Plus className="h-3.5 w-3.5" />
-                            New Workspace
-                        </Link>
-                    </div>
+                    {(canManage || canCreateWorkspace) && (
+                        <div className="border-t border-slate-100 bg-slate-50/70 p-1.5 dark:border-slate-800 dark:bg-slate-900/80">
+                            {workspace && canManage && (
+                                <Link
+                                    href={workspacePath(workspace.slug, '/settings')}
+                                    onClick={() => setOpen(false)}
+                                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200/60 dark:text-slate-200 dark:hover:bg-slate-800"
+                                >
+                                    <Settings className="h-3.5 w-3.5 text-slate-500" />
+                                    Workspace Settings
+                                </Link>
+                            )}
+                            {canCreateWorkspace && (
+                                <Link
+                                    href={
+                                        auth.user?.email_verified
+                                            ? '/workspaces/create'
+                                            : '/verify-email?redirect=/workspaces/create'
+                                    }
+                                    onClick={() => setOpen(false)}
+                                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-[#2a9d8f] transition-colors hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                                >
+                                    <Plus className="h-3.5 w-3.5" />
+                                    New Workspace
+                                </Link>
+                            )}
+                        </div>
+                    )}
                 </div>
             )}
         </div>
