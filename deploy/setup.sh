@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 config=/etc/books/server.conf
 [[ $EUID == 0 ]] || { echo "Run this as root." >&2; exit 1; }
 [[ -f $config ]] || { echo "Copy server.conf.example to $config and fill it in first." >&2; exit 1; }
-# shellcheck source=server.conf.example
+# shellcheck source=deploy/server.conf.example
 source "$config"
 : "${LIVE_DOMAIN:?}" "${TEST_DOMAIN:?}" "${FOUNDERS:?}" "${MAIL_FROM:?}" "${MAIL_REGION:?}" "${BACKUP_BUCKET:?}" "${RELEASES_URL:?}"
 
