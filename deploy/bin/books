@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Runs a command of the app: books live two-factor:reset person@example.com
+set -euo pipefail
+copy=${1:?usage: books live|test COMMAND...}
+shift
+[[ $copy == live || $copy == test ]] || { echo "Say live or test." >&2; exit 2; }
+set -a
+# shellcheck source=/dev/null
+source "/etc/books/$copy.env"
+set +a
+cd "/srv/books/$copy/current"
+exec runuser -u "books-$copy" -- ./books "$@"

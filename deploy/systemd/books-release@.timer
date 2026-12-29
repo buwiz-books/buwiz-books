@@ -1,0 +1,9 @@
+[Unit]
+Description=Look for a new Books version every minute (%i)
+
+[Timer]
+OnCalendar=*:*:30
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

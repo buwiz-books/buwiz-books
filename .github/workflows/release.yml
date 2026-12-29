@@ -1,0 +1,57 @@
+name: Release
+
+# Every version that passed CI on main goes to the test copy. It goes to the live copy too when the repository
+# variable LIVE_RELEASES is "auto"; otherwise somebody starts "Release to live". Nothing runs until RELEASES is "on".
+
+on:
+    workflow_run:
+        workflows: [CI]
+        types: [completed]
+        branches: [main]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release
+    cancel-in-progress: false
+
+jobs:
+    build:
+        if: >-
+            vars.RELEASES == 'on' && github.event.workflow_run.conclusion == 'success'
+            && github.event.workflow_run.event == 'push'
+        uses: ./.github/workflows/build.yml
+        with:
+            ref: ${{ github.event.workflow_run.head_sha }}
+
+    publish:
+        name: Publish
+        needs: build
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            BUILD: build-${{ github.run_number }}
+            SHA: ${{ github.event.workflow_run.head_sha }}
+            LIVE_RELEASES: ${{ vars.LIVE_RELEASES }}
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+              with:
+                  name: books
+
+            - name: Publish the build
+              run: gh release create "$BUILD" books.tar.gz --target "$SHA" --prerelease --title "$BUILD" --notes "Built from $SHA."
+
+            - name: Point the copies at it
+              run: |
+                  gh release view channels > /dev/null 2>&1 ||
+                      gh release create channels --prerelease --title "Channels" --notes "The version that each copy of the server runs."
+                  echo "$BUILD $(sha256sum books.tar.gz | cut -d' ' -f1)" > test
+                  gh release upload channels test --clobber
+                  if [[ "$LIVE_RELEASES" == auto ]]; then
+                      cp test live
+                      gh release upload channels live --clobber
+                  fi

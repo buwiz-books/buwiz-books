@@ -1,0 +1,22 @@
+[Unit]
+Description=Books AI jobs (%i)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=books-%i
+WorkingDirectory=/srv/books/%i/current
+EnvironmentFile=/etc/books/%i.env
+ExecStart=/srv/books/%i/current/books queue:work --queue ai
+Restart=always
+RestartSec=5
+TimeoutStopSec=31min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/books/%i
+
+[Install]
+WantedBy=multi-user.target

@@ -110,6 +110,8 @@ npm run build
 
 ## Deploying to Production
 
+[`deploy/`](deploy/README.md) sets up a server on Amazon with a test copy, a live copy, daily backups and automatic releases. The steps below are for any other server.
+
 ### 1. Build assets & release binary
 
 Set your production `VITE_REVERB_*` variables before building so the browser client bundles the production WebSocket host/port/scheme:

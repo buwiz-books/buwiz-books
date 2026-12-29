@@ -1,0 +1,28 @@
+name: Release to live
+
+# Gives the live copy the version that the test copy has now.
+
+on:
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: release
+    cancel-in-progress: false
+
+jobs:
+    promote:
+        name: Promote
+        if: github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+        steps:
+            - run: |
+                  gh release download channels --pattern test
+                  mv test live
+                  gh release upload channels live --clobber
+                  echo "The live copy gets $(cut -d' ' -f1 live)." >> "$GITHUB_STEP_SUMMARY"

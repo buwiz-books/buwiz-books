@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Books on one server, with a test copy, a live copy and daily backups
+
+Parameters:
+    LiveDomain:
+        Type: String
+        Default: books.buwiz.com
+    TestDomain:
+        Type: String
+        Default: books-test.buwiz.com
+    Founders:
+        Type: String
+        Description: The email addresses that may create workspaces, with commas between them and no spaces
+        AllowedPattern: '[^\s,@"$`\\]+@[^\s,@"$`\\]+(,[^\s,@"$`\\]+@[^\s,@"$`\\]+)*'
+    MailFrom:
+        Type: String
+        Description: The address that Books sends email from. Its domain must be verified in Amazon SES
+        AllowedPattern: '[^\s,@"$`\\]+@[^\s,@"$`\\]+'
+    MailRegion:
+        Type: String
+        Description: The Amazon SES region where that domain is verified
+        Default: ap-southeast-1
+    InstanceType:
+        Type: String
+        Description: 4 GB of memory. The builds are for ARM, so it must be a type with a g, such as t4g
+        Default: t4g.medium
+        AllowedValues: [t4g.medium, t4g.large]
+    Image:
+        Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+        Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+
+Resources:
+    Backups:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+            BucketEncryption:
+                ServerSideEncryptionConfiguration:
+                    - ServerSideEncryptionByDefault:
+                          SSEAlgorithm: AES256
+            PublicAccessBlockConfiguration:
+                BlockPublicAcls: true
+                BlockPublicPolicy: true
+                IgnorePublicAcls: true
+                RestrictPublicBuckets: true
+            VersioningConfiguration:
+                Status: Enabled
+            LifecycleConfiguration:
+                Rules:
+                    - Id: keep-35-days
+                      Status: Enabled
+                      ExpirationInDays: 35
+                      NoncurrentVersionExpiration:
+                          NoncurrentDays: 35
+
+    Role:
+        Type: AWS::IAM::Role
+        Properties:
+            AssumeRolePolicyDocument:
+                Version: '2012-10-17'
+                Statement:
+                    - Effect: Allow
+                      Principal:
+                          Service: ec2.amazonaws.com
+                      Action: sts:AssumeRole
+            ManagedPolicyArns:
+                - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+            Policies:
+                - PolicyName: books
+                  PolicyDocument:
+                      Version: '2012-10-17'
+                      Statement:
+                          - Effect: Allow
+                            Action: [ses:SendEmail, ses:SendRawEmail]
+                            Resource: '*'
+                            Condition:
+                                StringEquals:
+                                    ses:FromAddress: !Ref MailFrom
+                          # The server can add backups, but not read or remove them.
+                          - Effect: Allow
+                            Action: s3:PutObject
+                            Resource: !Sub '${Backups.Arn}/live/*'
+
+    Profile:
+        Type: AWS::IAM::InstanceProfile
+        Properties:
+            Roles: [!Ref Role]
+
+    Firewall:
+        Type: AWS::EC2::SecurityGroup
+        Properties:
+            GroupDescription: Web traffic to Books
+            SecurityGroupIngress:
+                - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+                - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+    Server:
+        Type: AWS::EC2::Instance
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+            ImageId: !Ref Image
+            InstanceType: !Ref InstanceType
+            IamInstanceProfile: !Ref Profile
+            SecurityGroupIds: [!GetAtt Firewall.GroupId]
+            DisableApiTermination: true
+            MetadataOptions:
+                HttpTokens: required
+            BlockDeviceMappings:
+                - DeviceName: /dev/sda1
+                  Ebs:
+                      VolumeSize: 40
+                      VolumeType: gp3
+                      Encrypted: true
+                      DeleteOnTermination: false
+            Tags:
+                - { Key: Name, Value: books }
+            UserData:
+                Fn::Base64: !Sub |
+                    #!/bin/bash
+                    set -euo pipefail
+                    install -d /etc/books
+                    cat > /etc/books/server.conf << 'CONF'
+                    LIVE_DOMAIN=${LiveDomain}
+                    TEST_DOMAIN=${TestDomain}
+                    FOUNDERS=${Founders}
+                    MAIL_FROM=${MailFrom}
+                    MAIL_REGION=${MailRegion}
+                    BACKUP_BUCKET=${Backups}
+                    RELEASES_URL=https://github.com/buwiz-books/buwiz-books/releases/download
+                    CONF
+                    # The public address is attached while this runs, which can cut a download off.
+                    until [[ -d /opt/books-setup ]] || git clone --depth 1 https://github.com/buwiz-books/buwiz-books.git /opt/books-setup; do sleep 20; done
+                    until /opt/books-setup/deploy/setup.sh; do sleep 20; done
+
+    Address:
+        Type: AWS::EC2::EIP
+        DeletionPolicy: Retain
+        Properties:
+            InstanceId: !Ref Server
+
+Outputs:
+    Address:
+        Description: Point both web addresses at this number with an A record
+        Value: !Ref Address
+    BackupBucket:
+        Value: !Ref Backups
