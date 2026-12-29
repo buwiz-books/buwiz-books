@@ -13,6 +13,7 @@ fail() {
     journalctl -u 'books-*' -n 80 --no-pager >&2
     exit 1
 }
+trap 'fail "line $LINENO"' ERR
 publish() {
     mkdir -p "$releases/$1" "$releases/channels"
     cp "$2" "$releases/$1/books.tar.gz"
