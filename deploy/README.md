@@ -49,7 +49,7 @@ To restore, download the three files of one backup from the S3 console, or make 
 sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 ```
 
-The replaced database stays as `books_live_before_restore`, and the replaced files stay in `/var/lib/books/live`.
+It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
 ## Check changes
 

@@ -14,8 +14,14 @@ read -r build sha256 _ <<< "$pointer"
 [[ $build =~ ^build-[0-9]+$ && $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "The $copy channel is unreadable." >&2; exit 1; }
 
 previous=$(readlink "$root/current" || true)
-[[ $previous != "releases/$build" ]] || exit 0
 [[ ! -e $root/failed/$build ]] || exit 0
+unfinished=false
+if [[ $previous == "releases/$build" ]]; then
+    [[ ! -e $root/passed/$build ]] || exit 0
+    # The server stopped in the middle of this release.
+    unfinished=true
+    previous=$(cat "$root/previous")
+fi
 if [[ $copy == live && ! -e /srv/books/test/passed/$build ]]; then
     echo "$build waits until the test copy runs it."
     exit 0
@@ -23,7 +29,7 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if ! curl -fsSL --max-time 600 "$RELEASES_URL/$build/books.tar.gz" -o "$work/books.tar.gz"; then
+if ! $unfinished && ! curl -fsSL --max-time 600 "$RELEASES_URL/$build/books.tar.gz" -o "$work/books.tar.gz"; then
     echo "$build could not be downloaded; trying again in a minute."
     exit 0
 fi
@@ -57,17 +63,20 @@ give_up() {
 }
 trap 'give_up "line $LINENO failed"' ERR
 
-echo "$sha256  $work/books.tar.gz" | sha256sum -c --quiet -
 release=$root/releases/$build
-rm -rf "$release"
-install -d "$release"
-tar -xzf "$work/books.tar.gz" -C "$release" --no-same-owner
-# The build comes from a private folder, and the archive carries that over.
-chmod 0755 "$release"
-rm -rf "$release/storage"
-ln -s "/var/lib/books/$copy" "$release/storage"
+if ! $unfinished; then
+    echo "$sha256  $work/books.tar.gz" | sha256sum -c --quiet -
+    rm -rf "$release"
+    install -d "$release"
+    tar -xzf "$work/books.tar.gz" -C "$release" --no-same-owner
+    # The build comes from a private folder, and the archive carries that over.
+    chmod 0755 "$release"
+    rm -rf "$release/storage"
+    ln -s "/var/lib/books/$copy" "$release/storage"
+    echo "$previous" > "$root/previous"
+fi
 
-if [[ $copy == live && -n $previous ]]; then
+if [[ $copy == live && -n $previous ]] && ! $unfinished; then
     books-backup
 fi
 
@@ -96,8 +105,10 @@ if ! is_healthy; then
     give_up "its pages did not open"
 fi
 
-systemctl enable -q --now "books-web@$copy" "books-reverb@$copy" "books-worker-webhooks@$copy" \
-    "books-worker-default@$copy" "books-worker-ai@$copy" "books-schedule@$copy.timer"
+# They already run. With --now, this would wait until a busy worker finished its job.
+systemctl enable -q "books-web@$copy" "books-reverb@$copy" "books-worker-webhooks@$copy" \
+    "books-worker-default@$copy" "books-worker-ai@$copy"
+systemctl enable -q --now "books-schedule@$copy.timer"
 touch "$root/passed/$build"
 echo "$build runs on the $copy copy."
 

@@ -22,6 +22,10 @@ echo "deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https
 chmod a+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg
 apt-get update -qq
 apt-get install -y -qq postgresql-18 poppler-utils caddy unattended-upgrades openssl
+# Ubuntu only updates its own packages by itself.
+cat > /etc/apt/apt.conf.d/52books << 'APT'
+Unattended-Upgrade::Origins-Pattern { "site=apt.postgresql.org"; "site=dl.cloudsmith.io"; };
+APT
 command -v aws > /dev/null || snap install aws-cli --classic
 
 if [[ ! -f /swapfile && -z $(swapon --show) ]]; then
@@ -115,8 +119,8 @@ CADDY
     create_copy test "$TEST_DOMAIN" "Books (test copy)" 8001 8081
     create_copy live "$LIVE_DOMAIN" "Books" 8000 8080
 } > /etc/caddy/Caddyfile.new
+caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile > /dev/null
 mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null
 systemctl enable --now caddy
 systemctl reload caddy
 

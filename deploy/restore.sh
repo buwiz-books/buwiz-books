@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts a backup back on the live copy: restore.sh FOLDER, with its database.dump, files.tar.gz and live.env.
-# It keeps the replaced database as books_live_before_restore and the replaced files next to the new ones.
+# It keeps the replaced database and files under a name with the time of the restore.
 set -euo pipefail
 backup=$(cd "${1:?usage: restore.sh FOLDER}" && pwd)
 [[ $EUID == 0 ]] || { echo "Run this as root." >&2; exit 1; }
@@ -9,29 +9,47 @@ for file in database.dump files.tar.gz live.env; do
     [[ -f $backup/$file ]] || { echo "$backup/$file is missing." >&2; exit 1; }
 done
 sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
+now=$(date -u +%Y%m%d%H%M%S)
+files=/var/lib/books/live
+
+systemctl stop books-release@live.timer books-backup.timer
+trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
+exec 9> /run/books-release-live.lock
+flock -n 9 || { echo "A release is running. Try again when it is done." >&2; exit 1; }
+
+# The live copy keeps running until the backup is loaded and has the tables that the current version needs.
+sql -c 'DROP DATABASE IF EXISTS books_live_restored' -c 'CREATE DATABASE books_live_restored' \
+    -c 'REVOKE CONNECT ON DATABASE books_live_restored FROM PUBLIC' \
+    -c 'GRANT CONNECT ON DATABASE books_live_restored TO books_live_app, books_live_admin'
+runuser -u postgres -- pg_restore --exit-on-error --dbname books_live_restored < "$backup/database.dump"
+(
+    set -a
+    # shellcheck source=/dev/null
+    source /etc/books/live.env
+    DATABASE_URL="postgres:///books_live_restored?host=/var/run/postgresql&user=postgres"
+    # shellcheck disable=SC2034 # set -a exports it to the migration
+    ADMIN_DATABASE_URL=$DATABASE_URL
+    cd /srv/books/live/current
+    runuser -u postgres -- ./books migrate --force
+)
+rm -rf "$files/restoring"
+install -d "$files/restoring"
+tar -xzf "$backup/files.tar.gz" -C "$files/restoring"
+chown -R books-live:books-live "$files/restoring"
 
 units=(books-web@live books-reverb@live books-worker-webhooks@live books-worker-default@live books-worker-ai@live)
-systemctl stop books-release@live.timer books-schedule@live.timer books-backup.timer
-systemctl stop "${units[@]}"
+trap 'systemctl start "${units[@]}" books-schedule@live.timer books-release@live.timer books-backup.timer' EXIT
+systemctl stop books-schedule@live.timer books-schedule@live.service "${units[@]}"
 
-sql -c 'DROP DATABASE IF EXISTS books_live_restored' -c 'CREATE DATABASE books_live_restored'
-runuser -u postgres -- pg_restore --exit-on-error --dbname books_live_restored < "$backup/database.dump"
-sql << 'SQL'
-DROP DATABASE IF EXISTS books_live_before_restore;
-ALTER DATABASE books_live RENAME TO books_live_before_restore;
-ALTER DATABASE books_live_restored RENAME TO books_live;
-REVOKE CONNECT ON DATABASE books_live FROM PUBLIC;
-GRANT CONNECT ON DATABASE books_live TO books_live_app, books_live_admin;
-SQL
+sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'books_live'" > /dev/null
+sql --single-transaction -c "ALTER DATABASE books_live RENAME TO books_live_before_$now" \
+    -c 'ALTER DATABASE books_live_restored RENAME TO books_live'
+mv "$files/app" "$files/app-before-$now"
+mv "$files/restoring/app" "$files/app"
+rmdir "$files/restoring"
 
-mv /var/lib/books/live/app "/var/lib/books/live/app-before-$(date -u +%Y%m%d%H%M%S)"
-tar -xzf "$backup/files.tar.gz" -C /var/lib/books/live
-chown -R books-live:books-live /var/lib/books/live/app
+# Only these keys open the encrypted columns. The database passwords stay those of this server.
+sed -i '/^APP_KEY=/d; /^APP_PREVIOUS_KEYS=/d' /etc/books/live.env
+grep -E '^APP_(KEY|PREVIOUS_KEYS)=' "$backup/live.env" >> /etc/books/live.env
 
-# Only this key opens the encrypted columns. The database passwords stay those of this server.
-key=$(grep '^APP_KEY=' "$backup/live.env")
-sed -i "s|^APP_KEY=.*|$key|" /etc/books/live.env
-
-systemctl start "${units[@]}"
-systemctl start books-release@live.timer books-schedule@live.timer books-backup.timer
-echo "Restored $backup"
+echo "Restored $backup. The replaced data is in the database books_live_before_$now and in $files/app-before-$now."

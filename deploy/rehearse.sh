@@ -20,7 +20,7 @@ publish() {
 }
 point() { echo "$2 $(sha256sum "$releases/$2/books.tar.gz" | cut -d' ' -f1)" > "$releases/channels/$1"; }
 runs() { [[ $(readlink "/srv/books/$1/current") == "releases/$2" ]] || fail "the $1 copy doesn't run $2"; }
-page() { curl -fsSk --resolve "$1:443:127.0.0.1" "https://$1/login"; }
+page() { curl -fsSk --retry 10 --retry-all-errors --retry-delay 2 --resolve "$1:443:127.0.0.1" "https://$1/login"; }
 broken_build() {
     local dir
     dir=$(mktemp -d)
@@ -138,5 +138,15 @@ kept=$(runuser -u postgres -- psql -Atd books_live -c "SELECT count(*) FROM user
 page books.localhost > /dev/null || fail "the live copy doesn't open after a restore"
 login=$(sed -n 's|^DATABASE_URL=||p' /etc/books/live.env)
 psql "$login" -qc 'SELECT count(*) FROM users' > /dev/null || fail "the app can't read the restored database"
+
+"$here/restore.sh" "$backup"
+kept=$(runuser -u postgres -- psql -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'books_live_before_%'")
+[[ $kept == 2 ]] || fail "a second restore removed the first replaced database"
+
+step "A release that was interrupted finishes"
+rm /srv/books/live/passed/build-4
+systemctl start books-release@live
+[[ -e /srv/books/live/passed/build-4 ]] || fail "the interrupted release did not finish"
+runs live build-4
 
 step "Everything works"
