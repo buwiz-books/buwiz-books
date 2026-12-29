@@ -12,10 +12,6 @@ on:
 permissions:
     contents: read
 
-concurrency:
-    group: release
-    cancel-in-progress: false
-
 jobs:
     build:
         if: >-
@@ -29,6 +25,9 @@ jobs:
         name: Publish
         needs: build
         runs-on: ubuntu-latest
+        concurrency:
+            group: release
+            cancel-in-progress: false
         permissions:
             contents: write
         env:
@@ -43,15 +42,27 @@ jobs:
                   name: books
 
             - name: Publish the build
-              run: gh release create "$BUILD" books.tar.gz --target "$SHA" --prerelease --title "$BUILD" --notes "Built from $SHA."
-
-            - name: Point the copies at it
               run: |
+                  # Running CI again on an older commit must not bring old code back.
+                  if gh release download channels --pattern test --output current 2> /dev/null; then
+                      read -r _ _ current_sha < current
+                      status=$(gh api "repos/$GH_REPO/compare/$current_sha...$SHA" --jq .status)
+                      if [[ "$status" != ahead && "$status" != identical ]]; then
+                          echo "::notice::$SHA is not newer than the released $current_sha, so it is not published."
+                          exit 0
+                      fi
+                  fi
+
+                  # Without --target: GitHub refuses that when a later merge changed a workflow.
+                  gh release view "$BUILD" > /dev/null 2>&1 ||
+                      gh release create "$BUILD" --prerelease --title "$BUILD" --notes "Built from $SHA."
+                  gh release upload "$BUILD" books.tar.gz --clobber
+
                   gh release view channels > /dev/null 2>&1 ||
                       gh release create channels --prerelease --title "Channels" --notes "The version that each copy of the server runs."
-                  echo "$BUILD $(sha256sum books.tar.gz | cut -d' ' -f1)" > ./test
-                  gh release upload channels test --clobber
+                  echo "$BUILD $(sha256sum books.tar.gz | cut -d' ' -f1) $SHA" > ./test
+                  gh release upload channels ./test --clobber
                   if [[ "$LIVE_RELEASES" == auto ]]; then
-                      cp test live
-                      gh release upload channels live --clobber
+                      cp ./test ./live
+                      gh release upload channels ./live --clobber
                   fi

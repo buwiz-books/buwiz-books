@@ -10,7 +10,7 @@ exec 9> "/run/books-release-$copy.lock"
 flock -n 9 || exit 0
 
 pointer=$(curl -fsSL --max-time 30 "$RELEASES_URL/channels/$copy" 2> /dev/null) || exit 0
-read -r build sha256 <<< "$pointer"
+read -r build sha256 _ <<< "$pointer"
 [[ $build =~ ^build-[0-9]+$ && $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "The $copy channel is unreadable." >&2; exit 1; }
 
 previous=$(readlink "$root/current" || true)
@@ -90,6 +90,7 @@ switch_to "releases/$build"
 if ! is_healthy; then
     if [[ -n $previous ]]; then
         switch_to "$previous"
+        is_healthy || give_up "its pages did not open, and neither do those of $previous"
         give_up "its pages did not open, so $previous runs again"
     fi
     give_up "its pages did not open"

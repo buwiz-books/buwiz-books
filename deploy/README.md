@@ -6,7 +6,7 @@ One Ubuntu 24.04 server on Amazon runs two copies of Books: a **test copy** and 
 
 1. A merge to `main` passes CI, and the `Release` workflow builds it for the server.
 2. The test copy installs it within a minute or so. The server fetches each version from this repository's releases, so GitHub needs no key to the server, and no login port is open.
-3. Somebody checks the test copy and starts the **Release to live** workflow under *Actions*. When the repository variable `LIVE_RELEASES` is `auto`, this step happens by itself.
+3. Somebody checks the test copy and starts the **Release to live** workflow under *Actions* with the name of the version, such as `build-12`. `readlink /srv/books/test/current` and the newest release show it. When the repository variable `LIVE_RELEASES` is `auto`, this step happens by itself.
 4. The live copy backs up, migrates and starts the version, but only after the test copy ran it. If the pages of a new version don't open, the version before it runs again, and the founders get an email. Migrations aren't undone.
 
 A version that failed isn't tried again. After fixing the cause on the server, remove `/srv/books/<copy>/failed/<build>` to retry it.
@@ -15,12 +15,12 @@ A version that failed isn't tried again. After fixing the cause on the server, r
 
 1. Verify the sending domain in Amazon SES, and ask for production access in that region. Until then, SES only sends to addresses that you verified.
 2. Set the repository variable `RELEASES` to `on`.
-3. Create a CloudFormation stack from [`aws.yml`](aws.yml) in the region where the server should run. It asks for the founders' and the sender's email addresses, and creates the server, its fixed address, its firewall and the backup bucket. The account needs a default VPC in that region.
+3. Create a CloudFormation stack from [`aws.yml`](aws.yml) in the region where the server should run. It asks for the founders' and the sender's email addresses, and creates the server, its fixed address, its firewall and the backup bucket. The account needs a default VPC in that region. Turn on termination protection for the stack.
 4. Point both web addresses at the `Address` that the stack shows, with an A record each. The server gets its certificates by itself. If you were later than an hour, run `sudo systemctl restart caddy`.
 5. Merge something, or run the last `CI` of `main` again, to get the first version.
 6. Create the first account at `/register` with a founder's address.
 
-The server makes its own passwords and keys, in `/etc/books/test.env` and `/etc/books/live.env`. After changing one of these files, restart that copy: `sudo systemctl restart 'books-*@live'`.
+The server makes its own passwords and keys, in `/etc/books/test.env` and `/etc/books/live.env`. After changing one of these files, restart that copy: `sudo systemctl restart 'books-w*@live.service' books-reverb@live`.
 
 Don't update the stack to change the server: a newer Ubuntu image in the template makes Amazon create a new, empty one. The old one and its disk are kept.
 
@@ -39,7 +39,7 @@ To install changes to this folder, run `sudo git -C /opt/books-setup pull` and t
 
 ## Backups
 
-Every day at 2:30 in the Philippines, and before each new version, the live database, its uploaded files and its settings go to the backup bucket. They stay there for 35 days. The server can add backups but not read or delete them, so somebody who breaks into it can't reach the old ones. If a backup fails, the founders get an email.
+Every day at 2:30 in the Philippines, and before each new version, the live database, its uploaded files and its settings go to the backup bucket. They stay there for 35 days, and an overwritten or deleted one can be recovered for one more day. The server can add backups but not read or delete them, so somebody who breaks into it can't reach the old ones. If a backup fails, the founders get an email.
 
 The settings in a backup include `APP_KEY`. Treat the bucket like the database itself.
 

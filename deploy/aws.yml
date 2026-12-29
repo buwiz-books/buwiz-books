@@ -5,21 +5,24 @@ Parameters:
     LiveDomain:
         Type: String
         Default: books.buwiz.com
+        AllowedPattern: '[A-Za-z0-9.-]+'
     TestDomain:
         Type: String
         Default: books-test.buwiz.com
+        AllowedPattern: '[A-Za-z0-9.-]+'
     Founders:
         Type: String
         Description: The email addresses that may create workspaces, with commas between them and no spaces
-        AllowedPattern: '[^\s,@"$`\\]+@[^\s,@"$`\\]+(,[^\s,@"$`\\]+@[^\s,@"$`\\]+)*'
+        AllowedPattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(,[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)*'
     MailFrom:
         Type: String
         Description: The address that Books sends email from. Its domain must be verified in Amazon SES
-        AllowedPattern: '[^\s,@"$`\\]+@[^\s,@"$`\\]+'
+        AllowedPattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+'
     MailRegion:
         Type: String
         Description: The Amazon SES region where that domain is verified
         Default: ap-southeast-1
+        AllowedPattern: '[a-z0-9-]+'
     InstanceType:
         Type: String
         Description: 4 GB of memory. The builds are for ARM, so it must be a type with a g, such as t4g
@@ -52,10 +55,11 @@ Resources:
                       Status: Enabled
                       ExpirationInDays: 35
                       NoncurrentVersionExpiration:
-                          NoncurrentDays: 35
+                          NoncurrentDays: 1
 
     Role:
         Type: AWS::IAM::Role
+        DeletionPolicy: Retain
         Properties:
             AssumeRolePolicyDocument:
                 Version: '2012-10-17'
@@ -84,11 +88,13 @@ Resources:
 
     Profile:
         Type: AWS::IAM::InstanceProfile
+        DeletionPolicy: Retain
         Properties:
             Roles: [!Ref Role]
 
     Firewall:
         Type: AWS::EC2::SecurityGroup
+        DeletionPolicy: Retain
         Properties:
             GroupDescription: Web traffic to Books
             SecurityGroupIngress:
