@@ -59,7 +59,7 @@ export default function WorkspaceCreate({
     defaultCurrency = 'PHP',
     defaultTimezone = 'Asia/Manila',
 }: WorkspaceCreateProps) {
-    const { workspace } = usePage<SharedProps>().props;
+    const { workspace, workspaces, can_create_workspace: canCreateWorkspace } = usePage<SharedProps>().props;
     const [slugTouched, setSlugTouched] = useState(false);
     const [currencyTouched, setCurrencyTouched] = useState(false);
     const [timezoneTouched, setTimezoneTouched] = useState(false);
@@ -119,6 +119,41 @@ export default function WorkspaceCreate({
         }));
         form.post('/workspaces');
     };
+
+    if (!canCreateWorkspace) {
+        return (
+            <div className="app-page-bg flex min-h-screen items-center justify-center px-4">
+                <Head title="Ask for an invitation — Books" />
+                <main className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                    <Building2 className="mx-auto h-8 w-8 text-[#2a9d8f]" />
+                    <h1 className="mt-3 text-lg font-bold text-slate-900 dark:text-slate-100">
+                        {workspaces.length > 0 ? 'You can’t create a workspace' : 'You are not in a workspace yet'}
+                    </h1>
+                    <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                        {workspaces.length > 0
+                            ? 'Ask the people who run this server to create it for you.'
+                            : 'Ask the owner of your business for an invitation, then open the link in the email.'}
+                    </p>
+                    {workspaces.length > 0 && (
+                        <Link
+                            href={workspacePath(workspaces[0].slug, '/transactions')}
+                            className="mt-5 flex h-11 items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-4 text-sm font-semibold text-white hover:opacity-95"
+                        >
+                            Back to {workspaces[0].name}
+                        </Link>
+                    )}
+                    <Link
+                        href="/logout"
+                        method="post"
+                        as="button"
+                        className="mt-3 h-11 w-full rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                        Sign out
+                    </Link>
+                </main>
+            </div>
+        );
+    }
 
     const content = (
         <div className="mx-auto max-w-2xl px-4 py-8 sm:px-6">

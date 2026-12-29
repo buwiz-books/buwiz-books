@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { BookOpen, Eye, EyeOff, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
+import type { SharedProps } from '@/types/books';
 
 export default function Register() {
+    const { sign_up_open: signUpOpen } = usePage<SharedProps>().props;
     const { mode, cycle } = useTheme();
     const [showPassword, setShowPassword] = useState(false);
     const [confirmationError, setConfirmationError] = useState<string | null>(null);
@@ -51,7 +53,11 @@ export default function Register() {
                         <BookOpen className="h-7 w-7 text-white" />
                     </div>
                     <h1 className="login-title">Create your Books account</h1>
-                    <p className="login-subtitle">One login for all your accounting workspaces</p>
+                    <p className="login-subtitle">
+                        {signUpOpen
+                            ? 'One login for all your accounting workspaces'
+                            : 'Use the email address that got the invitation'}
+                    </p>
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-4">

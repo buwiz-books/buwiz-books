@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::migration;
 use crate::models::User;
+use crate::sign_up;
 use crate::tenancy::{CurrentWorkspace, with_admin_context};
 
 pub struct HandleInertiaRequests;
@@ -132,6 +133,8 @@ impl inertia::Middleware for HandleInertiaRequests {
             workspace => workspace_prop,
             realtime => realtime_prop,
             can_open_migration => can_open_migration,
+            sign_up_open => sign_up::is_open(),
+            can_create_workspace => user.as_ref().is_some_and(sign_up::may_create_workspace),
         })
     }
 

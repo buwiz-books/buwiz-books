@@ -70,6 +70,8 @@ export interface SharedProps {
     status?: string | null;
     realtime?: RealtimeConfig | null;
     can_open_migration?: boolean;
+    sign_up_open?: boolean;
+    can_create_workspace?: boolean;
 }
 
 export interface WorkspaceMember {

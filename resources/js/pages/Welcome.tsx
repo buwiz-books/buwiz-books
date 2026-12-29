@@ -1,8 +1,9 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
 import laravel from '../../images/laravel.svg';
 import sky from '../../images/sky.webp';
+import type { SharedProps } from '@/types/books';
 
 interface Props {
     laravelVersion: string;
@@ -11,6 +12,8 @@ interface Props {
 const docs = 'https://laravel.com/rust/docs';
 
 export default function Welcome({ laravelVersion }: Props) {
+    const { sign_up_open: signUpOpen } = usePage<SharedProps>().props;
+
     return (
         <>
             <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-white text-[#706f6c]">
@@ -28,12 +31,14 @@ export default function Welcome({ laravelVersion }: Props) {
                         >
                             Sign in
                         </Link>
-                        <Link
-                            href="/register"
-                            className="rounded-lg border border-zinc-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
-                        >
-                            Create an account
-                        </Link>
+                        {signUpOpen && (
+                            <Link
+                                href="/register"
+                                className="rounded-lg border border-zinc-300 bg-white/80 px-5 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                            >
+                                Create an account
+                            </Link>
+                        )}
                     </div>
                 </main>
 

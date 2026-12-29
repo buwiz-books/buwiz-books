@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { ArrowLeft, BookOpen, Eye, EyeOff, KeyRound, Mail, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
 import { useAuthFailure } from '@/hooks/useAuthFailure';
+import type { SharedProps } from '@/types/books';
 
 const AUTH_TABS = [
     { key: 'password', label: 'Email & Password', icon: KeyRound },
@@ -21,6 +22,7 @@ export interface LoginPageProps {
 }
 
 export default function Login({ status, otpSent = false, otpEmail = '', initialTab = 'password' }: LoginPageProps) {
+    const { sign_up_open: signUpOpen } = usePage<SharedProps>().props;
     const { mode, cycle } = useTheme();
     const [tab, setTab] = useState<AuthTab>(otpSent ? 'otp' : initialTab);
     const [showPassword, setShowPassword] = useState(false);
@@ -389,12 +391,16 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
 
                 <div className="mt-6 border-t border-slate-100 pt-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     New to Books?{' '}
-                    <Link
-                        href="/register"
-                        className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
-                    >
-                        Create an account
-                    </Link>
+                    {signUpOpen ? (
+                        <Link
+                            href="/register"
+                            className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
+                        >
+                            Create an account
+                        </Link>
+                    ) : (
+                        'Open the link in your invitation email.'
+                    )}
                 </div>
             </div>
         </div>

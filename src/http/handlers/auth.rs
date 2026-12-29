@@ -8,7 +8,7 @@ use laravel::model::create;
 use laravel::prelude::Query;
 use laravel::rate_limit::Limit;
 use laravel::str;
-use laravel::validation::{InvalidInput, ValidRequest, Validate};
+use laravel::validation::{InvalidInput, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,7 @@ use crate::http::handlers::email_verification_codes;
 use crate::http::json::is_inertia;
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
+use crate::sign_up;
 use crate::tenancy::with_admin_context;
 
 #[laravel::query]
@@ -232,6 +233,9 @@ async fn first_workspace(user_id: i64) -> laravel::Result<Option<String>> {
 
 pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
+    if !sign_up::may_open_account(&input.email).await? {
+        invalid!(email => sign_up::INVITATION_NEEDED);
+    }
     let user = create!(User {
         name: &input.name,
         email: &input.email,
@@ -401,6 +405,13 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
             existing
         }
     } else {
+        // Only here, and not when the code is requested: that answer would tell anyone who has an account.
+        if !sign_up::may_open_account(&email).await? {
+            if is_inertia {
+                input.request().session()?.put("auth.code_email", &email);
+            }
+            invalid!(code => sign_up::INVITATION_NEEDED);
+        }
         let display_name = input
             .name
             .as_deref()
