@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Books scheduled tasks every minute (%i)
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

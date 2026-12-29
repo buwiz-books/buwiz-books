@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Installs the version that a channel points at. A timer runs it every minute for each copy.
+set -euo pipefail
+copy=${1:?usage: books-release live|test}
+[[ $copy == live || $copy == test ]] || { echo "Say live or test." >&2; exit 2; }
+# shellcheck source=/dev/null
+source /etc/books/server.conf
+root=/srv/books/$copy
+exec 9> "/run/books-release-$copy.lock"
+flock -n 9 || exit 0
+
+pointer=$(curl -fsSL --max-time 30 "$RELEASES_URL/channels/$copy" 2> /dev/null) || exit 0
+read -r build sha256 _ <<< "$pointer"
+[[ $build =~ ^build-[0-9]+$ && $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "The $copy channel is unreadable." >&2; exit 1; }
+
+previous=$(readlink "$root/current" || true)
+[[ ! -e $root/failed/$build ]] || exit 0
+unfinished=false
+if [[ $previous == "releases/$build" ]]; then
+    [[ ! -e $root/passed/$build ]] || exit 0
+    # The server stopped in the middle of this release.
+    unfinished=true
+    previous=$(cat "$root/previous")
+fi
+if [[ $copy == live && ! -e /srv/books/test/passed/$build ]]; then
+    echo "$build waits until the test copy runs it."
+    exit 0
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if ! $unfinished && ! curl -fsSL --max-time 600 "$RELEASES_URL/$build/books.tar.gz" -o "$work/books.tar.gz"; then
+    echo "$build could not be downloaded; trying again in a minute."
+    exit 0
+fi
+
+switch_to() {
+    ln -sfn "$1" "$root/current.new"
+    mv -T "$root/current.new" "$root/current"
+    systemctl restart "books-web@$copy" "books-reverb@$copy"
+    # A worker first finishes the job it is on, which can take minutes.
+    systemctl restart --no-block "books-worker-webhooks@$copy" "books-worker-default@$copy" "books-worker-ai@$copy"
+}
+
+is_healthy() {
+    local domain port
+    domain=$(sed -n 's|^APP_URL=https://||p' "/etc/books/$copy.env")
+    port=$(sed -n 's|^SERVER_PORT=||p' "/etc/books/$copy.env")
+    for _ in {1..30}; do
+        if curl -fsS --max-time 5 -o /dev/null -H "Host: $domain" -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port/login" 2> /dev/null; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+give_up() {
+    trap - ERR
+    touch "$root/failed/$build"
+    echo "$build was not installed on the $copy copy: $1" >&2
+    exit 1
+}
+trap 'give_up "line $LINENO failed"' ERR
+
+release=$root/releases/$build
+if ! $unfinished; then
+    echo "$sha256  $work/books.tar.gz" | sha256sum -c --quiet -
+    rm -rf "$release"
+    install -d "$release"
+    tar -xzf "$work/books.tar.gz" -C "$release" --no-same-owner
+    # The build comes from a private folder, and the archive carries that over.
+    chmod 0755 "$release"
+    rm -rf "$release/storage"
+    ln -s "/var/lib/books/$copy" "$release/storage"
+    echo "$previous" > "$root/previous"
+fi
+
+if [[ $copy == live && -n $previous ]] && ! $unfinished; then
+    books-backup
+fi
+
+(
+    set -a
+    # shellcheck source=/dev/null
+    source "/etc/books/$copy.env"
+    DATABASE_URL="postgres:///books_$copy?host=/var/run/postgresql&user=postgres"
+    # shellcheck disable=SC2034 # set -a exports it to the migration
+    ADMIN_DATABASE_URL=$DATABASE_URL
+    cd "$release"
+    runuser -u postgres -- ./books migrate --force
+)
+runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q -d "books_$copy" << SQL
+GRANT app_runtime, app_assistant_readonly TO books_${copy}_app;
+GRANT app_runtime TO books_${copy}_admin;
+SQL
+
+switch_to "releases/$build"
+if ! is_healthy; then
+    if [[ -n $previous ]]; then
+        switch_to "$previous"
+        is_healthy || give_up "its pages did not open, and neither do those of $previous"
+        give_up "its pages did not open, so $previous runs again"
+    fi
+    give_up "its pages did not open"
+fi
+
+# They already run. With --now, this would wait until a busy worker finished its job.
+systemctl enable -q "books-web@$copy" "books-reverb@$copy" "books-worker-webhooks@$copy" \
+    "books-worker-default@$copy" "books-worker-ai@$copy"
+systemctl enable -q --now "books-schedule@$copy.timer"
+touch "$root/passed/$build"
+echo "$build runs on the $copy copy."
+
+# Workers can still be finishing a job on an older version, so a few stay.
+find "$root/releases" -mindepth 1 -maxdepth 1 -printf '%T@ %p\n' | sort -rn | tail -n +6 | cut -d' ' -f2- |
+    while read -r old; do
+        [[ $old == "$(readlink -f "$root/current")" ]] || rm -rf "$old"
+    done

@@ -1,0 +1,68 @@
+name: Release
+
+# Every version that passed CI on main goes to the test copy. It goes to the live copy too when the repository
+# variable LIVE_RELEASES is "auto"; otherwise somebody starts "Release to live". Nothing runs until RELEASES is "on".
+
+on:
+    workflow_run:
+        workflows: [CI]
+        types: [completed]
+        branches: [main]
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        if: >-
+            vars.RELEASES == 'on' && github.event.workflow_run.conclusion == 'success'
+            && github.event.workflow_run.event == 'push'
+        uses: ./.github/workflows/build.yml
+        with:
+            ref: ${{ github.event.workflow_run.head_sha }}
+
+    publish:
+        name: Publish
+        needs: build
+        runs-on: ubuntu-latest
+        concurrency:
+            group: release
+            cancel-in-progress: false
+        permissions:
+            contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            BUILD: build-${{ github.run_number }}
+            SHA: ${{ github.event.workflow_run.head_sha }}
+            LIVE_RELEASES: ${{ vars.LIVE_RELEASES }}
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+              with:
+                  name: books
+
+            - name: Publish the build
+              run: |
+                  # Running CI again on an older commit must not bring old code back.
+                  if gh release download channels --pattern test --output current 2> /dev/null; then
+                      read -r _ _ current_sha < current
+                      status=$(gh api "repos/$GH_REPO/compare/$current_sha...$SHA" --jq .status)
+                      if [[ "$status" != ahead && "$status" != identical ]]; then
+                          echo "::notice::$SHA is not newer than the released $current_sha, so it is not published."
+                          exit 0
+                      fi
+                  fi
+
+                  # Without --target: GitHub refuses that when a later merge changed a workflow.
+                  gh release view "$BUILD" > /dev/null 2>&1 ||
+                      gh release create "$BUILD" --prerelease --title "$BUILD" --notes "Built from $SHA."
+                  gh release upload "$BUILD" books.tar.gz --clobber
+
+                  gh release view channels > /dev/null 2>&1 ||
+                      gh release create channels --prerelease --title "Channels" --notes "The version that each copy of the server runs."
+                  echo "$BUILD $(sha256sum books.tar.gz | cut -d' ' -f1) $SHA" > ./test
+                  gh release upload channels ./test --clobber
+                  if [[ "$LIVE_RELEASES" == auto ]]; then
+                      cp ./test ./live
+                      gh release upload channels ./live --clobber
+                  fi

@@ -1,0 +1,34 @@
+name: Release to live
+
+# Gives the live copy a version that the test copy already ran.
+
+on:
+    workflow_dispatch:
+        inputs:
+            build:
+                description: The version you checked on the test copy, such as build-12
+                required: true
+                type: string
+
+permissions:
+    contents: write
+
+jobs:
+    promote:
+        name: Promote
+        if: github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        concurrency:
+            group: release-to-live
+            cancel-in-progress: false
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            BUILD: ${{ inputs.build }}
+        steps:
+            - run: |
+                  [[ "$BUILD" =~ ^build-[0-9]+$ ]] || { echo "::error::Name a version like build-12."; exit 1; }
+                  gh release download "$BUILD" --pattern books.tar.gz
+                  echo "$BUILD $(sha256sum books.tar.gz | cut -d' ' -f1)" > ./live
+                  gh release upload channels ./live --clobber
+                  echo "The live copy gets $BUILD, once the test copy has run it." >> "$GITHUB_STEP_SUMMARY"

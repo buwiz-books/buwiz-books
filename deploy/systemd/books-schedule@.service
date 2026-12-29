@@ -1,0 +1,17 @@
+[Unit]
+Description=Books scheduled tasks (%i)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=books-%i
+WorkingDirectory=/srv/books/%i/current
+EnvironmentFile=/etc/books/%i.env
+ExecStart=/srv/books/%i/current/books schedule:run
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/books/%i

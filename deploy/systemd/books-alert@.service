@@ -1,0 +1,6 @@
+[Unit]
+Description=Email the founders about %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/books-alert %i

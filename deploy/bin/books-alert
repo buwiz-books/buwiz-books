@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Emails the founders that a systemd unit failed.
+set -euo pipefail
+unit=${1:?usage: books-alert UNIT}
+# shellcheck source=/dev/null
+source /etc/books/server.conf
+PATH=$PATH:/snap/bin
+# shellcheck disable=SC2153
+IFS=, read -ra founders <<< "$FOUNDERS"
+aws ses send-email --region "$MAIL_REGION" --from "$MAIL_FROM" --to "${founders[@]}" \
+    --subject "Books server: $unit failed" \
+    --text "$unit failed on the Books server. To see why, run: journalctl -u $unit -n 50"

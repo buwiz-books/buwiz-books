@@ -1,0 +1,10 @@
+# Settings of the server, in /etc/books/server.conf. setup.sh reads them when it creates the two copies.
+LIVE_DOMAIN=books.example.com
+TEST_DOMAIN=books-test.example.com
+# The email addresses that may create workspaces, with commas between them.
+FOUNDERS=owner@example.com
+MAIL_FROM=books@example.com
+# The Amazon SES region where the sending domain is verified.
+MAIL_REGION=ap-southeast-1
+BACKUP_BUCKET=
+RELEASES_URL=https://github.com/buwiz-books/buwiz-books/releases/download

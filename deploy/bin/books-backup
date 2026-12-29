@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Copies the live database, the uploaded files and the settings to the backup bucket.
+set -euo pipefail
+# shellcheck source=/dev/null
+source /etc/books/server.conf
+PATH=$PATH:/snap/bin
+umask 077
+[[ -L /srv/books/live/current ]] || { echo "The live copy isn't installed yet: nothing to back up."; exit 0; }
+
+work=$(mktemp -d -p /var/tmp)
+trap 'rm -rf "$work"' EXIT
+target=s3://$BACKUP_BUCKET/live/$(date -u +%Y-%m-%dT%H-%M-%SZ)
+
+runuser -u postgres -- pg_dump --format=custom books_live > "$work/database.dump"
+tar -czf "$work/files.tar.gz" -C /var/lib/books/live app
+# Without APP_KEY from the settings, nobody could read the encrypted columns of a restored database.
+cp /etc/books/live.env "$work/live.env"
+
+for file in database.dump files.tar.gz live.env; do
+    aws s3 cp --only-show-errors "$work/$file" "$target/$file"
+done
+echo "Backed up to $target"
