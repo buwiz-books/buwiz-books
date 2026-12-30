@@ -1,0 +1,54 @@
+html,
+body {
+    height: 100%;
+    overflow: hidden;
+}
+#app {
+    height: 100%;
+    overflow: hidden;
+    pointer-events: none;
+}
+.ba-island .ba-history {
+    scrollbar-width: none;
+    overscroll-behavior: auto;
+}
+#cursor {
+    position: fixed;
+    inset: 0 auto auto 0;
+    z-index: 99;
+    pointer-events: none;
+    opacity: 0;
+    filter: drop-shadow(0 2px 3px #0006);
+    transition:
+        transform 0.65s cubic-bezier(0.3, 0.1, 0.2, 1),
+        opacity 0.3s;
+}
+#cursor svg {
+    transition: transform 0.12s;
+}
+#cursor.pressed svg {
+    transform: scale(0.78);
+}
+.arrive {
+    animation: arrive 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.waiting {
+    animation: waiting 1.4s ease-in-out infinite;
+}
+@keyframes arrive {
+    from {
+        transform: translateY(10px);
+        opacity: 0;
+    }
+}
+@keyframes waiting {
+    50% {
+        box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation: none !important;
+        transition: none !important;
+    }
+}

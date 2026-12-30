@@ -1,0 +1,684 @@
+/* The public home page. Everything sits under .home-page, so the app's pages stay as they are. */
+html:has(.home-page) {
+    scroll-behavior: smooth;
+    scroll-padding-top: 88px;
+}
+
+.home-page {
+    --ink: #000;
+    --muted: #5c5c62;
+    --line: #e6e8ee;
+    --page: #fff;
+    --card: #f4f5f8;
+    --raised: #fff;
+    --mint: #00ffbe;
+    --brand: #17805a;
+    --strong: #000;
+    --on-strong: #fff;
+    --strong-hover: #33343c;
+    --on-panel: #3f4654;
+    --warm: linear-gradient(100deg, #fff1dc, #f9e6fb 42%, #dcf0fd);
+    --cool: linear-gradient(120deg, #d5fbef, #dcf0fd 55%, #ece6fd);
+    --gap: clamp(72px, 10vw, 140px);
+
+    min-height: 100vh;
+    overflow-x: clip;
+    background: var(--page);
+    color: var(--ink);
+    font:
+        400 18px/1.5 'Host Grotesk',
+        system-ui,
+        sans-serif;
+
+    .home-width {
+        width: min(1200px, 100% - 40px);
+        margin-inline: auto;
+    }
+    .home-section {
+        padding-top: var(--gap);
+    }
+    :focus-visible {
+        outline: 3px solid #6654dd;
+        outline-offset: 3px;
+    }
+    ::selection {
+        background: var(--mint);
+        color: #000;
+    }
+
+    h1,
+    h2 {
+        font-weight: 300;
+        letter-spacing: -0.035em;
+        line-height: 1.02;
+        text-wrap: balance;
+    }
+    h1 {
+        font-size: clamp(44px, 7vw, 88px);
+    }
+    h2 {
+        font-size: clamp(34px, 4.6vw, 58px);
+    }
+    :is(h1, h2) b {
+        font-weight: 800;
+    }
+    .home-heading h2 b {
+        display: block;
+    }
+    h3 {
+        font-size: 23px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.2;
+    }
+    .lead {
+        max-width: 46ch;
+        font-size: clamp(18px, 1.7vw, 22px);
+        line-height: 1.45;
+    }
+    .home-heading {
+        display: grid;
+        gap: 18px;
+        justify-items: start;
+    }
+    .home-heading .lead {
+        color: var(--muted);
+    }
+    .home-panel .home-heading .lead {
+        color: var(--on-panel);
+    }
+    .centered,
+    .centered .home-heading {
+        justify-items: center;
+        text-align: center;
+    }
+
+    .home-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 50px;
+        padding: 0 26px;
+        border-radius: 99px;
+        background: var(--mint);
+        color: #000;
+        font-weight: 500;
+        white-space: nowrap;
+        transition: background 0.2s;
+    }
+    .home-button:not(:disabled):hover {
+        background: #00dba4;
+    }
+    .home-button.strong {
+        background: var(--strong);
+        color: var(--on-strong);
+    }
+    .home-button.strong:hover {
+        background: var(--strong-hover);
+    }
+    .coming-soon {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 99px;
+        background: #ffe3b3;
+        color: #5b3a00;
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0;
+        line-height: 1.5;
+        white-space: nowrap;
+    }
+
+    .buwiz-logo {
+        display: inline-flex;
+        align-items: flex-end;
+        gap: 0.36em;
+        font-size: 25px;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        white-space: nowrap;
+    }
+    .buwiz-wordmark {
+        flex: none;
+        height: 1.28em;
+        aspect-ratio: 894.5 / 219;
+        background: var(--brand);
+        mask: url('../images/home/buwiz-wordmark.svg') center / contain no-repeat;
+    }
+
+    .home-nav {
+        position: sticky;
+        top: 0;
+        z-index: 9;
+        background: var(--page);
+    }
+    .home-nav > div {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        width: min(1320px, 100% - 40px);
+        height: 72px;
+        margin: auto;
+    }
+    .home-nav nav {
+        display: flex;
+        gap: 32px;
+    }
+    .home-nav nav a:hover {
+        text-decoration: underline;
+        text-underline-offset: 4px;
+    }
+    .home-nav-actions {
+        display: flex;
+        gap: 10px;
+        justify-self: end;
+    }
+    .home-nav .home-button {
+        min-height: 44px;
+        padding: 0 20px;
+    }
+    .theme-switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        padding: 0 16px;
+        border: 1px solid var(--line);
+        border-radius: 99px;
+        font-size: 16px;
+        font-weight: 500;
+    }
+    .theme-switch:hover {
+        background: var(--card);
+    }
+
+    .home-hero {
+        display: grid;
+        gap: 18px;
+        justify-items: center;
+        padding-top: clamp(48px, 7vw, 96px);
+        text-align: center;
+    }
+    .home-hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 8px;
+    }
+    .home-stage {
+        margin-top: clamp(40px, 6vw, 76px);
+        padding: clamp(20px, 5vw, 64px) clamp(14px, 5vw, 72px) 0;
+        border-radius: 24px;
+        background: var(--warm);
+        overflow: hidden;
+    }
+    .home-stage img {
+        width: 100%;
+        height: auto;
+        border-radius: 18px 18px 0 0;
+        box-shadow: 0 30px 70px -20px #1c2c5a66;
+    }
+
+    .home-panel {
+        padding: clamp(44px, 6.5vw, 92px) clamp(14px, 4vw, 56px);
+        border-radius: 24px;
+    }
+    .home-panel.warm {
+        background: var(--warm);
+    }
+    .home-panel.cool {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: clamp(28px, 4vw, 52px);
+        background: var(--cool);
+    }
+
+    .ask-demo {
+        width: 100%;
+    }
+    .ask-demo-steps {
+        display: flex;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 14px;
+    }
+    .ask-demo-steps button {
+        min-height: 44px;
+        padding: 0 18px;
+        border: 1px solid #0000002e;
+        border-radius: 99px;
+        background: #fff;
+        color: #000;
+        font-size: 16px;
+        font-weight: 500;
+        transition: background 0.2s;
+    }
+    .ask-demo-steps button:hover {
+        background: #eceff5;
+    }
+    .ask-demo-steps button[aria-pressed='true'] {
+        border-color: #000;
+        background: #000;
+        color: #fff;
+    }
+    .ask-demo-steps .ask-demo-play {
+        margin-left: 14px;
+    }
+    .ask-demo-caption {
+        margin-bottom: 22px;
+        text-wrap: balance;
+    }
+    .ask-demo-window {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 1.6;
+        border-radius: 16px;
+        background: #a5cbe7;
+        box-shadow: 0 34px 80px -24px #14224a66;
+        overflow: hidden;
+    }
+    .ask-demo-window iframe {
+        position: absolute;
+        inset: 0 auto auto 0;
+        max-width: none;
+        border: 0;
+        transform-origin: 0 0;
+    }
+    .ask-demo-note {
+        margin-top: 16px;
+        color: var(--on-panel);
+        font-size: 15px;
+    }
+
+    .home-features {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+        margin-top: clamp(36px, 5vw, 64px);
+    }
+    .home-features > div {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 28px;
+        border-radius: 20px;
+        background: var(--card);
+    }
+    .home-features p {
+        color: var(--muted);
+    }
+    .home-feature-picture {
+        margin-top: 14px;
+        padding: 18px;
+        border-radius: 18px;
+        background: var(--warm);
+    }
+    .home-features > :nth-child(2) .home-feature-picture {
+        background: var(--cool);
+    }
+    .home-feature-picture img {
+        width: 100%;
+        height: auto;
+        border-radius: 14px;
+        box-shadow: 0 14px 34px -18px #0006;
+    }
+
+    .ways-to-file {
+        width: 100%;
+        margin-top: clamp(32px, 4vw, 56px);
+        border-collapse: collapse;
+        text-align: left;
+    }
+    .ways-to-file :is(th, td) {
+        padding: 22px 18px 22px 0;
+        border-top: 1px solid var(--line);
+        vertical-align: top;
+        font-weight: 600;
+    }
+    .ways-to-file thead th {
+        padding-bottom: 12px;
+        border: 0;
+        color: var(--muted);
+        font-size: 16px;
+        font-weight: 500;
+    }
+    .ways-to-file tbody th {
+        width: 44%;
+        font-weight: 400;
+    }
+    .ways-to-file tbody th b {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 10px;
+        margin-bottom: 4px;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        line-height: 1.3;
+    }
+    .ways-to-file p {
+        color: var(--muted);
+    }
+    .ways-to-file a,
+    .home-footer a {
+        display: inline-block;
+        text-decoration: underline;
+        text-underline-offset: 4px;
+    }
+    .ways-to-file a {
+        margin-top: 8px;
+    }
+
+    .home-link {
+        display: grid;
+        grid-template-columns: 1fr 1.05fr;
+        gap: clamp(28px, 6vw, 88px);
+        align-items: center;
+    }
+    .link-card {
+        display: flex;
+        flex-direction: column;
+        min-height: 580px;
+        padding: clamp(18px, 2.3vw, 28px);
+        border-radius: 20px;
+        background: var(--raised);
+        box-shadow: 0 30px 70px -26px #14224a66;
+    }
+    .link-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding-bottom: 20px;
+        border-bottom: 1px solid var(--line);
+    }
+    .link-card-head .buwiz-logo {
+        font-size: 19px;
+    }
+    .link-card-head i {
+        width: 44px;
+        border-top: 2px dashed var(--muted);
+    }
+    .link-card[data-stage='linked'] .link-card-head i {
+        border-top: 3px solid #12b98f;
+    }
+    .link-card-start {
+        display: grid;
+        gap: 16px;
+        justify-items: center;
+        max-width: 32ch;
+        margin: auto;
+        text-align: center;
+    }
+    .link-card-group {
+        margin: 18px 0 6px;
+        color: var(--muted);
+        font-size: 15px;
+        font-weight: 600;
+    }
+    .tax-profile {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 2px 12px;
+        width: 100%;
+        padding: 11px 14px;
+        border: 1px solid transparent;
+        border-radius: 12px;
+        text-align: left;
+        animation: home-arrive 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .tax-profile:hover {
+        background: var(--card);
+    }
+    .tax-profile[aria-pressed='true'] {
+        border-color: #12b98f;
+        background: color-mix(in srgb, #12b98f 12%, transparent);
+    }
+    .tax-profile b {
+        font-weight: 600;
+    }
+    .tax-profile :is(small, em) {
+        color: var(--muted);
+        font-size: 15px;
+        font-style: normal;
+    }
+    .tax-profile em {
+        grid-area: 1 / 2 / 3;
+        align-self: center;
+    }
+    .link-card-foot {
+        margin-top: auto;
+        padding-top: 16px;
+    }
+    .link-card-foot .home-button {
+        width: 100%;
+    }
+    .link-card-foot p {
+        min-height: 48px;
+        margin-top: 10px;
+        color: var(--muted);
+        font-size: 16px;
+        text-align: center;
+    }
+
+    .bot-demo {
+        display: block;
+        width: 100%;
+        margin-top: clamp(28px, 4vw, 48px);
+        border: 0;
+    }
+
+    .home-phone {
+        width: min(1360px, 100% - 24px);
+        margin: 40px auto clamp(72px, 9vw, 120px);
+        border-radius: 24px;
+        background: #000;
+        color: #fff;
+        overflow: hidden;
+    }
+    .home-phone > div {
+        display: grid;
+        grid-template-columns: 1.1fr 1fr;
+        gap: clamp(32px, 7vw, 100px);
+        align-items: center;
+        padding-top: clamp(48px, 7vw, 96px);
+    }
+    .home-phone .home-heading {
+        padding-bottom: clamp(48px, 7vw, 96px);
+    }
+    .home-phone .home-heading .lead {
+        color: #c3c6d2;
+    }
+    .home-phone-frame {
+        width: min(300px, 100%);
+        margin: 0 auto -90px;
+        border: 9px solid #0b0b10;
+        border-radius: 46px;
+        box-shadow: 0 0 0 1px #34374a;
+        overflow: hidden;
+    }
+    .home-phone-frame img {
+        width: 100%;
+        height: auto;
+    }
+
+    .home-close {
+        display: grid;
+        gap: 18px;
+        justify-items: center;
+        width: min(1360px, 100% - 24px);
+        margin: auto;
+        padding: clamp(56px, 8vw, 110px) 24px;
+        border-radius: 24px;
+        background: var(--mint);
+        color: #000;
+        text-align: center;
+    }
+    .home-close .home-button {
+        background: #000;
+        color: #fff;
+    }
+    .home-close .home-button:hover {
+        background: #33343c;
+    }
+
+    .home-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 14px 28px;
+        padding-block: 36px 44px;
+        font-size: 15px;
+    }
+    .home-footer .buwiz-logo {
+        font-size: 22px;
+    }
+    .home-footer p {
+        margin-right: auto;
+        color: var(--muted);
+    }
+
+    @media (max-width: 820px) {
+        .home-nav > div {
+            grid-template-columns: 1fr auto;
+        }
+        .home-nav nav,
+        .theme-switch span {
+            display: none;
+        }
+        .home-nav .buwiz-logo {
+            font-size: 21px;
+        }
+        .theme-switch {
+            padding: 0 13px;
+        }
+        .home-nav .home-button {
+            padding: 0 16px;
+        }
+        .home-features,
+        .home-link,
+        .home-phone > div {
+            grid-template-columns: minmax(0, 1fr);
+        }
+        .home-features > div {
+            padding: 22px;
+        }
+        .home-phone .home-heading {
+            padding-bottom: 0;
+        }
+        .ways-to-file,
+        .ways-to-file tbody {
+            display: block;
+        }
+        .ways-to-file thead {
+            position: absolute;
+            clip-path: inset(50%);
+        }
+        .ways-to-file tr {
+            display: grid;
+            gap: 8px;
+            padding-block: 22px;
+            border-top: 1px solid var(--line);
+        }
+        .ways-to-file tbody :is(th, td) {
+            display: block;
+            width: auto;
+            padding: 0;
+            border: 0;
+        }
+        .ways-to-file tbody td {
+            display: flex;
+            justify-content: space-between;
+            gap: 16px;
+            text-align: right;
+        }
+        .ways-to-file td::before {
+            content: attr(data-label);
+            color: var(--muted);
+            font-weight: 400;
+            text-align: left;
+        }
+        .link-card {
+            min-height: 620px;
+        }
+        .link-card-head {
+            gap: 8px;
+        }
+        .link-card-head .buwiz-logo {
+            font-size: 14px;
+        }
+        .link-card-head i {
+            flex: 1;
+            min-width: 10px;
+            width: auto;
+        }
+    }
+    @media (max-width: 700px) {
+        .home-stage img {
+            width: min(300px, 100%);
+            margin-inline: auto;
+            border-radius: 28px 28px 0 0;
+        }
+    }
+}
+
+.dark .home-page {
+    --ink: #fff;
+    --muted: #a9acbd;
+    --line: #34374a;
+    --page: #111219;
+    --card: #1c1e2b;
+    --raised: #282b3d;
+    --brand: #5fb592;
+    --strong: #fff;
+    --on-strong: #000;
+    --strong-hover: #dfe3ea;
+    --on-panel: #d3d7e4;
+    --warm: linear-gradient(100deg, #4a2f1d, #43204d 42%, #123f5c);
+    --cool: linear-gradient(120deg, #0c4a3c, #123f5c 55%, #33235f);
+
+    .coming-soon {
+        background: #5a3f12;
+        color: #ffe3b3;
+    }
+    .ask-demo-steps button {
+        border-color: #4a4e66;
+        background: #1f2130;
+        color: #fff;
+    }
+    .ask-demo-steps button:hover {
+        background: #34374a;
+    }
+    .ask-demo-steps button[aria-pressed='true'] {
+        border-color: var(--mint);
+        background: var(--mint);
+        color: #000;
+    }
+    .ask-demo-window {
+        background: #0f172a;
+        box-shadow: 0 34px 90px -20px #000;
+    }
+    .home-phone {
+        background: #1c1e2b;
+    }
+}
+
+@keyframes home-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html:has(.home-page) {
+        scroll-behavior: auto;
+    }
+    .home-page * {
+        animation: none !important;
+        transition: none !important;
+    }
+}
