@@ -19,6 +19,7 @@ html:has(.home-page) {
     --on-panel: #3f4654;
     --warm: linear-gradient(100deg, #fff1dc, #f9e6fb 42%, #dcf0fd);
     --cool: linear-gradient(120deg, #d5fbef, #dcf0fd 55%, #ece6fd);
+    --focus: #6654dd;
     --gap: clamp(72px, 10vw, 140px);
 
     min-height: 100vh;
@@ -38,7 +39,7 @@ html:has(.home-page) {
         padding-top: var(--gap);
     }
     :focus-visible {
-        outline: 3px solid #6654dd;
+        outline: 3px solid var(--focus);
         outline-offset: 3px;
     }
     ::selection {
@@ -506,6 +507,8 @@ html:has(.home-page) {
     }
 
     .home-close {
+        --focus: #4a36c9;
+
         display: grid;
         gap: 18px;
         justify-items: center;
@@ -636,6 +639,7 @@ html:has(.home-page) {
     --strong: #fff;
     --on-strong: #000;
     --strong-hover: #dfe3ea;
+    --focus: #c3b8ff;
     --on-panel: #d3d7e4;
     --warm: linear-gradient(100deg, #4a2f1d, #43204d 42%, #123f5c);
     --cool: linear-gradient(120deg, #0c4a3c, #123f5c 55%, #33235f);

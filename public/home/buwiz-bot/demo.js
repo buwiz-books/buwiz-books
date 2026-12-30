@@ -144,6 +144,7 @@
       this.state = signal("idle");
       /// How fast the demo clock runs against real time. CSS transitions don't follow it.
       this.speed = signal(1);
+      this.paused = signal(false);
     }
 
     play() {
@@ -153,6 +154,7 @@
       this.jobs = [];
       this.frames = [];
       this.stopped = false;
+      this.paused.set(false);
       this.state.set("playing");
       if (this.script) this.script(new Script(this));
       this.tick(run);
@@ -200,6 +202,7 @@
         // A hidden tab stops frames; don't leap ahead when it comes back.
         const dt = Math.min(Math.max(t - this.last, 0), 100);
         this.last = t;
+        if (this.paused.peek() || !window.demoOnScreen) return this.tick(run);
         this.now += dt * this.speed.peek();
         let n = 0;
         while (n < this.jobs.length && this.jobs[n][0] <= this.now) n++;
@@ -402,6 +405,20 @@
     );
   }
 
+  /// Holds the demo where it is, or lets it go on. A demo that isn't running plays from the top.
+  function pauseButton(tl) {
+    const playing = () => tl.state.get() === "playing" && !tl.paused.get();
+    return h(
+      "button",
+      {
+        type: "button",
+        class: CONTROL,
+        onclick: () => (tl.state.peek() === "playing" ? tl.paused.set(!tl.paused.peek()) : tl.play()),
+      },
+      () => (playing() ? "Pause" : "Play"),
+    );
+  }
+
   /// Speed chips: the one picked sets the timeline's `speed`.
   function speedChips(tl, speeds = [1, 2, 4]) {
     const speed = tl.speed;
@@ -577,6 +594,7 @@
     /// Starts the first time the window scrolls into view, and again after a run that ended
     /// off screen.
     autoplay() {
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       setTimeout(() => this.start(), 300);
       addEventListener("scroll", () => this.start(), { passive: true });
     }
@@ -1343,7 +1361,7 @@
       "div",
       { class: "mx-auto mb-4 flex w-full max-w-[1080px] flex-wrap items-center gap-2" },
       stepChips(steps, rig.act_),
-      h("div", { class: "ml-auto flex items-center gap-2" }, speedChips(rig.tl), replayButton(rig.tl)),
+      h("div", { class: "ml-auto flex items-center gap-2" }, speedChips(rig.tl), pauseButton(rig.tl), replayButton(rig.tl)),
       h("p", { class: "min-h-5 basis-full pt-1 text-left text-[13px] text-gc-text-muted", "aria-live": "polite" }, () => rig.caption.get()),
     );
   }

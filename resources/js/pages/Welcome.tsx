@@ -42,8 +42,8 @@ const FEATURES = [
         text: 'Drafts wait for a person. Nothing posts until you say so.',
         light: draftLight,
         dark: draftDark,
-        size: { width: 1300, height: 1084 },
-        alt: 'A draft entry for the office lease, waiting for approval',
+        size: { width: 772, height: 434 },
+        alt: 'A balanced draft entry, with buttons to save it or post it',
     },
 ];
 

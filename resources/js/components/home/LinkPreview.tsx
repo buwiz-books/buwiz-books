@@ -21,13 +21,19 @@ export function LinkPreview() {
     const [stage, setStage] = useState<Stage>('start');
     const [picked, setPicked] = useState<string | null>(null);
 
-    const takeOver = () => timers.current.forEach(window.clearTimeout);
+    const taken = useRef(false);
+
+    const takeOver = () => {
+        taken.current = true;
+        timers.current.forEach(window.clearTimeout);
+    };
 
     useEffect(() => {
         const seen = new IntersectionObserver(
             ([entry]) => {
                 if (!entry!.isIntersecting) return;
                 seen.disconnect();
+                if (taken.current) return;
                 timers.current = [
                     window.setTimeout(() => setStage('pick'), 1800),
                     window.setTimeout(() => setPicked(PROFILES[0]!.name), 4200),
@@ -39,7 +45,7 @@ export function LinkPreview() {
         seen.observe(card.current!);
         return () => {
             seen.disconnect();
-            takeOver();
+            timers.current.forEach(window.clearTimeout);
         };
     }, []);
 
@@ -48,13 +54,22 @@ export function LinkPreview() {
         setPicked(name);
         setStage('pick');
     };
-    const goTo = (next: Stage) => {
-        takeOver();
-        setStage(next);
+    const loadProfiles = () => {
+        setStage('pick');
+        // The pressed button goes away, so focus moves to the card that now lists the profiles.
+        card.current!.focus();
     };
 
     return (
-        <div ref={card} className="link-card" data-stage={stage}>
+        <div
+            ref={card}
+            className="link-card"
+            data-stage={stage}
+            role="group"
+            aria-label="Preview of linking Buwiz Books in Buwiz Forms"
+            tabIndex={-1}
+            onFocus={takeOver}
+        >
             <div className="link-card-head">
                 <BuwizLogo product="Forms" />
                 <i aria-hidden="true" />
@@ -63,7 +78,7 @@ export function LinkPreview() {
             {stage === 'start' ? (
                 <div className="link-card-start">
                     <p>In Buwiz Forms, load the tax profiles your account can open.</p>
-                    <button type="button" className="home-button" onClick={() => goTo('pick')}>
+                    <button type="button" className="home-button" onClick={loadProfiles}>
                         Load my tax profiles
                     </button>
                 </div>
@@ -91,8 +106,11 @@ export function LinkPreview() {
                         <button
                             type="button"
                             className="home-button"
-                            disabled={!picked || stage === 'linked'}
-                            onClick={() => goTo('linked')}
+                            disabled={!picked}
+                            onClick={() => {
+                                takeOver();
+                                setStage('linked');
+                            }}
                         >
                             {stage === 'linked' ? 'Linked' : picked ? 'Link its Buwiz Books' : 'Pick a tax profile'}
                         </button>

@@ -17,7 +17,7 @@ export function AskDemo({ dark }: { dark: boolean }) {
     const player = useRef<Player | null>(null);
     const latest = useRef({ dark, step: 0, onScreen: false });
     const [width, setWidth] = useState(0);
-    const [ready, setReady] = useState(false);
+    const [loads, setLoads] = useState(0);
     const [step, setStep] = useState(0);
     const [paused, setPaused] = useState(false);
     const [done, setDone] = useState(false);
@@ -62,7 +62,7 @@ export function AskDemo({ dark }: { dark: boolean }) {
         mounted.setDark(latest.current.dark);
         mounted.setOnScreen(latest.current.onScreen);
         player.current = mounted;
-        setReady(true);
+        setLoads((count) => count + 1);
     };
 
     useEffect(() => () => player.current?.stop(), []);
@@ -74,8 +74,8 @@ export function AskDemo({ dark }: { dark: boolean }) {
 
     // The phone and computer screens differ, so the step starts again when the layout changes.
     useEffect(() => {
-        if (ready) player.current?.start(latest.current.step);
-    }, [ready, phone]);
+        if (loads > 0) player.current?.start(latest.current.step);
+    }, [loads, phone]);
 
     const playPause = () => {
         if (done) player.current?.start(0);

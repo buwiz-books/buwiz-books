@@ -85,6 +85,11 @@ export function mountAskDemo(frame: HTMLIFrameElement, events: AskDemoEvents): A
         chat.innerHTML = html;
         find(chat, 'dialog').setAttribute('open', '');
         for (const part of chat.querySelectorAll<HTMLElement>('header, .ba-compose, footer')) part.inert = true;
+        // The demo repeats by itself, so its replies are not announced.
+        for (const log of chat.querySelectorAll('[role="log"], [aria-live]')) {
+            log.removeAttribute('role');
+            log.removeAttribute('aria-live');
+        }
     };
     const history = () => find(chat, '.ba-history');
     const setFooter = (text: string) => {
@@ -135,11 +140,13 @@ export function mountAskDemo(frame: HTMLIFrameElement, events: AskDemoEvents): A
         const turn = history().firstElementChild as HTMLElement;
         turn.classList.add('arrive');
         find(turn, '.ba-question').textContent = question;
+        for (const button of turn.querySelectorAll('button')) button.inert = true;
         return turn;
     };
     const approval = async (button: HTMLButtonElement) => {
         let pressed = false;
         button.classList.add('waiting');
+        button.inert = false;
         button.onclick = () => {
             pressed = true;
             if (paused) setPaused(false);

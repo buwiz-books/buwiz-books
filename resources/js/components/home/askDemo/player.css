@@ -10,6 +10,9 @@ body {
 }
 .ba-island .ba-history {
     scrollbar-width: none;
+}
+/* Lets the home page scroll when the pointer is over the chat. */
+.ba-island .ba-box {
     overscroll-behavior: auto;
 }
 #cursor {
