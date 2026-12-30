@@ -383,7 +383,7 @@ export default function BatchActionBar({
                     title={deleteState.reason}
                     data-testid="batch-delete-btn"
                     onClick={onDelete}
-                    className="cursor-pointer rounded-md p-1.5 text-rose-500 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                    className="cursor-pointer rounded-md p-1.5 text-rose-500 transition-colors hover:bg-rose-50 hover:text-rose-700 dark:hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/40"
                 >
                     {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                 </button>

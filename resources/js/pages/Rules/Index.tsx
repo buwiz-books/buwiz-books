@@ -745,7 +745,7 @@ export default function RulesIndex() {
                 <dialog
                     ref={dialog}
                     aria-label={scan ? 'AI scan' : 'Rule details'}
-                    className="fixed inset-y-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-hidden bg-slate-50 text-slate-950 shadow-xl backdrop:bg-slate-950/30 dark:bg-slate-950 dark:text-white"
+                    className="fixed inset-y-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-hidden bg-slate-50 text-slate-950 shadow-xl backdrop:bg-slate-950/30 dark:border-l dark:border-slate-700 dark:backdrop:bg-black/60 dark:bg-slate-950 dark:text-white"
                     onCancel={(e) => {
                         e.preventDefault();
                         close();
@@ -764,7 +764,7 @@ export default function RulesIndex() {
                                         <button
                                             key={view}
                                             aria-pressed={tab === view}
-                                            className="cursor-pointer rounded-lg px-2 py-2 text-sm font-medium hover:underline aria-pressed:bg-emerald-100 aria-pressed:text-emerald-900"
+                                            className="cursor-pointer rounded-lg px-2 py-2 text-sm font-medium hover:underline aria-pressed:bg-emerald-100 aria-pressed:text-emerald-900 dark:aria-pressed:bg-emerald-950 dark:aria-pressed:text-emerald-200"
                                             onClick={() => setTab(view)}
                                         >
                                             {view}

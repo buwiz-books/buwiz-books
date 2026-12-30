@@ -166,7 +166,7 @@ export default function AccountGroupedList({
                                         <button
                                             type="button"
                                             onClick={() => onSelectAccount?.(group.account_id)}
-                                            className="cursor-pointer truncate text-left text-xs font-semibold text-slate-900 hover:text-[var(--color-app-header-teal)] dark:text-slate-100"
+                                            className="cursor-pointer truncate text-left text-xs font-semibold text-slate-900 hover:text-teal-700 dark:hover:text-teal-300 dark:text-slate-100"
                                         >
                                             {group.account_name}
                                         </button>

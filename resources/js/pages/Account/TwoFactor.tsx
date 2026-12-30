@@ -138,7 +138,7 @@ export default function TwoFactor({ setup, recoveryCodes }: TwoFactorPageProps) 
                         <button
                             type="button"
                             onClick={() => setTurningOff(true)}
-                            className="flex h-10 w-full items-center justify-center rounded-xl text-sm font-semibold text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                            className="flex h-10 w-full items-center justify-center rounded-xl text-sm font-semibold text-red-600 transition-colors hover:bg-red-50 hover:text-red-700 dark:hover:text-red-300 dark:text-red-400 dark:hover:bg-red-950/40"
                         >
                             Turn off, or change phone
                         </button>

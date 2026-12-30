@@ -143,7 +143,7 @@ export function ReconciliationNotesTab({
                                         onClick={() => onFocusStatementLine(linkedLine.id)}
                                         onMouseEnter={() => onHoverStatementLine(linkedLine.id)}
                                         onMouseLeave={() => onHoverStatementLine(null)}
-                                        className="mt-2 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[10px] font-medium text-[#1E7E5F] ring-1 ring-emerald-200 hover:bg-emerald-50 dark:bg-slate-800 dark:text-emerald-300 dark:ring-emerald-800"
+                                        className="mt-2 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[10px] font-medium text-[#1E7E5F] ring-1 ring-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 dark:bg-slate-800 dark:text-emerald-300 dark:ring-emerald-800"
                                     >
                                         <Link2 className="h-2.5 w-2.5 shrink-0" />
                                         <span className="truncate">

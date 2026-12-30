@@ -128,7 +128,7 @@ export default function LedgerFilters({
 
     return (
         <>
-            <div className="fixed inset-0 z-30 bg-slate-900/10" aria-hidden="true" />
+            <div className="fixed inset-0 z-30 bg-slate-900/10 dark:bg-black/60" aria-hidden="true" />
             <div
                 ref={panelRef}
                 data-testid="ledger-filters-drawer"

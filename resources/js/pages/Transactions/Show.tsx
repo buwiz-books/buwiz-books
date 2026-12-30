@@ -232,7 +232,7 @@ function EntryForm({
                     <div className="mb-4 flex items-center justify-between">
                         <Link
                             href={workspacePath(slug, '/transactions')}
-                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-app-text-navy)] hover:text-[var(--color-app-header-teal)] dark:text-slate-200"
+                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-app-text-navy)] hover:text-teal-700 dark:hover:text-teal-300 dark:text-slate-200"
                         >
                             <ArrowLeft className="h-4 w-4" />
                             Back to Ledger
@@ -434,7 +434,7 @@ function EntryForm({
                                             type="button"
                                             disabled={isBusy}
                                             onClick={() => setConfirmAction('delete')}
-                                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:bg-slate-800 dark:text-red-400"
+                                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:text-red-300 dark:hover:bg-red-950/40 dark:border-red-900/60 dark:bg-slate-800 dark:text-red-400"
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
                                             Delete Draft
@@ -453,7 +453,7 @@ function EntryForm({
                                             type="button"
                                             disabled={isBusy || !description.trim() || periodLocked}
                                             onClick={handleSaveDraft}
-                                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
+                                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
                                         >
                                             <Save className="h-4 w-4" />
                                             Save Draft
@@ -476,7 +476,7 @@ function EntryForm({
                                                 type="button"
                                                 disabled={isBusy}
                                                 onClick={() => setAmendOpen(true)}
-                                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
                                             >
                                                 <RotateCcw className="h-4 w-4" />
                                                 Reverse / Amend
@@ -486,7 +486,7 @@ function EntryForm({
                                                     type="button"
                                                     disabled={isBusy}
                                                     onClick={() => setConfirmAction('void')}
-                                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:bg-slate-800 dark:text-red-400"
+                                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:text-red-300 dark:hover:bg-red-950/40 dark:border-red-900/60 dark:bg-slate-800 dark:text-red-400"
                                                 >
                                                     <Ban className="h-4 w-4" />
                                                     Void Entry
@@ -544,7 +544,7 @@ function EntryForm({
                         <button
                             type="button"
                             onClick={() => setAmendOpen(false)}
-                            className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                            className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
                         >
                             Cancel
                         </button>

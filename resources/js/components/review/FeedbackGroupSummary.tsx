@@ -135,7 +135,7 @@ export function FeedbackGroupSummary({
                         {candidate ? (
                             <Link
                                 href={workspacePath(slug, `/rules?rule=${encodeURIComponent(candidate.rule_id)}`)}
-                                className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
+                                className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] dark:hover:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
                             >
                                 {candidate.status} v{candidate.version_number} ·{' '}
                                 {shortHash(candidate.canonical_sha256, 10)}
@@ -157,7 +157,7 @@ export function FeedbackGroupSummary({
                                         slug,
                                         `/review/transactions?item=${encodeURIComponent(state.ingestion_item_id)}`,
                                     )}
-                                    className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
+                                    className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] dark:hover:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
                                 >
                                     Row {item?.row_index ?? '?'} · item {shortHash(state.ingestion_item_id, 6)}
                                 </Link>{' '}

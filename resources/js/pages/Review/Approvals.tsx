@@ -1283,7 +1283,7 @@ export default function ReviewApprovals({ can_approve: canApprove = false }: Rev
                                                                                     :{' '}
                                                                                     <Link
                                                                                         href={`/w/${slug}/rules?rule=${encodeURIComponent(ruleLink.rule_id)}`}
-                                                                                        className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
+                                                                                        className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] dark:hover:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
                                                                                     >
                                                                                         {ruleLink.rule_name ??
                                                                                             ruleLink.rule_source ??

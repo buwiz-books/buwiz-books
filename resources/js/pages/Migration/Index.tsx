@@ -1602,7 +1602,7 @@ function FragmentRow({
                         aria-expanded={expanded}
                         aria-controls={`mapping-detail-${mapping.state_id}`}
                         aria-label={`${expanded ? 'Collapse' : 'Expand'} ${migrationSubjectLabel(mapping)} evidence`}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:text-slate-400 dark:hover:bg-slate-800"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:text-slate-400 dark:hover:bg-slate-800"
                     >
                         {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>

@@ -127,7 +127,7 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                             className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition-colors ${
                                 mode === 'close'
                                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                                    : 'text-slate-600 hover:text-slate-900 dark:hover:text-white dark:text-slate-400'
                             }`}
                         >
                             <Lock className="h-3.5 w-3.5" />
@@ -139,7 +139,7 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                             className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition-colors ${
                                 mode === 'reopen'
                                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                                    : 'text-slate-600 hover:text-slate-900 dark:hover:text-white dark:text-slate-400'
                             }`}
                         >
                             <LockOpen className="h-3.5 w-3.5" />
@@ -173,7 +173,7 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                             <button
                                 type="button"
                                 onClick={onClose}
-                                className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                                className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
                             >
                                 Cancel
                             </button>
@@ -230,7 +230,7 @@ export function ManageCloseModal({ open, onClose }: ManageCloseModalProps) {
                             <button
                                 type="button"
                                 onClick={onClose}
-                                className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                                className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
                             >
                                 Cancel
                             </button>

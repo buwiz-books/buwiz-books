@@ -39,7 +39,7 @@ export function ConditionBuilder(props: Props) {
     const removeButton = remove && (
         <button
             type="button"
-            className="cursor-pointer rounded-lg p-2 hover:bg-rose-100 hover:text-rose-900"
+            className="cursor-pointer rounded-lg p-2 hover:bg-rose-100 dark:hover:bg-rose-950/40 hover:text-rose-900 dark:hover:text-rose-300"
             aria-label={`Remove ${'join' in node ? 'group' : 'condition'}`}
             onClick={remove}
         >

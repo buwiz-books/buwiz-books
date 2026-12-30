@@ -1065,7 +1065,7 @@ export default function WorkspaceSettings({
                                                         <button
                                                             type="button"
                                                             onClick={() => setInviteToRevoke(invite)}
-                                                            className="inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                                                            className="inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 hover:text-red-700 dark:hover:text-red-300 dark:text-red-400 dark:hover:bg-red-950/40"
                                                         >
                                                             Revoke
                                                         </button>
@@ -1203,7 +1203,7 @@ export default function WorkspaceSettings({
                                     <button
                                         type="button"
                                         onClick={() => setNewlyCreatedWebhookSecret(null)}
-                                        className="ml-auto text-xs font-semibold text-amber-800 underline hover:text-amber-950 dark:text-amber-300"
+                                        className="ml-auto text-xs font-semibold text-amber-800 underline hover:text-amber-950 dark:hover:text-amber-200 dark:text-amber-300"
                                     >
                                         Dismiss
                                     </button>
@@ -1221,7 +1221,7 @@ export default function WorkspaceSettings({
                                                 'Webhook signing secret',
                                             )
                                         }
-                                        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-700 px-3 text-xs font-semibold text-white hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500"
+                                        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-700 px-3 text-xs font-semibold text-white hover:bg-amber-800"
                                     >
                                         {copiedId === 'new-webhook-secret' ? (
                                             <Check className="h-3.5 w-3.5" />
@@ -1298,7 +1298,7 @@ export default function WorkspaceSettings({
                                                             onClick={() => setWebhookToDelete(hook)}
                                                             disabled={webhookBusyId !== null}
                                                             aria-label={`Delete webhook ${hook.url}`}
-                                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-950/40"
+                                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-950/40"
                                                         >
                                                             <Trash2 className="h-3.5 w-3.5" />
                                                         </button>
@@ -1484,7 +1484,7 @@ export default function WorkspaceSettings({
                                     <button
                                         type="button"
                                         onClick={() => setNewlyCreatedToken(null)}
-                                        className="text-xs font-semibold text-amber-800 underline hover:text-amber-950 dark:text-amber-300"
+                                        className="text-xs font-semibold text-amber-800 underline hover:text-amber-950 dark:hover:text-amber-200 dark:text-amber-300"
                                     >
                                         Dismiss
                                     </button>

@@ -149,7 +149,7 @@ export default function InvitationShow({ invitation, error }: InvitationShowProp
                             </Link>
                             <Link
                                 href={`/register?redirect=/invitations/${invitation.token}`}
-                                className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                             >
                                 Create account
                             </Link>
