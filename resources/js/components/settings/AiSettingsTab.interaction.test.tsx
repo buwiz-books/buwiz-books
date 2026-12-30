@@ -56,7 +56,7 @@ const settings: AiSettingsPayload = {
     provider_kinds: [],
     capabilities: ['text', 'embeddings'],
 };
-const note = 'Its provider can’t do this work, so Books skips it. Remove it from this list.';
+const note = 'Books can’t use this model for this, so it skips it. Remove it from this list.';
 let root: Root;
 let saved: [string, unknown][];
 
@@ -118,21 +118,21 @@ describe('A model whose provider cannot do the work', () => {
 
     it('has a note where the model still declares that work', () => {
         expect(modelRow('embedder').textContent).toContain(
-            'Its provider can’t do this work: Text. Edit the model to remove it.',
+            'Books can’t use this model for: Text. Edit the model to remove it.',
         );
-        expect(modelRow('writer').textContent).toContain('Its provider can’t do this work: Embeddings.');
-        expect(modelRow('older').textContent).not.toContain('Its provider');
+        expect(modelRow('writer').textContent).toContain('Books can’t use this model for: Embeddings.');
+        expect(modelRow('older').textContent).not.toContain('Books can’t use');
     });
 
     it('can only lose the tick for that work', async () => {
         await press(document.querySelector('[aria-label="Edit embedder"]'));
         expect(tick('Text').checked).toBe(true);
         expect(tick('Text').disabled).toBe(false);
-        expect(tick('Text').closest('label')!.textContent).toContain('Its provider can’t do this work. Untick it.');
+        expect(tick('Text').closest('label')!.textContent).toContain('Books can’t use this model for this. Untick it.');
         await press(tick('Text'));
         expect(tick('Text').checked).toBe(false);
         expect(tick('Text').disabled).toBe(true);
-        expect(tick('Text').closest('label')!.textContent).toContain('Its provider can’t do this work.');
+        expect(tick('Text').closest('label')!.textContent).toContain('Books can’t use this model for this.');
         expect(tick('Embeddings').disabled).toBe(false);
     });
 

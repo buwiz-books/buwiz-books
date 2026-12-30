@@ -1677,6 +1677,7 @@ fn models_that_think_by_default_are_recognised_by_provider_and_id() {
         (AiProviderKind::OpenAiCompatible, "openai/gpt-5-mini", true),
         (AiProviderKind::OpenAiCompatible, "openai/gpt-4.1-mini", false),
         (AiProviderKind::OpenAi, "gpt-5-mini", true),
+        (AiProviderKind::OpenAi, "gpt-6.2-astra", true),
         (AiProviderKind::OpenAi, "gpt-5-chat-latest", false),
         (AiProviderKind::SubQ, "subq-savant-1.4", true),
         (AiProviderKind::SubQ, "subq-snap-1.3", false),

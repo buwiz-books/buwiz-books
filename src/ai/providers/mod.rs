@@ -1,5 +1,7 @@
 mod anthropic;
+mod decisions;
 mod gemini;
+mod model_names;
 mod openai;
 mod subq;
 mod systemone;
@@ -187,17 +189,17 @@ const MAX_REPLY_SEPARATORS: usize = 100_000;
 pub const REASONING_MIN_MAX_TOKENS: u32 = 2048;
 
 /// Returns true for models that always perform internal chain-of-thought reasoning
-/// (such as SubQ Savant and OpenAI o1/o3/o4/gpt-5 reasoning families) and count
+/// (such as SubQ Savant and OpenAI o1/o3/o4/gpt-5/gpt-6 reasoning families) and count
 /// reasoning tokens against the completion token cap.
 pub fn is_reasoning_model(kind: AiProviderKind, model_id: &str) -> bool {
     let id = model_id.to_ascii_lowercase();
     match kind {
         AiProviderKind::SubQ => id.starts_with("subq-savant"),
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => {
-            ["o1", "o3", "o4", "gpt-5"].iter().any(|family| {
-                id.strip_prefix(family)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('.'))
-            }) && !id.starts_with("gpt-5-chat")
+            ["o1", "o3", "o4", "gpt-5", "gpt-6"]
+                .iter()
+                .any(|family| model_names::in_family(&id, family))
+                && !id.starts_with("gpt-5-chat")
         }
         _ => false,
     }
@@ -251,14 +253,17 @@ pub(crate) fn prepare_reasoning_request(target: &ProviderTarget<'_>, request: &A
 
 /// Whether calls to this model can do the work of `capability` at all, whatever an admin declares.
 pub fn serves(kind: AiProviderKind, model_id: &str, capability: AiCapability) -> bool {
-    let decides = match kind {
+    let only_decides = match kind {
         AiProviderKind::SubQ => subq::is_snap(model_id),
         AiProviderKind::SystemOneCompatible => true,
+        AiProviderKind::Gemini => model_names::gemini_decides(model_id),
         _ => false,
     };
     match capability {
-        AiCapability::Decision => decides,
-        AiCapability::Text | AiCapability::Vision => !decides && kind != AiProviderKind::Classifier,
+        AiCapability::Decision => {
+            only_decides || (kind == AiProviderKind::OpenAi && model_names::openai_decides(model_id))
+        }
+        AiCapability::Text | AiCapability::Vision => !only_decides && kind != AiProviderKind::Classifier,
         AiCapability::ImageGeneration | AiCapability::Embeddings => true,
     }
 }
@@ -283,6 +288,8 @@ pub async fn decide(target: &ProviderTarget<'_>, request: &DecisionRequest) -> R
     match target.kind {
         AiProviderKind::SubQ => subq::decide(target, request).await,
         AiProviderKind::SystemOneCompatible => systemone::decide(target, request).await,
+        AiProviderKind::Gemini => decisions::gemini(target, request).await,
+        AiProviderKind::OpenAi => decisions::openai(target, request).await,
         _ => Err(AiError::Unsupported),
     }
 }

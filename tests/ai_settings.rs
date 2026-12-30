@@ -320,6 +320,75 @@ async fn anthropic_connection_test_lists_conservative_text_and_vision_hints(app:
 }
 
 #[laravel::test]
+async fn listed_models_come_with_what_they_can_do(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-hints.test").await?;
+    create_workspace(&app, &owner, "ai-hints").await;
+    let architecture =
+        |inputs: Value, outputs: Value| json!({ "input_modalities": inputs, "output_modalities": outputs });
+    let _http = client::fake()
+        .with(
+            "generativelanguage.googleapis.com/v1beta/models*",
+            json!({ "models": [
+                { "name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/nano-banana-pro-preview", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-decision-2" }
+            ] }),
+        )
+        .with(
+            "api.openai.com/v1/models",
+            json!({ "data": [{ "id": "gpt-4.1-mini" }, { "id": "gpt-6-luna" }, { "id": "gpt-image-2" }] }),
+        )
+        .with(
+            "router.example.test/v1/models",
+            json!({ "data": [
+                { "id": "a/sees", "architecture": architecture(json!(["text", "image"]), json!(["text"])) },
+                { "id": "a/reads", "architecture": architecture(json!(["text"]), json!(["text"])) },
+                { "id": "a/draws", "architecture": architecture(json!(["text", "image"]), json!(["image", "text"])) },
+                { "id": "a/speaks", "architecture": architecture(json!(["text"]), json!(["text", "audio"])) },
+                { "id": "a/plain-chat" }
+            ] }),
+        )
+        .prevent_stray_requests();
+
+    for (connection, expected) in [
+        (
+            json!({ "kind": "gemini", "label": "Google", "api_key": FAKE_KEY }),
+            json!([["text", "vision"], ["image_generation"], [], ["decision"]]),
+        ),
+        (
+            json!({ "kind": "openai", "label": "OpenAI", "api_key": FAKE_KEY }),
+            json!([["text", "vision"], ["text", "vision", "decision"], ["image_generation"]]),
+        ),
+        (
+            json!({ "kind": "openai_compatible", "label": "Router", "base_url": "https://router.example.test/v1", "api_key": FAKE_KEY }),
+            json!([["text", "vision"], ["text"], ["image_generation"], [], ["text"]]),
+        ),
+    ] {
+        let resp = app
+            .post("/w/ai-hints/ai/connections")
+            .acting_as(&owner)
+            .json(connection)
+            .await;
+        resp.assert_status(201);
+        let connection_id = resp.json()["connection_id"].as_str().unwrap().to_string();
+        let resp = app
+            .post(format!("/w/ai-hints/ai/connections/{connection_id}/test"))
+            .acting_as(&owner)
+            .await;
+        resp.assert_status(200);
+        let hints: Vec<Value> = resp.json()["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["capability_hints"].clone())
+            .collect();
+        assert_eq!(json!(hints), expected);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn subq_and_systemone_connection_tests_list_models_with_capability_hints(
     app: Application,
 ) -> laravel::Result<()> {

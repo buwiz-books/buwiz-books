@@ -317,7 +317,11 @@ fn is_box_question(question: &Question) -> bool {
     }
 }
 
-fn validate(target: &ProviderTarget<'_>, request: &DecisionRequest, transport: ImageTransport) -> Result<(), AiError> {
+pub(super) fn validate(
+    target: &ProviderTarget<'_>,
+    request: &DecisionRequest,
+    transport: ImageTransport,
+) -> Result<(), AiError> {
     if request.questions.is_empty() || request.questions.len() > 256 {
         return Err(AiError::Unsupported);
     }
