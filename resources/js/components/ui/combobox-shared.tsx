@@ -390,7 +390,7 @@ export function ComboboxBase({
     const hasValue = selectedValues.length > 0;
     const showClearControl = Boolean(showClear && hasValue && !disabled && onClear);
     const hasHeightOverride = /(^|\s)h-/.test(triggerClassName);
-    const hasPaddingXOverride = /(^|\s)px-/.test(triggerClassName);
+    const hasPaddingLeftOverride = /(^|\s)pl-/.test(triggerClassName);
     const hasTextSizeOverride = /(^|\s)text-(xs|sm|base|lg|xl|\[)/.test(triggerClassName);
 
     const renderEntryContent = (entry: ListEntry) => {
@@ -502,7 +502,7 @@ export function ComboboxBase({
                     style={showClearControl ? { paddingRight: '3rem' } : undefined}
                     onClick={() => !disabled && setOpen((previous) => !previous)}
                     onKeyDown={handleTriggerKeyDown}
-                    className={`flex ${hasHeightOverride ? '' : 'h-10'} w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white ${hasPaddingXOverride ? '' : 'px-3'} text-left ${hasTextSizeOverride ? '' : 'text-sm'} text-slate-900 transition-colors hover:border-slate-300 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-slate-600 ${triggerClassName}`}
+                    className={`flex ${hasHeightOverride ? '' : 'h-10'} w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white pr-3 ${hasPaddingLeftOverride ? '' : 'pl-3'} text-left ${hasTextSizeOverride ? '' : 'text-sm'} text-slate-900 transition-colors hover:border-slate-300 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/15 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-slate-600 ${triggerClassName}`}
                 >
                     <span id={valueId} className="min-w-0 flex-1 truncate">
                         {hasValue || showSummaryWhenEmpty ? summary : placeholder}

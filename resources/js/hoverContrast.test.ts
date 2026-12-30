@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-const sources = import.meta.glob<string>(['./**/*.tsx', '!./**/*.test.tsx'], {
+const sources = import.meta.glob<string>(['./**/*.{ts,tsx}', '!./**/*.test.{ts,tsx}'], {
     query: '?raw',
     import: 'default',
     eager: true,
@@ -14,8 +14,10 @@ test('light hover backgrounds have a dark counterpart', () => {
             .filter(
                 (classes) =>
                     /(^|\s)dark:(bg|text)-/.test(classes) &&
-                    /(^|\s)hover:bg-(white|\w+-(50|100|200))(\s|$)/.test(classes) &&
-                    !/(^|\s)dark:hover:bg-/.test(classes),
+                    /(^|\s)(?!dark:)([\w-]+:)*(group-)?hover:([\w-]+:)*bg-(white|\w+-(50|100|200)(\/\d+)?)(\s|$)/.test(
+                        classes,
+                    ) &&
+                    !/(^|\s)([\w-]+:)*dark:([\w-]+:)*bg-\S*/.test(classes.replaceAll(/(^|\s)(?!\S*hover:)\S+/g, ' ')),
             )
             .map((classes) => `${path}: ${classes}`),
     );

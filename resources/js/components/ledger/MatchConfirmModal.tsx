@@ -101,7 +101,7 @@ export default function MatchConfirmModal({
                             data-testid="match-confirm-btn"
                             onClick={() => onConfirm(canonicalId, duplicateId, reason.trim())}
                             disabled={isLoading || reason.trim().length < 3}
-                            className="h-10 cursor-pointer rounded-md bg-[var(--color-app-header-teal)] px-5 text-sm font-semibold text-white transition hover:opacity-95 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700"
+                            className="h-10 cursor-pointer rounded-md bg-[var(--color-app-header-teal)] px-5 text-sm font-semibold text-white transition hover:opacity-95 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
                         >
                             {isLoading ? 'Merging…' : 'Confirm merge'}
                         </button>
@@ -111,7 +111,7 @@ export default function MatchConfirmModal({
                             data-testid="match-preview-btn"
                             onClick={runPreview}
                             disabled={isPreviewing || reason.trim().length < 3}
-                            className="h-10 cursor-pointer rounded-md bg-slate-900 px-5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 dark:disabled:bg-slate-700"
+                            className="h-10 cursor-pointer rounded-md bg-slate-900 px-5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
                         >
                             {isPreviewing ? 'Checking…' : 'Run safety preview'}
                         </button>
