@@ -307,7 +307,7 @@ export default function ReconJournalWorkbench({
                         onClick={onCreateTransaction}
                         title="Create new transaction"
                         aria-label="Create new transaction"
-                        className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#1E7E5F] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                        className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#1E7E5F] dark:hover:text-emerald-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                         <Plus className="h-3.5 w-3.5" />
                     </button>

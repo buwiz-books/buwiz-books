@@ -1334,7 +1334,7 @@ export default function ImportBankTransactionsModal({
                                 <button
                                     type="button"
                                     onClick={() => fileInputRef.current?.click()}
-                                    className="cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                    className="cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                                 >
                                     Choose CSV File
                                 </button>
@@ -1413,7 +1413,7 @@ export default function ImportBankTransactionsModal({
                                         className={`cursor-pointer rounded-md px-2.5 py-1 font-medium ${
                                             reviewTab === tab
                                                 ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-700 dark:bg-slate-800 dark:text-slate-300'
                                         }`}
                                     >
                                         {label}

@@ -232,7 +232,7 @@ export function SmartDateFilter({
                                       ? 'cursor-not-allowed text-white/20'
                                       : 'cursor-pointer text-white/75 hover:bg-white/10 hover:text-white'
                               }`
-                            : 'flex h-9 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                            : 'flex h-9 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:hover:text-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
                     }
                 >
                     <ChevronLeft className={isHeader ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
@@ -269,7 +269,7 @@ export function SmartDateFilter({
                                       ? 'cursor-not-allowed text-white/20'
                                       : 'cursor-pointer text-white/75 hover:bg-white/10 hover:text-white'
                               }`
-                            : 'flex h-9 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                            : 'flex h-9 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:hover:text-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
                     }
                 >
                     <ChevronRight className={isHeader ? 'h-3.5 w-3.5' : 'h-4 w-4'} />

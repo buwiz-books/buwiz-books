@@ -105,7 +105,7 @@ export function Modal({
                 aria-label="Close dialog"
                 tabIndex={-1}
                 onClick={closeOnBackdrop ? onClose : undefined}
-                className={`absolute inset-0 h-full w-full cursor-default border-0 bg-slate-900/60 ${transition} ${
+                className={`absolute inset-0 h-full w-full cursor-default border-0 bg-slate-900/60 dark:bg-black/70 ${transition} ${
                     entered ? 'opacity-100' : 'opacity-0'
                 }`}
             />
@@ -114,7 +114,7 @@ export function Modal({
                 ref={panelRef}
                 tabIndex={-1}
                 style={drag.style}
-                className={`relative flex flex-col overflow-hidden bg-white shadow-2xl outline-none dark:bg-slate-900 ${shapeClass} ${transition} ${motionClass} ${
+                className={`relative flex flex-col overflow-hidden bg-white shadow-2xl outline-none dark:bg-slate-900 dark:ring-1 dark:ring-white/15 ${shapeClass} ${transition} ${motionClass} ${
                     asFullscreen ? '' : 'sm:w-[calc(100%-2rem)]'
                 }`}
             >

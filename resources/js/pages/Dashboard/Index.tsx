@@ -70,7 +70,7 @@ export default function DashboardIndex({ summary = EMPTY_SUMMARY }: DashboardPag
                     <div className="flex flex-wrap items-center gap-2">
                         <Link
                             href={workspacePath(slug, '/financials')}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:hover:bg-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                         >
                             <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--color-app-header-teal)]" />
                             Financial Reports

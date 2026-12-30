@@ -240,7 +240,7 @@ export default function Editor() {
                                                     <button
                                                         type="button"
                                                         aria-pressed={stage === draft.stage}
-                                                        className={`${button} grow px-1 capitalize aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50 aria-pressed:text-emerald-900 dark:aria-pressed:bg-emerald-200`}
+                                                        className={`${button} grow px-1 capitalize aria-pressed:border-emerald-700 aria-pressed:bg-emerald-50 aria-pressed:text-emerald-900 dark:aria-pressed:bg-emerald-950 dark:aria-pressed:text-emerald-200`}
                                                         onClick={() => update({ stage })}
                                                     >
                                                         {stage}

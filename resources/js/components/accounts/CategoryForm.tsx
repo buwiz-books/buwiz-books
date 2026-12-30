@@ -992,7 +992,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({
                                     isSystem
                                         ? 'cursor-not-allowed text-gray-400 dark:text-slate-500'
                                         : isActive
-                                          ? 'cursor-pointer text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30'
+                                          ? 'cursor-pointer text-red-500 hover:bg-red-50 hover:text-red-700 dark:hover:text-red-300 dark:hover:bg-red-950/30'
                                           : 'cursor-pointer text-green-600 hover:bg-green-50 dark:hover:bg-green-950/30'
                                 }`}
                                 disabled={isSystem}

@@ -415,7 +415,7 @@ export default function ReconciliationsIndex({
                                 <button
                                     type="button"
                                     onClick={openCreateFinancialAccount}
-                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:hover:bg-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                                 >
                                     <Landmark className="h-3.5 w-3.5 text-[var(--color-app-header-teal)]" />
                                     Link Bank / Cash Account
@@ -425,7 +425,7 @@ export default function ReconciliationsIndex({
                                 <button
                                     type="button"
                                     onClick={() => setCloseModalOpen(true)}
-                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-white dark:hover:bg-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                                 >
                                     <CalendarClock className="h-3.5 w-3.5 text-[var(--color-app-header-teal)]" />
                                     Period Lock
@@ -787,7 +787,7 @@ export default function ReconciliationsIndex({
                         <button
                             type="button"
                             onClick={() => setStartOpen(false)}
-                            className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                            className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
                         >
                             Cancel
                         </button>
@@ -926,7 +926,7 @@ export default function ReconciliationsIndex({
                         <button
                             type="button"
                             onClick={() => setFaModalOpen(false)}
-                            className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                            className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
                         >
                             Cancel
                         </button>

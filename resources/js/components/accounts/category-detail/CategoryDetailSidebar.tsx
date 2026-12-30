@@ -265,7 +265,7 @@ export function CategoryDetailSidebar({
                                                         aria-label="Delete comment"
                                                         disabled={deletingId === c.id}
                                                         onClick={() => void handleDeleteComment(c.id)}
-                                                        className="cursor-pointer rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:hover:bg-rose-950/40"
+                                                        className="cursor-pointer rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-50 dark:hover:bg-rose-950/40"
                                                     >
                                                         {deletingId === c.id ? (
                                                             <Loader2 className="h-3.5 w-3.5 animate-spin" />

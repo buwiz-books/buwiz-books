@@ -1162,7 +1162,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                             <button
                                 type="button"
                                 aria-label="Close accounts panel"
-                                className="fixed inset-0 cursor-default bg-slate-900/40"
+                                className="fixed inset-0 cursor-default bg-slate-900/40 dark:bg-black/60"
                                 onClick={() => setMobileDrawerOpen(false)}
                             />
                             <div
@@ -1178,7 +1178,7 @@ function LedgerWorkspace(props: LedgerIndexPageProps) {
                                         type="button"
                                         onClick={() => setMobileDrawerOpen(false)}
                                         aria-label="Close accounts panel"
-                                        className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:text-slate-200 dark:hover:bg-slate-800"
                                     >
                                         <X className="h-4 w-4" />
                                     </button>

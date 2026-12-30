@@ -122,7 +122,7 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
                                 e.preventDefault();
                                 router.visit(detailHref);
                             }}
-                            className="flex h-7 min-h-11 w-7 min-w-11 cursor-pointer items-center justify-center rounded-full border-none bg-transparent text-[#6b7c93] no-underline transition-all hover:bg-[rgba(50,73,127,0.08)] hover:text-indigo-600 lg:min-h-0 lg:min-w-0 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-indigo-400"
+                            className="flex h-7 min-h-11 w-7 min-w-11 cursor-pointer items-center justify-center rounded-full border-none bg-transparent text-[#6b7c93] no-underline transition-all hover:bg-[rgba(50,73,127,0.08)] hover:text-indigo-600 lg:min-h-0 lg:min-w-0 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-indigo-300"
                             title="View details"
                             aria-label="View details"
                         >
@@ -192,7 +192,7 @@ export const CategoryDetail: React.FC<CategoryDetailProps> = ({
                             className={`flex h-7 min-h-11 w-7 min-w-11 items-center justify-center rounded-full border-none bg-transparent transition-all lg:min-h-0 lg:min-w-0 ${
                                 hasTransactions
                                     ? 'cursor-not-allowed text-gray-300 dark:text-slate-600'
-                                    : 'cursor-pointer text-red-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-950/30'
+                                    : 'cursor-pointer text-red-400 hover:bg-red-50 hover:text-red-700 dark:hover:text-red-300 dark:hover:bg-red-950/30'
                             }`}
                             onClick={hasTransactions ? undefined : onDelete}
                             title={hasTransactions ? 'Deactivate it instead: it has transactions' : 'Delete'}

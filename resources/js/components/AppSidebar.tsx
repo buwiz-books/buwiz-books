@@ -201,7 +201,7 @@ export function AppSidebar() {
                         type="button"
                         onClick={() => setMobileOpen(false)}
                         aria-label="Close navigation"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:text-slate-200 dark:text-slate-400 dark:hover:bg-slate-800"
                     >
                         <X className="h-4 w-4" />
                     </button>
@@ -453,7 +453,7 @@ export function AppSidebar() {
                         type="button"
                         aria-label="Close navigation overlay"
                         onClick={() => setMobileOpen(false)}
-                        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px]"
+                        className="fixed inset-0 bg-slate-900/50 dark:bg-black/60 backdrop-blur-[2px]"
                     />
                     <aside className="relative z-10 h-full w-72 max-w-[85vw] border-r border-slate-200 shadow-2xl dark:border-slate-800">
                         {renderNavContent()}

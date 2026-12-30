@@ -228,7 +228,7 @@ export const CategoryManagerLayout: React.FC<CategoryManagerLayoutProps> = ({
                             className={`flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md border-none transition-colors lg:h-auto lg:w-auto lg:p-1.5 ${
                                 filterOpen
                                     ? 'bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400'
-                                    : 'bg-transparent text-slate-500 hover:text-teal-600 dark:text-slate-400 dark:hover:text-teal-400'
+                                    : 'bg-transparent text-slate-500 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-400'
                             }`}
                             title="Filters"
                             aria-label="Filters"
@@ -287,7 +287,7 @@ export const CategoryManagerLayout: React.FC<CategoryManagerLayoutProps> = ({
             {showMobilePanel && (
                 <div className="fixed inset-0 z-50 lg:hidden">
                     <div
-                        className="absolute inset-0 bg-black/30 transition-opacity"
+                        className="absolute inset-0 bg-black/30 transition-opacity dark:bg-black/60"
                         onClick={onMobilePanelClose}
                         onKeyDown={(e) => e.key === 'Escape' && onMobilePanelClose?.()}
                         role="button"

@@ -151,7 +151,7 @@ export function RuleFeedbackProvenancePanel({
                                             slug,
                                             `/review/transactions?item=${encodeURIComponent(row.ingestion_item_id)}`,
                                         )}
-                                        className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
+                                        className="font-semibold text-[#1f7a6f] underline decoration-emerald-300 underline-offset-2 hover:text-[#176458] dark:hover:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-[#2a9d8f] dark:text-emerald-300"
                                     >
                                         Open source row
                                     </Link>

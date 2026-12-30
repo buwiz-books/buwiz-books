@@ -121,7 +121,7 @@ export default function LedgerSearchBar({
                                         type="button"
                                         onClick={() => onRemoveChip(chip.id)}
                                         aria-label={`Remove ${chip.label}`}
-                                        className="flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full text-teal-600/70 transition-colors hover:bg-teal-200/70 hover:text-teal-900 dark:text-teal-400 dark:hover:bg-teal-900/60"
+                                        className="flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full text-teal-600/70 transition-colors hover:bg-teal-200/70 hover:text-teal-900 dark:hover:text-teal-200 dark:text-teal-400 dark:hover:bg-teal-900/60"
                                     >
                                         <X className="h-2.5 w-2.5" />
                                     </button>
@@ -158,7 +158,7 @@ export default function LedgerSearchBar({
                             type="button"
                             onClick={onClearAll}
                             data-testid="ledger-clear-all"
-                            className="cursor-pointer px-2 text-[11px] font-semibold whitespace-nowrap text-[var(--color-app-header-teal)] transition-colors hover:text-[#248f82] dark:text-teal-400"
+                            className="cursor-pointer px-2 text-[11px] font-semibold whitespace-nowrap text-[var(--color-app-header-teal)] transition-colors hover:text-teal-700 dark:hover:text-teal-300 dark:text-teal-400"
                         >
                             Clear all
                         </button>
@@ -244,7 +244,7 @@ function ColumnsButton({
                 className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
                     hidden
                         ? 'border-teal-300 bg-teal-50 text-[var(--color-app-header-teal)] dark:border-teal-700 dark:bg-teal-950/50 dark:text-teal-300'
-                        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700'
+                        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700 dark:hover:text-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700'
                 }`}
             >
                 <Columns3 className="h-3.5 w-3.5" />
@@ -378,7 +378,7 @@ function FilterButton({ onToggle, active }: { onToggle: () => void; active: bool
             className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
                 active
                     ? 'border-teal-300 bg-teal-50 text-[var(--color-app-header-teal)] dark:border-teal-700 dark:bg-teal-950/50 dark:text-teal-300'
-                    : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700'
+                    : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700 dark:hover:text-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700'
             }`}
         >
             <Filter className="h-3.5 w-3.5" />

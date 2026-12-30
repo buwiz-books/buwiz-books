@@ -214,7 +214,7 @@ export function NestedSubcategoryTree({
                             <Link
                                 href={workspacePath(slug, `/accounts/category/${node.id}`)}
                                 aria-label={`View ${node.name} details`}
-                                className="shrink-0 p-2 text-[#cbd5e1] transition-colors hover:text-indigo-500"
+                                className="shrink-0 p-2 text-[#cbd5e1] transition-colors hover:text-indigo-600 dark:hover:text-indigo-300"
                             >
                                 <ChevronRight className="h-4 w-4" />
                             </Link>

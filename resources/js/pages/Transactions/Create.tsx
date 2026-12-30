@@ -507,7 +507,7 @@ export default function TransactionsCreate({
                     <div className="mb-4 flex items-center justify-between">
                         <Link
                             href={workspacePath(slug, '/transactions')}
-                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-app-text-navy)] hover:text-[var(--color-app-header-teal)] dark:text-slate-200"
+                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-app-text-navy)] hover:text-teal-700 dark:hover:text-teal-300 dark:text-slate-200"
                         >
                             <ArrowLeft className="h-4 w-4" />
                             Back to Ledger
@@ -737,7 +737,7 @@ export default function TransactionsCreate({
                                     <div className="flex items-center gap-2.5">
                                         <Link
                                             href={workspacePath(slug, '/transactions')}
-                                            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                                            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
                                         >
                                             Cancel
                                         </Link>
@@ -746,7 +746,7 @@ export default function TransactionsCreate({
                                                 type="button"
                                                 disabled={isSubmitting || !description.trim() || periodLocked}
                                                 onClick={() => handleSubmit('draft')}
-                                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
+                                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
                                             >
                                                 <Save className="h-4 w-4" />
                                                 Save Draft

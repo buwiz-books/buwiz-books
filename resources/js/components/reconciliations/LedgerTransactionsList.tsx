@@ -159,7 +159,7 @@ export function LedgerTransactionsList({
                                                 e.stopPropagation();
                                                 onUnmatch(match.id);
                                             }}
-                                            className="cursor-pointer rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"
+                                            className="cursor-pointer rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-red-950/30"
                                         >
                                             <Unlink className="h-3.5 w-3.5" />
                                         </button>

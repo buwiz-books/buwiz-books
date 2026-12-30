@@ -327,7 +327,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                 <button
                     type="button"
                     onClick={onAddLine}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--color-app-header-teal)] hover:text-[var(--color-app-header-teal)] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--color-app-header-teal)] hover:text-teal-700 dark:hover:text-teal-300 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
                 >
                     <Plus className="h-3.5 w-3.5" />
                     Add Line
@@ -337,7 +337,7 @@ export const JournalForm: React.FC<JournalFormProps> = ({
                     <button
                         type="button"
                         onClick={onAutoBalance}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-700 transition-colors hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-700 transition-colors hover:bg-teal-100 dark:hover:bg-teal-900/60 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
                     >
                         <Scale className="h-3.5 w-3.5" />
                         Auto-Balance ({formatMoney(balance.difference, currency)})

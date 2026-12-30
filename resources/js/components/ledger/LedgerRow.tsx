@@ -440,7 +440,7 @@ export default function LedgerRow({
                             searchPlaceholder="Find party…"
                             ariaLabel={`Ledger entry ${row.entry_date} party`}
                             allowClear
-                            triggerClassName="h-7 px-2 text-[11px]"
+                            triggerClassName="h-7 pl-2 text-[11px]"
                         />
                         {row.description && (
                             <div className="mt-0.5 truncate px-1 text-[10px] text-slate-400 dark:text-slate-500">
@@ -494,7 +494,7 @@ export default function LedgerRow({
                                 placeholder={row.category_name || 'Category…'}
                                 searchPlaceholder="Find category…"
                                 ariaLabel={`Ledger entry ${row.entry_date} category`}
-                                triggerClassName="h-7 px-2 text-[11px]"
+                                triggerClassName="h-7 pl-2 text-[11px]"
                             />
                         </div>
                     ) : row.category_name ? (
@@ -529,7 +529,7 @@ export default function LedgerRow({
                                 searchPlaceholder="Department…"
                                 ariaLabel={`Ledger entry ${row.entry_date} department`}
                                 allowClear
-                                triggerClassName="h-7 px-1.5 text-[11px]"
+                                triggerClassName="h-7 pl-1.5 text-[11px]"
                             />
                         </div>
                     ) : (
@@ -553,7 +553,7 @@ export default function LedgerRow({
                                 searchPlaceholder="Location…"
                                 ariaLabel={`Ledger entry ${row.entry_date} location`}
                                 allowClear
-                                triggerClassName="h-7 px-1.5 text-[11px]"
+                                triggerClassName="h-7 pl-1.5 text-[11px]"
                             />
                         </div>
                     ) : (

@@ -653,7 +653,7 @@ export default function MigrationIndex({ can_manage_migration = false, offers_mi
                                             onChange={(event) =>
                                                 setSelectedFile(event.currentTarget.files?.[0] ?? null)
                                             }
-                                            className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-800 hover:file:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-teal-100 dark:file:bg-teal-950 dark:file:text-teal-100"
+                                            className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-800 hover:file:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-teal-100 dark:file:bg-teal-950 dark:file:text-teal-100 dark:hover:file:bg-teal-900"
                                         />
                                         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                                             Accepted: ZIP, CSV, or XLSX. Large uploads are bounded by the backend import
@@ -1602,7 +1602,7 @@ function FragmentRow({
                         aria-expanded={expanded}
                         aria-controls={`mapping-detail-${mapping.state_id}`}
                         aria-label={`${expanded ? 'Collapse' : 'Expand'} ${migrationSubjectLabel(mapping)} evidence`}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:text-slate-400 dark:hover:bg-slate-800"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:text-slate-400 dark:hover:bg-slate-800"
                     >
                         {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>

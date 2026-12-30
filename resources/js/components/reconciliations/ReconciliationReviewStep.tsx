@@ -322,7 +322,7 @@ export default function ReconciliationReviewStep({
                                         <button
                                             type="button"
                                             onClick={() => onGoToMatching()}
-                                            className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-[#1E7E5F] dark:text-slate-400"
+                                            className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-[#1E7E5F] dark:hover:text-emerald-300 dark:text-slate-400"
                                         >
                                             Review
                                             <ChevronRight className="h-3.5 w-3.5" />
@@ -570,7 +570,7 @@ export default function ReconciliationReviewStep({
                                         type="button"
                                         disabled={isBusy}
                                         onClick={onOpenReopenModal}
-                                        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                                        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 dark:hover:bg-amber-900/50 disabled:opacity-50 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
                                     >
                                         <RotateCcw className="h-3.5 w-3.5" />
                                         Reopen reconciliation
@@ -579,7 +579,7 @@ export default function ReconciliationReviewStep({
                                 <button
                                     type="button"
                                     onClick={() => onGoToMatching()}
-                                    className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                    className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                                 >
                                     View matched entries
                                 </button>
@@ -599,7 +599,7 @@ export default function ReconciliationReviewStep({
                                 <button
                                     type="button"
                                     onClick={() => onGoToMatching()}
-                                    className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                    className="inline-flex w-full cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                                 >
                                     Back to matching
                                 </button>

@@ -59,7 +59,7 @@ export default function ReconciliationStepperBar({
                                             ? 'bg-[#1E7E5F] text-white shadow-2xs'
                                             : isDone
                                               ? 'bg-emerald-50 text-[#1E7E5F] ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800'
-                                              : 'border border-slate-200 bg-white text-slate-400 group-hover:border-slate-300 group-hover:text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500'
+                                              : 'border border-slate-200 bg-white text-slate-400 group-hover:border-slate-300 group-hover:text-slate-600 dark:group-hover:text-slate-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500'
                                     }`}
                                 >
                                     {isDone && !isActive ? <Check className="h-3.5 w-3.5" /> : item.id}

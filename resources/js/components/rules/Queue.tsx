@@ -86,7 +86,7 @@ export function Queue({ data, canDraft, canPost, open }: Props) {
                 {tabs.map(([key, title]) => (
                     <button
                         key={key}
-                        className="flex cursor-pointer items-center gap-1.5 border-b-2 border-transparent py-3 text-sm font-medium text-slate-600 hover:text-emerald-700 aria-pressed:border-emerald-700 aria-pressed:text-emerald-800 dark:text-slate-300 dark:aria-pressed:border-emerald-400 dark:aria-pressed:text-emerald-300"
+                        className="flex cursor-pointer items-center gap-1.5 border-b-2 border-transparent py-3 text-sm font-medium text-slate-600 hover:text-emerald-700 dark:hover:text-emerald-300 aria-pressed:border-emerald-700 aria-pressed:text-emerald-800 dark:text-slate-300 dark:aria-pressed:border-emerald-400 dark:aria-pressed:text-emerald-300"
                         aria-pressed={key === status}
                         onClick={() => setStatus(key)}
                     >

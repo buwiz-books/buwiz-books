@@ -164,7 +164,7 @@ export function ImportStatementCsvModal({
                         type="button"
                         aria-disabled={isBusy}
                         onClick={close}
-                        className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
+                        className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:hover:bg-slate-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200"
                     >
                         Cancel
                     </button>

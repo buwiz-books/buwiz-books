@@ -252,7 +252,7 @@ export default function ReconciliationStatementDetailsPanel({
                                         value={startDate}
                                         disabled={readOnly || isBusy || saving}
                                         onChange={(e) => setStartDate(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 dark:disabled:bg-slate-900 dark:disabled:text-slate-400 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                     />
                                 </div>
                                 <div>
@@ -268,7 +268,7 @@ export default function ReconciliationStatementDetailsPanel({
                                         value={endDate}
                                         disabled={readOnly || isBusy || saving}
                                         onChange={(e) => setEndDate(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 dark:disabled:bg-slate-900 dark:disabled:text-slate-400 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                     />
                                 </div>
                             </div>
@@ -287,7 +287,7 @@ export default function ReconciliationStatementDetailsPanel({
                                     value={openingBalance}
                                     disabled={readOnly || isBusy || saving}
                                     onChange={(e) => setOpeningBalance(e.target.value)}
-                                    className="tabular-figures w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                    className="tabular-figures w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 dark:disabled:bg-slate-900 dark:disabled:text-slate-400 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                 />
                             </div>
 
@@ -305,7 +305,7 @@ export default function ReconciliationStatementDetailsPanel({
                                     value={endingBalance}
                                     disabled={readOnly || isBusy || saving}
                                     onChange={(e) => setEndingBalance(e.target.value)}
-                                    className="tabular-figures w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                                    className="tabular-figures w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#1E7E5F] focus:outline-none disabled:bg-slate-50 dark:disabled:bg-slate-900 dark:disabled:text-slate-400 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                 />
                             </div>
                         </div>
