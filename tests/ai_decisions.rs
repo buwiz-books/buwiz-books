@@ -213,6 +213,38 @@ async fn a_malformed_decision_reply_is_an_error(_app: Application) -> laravel::R
     Ok(())
 }
 
+#[laravel::test]
+async fn a_question_with_more_than_255_options_is_never_sent(_app: Application) -> laravel::Result<()> {
+    let http = client::fake().prevent_stray_requests();
+    let options = (0..256).map(|number| (format!("acct_{number}"), None));
+    let request = DecisionRequest::new("Meralco bill").question("account", Question::choice("Which account?", options));
+    for target in [gemini("gemini-decision-2"), openai()] {
+        assert_eq!(
+            providers::decide(&target, &request).await.unwrap_err(),
+            AiError::Unsupported
+        );
+    }
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn input_that_google_blocks_counts_as_declined(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with(
+            "generativelanguage.googleapis.com/*",
+            client::response()
+                .status(400)
+                .json(json!({ "error": { "code": "safety", "message": "Request blocked." } })),
+        )
+        .prevent_stray_requests();
+    let error = providers::decide(&gemini("gemini-decision-2"), &request())
+        .await
+        .unwrap_err();
+    assert_eq!(error, AiError::Refused);
+    Ok(())
+}
+
 #[test]
 fn only_models_with_a_decisions_api_are_asked_to_decide() {
     use AiCapability::{Decision, Text, Vision};

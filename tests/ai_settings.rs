@@ -346,7 +346,10 @@ async fn listed_models_come_with_what_they_can_do(app: Application) -> laravel::
                 { "id": "a/reads", "architecture": architecture(json!(["text"]), json!(["text"])) },
                 { "id": "a/draws", "architecture": architecture(json!(["text", "image"]), json!(["image", "text"])) },
                 { "id": "a/speaks", "architecture": architecture(json!(["text"]), json!(["text", "audio"])) },
-                { "id": "a/plain-chat" }
+                { "id": "a/plain-chat" },
+                { "id": "openrouter/auto", "architecture": {
+                    "input_modalities": ["text", "image"], "output_modalities": ["text", "image"], "tokenizer": "Router"
+                } }
             ] }),
         )
         .prevent_stray_requests();
@@ -362,7 +365,14 @@ async fn listed_models_come_with_what_they_can_do(app: Application) -> laravel::
         ),
         (
             json!({ "kind": "openai_compatible", "label": "Router", "base_url": "https://router.example.test/v1", "api_key": FAKE_KEY }),
-            json!([["text", "vision"], ["text"], ["image_generation"], [], ["text"]]),
+            json!([
+                ["text", "vision"],
+                ["text"],
+                ["image_generation"],
+                [],
+                ["text"],
+                ["text", "vision"]
+            ]),
         ),
     ] {
         let resp = app

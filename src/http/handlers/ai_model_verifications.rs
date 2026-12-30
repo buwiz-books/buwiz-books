@@ -196,7 +196,7 @@ pub async fn store(
         let name = model.display_name.as_deref().unwrap_or(&model.model_id);
         laravel::abort!(
             422,
-            "{name} cannot be checked for {capability}: its provider cannot do that work."
+            "{name} cannot be checked for {capability}: Books cannot use it for that work."
         );
     }
 

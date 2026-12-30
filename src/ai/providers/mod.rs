@@ -463,6 +463,9 @@ async fn failure(target: &ProviderTarget<'_>, response: &Response) -> AiError {
     if target.kind == AiProviderKind::Gemini && status == 400 && names_a_bad_key(response) {
         return AiError::Auth;
     }
+    if target.kind == AiProviderKind::Gemini && status == 400 && names_a_safety_block(response) {
+        return AiError::Refused;
+    }
     status_error(target, status)
 }
 
@@ -480,6 +483,16 @@ fn names_a_bad_key(response: &Response) -> bool {
         body["error"]["details"]
             .as_array()
             .is_some_and(|details| details.iter().any(|detail| detail["reason"] == "API_KEY_INVALID"))
+    })
+}
+
+/// Google's Decisions API answers input that its safety filters block with a 400.
+fn names_a_safety_block(response: &Response) -> bool {
+    response.json::<serde_json::Value>().is_ok_and(|body| {
+        matches!(
+            body["error"]["code"].as_str(),
+            Some("safety" | "prohibited_content" | "blocklist" | "image_safety" | "content_blocked")
+        )
     })
 }
 

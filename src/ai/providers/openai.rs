@@ -242,6 +242,11 @@ fn capability_hints(kind: AiProviderKind, model_id: &str, architecture: &Value) 
             _ => Vec::new(),
         };
     };
+    // OpenRouter's own routers pick a model for each request, and text is most of their work.
+    let routes = architecture["tokenizer"] == "Router";
+    if routes && outputs.iter().any(|output| output == "text") {
+        return text_and_vision(architecture);
+    }
     if outputs.iter().any(|output| output == "image") {
         return vec![AiCapability::ImageGeneration];
     }
@@ -251,6 +256,10 @@ fn capability_hints(kind: AiProviderKind, model_id: &str, architecture: &Value) 
     if outputs.is_empty() || outputs.iter().any(|output| output != "text") {
         return Vec::new();
     }
+    text_and_vision(architecture)
+}
+
+fn text_and_vision(architecture: &Value) -> Vec<AiCapability> {
     let sees = architecture["input_modalities"]
         .as_array()
         .is_some_and(|inputs| inputs.iter().any(|input| input == "image"));

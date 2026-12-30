@@ -939,7 +939,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 open={discovery !== null}
                 onClose={() => setDiscovery(null)}
                 title={`Models from ${discovery?.connection.label ?? ''}`}
-                description="Add the models you want to use. You'll tick what each one can do next."
+                description="Add the models you want to use. You can check what each one does next."
                 size="lg"
             >
                 <div className="space-y-3">

@@ -666,6 +666,10 @@ pub async fn classify_bank_import_rows(
             }
             Ok(Err(native_error)) => {
                 decision_path.record(Some(&native_error));
+                // Every chunk offers the same accounts, so a model that cannot take one takes none.
+                if native_error == AiError::Unsupported {
+                    decision_path.stopped = Some(native_error.clone());
+                }
                 if matches!(native_error, AiError::Budget | AiError::TurnedOff) {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));

@@ -1256,7 +1256,7 @@ async fn a_model_is_only_chosen_for_work_its_provider_can_do(app: Application) -
             resp.json()["message"],
             format!(
                 "{name} cannot be chosen for {capability}: the model must be enabled and declare {capability}, \
-                 and its provider must be able to do that work."
+                 and Books must be able to use it for that work."
             )
         );
     }
