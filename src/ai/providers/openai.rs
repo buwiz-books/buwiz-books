@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send,
-    status_error, token_count,
+    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body,
+    model_names, send, status_error, token_count,
 };
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiMessage, AiRequest, AiToolCall, Part};
@@ -231,6 +231,45 @@ fn is_openai_reasoning_model(model_id: &str) -> bool {
     super::is_reasoning_model(AiProviderKind::OpenAi, model_id)
 }
 
+/// OpenRouter says what goes into and comes out of each model. Other servers only give a name.
+fn capability_hints(kind: AiProviderKind, model_id: &str, architecture: &Value) -> Vec<AiCapability> {
+    if kind == AiProviderKind::OpenAi {
+        return model_names::openai(model_id);
+    }
+    let Some(outputs) = architecture["output_modalities"].as_array() else {
+        return match kind {
+            AiProviderKind::OpenAiCompatible => model_names::compatible(model_id),
+            _ => Vec::new(),
+        };
+    };
+    // OpenRouter's own routers pick a model for each request, and text is most of their work.
+    let routes = architecture["tokenizer"] == "Router";
+    if routes && outputs.iter().any(|output| output == "text") {
+        return text_and_vision(architecture);
+    }
+    if outputs.iter().any(|output| output == "image") {
+        return vec![AiCapability::ImageGeneration];
+    }
+    if outputs.iter().any(|output| output == "embeddings") {
+        return vec![AiCapability::Embeddings];
+    }
+    if outputs.is_empty() || outputs.iter().any(|output| output != "text") {
+        return Vec::new();
+    }
+    text_and_vision(architecture)
+}
+
+fn text_and_vision(architecture: &Value) -> Vec<AiCapability> {
+    let sees = architecture["input_modalities"]
+        .as_array()
+        .is_some_and(|inputs| inputs.iter().any(|input| input == "image"));
+    if sees {
+        vec![AiCapability::Text, AiCapability::Vision]
+    } else {
+        vec![AiCapability::Text]
+    }
+}
+
 pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderModel>, AiError> {
     let response = send(
         target,
@@ -247,23 +286,10 @@ pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderMode
         .iter()
         .filter_map(|model| {
             let id = model["id"].as_str()?.to_string();
-            // OpenRouter-style metadata; plain OpenAI exposes no modality hints.
-            let mut capability_hints = Vec::new();
-            let inputs = &model["architecture"]["input_modalities"];
-            let outputs = &model["architecture"]["output_modalities"];
-            if inputs.as_array().is_some_and(|m| m.iter().any(|v| v == "image")) {
-                capability_hints.push(AiCapability::Vision);
-            }
-            if outputs.as_array().is_some_and(|m| m.iter().any(|v| v == "text")) {
-                capability_hints.push(AiCapability::Text);
-            }
-            if outputs.as_array().is_some_and(|m| m.iter().any(|v| v == "image")) {
-                capability_hints.push(AiCapability::ImageGeneration);
-            }
             Some(ProviderModel {
+                capability_hints: capability_hints(target.kind, &id, &model["architecture"]),
                 id,
                 display_name: model["name"].as_str().map(str::to_string),
-                capability_hints,
             })
         })
         .collect())

@@ -530,7 +530,8 @@ fn error_suggestion(error: &AiError) -> BankImportCategorySuggestion {
 }
 
 /// One way to ask the AI for the chunks of a file. A missing model, a missing price or a switch that is off stops it at once. A refused
-/// key can belong to a fallback model that only one chunk needed, so it must be refused for two chunks in a row.
+/// key or an unsupported request can belong to a fallback model that only one chunk needed, so it must happen for two
+/// chunks in a row.
 #[derive(Default)]
 struct AskPath {
     refused_in_a_row: usize,
@@ -539,7 +540,7 @@ struct AskPath {
 
 impl AskPath {
     fn record(&mut self, error: Option<&AiError>) {
-        self.refused_in_a_row = if error == Some(&AiError::Auth) {
+        self.refused_in_a_row = if matches!(error, Some(AiError::Auth | AiError::Unsupported)) {
             self.refused_in_a_row + 1
         } else {
             0

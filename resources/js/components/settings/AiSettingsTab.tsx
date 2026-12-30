@@ -153,7 +153,7 @@ function ChainModel({ label, served }: { label: string; served: boolean }) {
             <span className="block wrap-break-word text-slate-800 dark:text-slate-100">{label}</span>
             {!served && (
                 <span className="block text-xs text-amber-700 dark:text-amber-300">
-                    Its provider can’t do this work, so Books skips it. Remove it from this list.
+                    Books can’t use this model for this, so it skips it. Remove it from this list.
                 </span>
             )}
         </span>
@@ -198,6 +198,8 @@ interface ModelForm {
     model_id: string;
     display_name: string;
     capabilities: AiCapability[];
+    /** Whether Books ticked the capabilities itself, from the provider's list. */
+    recognised?: boolean;
     enabled: boolean;
     input_price_per_mtok: string;
     output_price_per_mtok: string;
@@ -661,7 +663,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                 </div>
                                 {model.capabilities.some((capability) => !serves(model, capability)) && (
                                     <p className="text-xs text-amber-700 dark:text-amber-300">
-                                        Its provider can’t do this work:{' '}
+                                        Books can’t use this model for:{' '}
                                         {model.capabilities
                                             .filter((capability) => !serves(model, capability))
                                             .map((capability) => AI_CAPABILITY_META[capability].label)
@@ -937,7 +939,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 open={discovery !== null}
                 onClose={() => setDiscovery(null)}
                 title={`Models from ${discovery?.connection.label ?? ''}`}
-                description="Add the models you want to use. You'll tick what each one can do next."
+                description="Add the models you want to use. You can check what each one does next."
                 size="lg"
             >
                 <div className="space-y-3">
@@ -947,7 +949,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                         value={discoveryFilter}
                         onChange={(event) => setDiscoveryFilter(event.target.value)}
                     />
-                    <ul className="max-h-[50vh] divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+                    <ul className="h-[50vh] divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
                         {discovered.length === 0 && (
                             <li className="px-3 py-4 text-center text-xs text-slate-500">No models match.</li>
                         )}
@@ -958,7 +960,6 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                 </span>
                                 {model.capability_hints.length > 0 && (
                                     <span className="text-[11px] text-slate-400">
-                                        hints:{' '}
                                         {model.capability_hints.map((c) => AI_CAPABILITY_META[c].label).join(', ')}
                                     </span>
                                 )}
@@ -977,6 +978,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                                 model_id: model.id,
                                                 display_name: model.display_name ?? '',
                                                 capabilities: model.capability_hints,
+                                                recognised: model.capability_hints.length > 0,
                                                 enabled: true,
                                                 input_price_per_mtok: '',
                                                 output_price_per_mtok: '',
@@ -997,7 +999,9 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 open={modelForm !== null}
                 onClose={() => setModelForm(null)}
                 title={modelForm?.id ? 'Edit model' : 'Add model'}
-                description="Only tick what you know this model can do. Provider hints are suggestions, not proof."
+                description={
+                    modelForm?.recognised ? 'Books ticked what this model can do.' : 'Tick what this model can do.'
+                }
                 size="md"
             >
                 {modelForm && (
@@ -1055,7 +1059,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                             </span>
                                             {!served && (
                                                 <span className="block text-amber-700 dark:text-amber-300">
-                                                    Its provider can’t do this work.{ticked && ' Untick it.'}
+                                                    Books can’t use this model for this.{ticked && ' Untick it.'}
                                                 </span>
                                             )}
                                         </span>

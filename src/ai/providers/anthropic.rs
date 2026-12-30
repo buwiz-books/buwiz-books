@@ -254,7 +254,7 @@ fn capability_hints(model_id: &str) -> Vec<AiCapability> {
     hints
 }
 
-fn supports_vision(model_id: &str) -> bool {
+pub(super) fn supports_vision(model_id: &str) -> bool {
     // Anthropic documents image input across Claude 3 and newer families; Claude 1.x/2.x are text-only.
     // Modern IDs put the family before the generation (`claude-sonnet-4-5`, `claude-haiku-5-5`),
     // while legacy 3.x IDs put the generation first (`claude-3-5-sonnet`).

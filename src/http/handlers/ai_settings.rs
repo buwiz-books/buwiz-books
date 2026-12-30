@@ -312,7 +312,7 @@ pub async fn declared_model_ids(
             let name = model.map_or("This model", |m| m.display_name.as_deref().unwrap_or(&m.model_id));
             return Ok(Err(format!(
                 "{name} cannot be chosen for {capability}: the model must be enabled and declare {capability}, \
-                 and its provider must be able to do that work."
+                 and Books must be able to use it for that work."
             )));
         }
         if !ids.contains(id) {

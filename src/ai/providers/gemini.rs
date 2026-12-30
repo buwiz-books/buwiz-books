@@ -1,12 +1,11 @@
 use serde_json::{Value, json};
 
 use super::{
-    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body, send,
-    token_count,
+    MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body,
+    model_names, send, token_count,
 };
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiMessage, AiRequest, Part};
-use crate::models::AiCapability;
 use laravel::http::client;
 
 pub async fn complete(target: &ProviderTarget<'_>, request: &AiRequest) -> Result<ProviderReply, AiError> {
@@ -136,19 +135,10 @@ pub async fn list_models(target: &ProviderTarget<'_>) -> Result<Vec<ProviderMode
         .iter()
         .filter_map(|model| {
             let id = model["name"].as_str()?.trim_start_matches("models/").to_string();
-            let methods = model["supportedGenerationMethods"].as_array();
-            let supports = |method: &str| methods.is_some_and(|m| m.iter().any(|v| v == method));
-            let mut capability_hints = Vec::new();
-            if supports("generateContent") {
-                capability_hints.push(AiCapability::Text);
-            }
-            if supports("embedContent") {
-                capability_hints.push(AiCapability::Embeddings);
-            }
             Some(ProviderModel {
+                capability_hints: model_names::gemini(&id),
                 id,
                 display_name: model["displayName"].as_str().map(str::to_string),
-                capability_hints,
             })
         })
         .collect())
