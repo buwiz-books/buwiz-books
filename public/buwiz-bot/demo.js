@@ -1362,7 +1362,7 @@
       { class: "mx-auto mb-4 flex w-full max-w-[1080px] flex-wrap items-center gap-2" },
       stepChips(steps, rig.act_),
       h("div", { class: "ml-auto flex items-center gap-2" }, speedChips(rig.tl), pauseButton(rig.tl), replayButton(rig.tl)),
-      h("p", { class: "min-h-5 basis-full pt-1 text-left text-[13px] text-gc-text-muted", "aria-live": "polite" }, () => rig.caption.get()),
+      h("p", { class: "min-h-5 basis-full pt-1 text-left text-[13px] text-gc-text-muted" }, () => rig.caption.get()),
     );
   }
 

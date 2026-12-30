@@ -28,7 +28,7 @@ export default defineConfig({
             'tests/rules/conformance-v1.json',
             // Saved screens and the Buwiz Forms site's demo keep the form they were made in.
             'resources/js/components/home/askDemo/screens/**',
-            'public/home/**',
+            'public/buwiz-bot/**',
         ],
     },
     plugins: lazyPlugins(() => [

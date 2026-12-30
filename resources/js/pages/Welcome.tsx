@@ -119,7 +119,7 @@ export default function Welcome() {
                             <span>{dark ? 'Light' : 'Dark'}</span>
                         </button>
                         <Link href="/login" className="home-button strong">
-                            {signIn}
+                            {auth.user ? 'My books' : signIn}
                         </Link>
                     </div>
                 </div>

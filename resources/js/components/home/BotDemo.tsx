@@ -37,7 +37,7 @@ export function BotDemo({ dark }: { dark: boolean }) {
         <iframe
             ref={frame}
             className="bot-demo"
-            src={`/home/buwiz-bot/index.html?theme=${firstTheme}`}
+            src={`/buwiz-bot/index.html?theme=${firstTheme}`}
             loading="lazy"
             title="Buwiz Bot demo: connect, tax profiles, prepare, submit, confirmation and pay"
             style={{ height, colorScheme: dark ? 'dark' : 'light' }}
