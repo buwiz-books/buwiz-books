@@ -12,22 +12,22 @@ use crate::ai::errors::AiError;
 use crate::ai::request::Part;
 use laravel::http::client;
 
-/// How many options or levels one question may have, at Google and at OpenAI.
+/// How many options one choice may have, at Google and at OpenAI.
 const MOST_OPTIONS: usize = 255;
 
 /// Refuses what the provider would answer with a 400, so it does not count as a request.
-fn check(target: &ProviderTarget<'_>, request: &DecisionRequest) -> Result<(), AiError> {
+fn check(target: &ProviderTarget<'_>, request: &DecisionRequest, most_levels: usize) -> Result<(), AiError> {
     validate(target, request, ImageTransport::InlineJson)?;
     let fits = request.questions.iter().all(|(_, question)| match question {
         Question::Choice { criteria, .. } => (2..=MOST_OPTIONS).contains(&criteria.len()),
-        Question::Score { criteria, .. } => (2..=MOST_OPTIONS).contains(&criteria.len()),
+        Question::Score { criteria, .. } => (2..=most_levels).contains(&criteria.len()),
         _ => true,
     });
     if fits { Ok(()) } else { Err(AiError::Unsupported) }
 }
 
 pub async fn gemini(target: &ProviderTarget<'_>, request: &DecisionRequest) -> Result<ProviderDecisionReply, AiError> {
-    check(target, request)?;
+    check(target, request, 255)?;
     let mut input = vec![json!({ "type": "text", "text": text(&request.state) })];
     for image in &request.images {
         if !image.reference.is_empty() {
@@ -95,7 +95,7 @@ fn gemini_question(question: &Question) -> Result<Value, AiError> {
 }
 
 pub async fn openai(target: &ProviderTarget<'_>, request: &DecisionRequest) -> Result<ProviderDecisionReply, AiError> {
-    check(target, request)?;
+    check(target, request, 10)?;
     let mut content = vec![match &request.state {
         JsonContent::String(text) => json!({ "type": "input_text", "text": text }),
         data => json!({ "type": "input_json", "data": data }),

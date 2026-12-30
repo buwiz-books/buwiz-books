@@ -1335,17 +1335,34 @@ async fn a_key_that_is_refused_for_two_chunks_in_a_row_is_not_sent_again(app: Ap
 }
 
 #[laravel::test]
-async fn one_refused_key_of_a_fallback_model_does_not_stop_the_first_model(app: Application) -> laravel::Result<()> {
+async fn one_refusal_of_a_fallback_model_does_not_stop_the_first_model(app: Application) -> laravel::Result<()> {
     let owner = make_user("bank-ai-fallback@example.com").await;
     let rows = (1..=60).map(|index| row(index, "Office supplies")).collect::<Vec<_>>();
-    for (slug, kind, url, capability) in [
+    for (slug, kind, url, capability, refusal, reason) in [
         (
             "bank-ai-fallback-text",
             "openai_compatible",
             Some("https://text.example.test/v1"),
             "text",
+            401,
+            "provider_auth",
         ),
-        ("bank-ai-fallback-decision", "subq", None, "decision"),
+        (
+            "bank-ai-fallback-decision",
+            "subq",
+            None,
+            "decision",
+            401,
+            "provider_auth",
+        ),
+        (
+            "bank-ai-fallback-unsupported",
+            "subq",
+            None,
+            "decision",
+            400,
+            "ai_unconfigured",
+        ),
     ] {
         let ws_id = create_workspace(&app, &owner, slug).await;
         let owner_id = owner.id as i64;
@@ -1379,13 +1396,13 @@ async fn one_refused_key_of_a_fallback_model_does_not_stop_the_first_model(app: 
                 "usage": { "prompt_tokens": 100, "completion_tokens": 50 },
             })
         };
-        // For the first chunk the first model is busy, three tries long, and the second model refuses its key. After
+        // For the first chunk the first model is busy, three tries long, and the second model refuses. After
         // that the first model answers.
         let replies = client::sequence()
             .push(429)
             .push(429)
             .push(429)
-            .push(401)
+            .push(refusal)
             .when_empty(reply);
         let http = client::fake().with("*", replies).prevent_stray_requests();
 
@@ -1402,7 +1419,7 @@ async fn one_refused_key_of_a_fallback_model_does_not_stop_the_first_model(app: 
             .iter()
             .map(|row| row["category_suggestion"]["reason"].as_str().unwrap())
             .collect();
-        assert_eq!(reasons[..25], ["provider_auth"; 25], "{slug}");
+        assert_eq!(reasons[..25], [reason; 25], "{slug}");
         assert_eq!(reasons[25..], ["suggested"; 35], "{slug}");
         http.assert_sent_count(6);
     }
