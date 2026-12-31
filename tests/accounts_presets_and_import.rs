@@ -3061,8 +3061,18 @@ async fn the_preview_checks_the_vat_label_and_the_tax_code_separately(app: Appli
 }
 
 #[laravel::test]
-async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(app: Application) -> laravel::Result<()> {
-    for (slug, preset, key, name, number, (account_type, subtype), label) in [
+async fn a_mapped_sales_account_is_checked_under_any_name_and_number(app: Application) -> laravel::Result<()> {
+    for (slug, preset, key, name, number, (account_type, subtype), label, expected) in [
+        (
+            "carwash-income",
+            "philippines_smb_non_vat",
+            "default_revenue",
+            "Carwash Income",
+            "41000",
+            ("revenue", "sales"),
+            "vatable",
+            vec!["Label", "Add"],
+        ),
         (
             "own-exempt-sales",
             "philippines_smb_non_vat",
@@ -3071,6 +3081,7 @@ async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(ap
             "40900",
             ("revenue", "sales"),
             "vat_exempt",
+            vec![],
         ),
         (
             "own-salaries",
@@ -3080,6 +3091,7 @@ async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(ap
             "60900",
             ("expense", "operating_expense"),
             "non_vat",
+            vec![],
         ),
     ] {
         let owner = workspace_with_preset(&app, slug, preset).await?;
@@ -3097,7 +3109,12 @@ async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(ap
         })
         .await?;
         let preview = preview_preset(&app, &owner, slug, preset).await;
-        assert_eq!(preview["warnings"], json!([]), "{slug}");
+        assert_eq!(label_warnings(&preview, number), expected, "{slug}: {preview}");
+        assert_eq!(
+            preview["warnings"].as_array().map(Vec::len),
+            Some(expected.len()),
+            "{slug}: {preview}"
+        );
     }
     Ok(())
 }
@@ -3330,15 +3347,11 @@ async fn the_preview_gives_the_label_sentences_of_the_table(app: Application) ->
                 ["Label, Remove", "Label, Remove"],
             ],
         ),
-        (Some("vat_exempt"), None, [["Label", ""], ["Label", ""], ["Label", ""]]),
+        (Some("vat_exempt"), None, [["Label", ""], ["", ""], ["", ""]]),
         (
             Some("vat_exempt"),
             pt010,
-            [
-                ["Label, Remove", "Remove"],
-                ["Label, Remove", "Remove"],
-                ["Label, Remove", "Remove"],
-            ],
+            [["Label, Remove", "Remove"], ["Remove", "Remove"], ["Remove", "Remove"]],
         ),
         (Some("non_vat"), None, [["Label", "Label"], ["Add", ""], ["", ""]]),
         (
@@ -3391,7 +3404,7 @@ async fn the_preview_never_adds_pt010_to_exempt_sales(app: Application) -> larav
     let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
     rename_account(slug, "40200", "Rice Sales").await?;
     for (label, is_exempt, category, expected) in [
-        (Some("vat_exempt"), false, None, vec!["Label"]),
+        (Some("vat_exempt"), false, None, vec![]),
         (None, true, None, vec![]),
         (Some("non_vat"), false, Some("exempt_sales"), vec![]),
         (Some("non_vat"), false, Some("exempt_income"), vec![]),
@@ -4113,5 +4126,53 @@ async fn the_preview_gives_the_rename_hint_for_the_tax_payable_lines(app: Applic
         let added = accounts_added_by(&app, &owner, slug, preset).await?;
         assert!(added.iter().all(|a| !a.contains(line)), "{added:?}");
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_sales_account_of_a_mapping_is_checked_without_an_account_on_40100(app: Application) -> laravel::Result<()> {
+    let slug = "carwash-only";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let rows = json!([
+        { "name": "Carwash Income", "account_number": "41000", "account_type": "revenue", "subtype": "sales" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    remap(slug, "default_revenue", "41000").await?;
+    label_account(slug, "41000", Some("vatable"), None).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "DELETE FROM accounts WHERE account_number = '40100'
+               AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .delete()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_eq!(label_warnings(&preview, "41000"), ["Label", "Add"]);
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
+    assert!(added.iter().all(|a| !a.starts_with("40100")), "{added:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_of_two_sales_lines_is_checked_once(app: Application) -> laravel::Result<()> {
+    let slug = "exempt-default";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    remap(slug, "default_revenue", "40300").await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["warnings"], json!([]), "on 40300");
+
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET account_number = '40900'
+             WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["warnings"], json!([]), "on another number");
     Ok(())
 }

@@ -1131,10 +1131,8 @@ fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow
         CoaPreset::GeneralSmallBusiness => return Vec::new(),
         CoaPreset::PhilippinesSmb if is_exempt_number => &["vat_exempt"],
         CoaPreset::PhilippinesSmb => &["vatable"],
-        CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent if is_exempt_number => {
-            &["vat_exempt", "non_vat"]
-        }
-        CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => &["non_vat"],
+        // Exempt sales are right in a business without VAT, on every number.
+        CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => &["vat_exempt", "non_vat"],
     };
     let label = account.vat_classification.as_deref();
     let takes_percentage_tax = takes_percentage_tax(account);
@@ -1722,6 +1720,12 @@ async fn build_preset_plan(
             }
         }
     }
+    let is_exempt_sales_account = |account: &ExistingAccountRow| {
+        matches!(
+            resolved_spec_accounts.get(VAT_EXEMPT_SALES_NUMBER),
+            Some(PlannedAccountTarget::Existing(id)) if *id == account.id
+        )
+    };
     for number in SALES_NUMBERS {
         let line = specs.iter().find(|s| s.number == number);
         let on_number = by_number
@@ -1731,7 +1735,9 @@ async fn build_preset_plan(
         let on_another_number = match resolved_spec_accounts.get(number) {
             Some(PlannedAccountTarget::Existing(id)) => existing_accounts
                 .iter()
-                .find(|a| a.id == *id && a.account_number != number && is_named_by_a_template(&a.name, number)),
+                .find(|a| a.id == *id)
+                .filter(|a| !SALES_NUMBERS.contains(&a.account_number.as_str()))
+                .filter(|a| number == VAT_EXEMPT_SALES_NUMBER || !is_exempt_sales_account(a)),
             _ => None,
         };
         for account in on_number.into_iter().chain(on_another_number) {

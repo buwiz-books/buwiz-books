@@ -81,8 +81,18 @@ to choose one. The preview says this once per account, also when two lines share
 ### What the preview says about the labels of an account
 
 **Sales accounts.** The preview of a list looks at every active revenue account on 40100, 40200 and 40300, also when the list has no line on
-that number. It also looks at an account that a sales line uses on another number, under a name that any list gives that
-line. One exception: an account with another name that stays on 40300 in the VAT list holds ordinary sales. It gets the
+that number. It also looks at the account that a sales line uses on another number.
+
+Decided: the account of a sales line is checked wherever the line found it: on its number, by its name, through a category
+mapping or through a tax code, under any name. The sales labels and PT010 decide what the tax export sends, so the real
+sales account of the business must be checked. An account that two sales lines share is checked once, by its own number, or
+as exempt sales when it is the account of the line on 40300.
+
+Decided: the VAT list gives **Label** when the label differs from the label of the line. A list without VAT (3%, 8%) gives
+it only for a label that a business without VAT cannot have: VATable or zero-rated. Exempt sales are right in a business
+without VAT, and advice to change that label would put the 3% tax on them.
+
+One exception: an account with another name that stays on 40300 in the VAT list holds ordinary sales. It gets the
 sentence that it stays, and then the cells of 40100 and 40200, not those of 40300. So a VATable label without PT010 adds
 nothing, and no sentence asks to make it VAT-exempt.
 
@@ -97,8 +107,8 @@ nothing, and no sentence asks to make it VAT-exempt.
 | Vatable | yes | Remove | Label, Remove | Label | Label, Remove | Label, Remove | Label, Remove |
 | Zero-rated | no | Label | Label | Label, Add | Label | Label | Label |
 | Zero-rated | yes | Label, Remove | Label, Remove | Label | Label, Remove | Label, Remove | Label, Remove |
-| VAT-exempt | no | Label | - | Label | - | Label | - |
-| VAT-exempt | yes | Label, Remove | Remove | Label, Remove | Remove | Label, Remove | Remove |
+| VAT-exempt | no | Label | - | - | - | - | - |
+| VAT-exempt | yes | Label, Remove | Remove | Remove | Remove | Remove | Remove |
 | Non-VAT | no | Label | Label | Add | - | - | - |
 | Non-VAT | yes | Label, Remove | Label, Remove | - | Remove | Remove | Remove |
 | Non-VAT, but not sales that the 3% tax is on | no | Label | Label | - | - | - | - |
