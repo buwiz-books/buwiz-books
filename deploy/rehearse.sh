@@ -144,9 +144,19 @@ psql "$login" -qc 'SELECT count(*) FROM users' > /dev/null || fail "the app can'
 kept=$(runuser -u postgres -- psql -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'books_live_before_%'")
 [[ $kept == 2 ]] || fail "a second restore removed the first replaced database"
 
-step "A backup without totals is still a backup"
+step "A backup without totals is still a backup, and lets a release go on"
 echo 'SELECT 1 / 0;' > /usr/local/share/books/totals.sql
-! books-backup || fail "a backup without totals raised no alarm"
+! systemctl start books-backup 2> /dev/null || fail "a backup without totals raised no alarm"
+[[ $(systemctl show --property ExecMainStatus --value books-backup) == 2 ]] || fail "a backup without totals didn't end with 2"
+sleep 3
+grep -q 'books-backup.service failed' "$bucket/emails" || fail "the founders got no alert about the totals"
+publish build-5 "$bundle"
+point test build-5
+point live build-5
+systemctl start books-release@test
+systemctl start books-release@live
+runs live build-5
+[[ ! -e /srv/books/live/failed/build-5 ]] || fail "missing totals marked the release as failed"
 install -m 0644 "$here/share/books/totals.sql" /usr/local/share/books/totals.sql
 backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
 for file in database.dump files.tar.gz live.env; do
@@ -155,9 +165,9 @@ done
 [[ ! -e $backup/totals.txt ]] || fail "the failed totals were kept"
 
 step "A release that was interrupted finishes"
-rm /srv/books/live/passed/build-4
+rm /srv/books/live/passed/build-5
 systemctl start books-release@live
-[[ -e /srv/books/live/passed/build-4 ]] || fail "the interrupted release did not finish"
-runs live build-4
+[[ -e /srv/books/live/passed/build-5 ]] || fail "the interrupted release did not finish"
+runs live build-5
 
 step "Everything works"

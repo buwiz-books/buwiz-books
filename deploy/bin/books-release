@@ -77,7 +77,10 @@ if ! $unfinished; then
 fi
 
 if [[ $copy == live && -n $previous ]] && ! $unfinished; then
-    books-backup
+    backed_up=0
+    books-backup || backed_up=$?
+    [[ $backed_up == 0 || $backed_up == 2 ]] || give_up "the backup failed"
+    [[ $backed_up == 0 ]] || echo "The backup is stored without its totals. $build goes on."
 fi
 
 (

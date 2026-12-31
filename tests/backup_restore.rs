@@ -436,10 +436,19 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
         .replace("books_live", &books.database.0);
     fs::write(tools.0.join("books-backup"), backup)?;
 
-    let (complete, text) = run(command("bash")
-        .env("PATH", path_with(&[&tools.0, &installed.0.join("bin")]))
-        .arg(tools.0.join("books-backup")));
-    assert!(!complete, "{text}");
+    let backup = || {
+        let output = command("bash")
+            .env("PATH", path_with(&[&tools.0, &installed.0.join("bin")]))
+            .arg(tools.0.join("books-backup"))
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (code, text) = backup();
+    assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("This backup has no totals."), "{text}");
 
     let mut stored: Vec<_> = fs::read_dir(server.0.join("bucket"))?
@@ -451,6 +460,94 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
         .arg("--list")
         .arg(server.0.join("bucket/database.dump")));
     assert!(readable, "{text}");
+
+    // A backup that is not stored never ends with the same code, also when a command of it does...
+    stand_in(&tools, "aws", "exit 2\n")?;
+    let (code, text) = backup();
+    assert_eq!(code, Some(1), "{text}");
+    Ok(())
+}
+
+/// Releases build-2 to a live copy that runs build-1, with a backup that ends with `code`.
+/// Returns whether that succeeded, what it said, the version that runs, and whether build-2 is marked as failed.
+fn release_after_backup_ends_with(code: i32) -> laravel::Result<(bool, String, PathBuf, bool)> {
+    let (server, bundle, tools) = (Folder::new(), Folder::new(), Folder::new());
+    let root = server.0.display();
+    for folder in ["etc/books", "run", "srv/books/test/passed", "srv/books/live/passed"] {
+        fs::create_dir_all(server.0.join(folder))?;
+    }
+    fs::create_dir_all(server.0.join("srv/books/live/failed"))?;
+    fs::create_dir_all(server.0.join("srv/books/live/releases/build-1"))?;
+    fs::write(server.0.join("srv/books/test/passed/build-2"), "")?;
+    fs::write(server.0.join("etc/books/server.conf"), "RELEASES_URL=releases\n")?;
+    fs::write(server.0.join("etc/books/live.env"), "SERVER_PORT=8000\n")?;
+    let current = server.0.join("srv/books/live/current");
+    std::os::unix::fs::symlink("releases/build-1", &current)?;
+
+    stand_in(&bundle, "books", "")?;
+    let archive = server.0.join("books.tar.gz");
+    let (packed, text) = run(command("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&bundle.0)
+        .arg("."));
+    assert!(packed, "{text}");
+
+    stand_in(&tools, "books-backup", &format!("exit {code}\n"))?;
+    stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
+    for quiet in ["flock", "psql", "systemctl", "sha256sum", "find"] {
+        stand_in(&tools, quiet, "")?;
+    }
+    stand_in(
+        &tools,
+        "curl",
+        &format!(
+            "case \"$*\" in
+    *channels/live*) echo build-2 {} ;;
+    *books.tar.gz*) cp '{}' \"${{@: -1}}\" ;;
+esac
+",
+            "0".repeat(64),
+            archive.display()
+        ),
+    )?;
+    // Only GNU's mv can replace a link to a folder...
+    stand_in(
+        &tools,
+        "mv",
+        "[[ $1 == -T ]] || exec /bin/mv \"$@\"\nrm \"$3\"\nexec /bin/mv \"$2\" \"$3\"\n",
+    )?;
+    let release = fs::read_to_string(script("bin/books-release"))?
+        .replace("/etc/books", &format!("{root}/etc/books"))
+        .replace("/srv/books", &format!("{root}/srv/books"))
+        .replace("\"/run/", &format!("\"{root}/run/"));
+    fs::write(tools.0.join("books-release"), release)?;
+
+    let (released, text) = run(command("bash")
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(tools.0.join("books-release"))
+        .arg("live"));
+    let failed = server.0.join("srv/books/live/failed/build-2").exists();
+    Ok((released, text, fs::read_link(current)?, failed))
+}
+
+#[laravel::test]
+async fn a_release_goes_on_without_totals_but_not_without_a_backup() -> laravel::Result<()> {
+    let (released, text, running, failed) = release_after_backup_ends_with(2)?;
+    assert!(released, "{text}");
+    assert!(
+        text.contains("The backup is stored without its totals. build-2 goes on."),
+        "{text}"
+    );
+    assert_eq!(running, Path::new("releases/build-2"));
+    assert!(!failed);
+
+    let (released, text, running, failed) = release_after_backup_ends_with(1)?;
+    assert!(!released, "{text}");
+    assert!(text.contains("the backup failed"), "{text}");
+    assert_eq!(running, Path::new("releases/build-1"));
+    assert!(failed);
     Ok(())
 }
 

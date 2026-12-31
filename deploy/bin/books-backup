@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Copies the live database, the uploaded files and the settings to the backup bucket.
+# Exit code 2 means that the backup is stored, but without its totals. Every other failure is 1.
 set -euo pipefail
+trap 'exit 1' ERR
 # shellcheck source=/dev/null
 source /etc/books/server.conf
 PATH=$PATH:/snap/bin
@@ -25,4 +27,4 @@ for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env} "$copy"/totals
     aws s3 cp --only-show-errors "$file" "$target/${file##*/}"
 done
 echo "Backed up to $target"
-$complete || { echo "This backup has no totals." >&2; exit 1; }
+$complete || { echo "This backup has no totals." >&2; exit 2; }
