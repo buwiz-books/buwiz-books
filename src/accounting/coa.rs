@@ -492,7 +492,7 @@ const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
 /// The reports find the account for percentage tax withheld only by its subtype.
-const PERCENTAGE_TAX_WITHHELD_HINT: &str = "Create another account with that subtype to record it.";
+const PERCENTAGE_TAX_WITHHELD_HINT: &str = " Create another account with that subtype to record it.";
 
 const PHILIPPINES_EXTRA_ACCOUNTS: &[AccountSpec] = &[
     AccountSpec {
@@ -1149,6 +1149,15 @@ async fn build_preset_plan(
             format!("{sentence} Tax codes without an account: {}.", codes.join(", "))
         }
     };
+    let withheld_hint = if existing_accounts.iter().any(|a| {
+        a.is_active
+            && a.account_type == "asset"
+            && normalize_subtype(a.subtype.as_deref()).as_deref() == Some("percentage_tax_withheld")
+    }) {
+        ""
+    } else {
+        PERCENTAGE_TAX_WITHHELD_HINT
+    };
     let assigned = assign_accounts(&specs, &mappings, &links, &existing_accounts);
 
     for (idx, spec) in specs.iter().enumerate() {
@@ -1160,16 +1169,6 @@ async fn build_preset_plan(
             matched_by,
         }) = assigned.get(spec.number)
         {
-            let is_counted = will_reuse
-                .iter()
-                .any(|r: &CoaPresetPlannedReuse| r.account_number.as_ref() == Some(&existing.account_number));
-            if !is_counted {
-                will_reuse.push(CoaPresetPlannedReuse {
-                    name: existing.name.clone(),
-                    account_number: Some(existing.account_number.clone()),
-                    matched_by: matched_by.into(),
-                });
-            }
             let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
             let has_another_use = has_other_use(existing, spec.name, spec.subtype);
             let other_use = matched_by == "number" && has_another_use;
@@ -1182,6 +1181,16 @@ async fn build_preset_plan(
                 fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
             }
             let is_unrelated = lacks_subtype && other_use;
+            let is_counted = will_reuse
+                .iter()
+                .any(|r: &CoaPresetPlannedReuse| r.account_number.as_ref() == Some(&existing.account_number));
+            if existing.is_active && !is_unrelated && !is_counted {
+                will_reuse.push(CoaPresetPlannedReuse {
+                    name: existing.name.clone(),
+                    account_number: Some(existing.account_number.clone()),
+                    matched_by: matched_by.into(),
+                });
+            }
             let has_a_free_number = matched_by == "number" && keeps_exempt_sales_out(existing, spec);
             if has_a_free_number {
                 warnings.push(format!(
@@ -1204,7 +1213,7 @@ async fn build_preset_plan(
                 continue;
             } else if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_another_use {
                 warnings.push(format!(
-                    "{} ({}) is not marked as percentage tax withheld. {PERCENTAGE_TAX_WITHHELD_HINT}",
+                    "{} ({}) is not marked as percentage tax withheld.{withheld_hint}",
                     existing.name, existing.account_number
                 ));
             } else if spec.number != CWT_ACCOUNT_NUMBER && is_unrelated {
@@ -1241,7 +1250,7 @@ async fn build_preset_plan(
                             )
                         };
                         if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER {
-                            sentence = format!("{sentence} {PERCENTAGE_TAX_WITHHELD_HINT}");
+                            sentence.push_str(withheld_hint);
                         }
                         warnings.push(without_account(spec, sentence));
                         explained_numbers.insert(spec.number);
@@ -1377,8 +1386,11 @@ async fn build_preset_plan(
             .copied()
             .filter(|a| a.is_active && spec.account_type == "revenue" && a.account_type == spec.account_type)
             .filter(|a| !keeps_exempt_sales_out(a, spec));
-        // An account with another name on another number has the labels that the owner chose.
-        let line = line.filter(|a| has_line_name(&a.name, spec.name));
+        // An account on another number has the labels that the owner chose, unless a list gave it its name.
+        let line = line.filter(|a| {
+            has_line_name(&a.name, spec.name)
+                || (spec.account_type == "revenue" && is_named_by_a_template(&a.name, spec.number))
+        });
         line.into_iter().chain(on_number).map(move |account| (spec, account))
     });
     for (spec, account) in labelled {

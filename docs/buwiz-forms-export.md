@@ -46,8 +46,9 @@ Every line of a list finds its account in one fixed order.
 1. Claims among active accounts: its category mapping, then the account that its own tax codes post to, then the line's
    exact name. Two lines may claim the same account.
 2. Its number: a line with no claim takes the active account on its own number when that account has the line's type,
-   has no subtype or one that fits, and no other line claimed it. Owner's Draw and the VAT lines never take an account
-   by number.
+   has no subtype or one that fits, and no other line claimed it. An account there with no subtype and another name is
+   not used: the preview says that it gets no subtype and no category mapping, and the line gets no account. Owner's
+   Draw and the VAT lines never take an account by number.
 3. Only when 1 and 2 found nothing does a deactivated account count: one that the line would claim as in 1, or the one
    on its number as in 2. Then the line stops with the sentence that the account is deactivated.
 4. Otherwise the line makes its account on its own number. When that number is taken: a line that has a category mapping

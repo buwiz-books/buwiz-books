@@ -221,7 +221,7 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
     .await?;
 
     // Create a conflicting account using preset number "10100" (preset expects asset) with type expense,
-    // plus a same-type account "10200" with another name and no subtype, which the preset only reuses.
+    // plus a same-type account "10200" with another name and no subtype, which the preset does not use.
     app.post("/w/preset-co/accounts")
         .acting_as(&owner)
         .json(json!({
@@ -266,7 +266,7 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
     assert_eq!(preview["conflicts"][0]["account_number"], "10100");
     assert_eq!(preview["conflicts"][0]["existing_account_type"], "expense");
     assert_eq!(preview["conflicts"][0]["preset_account_type"], "asset");
-    assert_eq!(preview["will_reuse"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["will_reuse"].as_array().unwrap().len(), 0);
     assert_eq!(preview["will_fill_subtype"].as_array().unwrap().len(), 0);
     assert!(warns_about(&preview, "Primary Checking (10200)"), "{preview}");
     assert!(
@@ -3093,5 +3093,99 @@ async fn the_preview_says_how_to_record_percentage_tax_withheld_when_its_line_is
             "Percentage Tax Withheld (Form 2307) is left out: 12200 is used by Advances to Suppliers. Create another account with that subtype to record it."
         ])
     );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_renumbered_sales_account_keeps_its_label_sentences_after_a_change_of_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let label = "keeps its VAT label.";
+    let no_code = "has no tax code. Add PT010";
+    for (slug, first, name, second, sentences) in [
+        (
+            "from-vat",
+            "philippines_smb",
+            "Sales Revenue - Vatable",
+            "philippines_smb_non_vat",
+            vec![label, no_code],
+        ),
+        (
+            "to-vat",
+            "philippines_smb_non_vat",
+            "Sales Revenue",
+            "philippines_smb",
+            vec![label],
+        ),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": "Van", "account_number": "40100", "account_type": "asset", "subtype": "fixed_assets" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        let added = accounts_added_by(&app, &owner, slug, first).await?;
+        assert!(added.contains(&format!("40101 {name}")), "{added:?}");
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, "core:default_revenue"),
+            Some("40101")
+        );
+        let preview = preview_preset(&app, &owner, slug, second).await;
+        for sentence in sentences {
+            assert!(
+                warns_about(&preview, &format!("{name} (40101) {sentence}")),
+                "{sentence}: {preview}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_counts_only_the_accounts_that_the_lines_use(app: Application) -> laravel::Result<()> {
+    let slug = "reused-accounts";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Cash on Hand", "account_number": "10100", "account_type": "asset", "subtype": "cash", "status": "deactivated" },
+        { "name": "Land", "account_number": "10200", "account_type": "asset" },
+        { "name": "Customers", "account_number": "11000", "account_type": "asset", "subtype": "accounts_receivable" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["will_reuse"],
+        json!([{ "name": "Customers", "account_number": "11000", "matched_by": "number" }])
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_gives_no_hint_when_an_account_for_percentage_tax_withheld_exists(
+    app: Application,
+) -> laravel::Result<()> {
+    let hint = " Create another account with that subtype to record it.";
+    for (slug, subtype, sentence) in [
+        (
+            "withheld-left-out",
+            Some("prepaid_expenses"),
+            "Percentage Tax Withheld (Form 2307) is left out: 12200 is used by Advances to Suppliers.",
+        ),
+        (
+            "withheld-not-marked",
+            None,
+            "Advances to Suppliers (12200) is not marked as percentage tax withheld.",
+        ),
+    ] {
+        for (status, hint) in [("active", ""), ("deactivated", hint)] {
+            let slug = &format!("{slug}-{status}");
+            let owner = blank_workspace(&app, slug).await?;
+            let rows = json!([
+                { "name": "Advances to Suppliers", "account_number": "12200", "account_type": "asset", "subtype": subtype },
+                { "name": "3% Withheld", "account_number": "12900", "account_type": "asset", "subtype": "percentage_tax_withheld", "status": status }
+            ]);
+            import_rows(&app, &owner, slug, rows).await;
+            let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+            assert_eq!(preview["warnings"], json!([format!("{sentence}{hint}")]), "{slug}");
+        }
+    }
     Ok(())
 }
