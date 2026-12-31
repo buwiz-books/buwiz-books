@@ -96,6 +96,8 @@ pub struct AiRequest {
 pub struct TypicalUse {
     /// The tokens of a usual answer.
     pub answer: u32,
+    /// The tokens that a model which thinks before it answers uses for that.
+    pub thinking: u32,
     /// The width and height of its picture in pixels.
     pub picture: (u32, u32),
 }

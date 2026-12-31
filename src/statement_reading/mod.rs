@@ -166,6 +166,9 @@ const TOO_MANY_PAGES: &str = "too_many_pages";
 
 /// The tokens of the answer for a full page: about 30 rows in the format of `page_schema`.
 const TYPICAL_PAGE_ANSWER: u32 = 2_000;
+/// The tokens that a model which thinks first uses for that on one page. They are billed as output. The number is not
+/// measured, because tests call no provider: the reservation of each request stays the guard.
+const TYPICAL_PAGE_THINKING: u32 = 2_000;
 
 pub(crate) fn page_request(page: &NormalizedImage, index: i32, page_count: i32) -> AiRequest {
     AiRequest::new(SYSTEM_PROMPT)
@@ -487,9 +490,9 @@ impl StatementReading {
         let mut ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
 
-        // Decided: the check of all pages counts a typical answer, so a normal file starts. The price: a file near the
-        // edge can pass the check and still stop at a later page; then the one rule holds (failed, read again from
-        // the first page).
+        // Decided: n pages fit a model when the typical use of n - 1 pages and the full reservation of one request are
+        // within the limit, so the last page can still be reserved. The price: when pages cost more than is typical,
+        // the read can stop at a later page; then the one rule holds (failed, read again from the first page).
         // The estimate needs the size of a picture, not its bytes.
         let requests: Vec<(AiRequest, TypicalUse)> = pages
             .iter()
@@ -502,6 +505,7 @@ impl StatementReading {
                 };
                 let typical = TypicalUse {
                     answer: TYPICAL_PAGE_ANSWER,
+                    thinking: TYPICAL_PAGE_THINKING,
                     picture: (image.width, image.height),
                 };
                 (page_request(&image, page.page_index, extraction.page_count), typical)

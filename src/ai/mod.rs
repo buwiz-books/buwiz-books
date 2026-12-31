@@ -266,10 +266,12 @@ impl CandidateRow {
     }
 
     fn typical_estimate(&self, request: &AiRequest, typical: &TypicalUse) -> TokenEstimate {
-        let picture = AiProviderKind::parse(&self.kind)
+        let kind = AiProviderKind::parse(&self.kind);
+        let thinks = kind.is_some_and(|kind| providers::thinks_by_default(kind, &self.model_id));
+        let picture = kind
             .and_then(|kind| providers::picture_tokens(kind, typical.picture))
             .unwrap_or(TokenEstimate::TOKENS_PER_PICTURE);
-        request.estimate_with(typical.answer, picture)
+        request.estimate_with(typical.answer + if thinks { typical.thinking } else { 0 }, picture)
     }
 
     fn serves(&self, capability: AiCapability) -> bool {
@@ -855,17 +857,21 @@ impl Ai {
     // dear model can use the money that the check counted on.
     /// This gateway with the models that have room for all `requests` together first, or the money limit when no
     /// model has. A limit that ends with the day is named before one that needs a cheaper model or a higher limit.
-    /// Only looks: each call still reserves its own money, for its longest answer.
+    /// Only looks: each call still reserves its own money, for its longest answer. So the last request counts with
+    /// that whole reservation, and the others with their typical use.
     pub async fn for_all(
         &self,
         task: AiTask,
         requests: &[(AiRequest, TypicalUse)],
     ) -> laravel::Result<Result<Self, AiError>> {
         // One request alone meets the same limits when it is made.
-        let [(first, _), _, ..] = requests else {
+        let [others @ .., (last, _)] = requests else {
             return Ok(Ok(self.clone()));
         };
-        let capability = if first.requires_vision() {
+        if others.is_empty() {
+            return Ok(Ok(self.clone()));
+        }
+        let capability = if last.requires_vision() {
             AiCapability::Vision
         } else {
             task.capability
@@ -880,10 +886,10 @@ impl Ai {
             if candidate.status == "invalid" || candidate.api_key().is_err() {
                 continue;
             }
-            let whole = requests
+            let whole = others
                 .iter()
                 .map(|(request, typical)| candidate.typical_estimate(request, typical))
-                .fold(TokenEstimate::default(), TokenEstimate::plus);
+                .fold(candidate.estimate(last), TokenEstimate::plus);
             let reservation = self.reservation(task, capability, candidate, None, whole);
             match usage::preview(reservation).await? {
                 usage::ReservationOutcome::Rejected(error @ (AiError::DailyLimit | AiError::ServerLimit)) => {

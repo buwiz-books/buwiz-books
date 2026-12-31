@@ -1328,7 +1328,13 @@ async fn set_daily_limit(ws_id: Uuid, usd: &str) -> laravel::Result<()> {
 }
 
 async fn start_pages(ws_id: Uuid, owner: i64, count: u32) -> laravel::Result<Uuid> {
-    let pages: laravel::Result<Vec<_>> = (0..count).map(|page| normalize_image(&png(800, 600 + page))).collect();
+    start_pages_of(ws_id, owner, count, (800, 600)).await
+}
+
+async fn start_pages_of(ws_id: Uuid, owner: i64, count: u32, (width, height): (u32, u32)) -> laravel::Result<Uuid> {
+    let pages: laravel::Result<Vec<_>> = (0..count)
+        .map(|page| normalize_image(&png(width, height + page)))
+        .collect();
     let started = StatementReading::start_with_file_outcome(
         ws_id,
         owner,
@@ -1476,14 +1482,7 @@ async fn a_file_is_checked_with_typical_answers_and_the_size_of_its_pictures(app
         let _queue = queue::fake();
         let http = client::fake()
             .with("api.openai.com/v1/chat/completions", openai_reply(&page.to_string()))
-            .with(
-                "api.anthropic.com/v1/messages",
-                json!({
-                    "content": [{ "type": "tool_use", "name": "emit_result", "input": page }],
-                    "stop_reason": "tool_use",
-                    "usage": { "input_tokens": 2_300, "output_tokens": 300 },
-                }),
-            )
+            .with("api.anthropic.com/v1/messages", anthropic_reply(2_300, 300))
             .prevent_stray_requests();
         let id = start_pages(ws_id, owner, pages).await?;
         let result = StatementReading::run(ws_id, id).await?;
@@ -1494,6 +1493,86 @@ async fn a_file_is_checked_with_typical_answers_and_the_size_of_its_pictures(app
             result.reasons
         );
         http.assert_sent_count(pages as usize);
+    }
+    Ok(())
+}
+
+/// A page that a model of Anthropic reads.
+fn anthropic_reply(input_tokens: i32, output_tokens: i32) -> Value {
+    json!({
+        "content": [{ "type": "tool_use", "name": "emit_result", "input": november_page() }],
+        "stop_reason": "tool_use",
+        "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens },
+    })
+}
+
+/// At 5 in and 25 out for a million tokens.
+async fn read_by_anthropic(ws_id: Uuid, model_name: &str) -> laravel::Result<()> {
+    let conn = connection(ws_id, "anthropic", None, true).await?;
+    let reader = model(ws_id, conn, model_name, json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[reader]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 5, output_price_per_mtok = 25 WHERE id = {reader}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_file_that_starts_can_be_finished_when_each_page_costs_what_is_typical(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-last-page").await?;
+    read_by_anthropic(ws_id, "claude-haiku-4-5").await?;
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with("api.anthropic.com/v1/messages", anthropic_reply(5_100, 2_000))
+        .prevent_stray_requests();
+    // A page costs 0.08 and one request reserves 0.33, so 11 pages are too many for 1.00.
+    for pages in [12, 11] {
+        let id = start_pages_of(ws_id, owner, pages, (1_545, 1_980)).await?;
+        let result = StatementReading::run(ws_id, id).await?;
+        assert_eq!(result.status, ExtractionStatus::Failed, "{pages}");
+        assert_eq!(read_error(ws_id, id).await?.as_deref(), Some("too_many_pages"));
+    }
+    http.assert_nothing_sent();
+
+    // With 0.10 used, nine pages fit a whole day and not what is left of this one.
+    has_used(ws_id, "0.1", 0).await?;
+    let id = start_pages_of(ws_id, owner, 9, (1_545, 1_980)).await?;
+    StatementReading::run(ws_id, id).await?;
+    assert_eq!(read_error(ws_id, id).await?.as_deref(), Some("daily_limit"));
+    http.assert_nothing_sent();
+
+    has_used(ws_id, "0", 0).await?;
+    let id = start_pages_of(ws_id, owner, 9, (1_545, 1_980)).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
+    let pages = page_statuses(ws_id, id).await?;
+    assert_eq!(pages.len(), 9);
+    assert!(pages.iter().all(|(_, status)| status == "completed"), "{pages:?}");
+    http.assert_sent_count(9);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_model_that_thinks_first_needs_room_for_that_on_each_page(app: Application) -> laravel::Result<()> {
+    for (model_name, status, sent) in [
+        ("claude-haiku-4-5", ExtractionStatus::Completed, 8),
+        ("claude-sonnet-5-5", ExtractionStatus::Failed, 0),
+    ] {
+        let (ws_id, owner) = configured_reader(&app, &format!("statement-{model_name}")).await?;
+        read_by_anthropic(ws_id, model_name).await?;
+        let _queue = queue::fake();
+        let http = client::fake()
+            .with("api.anthropic.com/v1/messages", anthropic_reply(1_700, 2_000))
+            .prevent_stray_requests();
+        let id = start_pages(ws_id, owner, 8).await?;
+        let result = StatementReading::run(ws_id, id).await?;
+        assert_eq!(result.status, status, "{model_name}: {:?}", result.reasons);
+        http.assert_sent_count(sent);
     }
     Ok(())
 }
