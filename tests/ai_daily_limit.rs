@@ -1344,6 +1344,57 @@ async fn a_call_that_costs_nothing_passes_every_money_limit(app: Application) ->
 }
 
 #[laravel::test]
+async fn a_call_to_a_free_model_does_not_wait_for_the_token_of_the_server(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-free-token").await?, "day-free-token").await?;
+    let model_id = shop.model_id;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0 WHERE id = {model_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let holder = laravel::task::spawn(async move {
+        let conn = db::default_connection()?.outside_transaction();
+        conn.transaction(async move |tx| {
+            db::query!(
+                tx,
+                "SELECT pg_advisory_xact_lock(hashtextextended('ai-usage-server', 0))"
+            )
+            .statement()
+            .await?;
+            let _ = locked_tx.send(());
+            let _ = release_rx.await;
+            Ok(())
+        })
+        .await
+    });
+    locked_rx.await.expect("the token is held");
+
+    // The request is also sent again, which counts for the day once more.
+    assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
+    let outcome = shop.reserve().await?;
+    assert!(is_taken(&outcome), "{outcome:?}");
+
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 1, output_price_per_mtok = 1 WHERE id = {model_id}")
+            .update()
+            .await
+    })
+    .await?;
+    assert_eq!(shop.reserve().await?, usage::ReservationOutcome::Busy);
+    let _ = release_tx.send(());
+    holder.await.expect("the holder of the token")?;
+    http.assert_sent_count(2);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_model_without_a_price_is_not_called(app: Application) -> laravel::Result<()> {
     let shop = Shop::open(&app, &make_user("day-price").await?, "day-price").await?;
     let price = async |usd: Option<&str>| {

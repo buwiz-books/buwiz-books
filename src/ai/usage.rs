@@ -306,16 +306,19 @@ async fn reserve_here(reservation: Reservation<'_>) -> laravel::Result<Reservati
 }
 
 /// Whether the calls of all workspaces, on the day of the server in which this call was made, count for more than
-/// the server allows. Never for a call whose estimate is 0. Holds the token of the server until the caller's
-/// transaction ends.
+/// the server allows. Never for a call whose estimate is 0, which does not take the token of the server either. Any
+/// other call holds that token until the caller's transaction ends.
 async fn server_is_over(
     invocation_id: Uuid,
     server_limit: &Decimal,
     server_day_max: &Decimal,
 ) -> laravel::Result<bool> {
-    db::query!("SELECT pg_advisory_xact_lock(hashtextextended('ai-usage-server', 0))")
-        .statement()
-        .await?;
+    db::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended('ai-usage-server', 0)) FROM ai_invocations
+         WHERE id = {invocation_id} AND estimated_cost_usd > 0"
+    )
+    .statement()
+    .await?;
     let over: Option<bool> = db::query!(
         "SELECT COALESCE(SUM(LEAST(workspace.spend, {server_day_max}::numeric)), 0) > {server_limit}::numeric
          FROM (
