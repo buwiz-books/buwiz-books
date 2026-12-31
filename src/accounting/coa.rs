@@ -1365,23 +1365,14 @@ async fn build_preset_plan(
             Some(PlannedAccountTarget::Existing(id)) => existing_accounts.iter().find(|a| a.id == *id),
             _ => None,
         };
+        // A sales account on the number of a line has labels to check also when the line does not use it.
         let on_number = by_number
             .get(spec.number)
             .copied()
-            .filter(|a| a.is_active && a.account_type == spec.account_type);
-        // The number of the line can hold a sales account that no line uses, because the mapping is on another account.
-        let is_unused = on_number.is_some_and(|a| {
-            normalize_subtype(a.subtype.as_deref())
-                .is_some_and(|subtype| subtype_kind(&subtype) == subtype_kind(spec.subtype))
-                && assigned.values().all(|line| line.account.id != a.id)
-        });
-        // A list without VAT names the labels on its numbers also when no line uses the account.
-        let on_number = on_number.filter(|_| is_unused || preset.is_without_vat());
-        line.map(|account| (spec, account, true))
-            .into_iter()
-            .chain(on_number.map(|account| (spec, account, is_unused)))
+            .filter(|a| a.is_active && spec.account_type == "revenue" && a.account_type == spec.account_type);
+        line.into_iter().chain(on_number).map(move |account| (spec, account))
     });
-    for (spec, account, needs_tax_code) in labelled {
+    for (spec, account) in labelled {
         let warning = if spec.vat_classification.is_some()
             && account.vat_classification.is_some()
             && account.vat_classification.as_deref() != spec.vat_classification
@@ -1390,8 +1381,7 @@ async fn build_preset_plan(
                 "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
                 account.name, account.account_number
             )
-        } else if needs_tax_code
-            && spec.account_type == "revenue"
+        } else if spec.account_type == "revenue"
             && let Some(code) = spec.default_atc_code
             && account.default_atc_code.as_deref().is_none_or(|c| c.trim().is_empty())
         {

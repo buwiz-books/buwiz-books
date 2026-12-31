@@ -2935,3 +2935,44 @@ async fn the_preview_names_the_tax_codes_of_every_line_without_an_account(app: A
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn every_list_checks_the_labels_of_the_sales_accounts_on_its_numbers(app: Application) -> laravel::Result<()> {
+    for (slug, name, subtype) in [
+        ("consulting-not-used", "Consulting", "sales_revenue"),
+        ("service-without-code", "Service Revenue", "service_revenue"),
+    ] {
+        let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET name = {name}, subtype = {subtype}, default_atc_code = NULL
+                 WHERE account_number = '40200' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        let label = format!(
+            "{name} (40200) keeps its VAT label. Change it on the account if the business changed its VAT registration."
+        );
+        let no_code = format!(
+            "{name} (40200) has no tax code. Add PT010 on the account if the business pays the 3% percentage tax."
+        );
+        for (preset, expected) in [("philippines_smb_non_vat", no_code), ("philippines_smb", label)] {
+            let preview = preview_preset(&app, &owner, slug, preset).await;
+            let lines: Vec<&str> = preview["warnings"]
+                .as_array()
+                .expect("warnings")
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|w| w.contains(name))
+                .collect();
+            let mut sentences = vec![expected.as_str()];
+            if name == "Consulting" {
+                sentences.insert(0, "Service Revenue is left out: 40200 is used by Consulting.");
+            }
+            assert_eq!(lines, sentences, "{slug} {preset}");
+        }
+    }
+    Ok(())
+}
