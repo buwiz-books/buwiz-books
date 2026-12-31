@@ -420,6 +420,8 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | resources/js/pages/Transactions/Show.tsx | exists | The line from 3 gets the button Undo. |
 | resources/js/lib/money.ts, resources/js/types/books.ts | exists | An option for no centavos. Types. |
 | lang/fil.json | made in 2 | The new texts. |
+| resources/js/lib/randomKey.ts, resources/js/lib/phoneStorage.ts | new | The key, also on plain http and for a typed entry. The storage, which never stops a card. |
+| resources/js/pages/Today/Today.test.tsx | new | The two pages with their cards. |
 | resources/js/components/PracticeLine.tsx | new | The line that both layouts show. |
 | src/http/handlers/transactions.rs | exists | The entry page gets the ID of the receipt, for its Undo. |
 | tests/act_page.rs, tests/practice_business.rs | new | The tests below. |
@@ -444,6 +446,21 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | No answer: lost, later than 30 seconds, 5xx, or not an answer of the door | "No answer yet. Your numbers are kept. Press again." | kept |
 | 401 | "You are signed out. Your numbers are kept." and Sign in | kept |
 | 403, 409, 422 | The sentence of the server | kept |
+
+What a card does when something around it changes. Each row has its test in `act.test`, `cards.test` or `Today.test`.
+
+| When | The card | Key and numbers on the phone |
+|---|---|---|
+| A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after a lost answer and after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
+| The business has a new day (the page asks when it is seen again, and before the next card) | A day that nobody touched becomes the new one. A day that the person picked stays. | kept |
+| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save | dropped when it is loaded again. The key was never saved, so it stays. |
+| A person, a place or a shop is not offered any more | That choice is empty, and nothing is said. | kept, without the choice |
+| The answer to a save is still missing | The day and the choices stay as they were sent, until the door answers. | kept |
+| The page is on plain http | The key comes from `crypto.getRandomValues`. | kept |
+| The storage of the phone is full or blocked | Works as always. | only in memory, so a reload forgets them |
+| An amount has more digits than the currency | Every digit that is not zero shows: 90.555, 0.001, 90.00. | kept |
+
+- The shop of a shop card is what the card is about and no choice, so it is never emptied: the door says when it is closed.
 
 - A press saves only what the door showed for exactly these blanks. The card looks by itself when the person stops typing, so one press is the rule and a fast thumb presses twice.
 - A look without a press shows only what is ready or saved. A number that is half typed is no mistake yet.

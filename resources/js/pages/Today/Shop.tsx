@@ -3,7 +3,7 @@ import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip } from 
 import { SaveCard } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
-import { useCard, type Card } from '@/lib/act';
+import { useCard, type Card, type Filling } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -15,13 +15,16 @@ type ShopBlanks = Record<
 > &
     Record<'drawer' | 'box_at_home' | 'gcash', boolean>;
 
+export type LoadedShop = ShopBlanks & { updated_at: string };
+
 export interface TodayShopProps {
     canSave: boolean;
-    shops: ShopBlanks[];
+    shops: LoadedShop[];
     people: Array<{ id: string; name: string }>;
 }
 
-const NEW_SHOP: ShopBlanks = {
+const NEW_SHOP: LoadedShop = {
+    updated_at: '',
     shop: '',
     name: '',
     colour: 'teal',
@@ -33,6 +36,21 @@ const NEW_SHOP: ShopBlanks = {
     stays_in_drawer: '',
     who_closes: '',
 };
+
+function fillingOf({ updated_at: filledFrom, ...blanks }: LoadedShop): Filling {
+    return { blanks, filledFrom };
+}
+
+/** Loads the shops again, and gives the card of this one. */
+function loadAgain(shopId: unknown, onLoaded: (filling: Filling) => void) {
+    router.reload({
+        only: ['shops', 'people'],
+        onSuccess: ({ props }) => {
+            const { shops } = props as unknown as TodayShopProps;
+            onLoaded(fillingOf(shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
+        },
+    });
+}
 
 export default function TodayShop(props: TodayShopProps) {
     const { workspace } = usePage<SharedProps>().props;
@@ -53,11 +71,14 @@ export default function TodayShop(props: TodayShopProps) {
 function EditShop({ shops, people }: TodayShopProps) {
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
-    const card = useCard('shop.save', shops[0] ?? NEW_SHOP);
+    const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP), {
+        choices: () => ({ who_closes: people.map(({ id }) => id) }),
+    });
     const { blanks, says } = card.view;
 
     if (says?.kind === 'saved') {
-        const saved = says.receipt.blanks;
+        const { blanks: saved, records, created_at: savedAt } = says.receipt;
+        const shop = records[0].id;
         return (
             <SavedCard
                 saved={says}
@@ -67,27 +88,25 @@ function EditShop({ shops, people }: TodayShopProps) {
                         ? t(':amount stays in the drawer', {
                               amount: formatMoney(String(saved.stays_in_drawer), workspace?.functional_currency, {
                                   hideZeroCentavos: true,
+                                  everyDigit: true,
                               }),
                           })
                         : ''
                 }
                 hasUndo={false}
                 nextLabel={t('Shops')}
-                onNext={() => {
-                    router.reload({
-                        only: ['shops'],
-                        onSuccess: ({ props }) => {
-                            const now = (props as unknown as TodayShopProps).shops;
-                            card.act.next(now.find(({ name }) => name === saved.name) ?? NEW_SHOP);
-                        },
-                    });
-                }}
+                // The shop and its receipt are written in one moment, so the card knows from which save it goes on.
+                onNext={() => loadAgain(shop, (now) => card.act.next(now, { blanks: { shop }, filledFrom: savedAt }))}
             />
         );
     }
 
     return (
-        <SaveCard card={card} title={t('Shops')}>
+        <SaveCard
+            card={card}
+            title={t('Shops')}
+            onLoadAgain={() => loadAgain(blanks.shop, (now) => card.act.load(now))}
+        >
             {shops.length > 0 && (
                 <Group name="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
                     {[...shops, NEW_SHOP].map((shop) => (
@@ -96,7 +115,10 @@ function EditShop({ shops, people }: TodayShopProps) {
                                 type="radio"
                                 name="shop"
                                 checked={blanks.shop === shop.shop}
-                                onChange={() => card.act.change(shop)}
+                                onChange={() => {
+                                    const { blanks, filledFrom } = fillingOf(shop);
+                                    card.act.change(blanks, filledFrom);
+                                }}
                                 className={CHIP_INPUT}
                             />
                             {shop.shop ? shop.name : t('New shop')}

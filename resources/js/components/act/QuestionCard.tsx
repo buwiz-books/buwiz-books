@@ -54,6 +54,8 @@ export function Note({ says }: { says: Says | null }) {
                 return t('Something is missing.');
             case 'refused':
                 return said(says.why);
+            case 'changed':
+                return t('This shop was changed. Load it again.');
             case 'no_answer':
                 return t('No answer yet. Your numbers are kept. Press again.');
             case 'signed_out':

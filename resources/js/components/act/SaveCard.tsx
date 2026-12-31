@@ -9,7 +9,18 @@ export const CARD =
     'max-w-xl space-y-5 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900';
 
 /** The blanks, what the door says about them, and one big Save. */
-export function SaveCard({ card, title, children }: { card: Card; title: string; children: ReactNode }) {
+export function SaveCard({
+    card,
+    title,
+    onLoadAgain,
+    children,
+}: {
+    card: Card;
+    title: string;
+    /** Fills the card with what is there now. Only a card that changes something needs it. */
+    onLoadAgain?: () => void;
+    children: ReactNode;
+}) {
     const { view, act } = card;
     const { t } = useTexts();
     return (
@@ -27,6 +38,10 @@ export function SaveCard({ card, title, children }: { card: Card; title: string;
             <Note says={view.says} />
             {view.says?.kind === 'question' ? (
                 <QuestionCard card={card} question={view.says.question} />
+            ) : view.says?.kind === 'changed' ? (
+                <button type="button" onClick={onLoadAgain} className={BIG_BUTTON}>
+                    {t('Load again')}
+                </button>
             ) : (
                 <button type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
                     {view.busy ? t('One moment…') : t('Save')}
@@ -48,7 +63,7 @@ export function ShownLines({ shown }: { shown: Shown }) {
                     <span className="min-w-0 wrap-anywhere">{line.account}</span>
                     <span className="tabular-figures shrink-0 font-semibold">
                         {line.side === 'credit' && '−'}
-                        {formatMoney(line.amount, shown.currency)}
+                        {formatMoney(line.amount, shown.currency, { everyDigit: true })}
                     </span>
                 </li>
             ))}

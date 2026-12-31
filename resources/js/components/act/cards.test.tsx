@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Act } from '@/lib/act';
+import type { Act, Filling, Offered } from '@/lib/act';
 import type { Blanks, Receipt } from '@/types/act';
 import TodayShop, { type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
@@ -24,8 +24,9 @@ vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { childr
 // The page is drawn once for each answer, so the card stays the same between two drawings.
 vi.mock('@/lib/act', async (load) => {
     const real = await load<typeof import('@/lib/act')>();
-    const useCard = (action: string, blanks: Blanks) => {
-        page.act ??= new real.Act({ url: '/w/carinderia/act', action, blanks });
+    const useCard = (action: string, filling: Filling, offered: Offered) => {
+        page.act ??= new real.Act({ url: '/w/carinderia/act', action, ...filling });
+        page.act.follow(offered);
         return { view: page.act.view, act: page.act };
     };
     return { ...real, useCard };
@@ -53,6 +54,7 @@ const RECEIPT: Receipt = {
     action: 'cost.save',
     blanks: { shop: 'shop-1', day: '2027-01-18', what: 'Ice', amount: '90', paid_from: 'drawer-1' },
     records: [],
+    created_at: '2027-01-18T12:00:00Z',
 };
 
 beforeEach(() => {
@@ -146,6 +148,7 @@ it('a person who may not save sees no Save', () => {
         people: [],
         shops: [
             {
+                updated_at: '2027-01-18T12:00:00Z',
                 shop: 'shop-1',
                 name: 'The Carinderia',
                 colour: 'amber',
@@ -166,4 +169,19 @@ it('a person who may not save sees no Save', () => {
     const card = renderToStaticMarkup(<TodayShop {...shop} canSave />);
     expect(card).toContain('value="2700"');
     expect(card).toContain('>Save</button>');
+});
+
+it('an amount is never rounded', async () => {
+    for (const [amount, shown] of [
+        ['90.55500000', '₱90.555'],
+        ['0.00100000', '₱0.001'],
+        ['90', '₱90.00'],
+    ]) {
+        const line = { account_id: 'ice', account: 'Ice', side: 'debit', amount };
+        await type({ amount }, { answer: 'ready', currency: 'PHP', lines: [line], seen_hash: 'hash-1' });
+        expect(draw()).toContain(`>${shown}<`);
+        await type({ amount }, { answer: 'done', receipt: { ...RECEIPT, blanks: { ...RECEIPT.blanks, amount } } });
+        expect(draw()).toContain(`>${shown}<`);
+        page.act = undefined;
+    }
 });

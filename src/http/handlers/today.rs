@@ -7,6 +7,7 @@ use laravel::http::Request;
 use laravel::inertia::{Inertia, Page, props};
 use laravel::lang;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::accounting::date_in_timezone;
@@ -33,7 +34,9 @@ struct OfferedShop {
 
 /// A shop as the blanks of `shop.save`, so that the card sends back what it got.
 #[derive(Serialize, db::FromRow)]
-struct ShopBlanks {
+struct LoadedShop {
+    /// Not a blank: the card compares it with the shop that the door shows.
+    updated_at: Timestamp,
     shop: String,
     name: String,
     colour: String,
@@ -84,8 +87,8 @@ pub async fn shop(inertia: Inertia, request: Request) -> laravel::Result<Page> {
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         // A person who left the business does not close the shop any more, so the blank is empty for them.
-        let shops: Vec<ShopBlanks> = db::query!(
-            "SELECT s.id::text AS shop, s.name, s.colour, to_char(s.closes_at, 'HH24:MI') AS closes_at, s.open_days,
+        let shops: Vec<LoadedShop> = db::query!(
+            "SELECT s.updated_at, s.id::text AS shop, s.name, s.colour, to_char(s.closes_at, 'HH24:MI') AS closes_at, s.open_days,
                     s.drawer_place_id IS NOT NULL AS drawer, s.box_place_id IS NOT NULL AS box_at_home,
                     s.gcash_place_id IS NOT NULL AS gcash,
                     CASE WHEN s.stays_in_drawer = 0 THEN '' ELSE trim_scale(s.stays_in_drawer)::text END

@@ -25,6 +25,8 @@ export interface Shown {
     currency?: string;
     lines: ShownLine[];
     places?: Array<{ place: string; name: string; is_new: boolean }>;
+    /** The shop as it is, for a card of a shop that is there already. */
+    shop_now?: { updated_at: string } | null;
     seen_hash: string;
 }
 
@@ -34,6 +36,7 @@ export interface Receipt {
     /** The blanks as the server saved them. */
     blanks: Record<string, string | number | boolean | null>;
     records: Array<{ type: string; id: string }>;
+    created_at: string;
 }
 
 export type Question =
@@ -72,6 +75,8 @@ export type Says =
     | { kind: 'needs_blank'; blanks: NeedsBlank[] }
     | { kind: 'question'; question: Question }
     | { kind: 'refused'; why: string }
+    /** Somebody saved this shop after the card was filled. */
+    | { kind: 'changed' }
     | { kind: 'no_answer' }
     | { kind: 'signed_out' }
     | { kind: 'stopped'; why: string | null }

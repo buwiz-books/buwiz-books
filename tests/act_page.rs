@@ -1,6 +1,6 @@
 //! The pages with the cards of a shop: who may save, and what is offered.
 
-use act_page::names;
+use act_page::{blanks_of, names};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -10,6 +10,8 @@ use undo::undo_body;
 
 #[path = "support/act_page.rs"]
 mod act_page;
+#[path = "support/external_database.rs"]
+mod external_database;
 #[path = "support/shop.rs"]
 mod shop;
 #[path = "support/undo.rs"]
@@ -155,15 +157,46 @@ async fn the_three_businesses_are_set_up_and_come_back_as_they_were_typed(app: A
         let page = business.card_page(&business.owner, "shop").await?;
         let stays = typed["stays_in_drawer"].as_str().expect("text").replace(',', "");
         let expected = with(typed, json!({ "shop": shop_id, "stays_in_drawer": stays }));
-        assert_eq!(page["shops"], json!([expected]));
+        assert_eq!(blanks_of(&page["shops"][0]), expected);
+        assert_eq!(page["shops"].as_array().map(Vec::len), Some(1));
         assert_eq!(page["people"], json!([{ "id": owner_id, "name": "Jen" }]));
 
         // What the page got can be sent back as it is, and then nothing is different.
-        business.save_shop("shop-key-2", page["shops"][0].clone()).await;
+        business.save_shop("shop-key-2", blanks_of(&page["shops"][0])).await;
         let again = business.card_page(&business.owner, "shop").await?;
-        assert_eq!(again["shops"], page["shops"]);
+        assert_eq!(blanks_of(&again["shops"][0]), blanks_of(&page["shops"][0]));
     }
     Ok(())
+}
+
+/// In a database of its own, because each save has to be a transaction with its own time.
+#[laravel::test]
+async fn the_page_and_the_receipt_know_which_save_the_shop_is_from(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("act_page").await?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            let jen = Business::without_vat(&app, "carinderia").await?;
+            let first = jen.act("shop.save", "shop-key-1", shop("The Carinderia")).await;
+            let loaded = jen.card_page(&jen.owner, "shop").await?["shops"][0].clone();
+            let later = with(blanks_of(&loaded), json!({ "closes_at": "21:00" }));
+            let second = jen.act("shop.save", "shop-key-2", later.clone()).await;
+            let reloaded = jen.card_page(&jen.owner, "shop").await?["shops"][0].clone();
+
+            let look = json!({
+                "action": "shop.save", "version": 1, "repeat_key": "shop-key-3", "save": false, "blanks": later,
+            });
+            let now = jen.knock(&jen.owner, look).await.json()["shop_now"].clone();
+            assert_eq!(first["receipt"]["records"][0]["id"], loaded["shop"]);
+            assert_eq!(first["receipt"]["created_at"], loaded["updated_at"]);
+            assert_eq!(second["receipt"]["created_at"], reloaded["updated_at"]);
+            assert_eq!(now["updated_at"], reloaded["updated_at"]);
+            assert_ne!(now["updated_at"], loaded["updated_at"]);
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
 }
 
 #[laravel::test]

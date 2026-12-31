@@ -1,4 +1,5 @@
-import { Link, usePage } from '@inertiajs/react';
+import { useEffect } from 'react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { ChipsBlank, PickBlank, TextBlank } from '@/components/act/Blank';
 import { BIG_BUTTON } from '@/components/act/QuestionCard';
 import { SaveCard } from '@/components/act/SaveCard';
@@ -71,8 +72,28 @@ function AddCost({ today, shops, people }: TodayShowProps) {
         who_got_it: '',
         day: today,
     };
-    const card = useCard('cost.save', empty);
+    const card = useCard(
+        'cost.save',
+        { blanks: empty, filledFrom: '' },
+        {
+            follows: { day: today },
+            choices: (blanks) => ({
+                shop: shops.map(({ id }) => id),
+                paid_from: placesOf(shops, blanks.shop)?.map(({ id }) => id) ?? [],
+                who_got_it: people.map(({ id }) => id),
+            }),
+        },
+    );
     const { blanks, says } = card.view;
+
+    // The page can stay open past midnight.
+    useEffect(() => {
+        const askForTheDay = () => {
+            if (document.visibilityState === 'visible') router.reload({ only: ['today'] });
+        };
+        document.addEventListener('visibilitychange', askForTheDay);
+        return () => document.removeEventListener('visibilitychange', askForTheDay);
+    }, []);
 
     if (says?.kind === 'saved') {
         const saved = says.receipt.blanks;
@@ -81,23 +102,28 @@ function AddCost({ today, shops, people }: TodayShowProps) {
         return (
             <SavedCard
                 saved={says}
-                title={formatMoney(String(saved.amount), workspace?.functional_currency)}
+                title={formatMoney(String(saved.amount), workspace?.functional_currency, { everyDigit: true })}
                 detail={[saved.what, shops.length > 1 && shop?.name, place?.name, dayInWords(String(saved.day), locale)]
                     .filter(Boolean)
                     .join(' · ')}
                 hasUndo
                 nextLabel={t('Add a cost')}
-                onNext={() => card.act.next(empty)}
+                onNext={() =>
+                    router.reload({
+                        only: ['today'],
+                        onFinish: () => card.act.next({ blanks: empty, filledFrom: '' }),
+                    })
+                }
             />
         );
     }
 
-    const places = shops.find(({ id }) => id === blanks.shop)?.places;
+    const places = placesOf(shops, blanks.shop);
     return (
         <SaveCard card={card} title={t('Add a cost')}>
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
-            {!onlyShop && (
+            {blanks.shop !== onlyShop?.id && (
                 <ChipsBlank
                     card={card}
                     name="shop"
@@ -121,6 +147,10 @@ function AddCost({ today, shops, people }: TodayShowProps) {
             </div>
         </SaveCard>
     );
+}
+
+function placesOf(shops: OfferedShop[], shopId: unknown): Named[] | undefined {
+    return shops.find(({ id }) => id === shopId)?.places;
 }
 
 /** "2027-01-18" as "Monday, January 18, 2027", in the language of the page. */

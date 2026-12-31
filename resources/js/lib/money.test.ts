@@ -82,6 +82,11 @@ describe('formatMoney', () => {
         [null, 'PHP', undefined, '₱0.00'],
         ['2700.00000000', 'PHP', { hideZeroCentavos: true }, '₱2,700'],
         ['0.05', 'PHP', { hideZeroCentavos: true }, '₱0.05'],
+        ['90.55500000', 'PHP', { everyDigit: true }, '₱90.555'],
+        ['0.001', 'PHP', { everyDigit: true }, '₱0.001'],
+        ['90', 'PHP', { everyDigit: true }, '₱90.00'],
+        ['90.00000000', 'PHP', { everyDigit: true, hideZeroCentavos: true }, '₱90'],
+        ['90.5', 'JPY', { everyDigit: true }, '¥90.5'],
     ])('shows %s %s', (amount, currency, options, expected) => {
         expect(formatMoney(amount, currency, options)).toBe(expected);
     });

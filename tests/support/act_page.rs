@@ -62,6 +62,14 @@ impl Business {
     }
 }
 
+/// A shop of the page as the blanks of `shop.save`.
+pub fn blanks_of(shop: &Value) -> Value {
+    let mut blanks = shop.clone();
+    let loaded_from = blanks.as_object_mut().expect("a shop").remove("updated_at");
+    assert!(loaded_from.is_some(), "{shop}");
+    blanks
+}
+
 /// The names in a list of the page.
 pub fn names(list: &Value) -> Vec<&str> {
     let list = list.as_array().expect("a list");
