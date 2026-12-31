@@ -7,8 +7,9 @@ mod cost_save;
 mod cost_words;
 pub(crate) mod door;
 pub mod kinds;
-mod receipts;
+pub mod receipts;
 mod shop_save;
+mod undo;
 
 use crate::models::WorkspaceRole;
 use kinds::{Blank, Kind};
@@ -75,15 +76,17 @@ pub(crate) struct Listed {
 pub(crate) enum Action {
     ShopSave,
     CostSave,
+    Undo,
 }
 
 impl Action {
-    const ALL: [Self; 2] = [Self::ShopSave, Self::CostSave];
+    const ALL: [Self; 3] = [Self::ShopSave, Self::CostSave, Self::Undo];
 
     pub fn listed(self) -> &'static Listed {
         match self {
             Self::ShopSave => &SHOP_SAVE,
             Self::CostSave => &COST_SAVE,
+            Self::Undo => &UNDO,
         }
     }
 
@@ -154,4 +157,19 @@ static COST_SAVE: Listed = Listed {
     effect: Effect::Book,
     who: Who::WhoMayBook,
     taken_back: TakenBack::Cost,
+};
+
+static UNDO: Listed = Listed {
+    name: "undo",
+    version: 1,
+    words: "Take back what was saved",
+    blanks: &[
+        // The receipt of the save. Its ID is also the repeat_key.
+        needed("receipt", Kind::Record),
+    ],
+    effect: Effect::Book,
+    who: Who::WhoMayBook,
+    // Decided: what an Undo took back is saved again with a new card, so that there is one way to book it. The price is
+    // that it is typed again.
+    taken_back: TakenBack::Never("An Undo is not taken back. Save it again instead."),
 };

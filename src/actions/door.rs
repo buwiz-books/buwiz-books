@@ -12,6 +12,7 @@ use super::cost_save::CostSave;
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, NewReceipt, Receipt};
 use super::shop_save::ShopSave;
+use super::undo::Undo;
 use super::{Action, Listed};
 use crate::accounting::PeriodCloseService;
 use crate::batch_item::refusal_message;
@@ -43,6 +44,8 @@ pub(crate) struct Act {
 pub(crate) struct Answers {
     /// The same thing is saved already, and this is another one.
     pub another_one: bool,
+    /// The month is closed, and this is written today.
+    pub write_today: bool,
 }
 
 /// All answers except `Done` write nothing.
@@ -83,6 +86,8 @@ pub(crate) enum Answer {
 pub(crate) enum Question {
     /// The answer is `another_one`.
     AnotherOne { words: String },
+    /// The answer is `write_today`.
+    ClosedMonth { words: String },
     /// The answer is the new `seen_hash`.
     LookAgain {
         words: String,
@@ -99,13 +104,17 @@ pub(crate) trait Work: Sized {
     /// The blanks as the action needs them. It looks only at their form.
     fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>>;
 
+    /// The only `repeat_key` that the action takes. None takes the key that the phone made.
+    fn own_key(&self) -> Option<String>;
+
     /// Takes the locks that come after the token of the key, as `lock_order` says. Only for a save.
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()>;
 
     /// The words of the question whether this is the same thing again.
     async fn same_again(&self, workspace_id: Uuid) -> laravel::Result<Option<String>>;
 
-    /// The day of what it writes in the books.
+    /// The day of what it writes in the books, when a closed month refuses it. An action that a closed month only asks
+    /// about has none, and says it in `Plan::closed_month`.
     fn books_on(&self) -> Option<Date>;
 
     /// Looks everything up and does the sum. An error is the reason of a refusal.
@@ -115,6 +124,9 @@ pub(crate) trait Work: Sized {
 pub(crate) trait Plan {
     /// What the person sees before they press Save, as an object with `lines`.
     fn shown(&self) -> Value;
+
+    /// The words of the question whether it is written today, because its month is closed.
+    fn closed_month(&self) -> Option<String>;
 
     async fn write(self, save: &Save) -> laravel::Result<Written>;
 }
@@ -129,6 +141,8 @@ pub(crate) struct Save {
 pub(crate) struct Written {
     pub before: Option<Value>,
     pub records: Value,
+    /// The receipt that this save takes back.
+    pub undoes: Option<Uuid>,
 }
 
 pub(crate) async fn knock(
@@ -158,6 +172,7 @@ pub(crate) async fn knock(
     let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| match action {
         Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
         Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
+        Action::Undo => open::<Undo>(workspace_id, actor_user_id, role, listed, &act).await,
     })
     .await;
     match answer {
@@ -199,6 +214,12 @@ async fn open<W: Work>(
         Ok(work) => work,
         Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
     };
+
+    if let Some(own_key) = work.own_key()
+        && own_key != act.repeat_key
+    {
+        laravel::abort!(422, "The repeat_key of this action is {own_key}");
+    }
 
     // Decided: only a save takes the token of the key, the locks of the work and the workspace row. A look reads what is
     // committed, so it does not wait behind a long import. The price is that a look can be old by the time of the save,
@@ -243,6 +264,12 @@ async fn open<W: Work>(
     }
 
     let plan = work.plan(workspace_id).await?;
+    if !act.answers.write_today
+        && let Some(words) = plan.closed_month()
+    {
+        let question = Question::ClosedMonth { words };
+        return Ok(Answer::Question { question });
+    }
     let shown = plan.shown();
     let seen_hash = receipts::hash(&(&request_hash, &shown))?;
     if !act.save {
@@ -265,7 +292,11 @@ async fn open<W: Work>(
         actor_user_id,
         receipt_id: str::uuid(),
     };
-    let Written { before, records } = plan.write(&save).await?;
+    let Written {
+        before,
+        records,
+        undoes,
+    } = plan.write(&save).await?;
     let receipt = NewReceipt {
         id: save.receipt_id,
         repeat_key: &act.repeat_key,
@@ -273,6 +304,7 @@ async fn open<W: Work>(
         blanks: &blanks,
         before,
         records,
+        undoes,
     };
     let receipt = receipts::write(workspace_id, actor_user_id, listed, receipt).await?;
     Ok(Answer::Done { receipt })

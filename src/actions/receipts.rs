@@ -1,4 +1,4 @@
-//! The proof of each save.
+//! The proof of each save, and the check that every proof fits the books.
 
 use laravel::db;
 use laravel::str::Uuid;
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::Listed;
 use super::kinds::Blanks;
+use crate::tenancy::with_admin_context;
 
 /// What a receipt shows about a save.
 #[derive(Debug, Serialize, db::FromRow)]
@@ -34,6 +35,8 @@ pub(crate) struct NewReceipt<'a> {
     pub before: Option<Value>,
     /// Each record that was saved, with the number of entries that it posted.
     pub records: Value,
+    /// The receipt that this one takes back.
+    pub undoes: Option<Uuid>,
 }
 
 /// The hash of what a call asks for. It is made from the checked values, so "1,500" and "1500" ask for the same.
@@ -60,6 +63,21 @@ pub(crate) async fn find(workspace_id: Uuid, action: &str, repeat_key: &str) -> 
     .await
 }
 
+/// The receipt with this ID, only when it is of this business. It takes no lock, because no receipt ever changes.
+pub(crate) async fn with_id(workspace_id: Uuid, id: Uuid) -> laravel::Result<Option<Receipt>> {
+    db::query!(
+        "SELECT r.id, r.action, r.action_version, r.blanks, r.records, r.created_at, r.request_hash,
+                EXISTS (
+                    SELECT 1 FROM action_receipts undo
+                    WHERE undo.workspace_id = r.workspace_id AND undo.undoes_receipt_id = r.id
+                ) AS is_taken_back
+         FROM action_receipts r
+         WHERE r.workspace_id = {workspace_id} AND r.id = {id}"
+    )
+    .select_one_as()
+    .await
+}
+
 pub(crate) async fn write(
     workspace_id: Uuid,
     actor_user_id: i64,
@@ -73,21 +91,62 @@ pub(crate) async fn write(
         blanks,
         before,
         records,
+        undoes,
     } = receipt;
     let (action, version, effect) = (listed.name, listed.version, listed.effect.as_str());
     let blanks = serde_json::to_value(blanks)?;
     db::query!(
         "INSERT INTO action_receipts (
              id, workspace_id, action, action_version, effect, repeat_key, request_hash, blanks, before, records,
-             actor_id
+             actor_id, undoes_receipt_id
          )
          VALUES (
              {id}, {workspace_id}, {action}, {version}, {effect}, {repeat_key}, {request_hash}, {blanks}, {before},
-             {records}, {actor_user_id}
+             {records}, {actor_user_id}, {undoes}
          )
          RETURNING id, action, action_version, blanks, records, created_at, request_hash, false AS is_taken_back"
     )
     .insert_returning_as()
     .await?
     .ok_or_else(|| laravel::Error::msg("Failed to write the receipt"))
+}
+
+/// Something in the books and the receipts that does not fit.
+#[derive(Debug, PartialEq, db::FromRow)]
+pub struct Misfit {
+    pub workspace_id: Uuid,
+    /// `entry` or `receipt`.
+    pub kind: String,
+    pub id: Uuid,
+}
+
+/// Decided: an entry of a card has one bridge row, and a receipt has as many as its records say. A receipt that does not
+/// say how many entries it made is a misfit too, and is not read as 0. The price is that every action writes the number,
+/// also a 0.
+pub async fn misfits() -> laravel::Result<Vec<Misfit>> {
+    with_admin_context(async || {
+        db::query!(
+            "SELECT h.workspace_id, 'entry' AS kind, h.id
+             FROM journal_headers h
+             WHERE h.source = 'system'
+               AND NOT EXISTS (
+                   SELECT 1 FROM entry_sources e
+                   WHERE e.workspace_id = h.workspace_id AND e.journal_id = h.id
+               )
+             UNION ALL
+             SELECT r.workspace_id, 'receipt' AS kind, r.id
+             FROM action_receipts r
+             WHERE (SELECT SUM((saved.record->>'entries')::bigint) FROM jsonb_array_elements(r.records) saved(record))
+                   IS DISTINCT FROM
+                   (SELECT COUNT(*) FROM entry_sources e WHERE e.workspace_id = r.workspace_id AND e.receipt_id = r.id)
+                OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(r.records) saved(record)
+                   WHERE saved.record->>'entries' IS NULL
+                )
+             ORDER BY 1, 2, 3"
+        )
+        .select_as()
+        .await
+    })
+    .await
 }

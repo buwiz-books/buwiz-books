@@ -158,6 +158,10 @@ impl Work for ShopSave {
         })
     }
 
+    fn own_key(&self) -> Option<String> {
+        None
+    }
+
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
         lock_shops(workspace_id).await?;
         // Before the places, because a cost takes the row of its shop and then its place.
@@ -968,6 +972,10 @@ impl Plan for ShopPlan {
         })
     }
 
+    fn closed_month(&self) -> Option<String> {
+        None
+    }
+
     async fn write(self, save: &Save) -> laravel::Result<Written> {
         let workspace_id = save.workspace_id;
         assert_operational_write_allowed(workspace_id).await?;
@@ -1052,6 +1060,7 @@ impl Plan for ShopPlan {
         Ok(Written {
             before: self.old.as_ref().map(serde_json::to_value).transpose()?,
             records: json!([{ "type": "shop", "id": shop_id, "entries": 0 }]),
+            undoes: None,
         })
     }
 }

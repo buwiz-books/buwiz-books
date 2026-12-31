@@ -342,17 +342,37 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 | Path | State | What |
 |---|---|---|
-| src/actions/kinds.rs | made in 4b | The kind Record: a receipt or a question, named by its id and found only inside the business. |
-| src/actions/undo.rs | new | One blank: receipt. The key is the id of that receipt. It checks that nothing newer changed the thing, asks when the month is closed, takes the entries back, sets the rows to taken_back and writes a receipt with undoes_receipt_id. It never locks the receipt row, because the app login has no right to change it. It takes the key token of the receipt, then the row of the shop day or of the cost, and then it reads. The unique index on undoes_receipt_id is the last wall. |
-| src/actions/mod.rs, src/actions/cost_save.rs, src/actions/receipts.rs | made in 3 and 4b | Each action says how it is taken back, or that it can not be. A late repeat answers already_taken_back. A check function: every 'system' entry has one bridge row. Every receipt says in records how many entries it made, and the bridge has exactly that many. 0 is allowed, because a fix of only a name posts nothing. |
+| src/actions/kinds.rs | made in 4b | The kind Record: a receipt or a question, named by its id. The kind looks only at the form. The action finds it, and only inside the business. |
+| src/actions/undo.rs | new | One blank: receipt. The key is the id of that receipt, and any other key is a broken body (422). It checks that nothing newer changed the thing, asks when the month is closed, takes the entries back, sets the rows to taken_back and writes a receipt with undoes_receipt_id. It never locks the receipt row, because the app login has no right to change it. It takes the key token of the receipt, then the row of the cost (from 8 on of the shop day too), then the workspace row, so that the month stays as it is, and then it reads. The unique index on undoes_receipt_id is the last wall. |
+| src/actions/mod.rs, src/actions/cost_save.rs, src/actions/receipts.rs | made in 3 and 4b | Each action says how it is taken back, or that it can not be, in its row of the list (taken_back). Undo matches it without a wildcard. A late repeat answers already_taken_back. A check function: every 'system' entry has one bridge row. Every receipt says in records how many entries it made, and the bridge has exactly that many. 0 is allowed, because a fix of only a name posts nothing. A receipt that names no number is a problem too. |
 | src/console/mod.rs | exists | check_receipts once a night. The scheduler counts in UTC, so 19:00 UTC is 3 am in Manila. In this pull request it only writes a report line. From 10 on it also asks one question. |
 | tests/support/report_snapshot.rs | new | Reads all reports into one value. A row with 0 is no row. |
+| tests/support/undo.rs | new | Presses Undo, and checks after each one: the old lines and entries are the same, every entry and every receipt fits the bridge, and the same Undo again writes nothing. |
 | tests/undo.rs, tests/undo_reports.rs | new | The tests below. |
 | tests/act_twice.rs | made in 4b | One more test. |
 
 **Migration.** None.
 
 **Routes.** No new route. Undo goes through POST /w/{slug}/act.
+
+**What can be undone, by whom, and what each case answers.** This table is the rule. `undo::every_row_of_the_table_gives_its_answer` walks every row. Whoever may book (owner, admin, accountant) can undo, also what somebody else saved. There is no time limit. Every answer except done writes nothing, and a look gives the same answer as a save.
+
+| The receipt | The answer | What it says |
+|---|---|---|
+| The first save of a shop | refused | "A shop is not taken back. Change the shop instead." |
+| A fix of a shop | refused | The same |
+| A cost | done | One entry the other way, on the date of the old one. The cost and its money line are taken_back, and the cost gets the next rev. |
+| An Undo | refused | "An Undo is not taken back. Save it again instead." |
+| Something newer changed the cost (another rev or state) | refused | "Something newer changed this cost. Take that back first." |
+| Taken back already | already_done | The receipt of the first Undo |
+| The month of the entry is closed | question closed_month | "The books are closed until 2027-01-18. Write this today, 2027-01-20? It still counts for tax on 2027-01-18." |
+| The same, with the answer write_today | done | The entry is written today and keeps the tax day. |
+| The books are closed until today | refused | "The books are closed until today. Open them first, or do this tomorrow." The answer write_today does not help. |
+| The person may not book | 403 | |
+| A receipt of another business | refused | "This receipt is not in this business." |
+| A question and not a receipt | refused | The same |
+
+**A finished bank check.** It does not stop the Undo of a payment that is not matched in it. A payment that is matched in it is refused with the sentence of the journal, until the check is opened again, as for every other entry (BP-39).
 
 **Tests.** Start: 397,100 in the bank from sales of December 20, 2026. Rent 15,000 on January 5, 2027, paid from the bank.
 
@@ -365,9 +385,9 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 - `a_closed_month_stays_as_it_is`: the rent is from December 5, 2026, December is closed, today is January 18, 2027. December costs stay 15,000, January shows -15,000. The new entry has tax_day December 5.
 - `today_is_closed_too`: the books are closed until today. Undo is refused, 0 rows.
 - `save_undo_and_save_again_gives_one_live_cost`: 90.
-- `undo_pressed_twice_posts_one_entry`: 0, not -90. `a_late_repeat_after_undo_answers_already_taken_back`. `a_closed_month_asks_first`. `undo_works_after_a_finished_bank_check`. `only_a_person_who_may_book_can_undo`.
+- `undo_pressed_twice_posts_one_entry`: 0, not -90. `a_late_repeat_after_undo_answers_already_taken_back`. `a_closed_month_asks_first`. `undo_works_after_a_finished_bank_check`: December is finished, and the rent of January is taken back. A rent that is matched in a finished check waits until it is opened again. `only_a_person_who_may_book_can_undo`.
 - `the_check_finds_an_entry_without_a_receipt`: 0 problems, then 1. `a_receipt_without_an_entry_is_no_problem_when_it_says_so`: 0 problems.
-- `act_twice::undo_and_a_late_save_at_the_same_moment`: the account always ends at 0.
+- `act_twice::undo_and_a_late_save_at_the_same_moment`: the account always ends at 0. `two_undos_at_the_same_moment_post_one_entry`: done and already_done. `an_undo_waits_for_a_newer_change_of_the_cost_and_is_refused`. `an_undo_waits_for_the_closing_of_the_month_and_is_asked`.
 
 **Done when**
 

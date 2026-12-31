@@ -193,6 +193,39 @@ pub(crate) async fn show(
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
 }
 
+/// A line of the entry that would take back what stands for a record.
+pub(crate) struct TakeBackLine {
+    /// The date of the entry that is taken back.
+    pub old_date: Date,
+    pub entry_date: Date,
+    pub tax_day: Option<Date>,
+    pub account_id: Uuid,
+    pub amount: Decimal,
+}
+
+/// What `show` without parts posts for the record. It only reads, and refuses what `show` refuses.
+pub(crate) async fn take_back_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<TakeBackLine>> {
+    let books: Books = db::query!(
+        "SELECT functional_currency, timezone, books_closed_through FROM workspaces WHERE id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+    let mut lines = Vec::new();
+    for line in read_standing_lines(workspace_id, record).await? {
+        let (entry_date, tax_day) = books.days(line.entry_date, line.counts_on())?;
+        JournalService::assert_not_in_finalized_reconciliation(line.journal_id).await?;
+        lines.push(TakeBackLine {
+            old_date: line.entry_date,
+            entry_date,
+            tax_day,
+            account_id: line.account_id,
+            amount: -line.amount,
+        });
+    }
+    Ok(lines)
+}
+
 /// The lines of the entries that stand for the record, entry by entry. It locks the entries, so that their bank matches
 /// stay as they are until the end of the save.
 async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<StandingLine>> {
@@ -212,6 +245,11 @@ async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Res
     )
     .statement()
     .await?;
+    read_standing_lines(workspace_id, record).await
+}
+
+async fn read_standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<StandingLine>> {
+    let (record_type, record_id) = (record.kind, record.id);
     db::query!(
         "SELECT source.part,
                 source.journal_id,
