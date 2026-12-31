@@ -59,7 +59,7 @@ It updates the restored database to the version that runs now. The replaced data
 
 ### Check that a backup comes back
 
-Do this once a month. Put `database.dump` and `totals.txt` of one backup in a folder on the server, and run:
+Do this once a month. Put `database.dump`, `totals.txt` and `totals.sql` of one backup in a folder on the server, and run:
 
 ```bash
 sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
@@ -67,7 +67,7 @@ sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
 
 It restores the copy into a new database, counts again and removes that database. The live copy isn't touched. `Same` means that everything came back: the rows of each table, the posted entries of each business with their debit and credit, the stored papers, the row rules and the triggers. Otherwise it shows the lines that differ and ends with exit code 1. The disk needs room for a second database while it runs.
 
-`totals.txt` is made in the same moment as the copy, and holds no names. Remove the folder afterwards.
+`totals.txt` is made in the same moment as the copy, and holds no names. `totals.sql` is how it was counted, so the check counts the same way later. If only the totals fail, the backup is still stored, without `totals.txt`, and the founders get an email. Remove the folder afterwards.
 
 ## Check changes
 

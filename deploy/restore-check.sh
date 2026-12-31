@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Proves that a backup comes back: restore-check.sh FOLDER, with its database.dump and totals.txt.
+# Proves that a backup comes back: restore-check.sh FOLDER, with its database.dump, totals.txt and totals.sql.
 # It restores into a new database of its own, compares the totals, and removes that database again.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
 backup=$(cd "${1:?usage: restore-check.sh FOLDER}" && pwd)
-for file in database.dump totals.txt; do
-    [[ -f $backup/$file ]] || { echo "$backup/$file is missing." >&2; exit 1; }
+for file in database.dump totals.txt totals.sql; do
+    [[ -f $backup/$file ]] || { echo "This backup can't be checked: $backup/$file is missing." >&2; exit 1; }
 done
 # On the server root works as postgres. Anybody else uses their own PostgreSQL login.
 as_postgres() { if [[ $EUID == 0 ]]; then runuser -u postgres -- "$@"; else "$@"; fi; }
@@ -16,11 +15,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # This fails when the database exists, so the check never touches one that it didn't make.
 sql -d postgres -c "CREATE DATABASE $database TEMPLATE template0"
-trap 'rm -rf "$work"; sql -d postgres -c "DROP DATABASE $database"' EXIT
+trap 'rm -rf "$work"; sql -d postgres -c "DROP DATABASE IF EXISTS $database WITH (FORCE)"' EXIT
 sql -d postgres -c "REVOKE CONNECT ON DATABASE $database FROM PUBLIC"
 
 as_postgres pg_restore --exit-on-error --dbname "$database" < "$backup/database.dump"
-sql -At -d "$database" < "$here/share/books/totals.sql" > "$work/totals.txt"
+# Counted the way the backup was, also when a newer version counts differently.
+sql -At -d "$database" < "$backup/totals.sql" > "$work/totals.txt"
 
 if ! diff "$backup/totals.txt" "$work/totals.txt" > "$work/differences"; then
     echo "Not the same. < is the backup, > is what came back:"

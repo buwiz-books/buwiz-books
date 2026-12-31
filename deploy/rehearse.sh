@@ -144,6 +144,16 @@ psql "$login" -qc 'SELECT count(*) FROM users' > /dev/null || fail "the app can'
 kept=$(runuser -u postgres -- psql -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'books_live_before_%'")
 [[ $kept == 2 ]] || fail "a second restore removed the first replaced database"
 
+step "A backup without totals is still a backup"
+echo 'SELECT 1 / 0;' > /usr/local/share/books/totals.sql
+! books-backup || fail "a backup without totals raised no alarm"
+install -m 0644 "$here/share/books/totals.sql" /usr/local/share/books/totals.sql
+backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
+for file in database.dump files.tar.gz live.env; do
+    [[ -s $backup/$file ]] || fail "the backup without totals has no $file"
+done
+[[ ! -e $backup/totals.txt ]] || fail "the failed totals were kept"
+
 step "A release that was interrupted finishes"
 rm /srv/books/live/passed/build-4
 systemctl start books-release@live

@@ -1,4 +1,5 @@
 //! A copy of the database comes back with the same totals. These tests run the scripts of `deploy/`.
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -380,5 +381,220 @@ async fn a_login_that_sees_only_a_part_makes_no_copy() -> laravel::Result<()> {
     assert!(!copied, "{text}");
     assert!(text.contains("row-level security"), "{text}");
     assert_eq!(fs::read_dir(&folder.0)?.count(), 0, "a part of a copy was kept");
+    Ok(())
+}
+
+/// An executable that takes the place of `name` for the commands that get this folder first on their PATH.
+fn stand_in(folder: &Folder, name: &str, script: &str) -> laravel::Result<()> {
+    let path = folder.0.join(name);
+    fs::write(&path, format!("#!/usr/bin/env bash\nset -euo pipefail\n{script}"))?;
+    Ok(fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?)
+}
+
+fn path_with(folders: &[&Path]) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap();
+    let folders = folders.iter().map(|folder| folder.to_path_buf());
+    std::env::join_paths(folders.chain(std::env::split_paths(&path))).unwrap()
+}
+
+/// The scripts as they are on a server, with another totals.sql.
+fn installed_with(totals: &str) -> laravel::Result<Folder> {
+    let installed = Folder::new();
+    fs::create_dir_all(installed.0.join("bin"))?;
+    fs::create_dir_all(installed.0.join("share/books"))?;
+    fs::copy(script("bin/books-copy"), installed.0.join("bin/books-copy"))?;
+    fs::write(installed.0.join("share/books/totals.sql"), totals)?;
+    Ok(installed)
+}
+
+#[laravel::test]
+async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
+    let books = books().await?;
+    let installed = installed_with("SELECT 'rows', 1;\nSELECT 1 / 0;\n")?;
+    let server = Folder::new();
+    for folder in [
+        "etc/books",
+        "srv/books/live",
+        "var/lib/books/live/app",
+        "bucket",
+        "tools",
+    ] {
+        fs::create_dir_all(server.0.join(folder))?;
+    }
+    fs::write(server.0.join("etc/books/server.conf"), "BACKUP_BUCKET=backups\n")?;
+    fs::write(server.0.join("etc/books/live.env"), "APP_KEY=kept\n")?;
+    std::os::unix::fs::symlink("release", server.0.join("srv/books/live/current"))?;
+
+    let tools = Folder::new();
+    stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
+    stand_in(&tools, "aws", &format!("cp \"$4\" '{}/bucket/'\n", server.0.display()))?;
+    let root = server.0.display();
+    let backup = fs::read_to_string(script("bin/books-backup"))?
+        .replace("/etc/books", &format!("{root}/etc/books"))
+        .replace("/srv/books", &format!("{root}/srv/books"))
+        .replace("/var/lib/books", &format!("{root}/var/lib/books"))
+        .replace("books_live", &books.database.0);
+    fs::write(tools.0.join("books-backup"), backup)?;
+
+    let (complete, text) = run(command("bash")
+        .env("PATH", path_with(&[&tools.0, &installed.0.join("bin")]))
+        .arg(tools.0.join("books-backup")));
+    assert!(!complete, "{text}");
+    assert!(text.contains("This backup has no totals."), "{text}");
+
+    let mut stored: Vec<_> = fs::read_dir(server.0.join("bucket"))?
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    stored.sort();
+    assert_eq!(stored, ["database.dump", "files.tar.gz", "live.env", "totals.sql"]);
+    let (readable, text) = run(command("pg_restore")
+        .arg("--list")
+        .arg(server.0.join("bucket/database.dump")));
+    assert!(readable, "{text}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_is_made_without_the_file_that_counts() -> laravel::Result<()> {
+    let books = books().await?;
+    let installed = installed_with("")?;
+    fs::remove_file(installed.0.join("share/books/totals.sql"))?;
+
+    let folder = Folder::new();
+    let (complete, text) = run(command(installed.0.join("bin/books-copy"))
+        .arg(&books.database.0)
+        .arg(&folder.0));
+    assert!(!complete, "{text}");
+    let kept: Vec<_> = fs::read_dir(&folder.0)?.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(kept, ["database.dump"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_is_checked_with_the_totals_that_it_was_made_with() -> laravel::Result<()> {
+    let books = books().await?;
+    let installed = installed_with("SELECT 'people', count(*) FROM users;\n")?;
+    let folder = Folder::new();
+    let (copied, text) = run(command(installed.0.join("bin/books-copy"))
+        .arg(&books.database.0)
+        .arg(&folder.0));
+    assert!(copied, "{text}");
+    assert_eq!(folder.totals(), "people|1\n");
+
+    // The totals.sql of this version counts much more...
+    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
+
+    fs::remove_file(folder.0.join("totals.sql"))?;
+    let (same, text) = restore_check(&folder);
+    assert!(!same, "{text}");
+    assert!(text.contains("This backup can't be checked"), "{text}");
+    assert!(text.contains("totals.sql is missing"), "{text}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_table_change_waits_until_the_totals_are_written() -> laravel::Result<()> {
+    let books = books().await?;
+    let tools = Folder::new();
+    // After pg_dump let go of its own locks, only those of the script are left...
+    stand_in(
+        &tools,
+        "pg_dump",
+        &format!(
+            "PATH=${{PATH#*:}}
+pg_dump \"$@\"
+if psql -Xq -d '{}' -c \"SET lock_timeout = '200ms'\" -c 'ALTER TABLE users ADD COLUMN late INT' 2> '{}'; then exit 1; fi
+",
+            database_url(&books.database.0)?,
+            tools.0.join("change").display()
+        ),
+    )?;
+    let folder = Folder::new();
+    let (copied, text) = run(command(script("bin/books-copy"))
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(&books.database.0)
+        .arg(&folder.0));
+    assert!(copied, "{text}");
+    let refused = fs::read_to_string(tools.0.join("change"))?;
+    assert!(refused.contains("lock timeout"), "{refused}");
+
+    change(&books.database, "ALTER TABLE users ADD COLUMN late INT").await?;
+    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_table_change_that_comes_before_pg_dump_goes_first() -> laravel::Result<()> {
+    let books = books().await?;
+    let tools = Folder::new();
+    // The first pg_dump starts when a table change already waits for the locks of the script...
+    stand_in(
+        &tools,
+        "pg_dump",
+        &format!(
+            "PATH=${{PATH#*:}}
+if mkdir '{}' 2> /dev/null; then
+    psql -Xq -d '{url}' -c 'ALTER TABLE users ADD COLUMN early INT' > /dev/null 2>&1 &
+    for _ in {{1..200}}; do [[ $(psql -XAt -d '{url}' -c \"SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'\") == 1 ]] && break; sleep 0.05; done
+fi
+exec pg_dump \"$@\"
+",
+            tools.0.join("tried").display(),
+            url = database_url(&books.database.0)?
+        ),
+    )?;
+    let folder = Folder::new();
+    let (copied, text) = run(command(script("bin/books-copy"))
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(&books.database.0)
+        .arg(&folder.0));
+    assert!(copied, "{text}");
+    assert!(
+        text.contains("pg_dump made no copy"),
+        "the first try was not stopped: {text}"
+    );
+
+    let (listed, text) = run(command("pg_restore")
+        .args(["--schema-only", "--table=users", "--file=-"])
+        .arg(folder.0.join("database.dump")));
+    assert!(listed && text.contains("early integer"), "{text}");
+    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_interrupted_check_leaves_no_database() -> laravel::Result<()> {
+    let folder = Folder::new();
+    for file in ["database.dump", "totals.txt", "totals.sql"] {
+        fs::write(folder.0.join(file), "")?;
+    }
+    let tools = Folder::new();
+    let name = tools.0.join("name");
+    // The check is stopped while something is still connected to its database...
+    stand_in(
+        &tools,
+        "pg_restore",
+        &format!(
+            "echo -n \"$3\" > '{}'
+psql -Xq -d \"$3\" -c 'SELECT pg_sleep(20)' > /dev/null 2>&1 &
+for _ in {{1..200}}; do [[ $(psql -XAt -d postgres -c \"SELECT count(*) FROM pg_stat_activity WHERE datname = '$3'\") == 1 ]] && break; sleep 0.05; done
+kill -TERM $PPID
+",
+            name.display()
+        ),
+    )?;
+    let (same, text) = run(command(script("restore-check.sh"))
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(&folder.0));
+    let database = Database(fs::read_to_string(&name)?);
+    assert!(!same, "{text}");
+
+    let mut connection = raw::PgConnection::connect(&database_url("postgres")?).await?;
+    let left: i64 = raw::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+        .bind(database.0.clone())
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(left, 0, "{text}");
     Ok(())
 }

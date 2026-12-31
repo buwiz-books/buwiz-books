@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Writes a copy of a database and its totals, both from the same moment: books-copy DATABASE FOLDER
+# It keeps the totals.sql that it used beside them. When only the totals fail, the copy stays and the exit code isn't 0.
 set -euo pipefail
 export database=${1:?usage: books-copy DATABASE FOLDER} folder=${2:?usage: books-copy DATABASE FOLDER}
-totals=$(cd "$(dirname "$0")/../share/books" && pwd)/totals.sql
+rm -f "$folder"/{database.dump,totals.txt,totals.sql}
+cp "$(dirname "$0")/../share/books/totals.sql" "$folder/totals.sql" || true
 
-# A failed copy leaves nothing behind that looks like a good one.
-trap 'rm -f "$folder/database.dump" "$folder/totals.txt"' ERR
-
-# pg_dump reads the snapshot of this transaction, which stays open until the totals are written.
-psql -X -v ON_ERROR_STOP=1 -v totals="$totals" -v output="$folder/totals.txt" -qAt -d "$database" << 'SQL'
+# The locks keep every table as it is until the totals are written. The snapshot comes after them, and pg_dump reads it.
+write_copy() {
+    psql -X -v ON_ERROR_STOP=1 -v totals="$folder/totals.sql" -v output="$folder/totals.txt" -qAt -d "$database" << 'SQL'
+SELECT 'LOCK TABLE ' || string_agg(format('%I.%I', n.nspname, c.relname), ', ') || ' IN ACCESS SHARE MODE' AS lock_tables
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'r' AND c.relpersistence <> 't' AND n.nspname NOT IN ('pg_catalog', 'information_schema') \gset
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+:lock_tables;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv snapshot :snapshot
-\! pg_dump --format=custom --snapshot="$snapshot" --file="$folder/database.dump" --dbname="$database"
+\! pg_dump --format=custom --lock-wait-timeout=5s --snapshot="$snapshot" --file="$folder/unfinished.dump" --dbname="$database" && mv "$folder/unfinished.dump" "$folder/database.dump"
 \if :SHELL_ERROR
     DO $$ BEGIN RAISE EXCEPTION 'pg_dump made no copy'; END $$;
 \endif
@@ -21,3 +26,14 @@ SELECT pg_export_snapshot() AS snapshot \gset
 \o
 COMMIT;
 SQL
+}
+
+# A table change that starts between our locks and those of pg_dump waits for us, and pg_dump waits for it.
+# Then pg_dump gives up, the change goes first, and the next try copies the database after it.
+for _ in 1 2 3; do
+    if write_copy; then exit 0; fi
+    rm -f "$folder"/{unfinished.dump,totals.txt}
+    [[ ! -f $folder/database.dump ]] || { echo "The copy is made, but its totals are not." >&2; exit 1; }
+done
+rm -f "$folder/totals.sql"
+exit 1

@@ -12,12 +12,17 @@ copy=$(runuser -u postgres -- mktemp -d -p /var/tmp)
 trap 'rm -rf "$work" "$copy"' EXIT
 target=s3://$BACKUP_BUCKET/live/$(date -u +%Y-%m-%dT%H-%M-%SZ)
 
-runuser -u postgres -- books-copy books_live "$copy"
+# Without its totals a copy can't be checked, but it is still a backup.
+complete=true
+runuser -u postgres -- books-copy books_live "$copy" || complete=false
+[[ -f $copy/database.dump ]] || exit 1
 tar -czf "$work/files.tar.gz" -C /var/lib/books/live app
 # Without APP_KEY from the settings, nobody could read the encrypted columns of a restored database.
 cp /etc/books/live.env "$work/live.env"
 
-for file in "$copy"/{database.dump,totals.txt} "$work"/{files.tar.gz,live.env}; do
+shopt -s nullglob
+for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env} "$copy"/totals.*; do
     aws s3 cp --only-show-errors "$file" "$target/${file##*/}"
 done
 echo "Backed up to $target"
+$complete || { echo "This backup has no totals." >&2; exit 1; }
