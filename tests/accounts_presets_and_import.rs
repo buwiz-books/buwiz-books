@@ -1316,3 +1316,153 @@ async fn an_owners_draw_on_another_number_is_the_account_of_the_list(app: Applic
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn the_vat_list_uses_the_tax_accounts_of_the_general_list(app: Application) -> laravel::Result<()> {
+    let slug = "general-to-vat";
+    let owner = workspace_with_preset(&app, slug, "general_small_business").await?;
+    let accounts = stored_accounts(slug).await?;
+    let id = |number: &str| accounts.iter().find(|(n, ..)| n == number).expect("account").1;
+    for (debit, credit) in [("12000", "10200"), ("10200", "21100")] {
+        app.post(format!("/w/{slug}/transactions"))
+            .acting_as(&owner)
+            .json(json!({
+                "entry_date": "2026-12-05",
+                "transaction_type": "journal",
+                "description": "Tax",
+                "currency_code": "PHP",
+                "lines": [
+                    { "account_id": id(debit), "debit": "120", "credit": "0" },
+                    { "account_id": id(credit), "debit": "0", "credit": "120" }
+                ],
+                "post": true
+            }))
+            .await
+            .assert_status(201);
+    }
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert_eq!(
+        added,
+        [
+            "12100 Creditable Withholding Tax (Form 2307)",
+            "12200 Percentage Tax Withheld (Form 2307)",
+            "21300 Percentage Tax Payable"
+        ]
+    );
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:input_vat"), Some("12000"));
+    assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21100"));
+    assert_eq!(
+        tax_code_account(slug, "VAT-12").await?.as_deref(),
+        Some("Sales Tax Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn an_owners_draw_counts_by_its_subtype_or_with_a_curly_apostrophe(app: Application) -> laravel::Result<()> {
+    let preset = "philippines_smb_8_percent";
+    for (slug, name, subtype) in [
+        ("owners-drawings", "Owner's Drawings", Some("owner_draw")),
+        ("curly-draw", "Owner\u{2019}s Draw", None),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([{ "name": name, "account_number": "30300", "account_type": "equity", "subtype": subtype }]);
+        import_rows(&app, &owner, slug, rows).await;
+        let preview = preview_preset(&app, &owner, slug, preset).await;
+        apply_preset(&app, &owner, slug, &preview).await;
+
+        let draws: Vec<String> = account_names(slug).await?;
+        assert!(draws.contains(&format!("30300 {name}")), "{draws:?}");
+        assert!(!draws.iter().any(|account| account.starts_with("30301")), "{draws:?}");
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, "core:owner_draw"),
+            Some("30300"),
+            "{name}"
+        );
+        let again = preview_preset(&app, &owner, slug, preset).await;
+        assert_eq!(again["is_noop"], true, "{again}");
+    }
+
+    let slug = "two-partners";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Jen's Drawings", "account_number": "30300", "account_type": "equity", "subtype": "owner_draw" },
+        { "name": "Luz's Drawings", "account_number": "30400", "account_type": "equity", "subtype": "owner_draw" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, preset).await?;
+    assert!(added.iter().any(|a| a == "30301 Owner's Draw"), "{added:?}");
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_deactivated_owners_draw_is_not_the_account_of_the_list(app: Application) -> laravel::Result<()> {
+    let slug = "inactive-draw";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Owner's Draw", "account_number": "30300", "account_type": "equity", "status": "deactivated" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert!(
+        warns_about(
+            &preview,
+            "Owner's Draw (30300) is deactivated, so Owner's Draw gets the number 30301."
+        ),
+        "{preview}"
+    );
+    accounts_added_by(&app, &owner, slug, "general_small_business").await?;
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "core:owner_draw"),
+        Some("30301")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn only_renumber_adds_an_account_when_its_number_is_taken(app: Application) -> laravel::Result<()> {
+    for (slug, subtype, warning) in [
+        (
+            "partner-with-subtype",
+            Some("owners_equity"),
+            "Partner B Capital (30300) is not Owner's Draw from the template, so it gets no category mapping.",
+        ),
+        (
+            "partner-without-subtype",
+            None,
+            "Partner B Capital (30300) is not Owner's Draw from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+        ),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": "Partner B Capital", "account_number": "30300", "account_type": "equity", "subtype": subtype }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        for on_conflict in ["skip", "error"] {
+            let input = json!({ "preset_id": "philippines_smb_8_percent", "options": { "on_conflict": on_conflict } });
+            let resp = app
+                .post(format!("/w/{slug}/accounts/presets/preview"))
+                .acting_as(&owner)
+                .json(input.clone())
+                .await;
+            resp.assert_status(200);
+            let preview: Value = resp.json();
+            assert_eq!(preview["warnings"], json!([warning]), "{on_conflict}");
+            assert_eq!(preview["conflicts"], json!([]), "{on_conflict}");
+            assert!(!planned_mappings(&preview).contains(&"owner_draw"), "{preview}");
+            app.post(format!("/w/{slug}/accounts/presets/apply"))
+                .acting_as(&owner)
+                .json(input)
+                .await
+                .assert_status(200);
+        }
+        let accounts = account_names(slug).await?;
+        assert!(
+            accounts.iter().all(|account| !account.contains("Owner's Draw")),
+            "{accounts:?}"
+        );
+    }
+    Ok(())
+}

@@ -25,6 +25,13 @@ pub enum CoaPreset {
 }
 
 impl CoaPreset {
+    const ALL: [Self; 4] = [
+        Self::PhilippinesSmb,
+        Self::PhilippinesSmbNonVat,
+        Self::PhilippinesSmbEightPercent,
+        Self::GeneralSmallBusiness,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PhilippinesSmb => "philippines_smb",
@@ -816,10 +823,40 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
-/// The mappings whose account is never guessed from a subtype. It is the account that already has the mapping, or an
-/// active one with the name of the template, or else a new one.
+/// The mappings whose account is the one that already has the mapping, or the one from `find_strict_account`, or else a
+/// new one.
 fn has_strict_account(mapping: &MappingSpec) -> bool {
     matches!(mapping.source_key, "owner_draw" | "input_vat" | "output_vat")
+}
+
+fn comparable_name(name: &str) -> String {
+    name.trim().replace(['\u{2018}', '\u{2019}'], "'").to_lowercase()
+}
+
+/// The active account that has a name which any template gives to this number, or the only one for what the owner takes.
+/// The account on the number itself comes first.
+fn find_strict_account<'a>(spec: &AccountSpec, accounts: &'a [ExistingAccountRow]) -> Option<&'a ExistingAccountRow> {
+    let names: Vec<String> = CoaPreset::ALL
+        .into_iter()
+        .flat_map(preset_specs)
+        .filter(|s| s.number == spec.number)
+        .map(|s| comparable_name(s.name))
+        .collect();
+    let is_draw = |a: &ExistingAccountRow| normalize_subtype(a.subtype.as_deref()).as_deref() == Some("owner_draw");
+    let active: Vec<&ExistingAccountRow> = accounts
+        .iter()
+        .filter(|a| a.is_active && a.account_type == spec.account_type)
+        .collect();
+    let has_one_draw = spec.subtype == "owner_draw" && active.iter().filter(|a| is_draw(a)).count() == 1;
+    let matching: Vec<&ExistingAccountRow> = active
+        .into_iter()
+        .filter(|a| names.contains(&comparable_name(&a.name)) || (has_one_draw && is_draw(a)))
+        .collect();
+    matching
+        .iter()
+        .find(|a| a.account_number == spec.number)
+        .or_else(|| matching.first())
+        .copied()
 }
 
 fn other_use_of_cwt_account<'a>(
@@ -923,11 +960,17 @@ async fn build_preset_plan(
             continue;
         }
         let is_strict = strict_mapping.is_some();
-        let named = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type));
+        let named = if is_strict {
+            find_strict_account(spec, &existing_accounts)
+        } else {
+            by_name_and_type
+                .get(&(spec.name.to_lowercase(), spec.account_type))
+                .copied()
+        };
         if let Some(existing) = by_number.get(spec.number) {
             let same_type = existing.account_type == spec.account_type;
-            let has_name = existing.name.trim().eq_ignore_ascii_case(spec.name);
-            if same_type && (!is_strict || (has_name && (existing.is_active || named.is_none()))) {
+            let keeps_number = !is_strict || (named.is_none() && on_conflict != "renumber");
+            if same_type && keeps_number {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: existing.name.clone(),
                     account_number: Some(existing.account_number.clone()),
@@ -992,9 +1035,14 @@ async fn build_preset_plan(
                     "renumber" => {
                         let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
                         if same_type {
+                            let reason = if existing.is_active {
+                                format!("not {} from the template", spec.name)
+                            } else {
+                                "deactivated".into()
+                            };
                             warnings.push(format!(
-                                "{} ({}) is not {} from the template, so {} gets the number {new_num}.",
-                                existing.name, existing.account_number, spec.name, spec.name
+                                "{} ({}) is {reason}, so {} gets the number {new_num}.",
+                                existing.name, existing.account_number, spec.name
                             ));
                         }
                         will_create.push(CoaPresetPlannedCreate {
