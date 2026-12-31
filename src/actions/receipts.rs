@@ -123,22 +123,27 @@ pub struct Misfit {
 /// Decided: an entry of a card has one bridge row, and a receipt has as many as its records say. A receipt that does not
 /// say how many entries it made is a misfit too, and is not read as 0. The price is that every action writes the number,
 /// also a 0.
+///
+/// Each side reads its tables in one pass and joins them, without a query for each row, so the check grows only as fast
+/// as the books.
 pub async fn misfits() -> laravel::Result<Vec<Misfit>> {
     with_admin_context(async || {
         db::query!(
-            "SELECT h.workspace_id, 'entry' AS kind, h.id
+            "WITH bridge AS (
+                 SELECT workspace_id, receipt_id, COUNT(*) AS entries
+                 FROM entry_sources
+                 GROUP BY workspace_id, receipt_id
+             )
+             SELECT h.workspace_id, 'entry' AS kind, h.id
              FROM journal_headers h
-             WHERE h.source = 'system'
-               AND NOT EXISTS (
-                   SELECT 1 FROM entry_sources e
-                   WHERE e.workspace_id = h.workspace_id AND e.journal_id = h.id
-               )
+             LEFT JOIN entry_sources e ON e.workspace_id = h.workspace_id AND e.journal_id = h.id
+             WHERE h.source = 'system' AND e.id IS NULL
              UNION ALL
              SELECT r.workspace_id, 'receipt' AS kind, r.id
              FROM action_receipts r
+             LEFT JOIN bridge ON bridge.workspace_id = r.workspace_id AND bridge.receipt_id = r.id
              WHERE (SELECT SUM((saved.record->>'entries')::bigint) FROM jsonb_array_elements(r.records) saved(record))
-                   IS DISTINCT FROM
-                   (SELECT COUNT(*) FROM entry_sources e WHERE e.workspace_id = r.workspace_id AND e.receipt_id = r.id)
+                   IS DISTINCT FROM COALESCE(bridge.entries, 0)
                 OR EXISTS (
                    SELECT 1 FROM jsonb_array_elements(r.records) saved(record)
                    WHERE saved.record->>'entries' IS NULL

@@ -302,7 +302,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Routes.** POST /w/{slug}/act with action, version, repeat_key, save, seen_hash, blanks, answers. Every answer of the door is 200. No login 401, no right 403, a business that is being moved 409, a broken body 422.
 
-**shop.save makes.** The drawer of the first shop is Cash on Hand (10100). The bank is Cash in Bank (10200) and is shared. One account can hold only one place of money (UNIQUE (workspace_id, account_id)), so each further shop gets its own drawer account with the next free number, named after the shop. New places: Box at Home (kind cash), GCash (kind ewallet, account subtype e_wallet). New accounts: Helpers' Pay (expense), Drawer Short or Over (other expense). Customer Deposits (liability) comes only when it is first needed. A shop without a drawer, like the Software, has an empty drawer_place_id.
+**shop.save makes.** The drawer of the first shop is Cash on Hand (10100). The bank is Cash in Bank (10200) and is shared. One account can hold only one place of money (UNIQUE (workspace_id, account_id)), so each further shop gets its own drawer account with the next free number, named after the shop. A place that ever had a money line of another shop is not free, also when the line was taken back: its entries stay in the history of the account, and a drawer is one shop's place alone, so after a cost from Cash on Hand was undone, another shop still gets a drawer account of its own. New places: Box at Home (kind cash), GCash (kind ewallet, account subtype e_wallet). New accounts: Helpers' Pay (expense), Drawer Short or Over (other expense). Customer Deposits (liability) comes only when it is first needed. A shop without a drawer, like the Software, has an empty drawer_place_id.
 
 **When two names are the same.** This is the rule of the door: two names that look the same are the same name. An import keeps its own rule: the same letters in any letter case, without the spaces at the ends. The key of a name: unseen signs left out, NFC, runs of whitespace (the no-break spaces too) to one space, trimmed, lower case, the apostrophes and quotes U+2018 U+2019 U+201A U+201B U+2032 to `'` and U+201C U+201D U+201E U+2033 to `"`, the dashes U+2010 to U+2015 and U+2212 to `-`, and nothing else.
 
@@ -361,7 +361,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 |---|---|---|
 | The first save of a shop | refused | "A shop is not taken back. Change the shop instead." |
 | A fix of a shop | refused | The same |
-| A cost | done | One entry the other way, on the date of the old one. The cost and its money line are taken_back, and the cost gets the next rev. |
+| A cost | done | One entry the other way, on the date of the old one. The cost and its money line are taken_back, and the cost gets the next rev. Both entries and all rows stay, and the place that paid stays used by that shop. |
 | An Undo | refused | "An Undo is not taken back. Save it again instead." |
 | Something newer changed the cost (another rev or state) | refused | "Something newer changed this cost. Take that back first." |
 | Taken back already | already_done | The receipt of the first Undo |
