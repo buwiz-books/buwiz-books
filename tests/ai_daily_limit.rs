@@ -673,7 +673,7 @@ async fn the_money_that_open_calls_hold_counts_as_used(app: Application) -> lara
     // The first request of a call fits, and the second one does not.
     finish(shop, open[0]).await?;
     let http = client::fake().with("api.openai.com/*", 500).prevent_stray_requests();
-    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
+    assert_eq!(shop.ask().await?, Err(AiError::Provider(500)));
     http.assert_sent_count(1);
 
     finish(shop, open[1]).await?;
@@ -755,6 +755,78 @@ async fn a_free_model_answers_when_the_budget_of_the_month_is_used_up(app: Appli
     assert_eq!(shop.ask().await?, Err(AiError::Budget));
     assert_eq!(bounded().await?, Err(AiError::Budget));
     http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_error_of_an_asked_model_stays_when_the_fallback_does_not_fit(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-asked").await?, "day-asked").await?;
+    shop.add_model("gpt-4.1", "5000").await?;
+    for (status, error) in [
+        (503, AiError::Provider(503)),
+        (429, AiError::RateLimited),
+        (500, AiError::Provider(500)),
+    ] {
+        let http = client::fake().with("api.openai.com/*", status).prevent_stray_requests();
+        assert_eq!(shop.ask().await?, Err(error));
+        http.assert_sent_count(3);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_planner_call_asks_the_last_model_that_fits_again(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-last").await?, "day-last").await?;
+    shop.add_model("gpt-4.1", "5000").await?;
+    let mut reply = openai_reply();
+    reply["choices"][0]["message"]["content"] = json!("{}");
+    let request = question().schema("answer", json!({ "type": "object" }));
+    for (second, answer) in [
+        (client::response().json(reply), Ok(json!({}))),
+        (client::response().status(503), Err(AiError::Provider(503))),
+    ] {
+        let calls = shop.calls().await?.len();
+        let http = client::fake()
+            .with("api.openai.com/*", client::sequence().push(503).push(second))
+            .prevent_stray_requests();
+        let budget = RequestBudget::new(3, Duration::from_secs(20));
+        let result = Ai::for_workspace(shop.ws_id, None)
+            .json_strict_bounded::<Value>(CHAT, &request, &budget)
+            .await?;
+        assert_eq!(result.map(|outcome| outcome.value), answer);
+        http.assert_sent_count(2);
+        let asked = shop.calls().await?.split_off(calls);
+        assert!(
+            asked.iter().take(2).all(|call| !call.starts_with("rejected")),
+            "{asked:?}"
+        );
+    }
+    assert_eq!(shop.answered_by().await?, ["gpt-4.1-mini"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_planner_call_asks_the_first_model_again_when_its_call_used_the_room_of_the_next(
+    app: Application,
+) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-used-room").await?, "day-used-room").await?;
+    shop.add_model("gpt-4.1", "2.2").await?;
+    shop.limit("0.01").await?;
+    // Room for either model, and after a failed call only for the cheaper one.
+    shop.has_used("0.0042", 0).await?;
+    let mut reply = openai_reply();
+    reply["choices"][0]["message"]["content"] = json!("{}");
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(reply))
+        .prevent_stray_requests();
+    let request = question().schema("answer", json!({ "type": "object" }));
+    let budget = RequestBudget::new(3, Duration::from_secs(20));
+    let answer = Ai::for_workspace(shop.ws_id, None)
+        .json_strict_bounded::<Value>(CHAT, &request, &budget)
+        .await?;
+    assert_eq!(answer.map(|outcome| outcome.value), Ok(json!({})));
+    http.assert_sent_count(2);
+    assert_eq!(shop.answered_by().await?, ["gpt-4.1-mini"]);
     Ok(())
 }
 
@@ -859,9 +931,9 @@ async fn a_request_is_sent_again_only_while_the_day_of_the_server_has_room_for_t
     let http = client::fake()
         .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
         .prevent_stray_requests();
-    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
+    assert_eq!(shop.ask().await?, Err(AiError::Provider(500)));
     http.assert_sent_count(1);
-    assert_eq!(shop.calls().await?, ["error daily_limit - 0.00254800"]);
+    assert_eq!(shop.calls().await?, ["error provider - 0.00254800"]);
     Ok(())
 }
 
@@ -906,9 +978,9 @@ async fn a_request_is_sent_again_only_while_the_day_has_room(app: Application) -
     let http = client::fake()
         .with("api.openai.com/*", answers(500))
         .prevent_stray_requests();
-    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
+    assert_eq!(shop.ask().await?, Err(AiError::Provider(500)));
     http.assert_sent_count(1);
-    assert_eq!(shop.calls().await?, ["error daily_limit - 0.00254800"]);
+    assert_eq!(shop.calls().await?, ["error provider - 0.00254800"]);
     assert_eq!(shop.used_today().await?, "0.002548");
 
     // A refused request costs nothing, so the next one needs no more room.
@@ -931,9 +1003,9 @@ async fn a_request_is_sent_again_only_while_the_server_has_room(app: Application
     let http = client::fake()
         .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
         .prevent_stray_requests();
-    assert_eq!(shop.ask().await?, Err(AiError::ServerLimit));
+    assert_eq!(shop.ask().await?, Err(AiError::Provider(500)));
     http.assert_sent_count(1);
-    assert_eq!(shop.calls().await?, ["error server_limit - 0.00254800"]);
+    assert_eq!(shop.calls().await?, ["error provider - 0.00254800"]);
     Ok(())
 }
 
@@ -1029,7 +1101,7 @@ async fn a_request_that_is_sent_again_after_midnight_counts_for_that_day_of_the_
     let http = client::fake()
         .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
         .prevent_stray_requests();
-    assert_eq!(shop.ask().await?, Err(AiError::ServerLimit));
+    assert_eq!(shop.ask().await?, Err(AiError::Provider(500)));
     http.assert_sent_count(1);
 
     with_admin_context(async || {

@@ -1347,8 +1347,6 @@ async fn a_read_that_a_day_limit_refuses_fails_and_starts_from_the_first_page_ag
 ) -> laravel::Result<()> {
     let mut cut_off = openai_reply("{");
     cut_off["choices"][0]["finish_reason"] = json!("length");
-    let mut declined = openai_reply("");
-    declined["choices"][0]["message"]["refusal"] = json!("No");
     let page = openai_reply(&november_page().to_string());
     let used = "The AI has used its money for today.";
     // A page is estimated at a little more than 0.029, and at 0.045 with twice the room for the answer. A reply
@@ -1362,15 +1360,8 @@ async fn a_read_that_a_day_limit_refuses_fails_and_starts_from_the_first_page_ag
             cut_off,
             "This is more than the AI may cost in one day here.",
         ),
-        ("fallback", "0.03", declined, used),
     ] {
         let (ws_id, owner) = configured_reader(&app, &format!("statement-limit-{request}")).await?;
-        if request == "fallback" {
-            let conn = connection(ws_id, "openai", None, true).await?;
-            let first = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
-            let second = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
-            set_default(ws_id, "vision", &[first, second]).await?;
-        }
         let _queue = queue::fake();
         let http = client::fake()
             .with(
@@ -1402,6 +1393,33 @@ async fn a_read_that_a_day_limit_refuses_fails_and_starts_from_the_first_page_ag
 
         assert_eq!(start_two_pages(ws_id, owner).await?, read);
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_busy_provider_is_tried_again_when_the_fallback_does_not_fit_the_day(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-busy-provider").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let first = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+    let costly = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[first, costly]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 5000 WHERE id = {costly}")
+            .update()
+            .await
+    })
+    .await?;
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with("api.openai.com/v1/chat/completions", 503)
+        .prevent_stray_requests();
+    let id = start_two_pages(ws_id, owner).await?;
+    let error = StatementReading::run(ws_id, id).await.unwrap_err();
+    assert!(error.to_string().contains("503"), "{error}");
+    let pages = page_statuses(ws_id, id).await?;
+    assert!(pages.iter().all(|(_, status)| status == "pending"), "{pages:?}");
     Ok(())
 }
 

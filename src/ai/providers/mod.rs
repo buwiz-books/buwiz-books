@@ -469,9 +469,11 @@ pub(crate) async fn send(
     let deadline = Instant::now() + limit;
     let exchange = tokio::time::timeout_at(deadline.into(), async {
         let mut failures = 0;
+        let mut failed = None;
         loop {
+            // The provider was asked, so its error stays the answer when the day has no room to ask it again.
             if let Err(error) = target.attempts.make_room().await {
-                return Ok(Err(error));
+                return failed.unwrap_or(Ok(Err(error)));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             target.attempts.record();
@@ -494,6 +496,7 @@ pub(crate) async fn send(
                         && target.attempts.may_send()
                         && Instant::now().checked_add(wait).is_some_and(|next| next < deadline) =>
                 {
+                    failed = Some(outcome);
                     tokio::time::sleep(wait).await;
                 }
                 _ => return outcome,

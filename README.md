@@ -228,7 +228,7 @@ A workspace can also turn off each AI job for itself in the AI settings. The AI 
 How the limits for the AI work:
 
 - Decided: held money counts as used. A call is refused with the day limit when what is final, what calls in progress hold and its own estimate do not fit together. The limit is a promise never to pass the amount, and there is one answer instead of two. The price: near the limit a call can be refused a few minutes before a running call ends and frees room.
-- Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the month) is skipped and the next model is asked. The refusal is the answer only when no model could be asked for that request, so a cheaper or free model still helps. The price: the answer can come from a model lower in the list. The monthly cap on requests counts requests, not money, and stops at once.
+- Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the month) is skipped and the next model is asked, so a cheaper or free model still helps. For one request, a money limit (or a missing price) is the answer only when no model was asked. When a model was asked and failed, its error is the answer, and a refused model after it changes nothing. The price: the answer can come from a model lower in the list. The monthly cap on requests counts requests, not money, and stops at once.
 
 #### When a statement read stops at a limit
 

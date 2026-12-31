@@ -10,6 +10,7 @@ pub mod request;
 pub mod switches;
 pub mod usage;
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use laravel::db::{self, Json};
@@ -173,44 +174,42 @@ struct CandidateRow {
 }
 
 // Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the
-// month) is skipped and the next model is asked. The refusal is the answer only when no model could be asked for
-// that request, so a cheaper or free model still helps. The price: the answer can come from a model lower in the
-// list. The monthly cap on requests counts requests, not money, and stops at once.
-/// Why models of a chain were not asked.
+// month) is skipped and the next model is asked, so a cheaper or free model still helps. For one request, a money
+// limit (or a missing price) is the answer only when no model was asked. When a model was asked and failed, its
+// error is the answer, and a refused model after it changes nothing. The price: the answer can come from a model
+// lower in the list. The monthly cap on requests counts requests, not money, and stops at once.
+/// Why no model was asked for the request that the chain is at.
 #[derive(Default)]
 struct Skipped {
-    /// The money limit that refused a model, and after which no model was asked.
-    limit: Option<AiError>,
-    /// Whether a model lost its price after the chain was read.
-    unpriced: bool,
+    refusal: Option<AiError>,
     asked: bool,
 }
 
 impl Skipped {
-    /// Skips a model. Keeps the limit that ends with the day before one that needs a cheaper model.
+    /// Keeps the limit that ends with the day before one that needs a cheaper model, and a missing price last.
     fn add(&mut self, refusal: AiError) {
-        if refusal == AiError::NoPrice {
-            self.unpriced = true;
-        } else if matches!(
-            self.limit,
-            None | Some(AiError::OverDailyLimit | AiError::OverServerLimit)
-        ) {
-            self.limit = Some(refusal);
+        let replaces = match self.refusal {
+            None | Some(AiError::NoPrice) => true,
+            Some(AiError::OverDailyLimit | AiError::OverServerLimit) => refusal != AiError::NoPrice,
+            Some(_) => false,
+        };
+        if replaces && !self.asked {
+            self.refusal = Some(refusal);
         }
     }
 
     fn asks(&mut self) {
-        self.limit = None;
+        self.refusal = None;
         self.asked = true;
     }
 
-    /// The limit that refused the last request, else how the last model that was asked failed.
+    /// The repair of an unusable reply and the larger request after a cut-off one are requests of their own.
+    fn starts_another_request(&mut self) {
+        self.asked = false;
+    }
+
     fn or(self, last_error: AiError) -> AiError {
-        match self.limit {
-            Some(limit) => limit,
-            None if self.unpriced && !self.asked => AiError::NoPrice,
-            None => last_error,
-        }
+        self.refusal.unwrap_or(last_error)
     }
 }
 
@@ -354,7 +353,8 @@ impl Ai {
 
     /// Runs a schema-only structured request under a shared HTTP attempt + wall-clock deadline
     /// budget, using strict whole-response JSON parsing (rejecting prose/fences). After a transient
-    /// provider error the next attempt goes to the next model; only the last model is asked again.
+    /// provider error the next attempt goes to the next model; only the last model that can be asked is
+    /// asked again.
     pub async fn json_strict_bounded<T: DeserializeOwned>(
         &self,
         task: AiTask,
@@ -376,20 +376,21 @@ impl Ai {
 
         let mut last_error = AiError::Timeout;
         let mut skipped = Skipped::default();
-        let mut with_keys = Vec::with_capacity(candidates.len());
+        let mut later = VecDeque::with_capacity(candidates.len());
         for candidate in candidates {
             match candidate.api_key() {
-                Ok(api_key) => with_keys.push((candidate, api_key)),
+                Ok(api_key) => later.push_back((candidate, api_key)),
                 Err(error) => last_error = error,
             }
         }
         let fingerprint = request.fingerprint();
-        let mut candidates = with_keys.into_iter().peekable();
-        while let Some((mut candidate, api_key)) = candidates.next() {
+        while let Some((mut candidate, api_key)) = later.pop_front() {
             if !budget.can_attempt() {
                 break;
             }
-            let is_last = candidates.peek().is_none();
+            let is_last = !self
+                .can_ask_one_of(&later, task, capability, request, &fingerprint, budget)
+                .await?;
             let send_budget = if is_last {
                 budget.clone()
             } else {
@@ -464,7 +465,10 @@ impl Ai {
                         last_error = error;
                         cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
-                            Some(second) if attempt == 0 && budget.can_attempt() => attempt_request = second,
+                            Some(second) if attempt == 0 && budget.can_attempt() => {
+                                skipped.starts_another_request();
+                                attempt_request = second;
+                            }
                             _ => break,
                         }
                     }
@@ -485,6 +489,11 @@ impl Ai {
                             return Ok(Err(last_error));
                         }
                         if attempt == 0 {
+                            // The failed call can have used the room that a later model had before it.
+                            let is_last = is_last
+                                || !self
+                                    .can_ask_one_of(&later, task, capability, request, &fingerprint, budget)
+                                    .await?;
                             match transport_error {
                                 AiError::Unsupported
                                     if candidate.supports_json_schema
@@ -576,7 +585,7 @@ impl Ai {
             };
             let mut attempt_request = request.clone();
             let mut cut_off = false;
-            for _ in 0..2 {
+            for attempt in 0..2 {
                 if self.out_of_time() {
                     return Ok(Err(AiError::Timeout));
                 }
@@ -630,8 +639,11 @@ impl Ai {
                         last_error = error;
                         cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
-                            Some(second) => attempt_request = second,
-                            None => break,
+                            Some(second) if attempt == 0 => {
+                                skipped.starts_another_request();
+                                attempt_request = second;
+                            }
+                            _ => break,
                         }
                     }
                     None => {
@@ -818,6 +830,50 @@ impl Ai {
         .await
     }
 
+    async fn can_ask_one_of(
+        &self,
+        later: &VecDeque<(CandidateRow, String)>,
+        task: AiTask,
+        capability: AiCapability,
+        request: &AiRequest,
+        fingerprint: &str,
+        budget: &RequestBudget,
+    ) -> laravel::Result<bool> {
+        for (next, _) in later {
+            let Some(remaining) = budget.remaining_time() else {
+                return Ok(true);
+            };
+            let reservation = self.reservation(task, capability, next, Some(fingerprint), next.estimate(request));
+            if tokio::time::timeout(remaining, usage::has_room(reservation))
+                .await
+                .unwrap_or(Ok(true))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn reservation<'a>(
+        &self,
+        task: AiTask,
+        capability: AiCapability,
+        candidate: &CandidateRow,
+        prompt_fingerprint: Option<&'a str>,
+        estimate: TokenEstimate,
+    ) -> usage::Reservation<'a> {
+        usage::Reservation {
+            workspace_id: self.workspace_id,
+            user_id: self.user_id,
+            task: task.name.as_str(),
+            capability: capability.as_str(),
+            connection_id: candidate.connection_id,
+            model_id: candidate.model_row_id,
+            prompt_fingerprint,
+            estimate,
+        }
+    }
+
     /// Reserves a call to `candidate`, or returns `None` when an admin has deleted the model since the
     /// chain was read.
     async fn reserve(
@@ -833,17 +889,8 @@ impl Ai {
         if !with_admin_context(async move || task.name.switch().is_on(workspace_id).await).await? {
             return Ok(Err(AiError::TurnedOff));
         }
-        let outcome = usage::reserve(usage::Reservation {
-            workspace_id,
-            user_id: self.user_id,
-            task: task.name.as_str(),
-            capability: capability.as_str(),
-            connection_id: candidate.connection_id,
-            model_id: candidate.model_row_id,
-            prompt_fingerprint,
-            estimate,
-        })
-        .await?;
+        let outcome =
+            usage::reserve(self.reservation(task, capability, candidate, prompt_fingerprint, estimate)).await?;
         Ok(match outcome {
             usage::ReservationOutcome::Reserved {
                 invocation_id,

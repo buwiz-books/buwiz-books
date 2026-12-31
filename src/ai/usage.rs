@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use laravel::db::{self, DatabaseError};
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
@@ -112,6 +114,42 @@ async fn day_zone(workspace_id: Uuid) -> laravel::Result<String> {
 /// them up. Provider calls happen after that transaction commits; a `reserved` row left behind by cancellation or
 /// process failure remains counted, because recovery cannot prove the provider was not called.
 pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<ReservationOutcome> {
+    match with_admin_context(async move || reserve_here(reservation).await).await {
+        Err(error) if waited_too_long(&error) => Ok(ReservationOutcome::Busy),
+        outcome => outcome,
+    }
+}
+
+/// Whether `reserve` would take this call now, as far as money, prices and the model decide it. Saves nothing.
+pub(crate) async fn has_room(reservation: Reservation<'_>) -> laravel::Result<bool> {
+    let refused = AtomicBool::new(false);
+    let refused_here = &refused;
+    let rolled_back: laravel::Result<()> = with_admin_context(async move || {
+        let refuses = match reserve_here(reservation).await? {
+            ReservationOutcome::Rejected(error) => error.is_money_limit(),
+            ReservationOutcome::Unpriced | ReservationOutcome::ModelGone => true,
+            ReservationOutcome::Reserved { .. } | ReservationOutcome::Busy => false,
+        };
+        refused_here.store(refuses, Ordering::Release);
+        Err(laravel::Error::new(500, OnlyAsked))
+    })
+    .await;
+    match rolled_back {
+        Err(error) if waited_too_long(&error) || error.downcast_ref::<OnlyAsked>().is_some() => {
+            Ok(!refused.load(Ordering::Acquire))
+        }
+        Err(error) => Err(error),
+        Ok(()) => Ok(true),
+    }
+}
+
+/// Rolls back the reservation of `has_room`.
+#[derive(Debug, thiserror::Error)]
+#[error("the reservation is not kept")]
+struct OnlyAsked;
+
+/// Reserves in the caller's transaction.
+async fn reserve_here(reservation: Reservation<'_>) -> laravel::Result<ReservationOutcome> {
     let id = str::uuid();
     let Reservation {
         workspace_id,
@@ -128,142 +166,135 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
     let capability = reservation.capability.to_string();
     let prompt_fingerprint = reservation.prompt_fingerprint.map(str::to_string);
 
-    let outcome = with_admin_context(async move || {
-        db::query!("SELECT set_config('lock_timeout', {LOCK_WAIT}, true)")
-            .statement()
-            .await?;
-        // The deletion of a connection locks the connection, then its models, then the workspace. The same
-        // order here keeps the two from waiting for each other.
-        let kind: Option<String> = db::query!(
-            "SELECT kind FROM ai_connections
-             WHERE workspace_id = {workspace_id} AND id = {connection_id} AND revoked_at IS NULL
-             FOR KEY SHARE"
-        )
+    db::query!("SELECT set_config('lock_timeout', {LOCK_WAIT}, true)")
+        .statement()
+        .await?;
+    // The deletion of a connection locks the connection, then its models, then the workspace. The same
+    // order here keeps the two from waiting for each other.
+    let kind: Option<String> = db::query!(
+        "SELECT kind FROM ai_connections
+         WHERE workspace_id = {workspace_id} AND id = {connection_id} AND revoked_at IS NULL
+         FOR KEY SHARE"
+    )
+    .scalar()
+    .await?;
+    let model: Option<ReservedModel> = db::query!(
+        "SELECT model_id AS name,
+                round(({tokens_in}::numeric * input_price_per_mtok
+                     + {tokens_out}::numeric * output_price_per_mtok) / 1000000, 8) AS estimated_cost
+         FROM ai_models
+         WHERE workspace_id = {workspace_id} AND id = {model_id}
+         FOR KEY SHARE"
+    )
+    .select_one_as()
+    .await?;
+    let (Some(kind), Some(model)) = (kind, model) else {
+        return Ok(ReservationOutcome::ModelGone);
+    };
+    let ReservedModel {
+        name: model_name,
+        estimated_cost: Some(estimated_cost),
+    } = model
+    else {
+        return Ok(ReservationOutcome::Unpriced);
+    };
+    let lock_key = format!("ai-usage:{workspace_id}");
+    db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+        .statement()
+        .await?;
+    let reserved_at: String = db::query!("SELECT clock_timestamp()::text")
         .scalar()
-        .await?;
-        let model: Option<ReservedModel> = db::query!(
-            "SELECT model_id AS name,
-                    round(({tokens_in}::numeric * input_price_per_mtok
-                         + {tokens_out}::numeric * output_price_per_mtok) / 1000000, 8) AS estimated_cost
-             FROM ai_models
-             WHERE workspace_id = {workspace_id} AND id = {model_id}
-             FOR KEY SHARE"
-        )
-        .select_one_as()
-        .await?;
-        let (Some(kind), Some(model)) = (kind, model) else {
-            return Ok(ReservationOutcome::ModelGone);
-        };
-        let ReservedModel {
-            name: model_name,
-            estimated_cost: Some(estimated_cost),
-        } = model
-        else {
-            return Ok(ReservationOutcome::Unpriced);
-        };
-        let lock_key = format!("ai-usage:{workspace_id}");
-        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
-            .statement()
-            .await?;
-        let reserved_at: String = db::query!("SELECT clock_timestamp()::text")
-            .scalar()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("database clock missing"))?;
-        let zone = day_zone(workspace_id).await?;
+        .await?
+        .ok_or_else(|| laravel::Error::msg("database clock missing"))?;
+    let zone = day_zone(workspace_id).await?;
 
-        // Decided: held money counts as used. A call is refused with the day limit when what is final, what calls
-        // in progress hold and its own estimate do not fit together. The limit is a promise never to pass the
-        // amount, and there is one answer instead of two. The price: near the limit a call can be refused a few
-        // minutes before a running call ends and frees room.
-        let limits: Option<LimitsRow> = db::query!(
-            "SELECT
-                 w.ai_monthly_request_cap - usage.requests AS requests_left,
-                 {estimated_cost}::numeric > 0 AND COALESCE(w.ai_monthly_budget_usd <= usage.spend, false) AS over_spend,
-                 {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day_alone,
-                 {estimated_cost}::numeric > 0 AND (
-                     today.spend + {estimated_cost}::numeric > LEAST(w.ai_daily_budget_usd, {business_max}::numeric)
-                     OR server_day.spend + {estimated_cost}::numeric > {server_day_max}::numeric
-                 ) AS over_day
-             FROM workspaces w
-             CROSS JOIN LATERAL (
-                 SELECT COALESCE(SUM(http_attempts), 0)::bigint AS requests, COALESCE(SUM(cost_usd), 0) AS spend
-                 FROM ai_invocations i
-                 WHERE i.workspace_id = w.id
-                   AND i.status <> 'rejected'
-                   AND i.created_at >= date_trunc('month', {reserved_at}::timestamptz)
-             ) usage
-             CROSS JOIN LATERAL (
-                 SELECT COALESCE(SUM(day_cost_usd), 0) AS spend
-                 FROM ai_invocations i
-                 WHERE i.workspace_id = w.id
-                   AND i.status <> 'rejected'
-                   AND i.created_at >= date_trunc('day', {reserved_at}::timestamptz, {zone})
-             ) today
-             CROSS JOIN LATERAL (
-                 SELECT COALESCE(SUM(day_cost_usd), 0) AS spend
-                 FROM ai_invocations i
-                 WHERE i.workspace_id = w.id
-                   AND i.status <> 'rejected'
-                   AND i.created_at >= date_trunc('day', {reserved_at}::timestamptz, 'UTC')
-             ) server_day
-             WHERE w.id = {workspace_id}"
-        )
-        .select_one_as()
-        .await?;
+    // Decided: held money counts as used. A call is refused with the day limit when what is final, what calls
+    // in progress hold and its own estimate do not fit together. The limit is a promise never to pass the
+    // amount, and there is one answer instead of two. The price: near the limit a call can be refused a few
+    // minutes before a running call ends and frees room.
+    let limits: Option<LimitsRow> = db::query!(
+        "SELECT
+             w.ai_monthly_request_cap - usage.requests AS requests_left,
+             {estimated_cost}::numeric > 0 AND COALESCE(w.ai_monthly_budget_usd <= usage.spend, false) AS over_spend,
+             {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day_alone,
+             {estimated_cost}::numeric > 0 AND (
+                 today.spend + {estimated_cost}::numeric > LEAST(w.ai_daily_budget_usd, {business_max}::numeric)
+                 OR server_day.spend + {estimated_cost}::numeric > {server_day_max}::numeric
+             ) AS over_day
+         FROM workspaces w
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(SUM(http_attempts), 0)::bigint AS requests, COALESCE(SUM(cost_usd), 0) AS spend
+             FROM ai_invocations i
+             WHERE i.workspace_id = w.id
+               AND i.status <> 'rejected'
+               AND i.created_at >= date_trunc('month', {reserved_at}::timestamptz)
+         ) usage
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(SUM(day_cost_usd), 0) AS spend
+             FROM ai_invocations i
+             WHERE i.workspace_id = w.id
+               AND i.status <> 'rejected'
+               AND i.created_at >= date_trunc('day', {reserved_at}::timestamptz, {zone})
+         ) today
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(SUM(day_cost_usd), 0) AS spend
+             FROM ai_invocations i
+             WHERE i.workspace_id = w.id
+               AND i.status <> 'rejected'
+               AND i.created_at >= date_trunc('day', {reserved_at}::timestamptz, 'UTC')
+         ) server_day
+         WHERE w.id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?;
 
-        let requests_left = limits.as_ref().and_then(|limits| limits.requests_left);
-        let reached = match limits {
-            Some(_) if requests_left.is_some_and(|left| left <= 0) => Some(AiError::RequestCap),
-            Some(limits) if limits.over_spend => Some(AiError::Budget),
-            _ if estimated_cost > business_max => Some(AiError::OverServerLimit),
-            Some(limits) if limits.over_day_alone => Some(AiError::OverDailyLimit),
-            Some(limits) if limits.over_day => Some(AiError::DailyLimit),
-            _ => None,
-        };
-        let rejected = reached.is_some();
-        let status = if rejected { "rejected" } else { "reserved" };
-        let error_class = reached.as_ref().map(|error| error.class().to_string());
-        let latency_ms = rejected.then_some(0);
-        let http_attempts = i32::from(!rejected);
+    let requests_left = limits.as_ref().and_then(|limits| limits.requests_left);
+    let reached = match limits {
+        Some(_) if requests_left.is_some_and(|left| left <= 0) => Some(AiError::RequestCap),
+        Some(limits) if limits.over_spend => Some(AiError::Budget),
+        _ if estimated_cost > business_max => Some(AiError::OverServerLimit),
+        Some(limits) if limits.over_day_alone => Some(AiError::OverDailyLimit),
+        Some(limits) if limits.over_day => Some(AiError::DailyLimit),
+        _ => None,
+    };
+    let rejected = reached.is_some();
+    let status = if rejected { "rejected" } else { "reserved" };
+    let error_class = reached.as_ref().map(|error| error.class().to_string());
+    let latency_ms = rejected.then_some(0);
+    let http_attempts = i32::from(!rejected);
 
-        db::query!(
-            "INSERT INTO ai_invocations
-                 (id, workspace_id, user_id, task, capability, connection_id, model_id, provider_kind, model_name,
-                  prompt_fingerprint, status, error_class, http_attempts, latency_ms, estimated_cost_usd,
-                  unknown_requests, created_at)
-             VALUES ({id}, {workspace_id}, {user_id}, {task}, {capability}, {connection_id}, {model_id}, {kind},
-                     {model_name}, {prompt_fingerprint}, {status}, {error_class}, {http_attempts}, {latency_ms},
-                     {estimated_cost}, {http_attempts}, {reserved_at}::timestamptz)"
-        )
-        .insert()
-        .await?;
-        if let Some(error) = reached {
-            return Ok(ReservationOutcome::Rejected(error));
-        }
-
-        // The row is saved first, so nothing waits for another workspace while the token of the server is held.
-        if server_is_over(id, &server_limit, &server_day_max).await? {
-            db::query!(
-                "UPDATE ai_invocations
-                 SET status = 'rejected', error_class = 'server_limit', http_attempts = 0, unknown_requests = 0,
-                     latency_ms = 0
-                 WHERE id = {id}"
-            )
-            .update()
-            .await?;
-            return Ok(ReservationOutcome::Rejected(AiError::ServerLimit));
-        }
-
-        Ok(ReservationOutcome::Reserved {
-            invocation_id: id,
-            requests_left: requests_left.map(|left| u32::try_from(left).unwrap_or(u32::MAX)),
-        })
-    })
-    .await;
-    match outcome {
-        Err(error) if waited_too_long(&error) => Ok(ReservationOutcome::Busy),
-        outcome => outcome,
+    db::query!(
+        "INSERT INTO ai_invocations
+             (id, workspace_id, user_id, task, capability, connection_id, model_id, provider_kind, model_name,
+              prompt_fingerprint, status, error_class, http_attempts, latency_ms, estimated_cost_usd,
+              unknown_requests, created_at)
+         VALUES ({id}, {workspace_id}, {user_id}, {task}, {capability}, {connection_id}, {model_id}, {kind},
+                 {model_name}, {prompt_fingerprint}, {status}, {error_class}, {http_attempts}, {latency_ms},
+                 {estimated_cost}, {http_attempts}, {reserved_at}::timestamptz)"
+    )
+    .insert()
+    .await?;
+    if let Some(error) = reached {
+        return Ok(ReservationOutcome::Rejected(error));
     }
+
+    // The row is saved first, so nothing waits for another workspace while the token of the server is held.
+    if server_is_over(id, &server_limit, &server_day_max).await? {
+        db::query!(
+            "UPDATE ai_invocations
+             SET status = 'rejected', error_class = 'server_limit', http_attempts = 0, unknown_requests = 0,
+                 latency_ms = 0
+             WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        return Ok(ReservationOutcome::Rejected(AiError::ServerLimit));
+    }
+
+    Ok(ReservationOutcome::Reserved {
+        invocation_id: id,
+        requests_left: requests_left.map(|left| u32::try_from(left).unwrap_or(u32::MAX)),
+    })
 }
 
 /// Whether the calls of all workspaces, on the day of the server in which this call was made, count for more than
