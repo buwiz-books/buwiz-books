@@ -6,6 +6,7 @@ use app::accounting::{
 use app::models::{User, WorkspaceRole};
 use app::tenancy::{with_admin_context, with_workspace_context};
 use app::webhooks::{ApiTokenLifetime, WorkspaceApiTokenService};
+use door_entry::post_door_entry;
 use laravel::db;
 use laravel::hash;
 use laravel::numeric::Decimal;
@@ -15,6 +16,8 @@ use laravel::time::civil::Date;
 use reversal_chain::store_reversal;
 use serde_json::{Value, json};
 
+#[path = "support/door_entry.rs"]
+mod door_entry;
 #[path = "support/reversal_chain.rs"]
 mod reversal_chain;
 
@@ -553,4 +556,103 @@ async fn a_control_account_moves_only_by_the_posted_entries_of_the_period(_app: 
         Ok(())
     })
     .await
+}
+
+#[laravel::test]
+async fn an_entry_counts_in_the_quarter_of_its_tax_day(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let last_quarter = async || TaxExportService::tax_summary(ws_id, dt("2026-10-01"), dt("2026-12-31")).await;
+        let this_quarter = async || TaxExportService::tax_summary(ws_id, dt("2027-01-01"), dt("2027-03-31")).await;
+        let (december, january) = (dt("2026-12-05"), dt("2027-01-18"));
+
+        let rent = [
+            ("60200", None, "15000", "0"),
+            ("10200", None, "0", "14250"),
+            ("21200", Some("EWT-WC100"), "0", "750"),
+        ];
+        let rent_back = rent.map(|(number, code, debit, credit)| (number, code, credit, debit));
+        let entry = post_door_entry(ws_id, user_id, december, None, None, &rent).await?;
+        assert_eq!(last_quarter().await?.ewt_payable_total, d("750"));
+        post_door_entry(ws_id, user_id, january, Some(december), Some(entry), &rent_back).await?;
+        assert_eq!(last_quarter().await?.ewt_payable_total, d("0"));
+        assert_eq!(this_quarter().await?.ewt_payable_total, d("0"));
+
+        // The other figures of the summary follow the tax day too.
+        let sale = [
+            ("10200", None, "1100", "0"),
+            ("12100", None, "20", "0"),
+            ("40100", None, "0", "1000"),
+            ("21100", None, "0", "120"),
+        ];
+        let sale_back = sale.map(|(number, code, debit, credit)| (number, code, credit, debit));
+        let output_vat = |report: &app::accounting::TaxSummaryReport| {
+            let deltas = &report.control_account_deltas;
+            deltas
+                .iter()
+                .find(|delta| delta.source_key == "output_vat")
+                .map(|delta| delta.period_delta.clone())
+        };
+        let entry = post_door_entry(ws_id, user_id, december, None, None, &sale).await?;
+        let before = last_quarter().await?;
+        assert_eq!(before.income_sources[0].gross_amount, d("1000"));
+        assert_eq!(before.creditable_withholdings, d("20"));
+        assert_eq!(before.uncoded_tax_accounts[0].amount, d("120"));
+        assert_eq!(output_vat(&before), Some(d("120")));
+        post_door_entry(ws_id, user_id, january, Some(december), Some(entry), &sale_back).await?;
+        for report in [last_quarter().await?, this_quarter().await?] {
+            assert!(report.income_sources.is_empty());
+            assert_eq!(report.creditable_withholdings, d("0"));
+            assert!(report.uncoded_tax_accounts.is_empty());
+            assert_eq!(output_vat(&report), Some(d("0")));
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_entry_without_a_tax_day_counts_on_its_entry_date(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+        let sales = [("10200", None, "397100", "0"), ("40100", None, "0", "397100")];
+        post_door_entry(ws_id, user_id, dt("2026-12-20"), None, None, &sales).await?;
+
+        let last_quarter = TaxExportService::tax_summary(ws_id, dt("2026-10-01"), dt("2026-12-31")).await?;
+        assert_eq!(last_quarter.income_sources.len(), 1);
+        assert_eq!(last_quarter.income_sources[0].gross_amount, d("397100"));
+        let this_quarter = TaxExportService::tax_summary(ws_id, dt("2027-01-01"), dt("2027-03-31")).await?;
+        assert!(this_quarter.income_sources.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_posted_tax_day_never_changes(_app: Application) -> laravel::Result<()> {
+    let (_, user_id, ws_id) = owner_and_workspace().await?;
+    let sale = [("10200", None, "750", "0"), ("40100", None, "0", "750")];
+    let (typed, saved_with_a_card) =
+        with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            let day = dt("2026-12-05");
+            let typed = post(ws_id, user_id, &sale).await?;
+            Ok((
+                typed,
+                post_door_entry(ws_id, user_id, day, Some(day), None, &sale).await?,
+            ))
+        })
+        .await?;
+
+    for id in [typed, saved_with_a_card] {
+        let refused = with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
+            db::query!("UPDATE journal_headers SET tax_day = '2027-01-18', reference = 'moved' WHERE id = {id}")
+                .update()
+                .await?;
+            Ok(())
+        })
+        .await
+        .expect_err("a posted entry keeps its tax day");
+        assert!(db::is_check_violation(&refused), "{refused:?}");
+    }
+    Ok(())
 }

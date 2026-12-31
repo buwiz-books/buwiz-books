@@ -42,6 +42,7 @@ import { saveError } from '@/lib/saveError';
 
 interface TransactionsShowProps {
     entry: JournalEntryDetail;
+    savedByCard?: boolean;
     accounts?: AccountItem[];
     parties?: PartyOption[];
     taxCodes?: TaxCodeOption[];
@@ -92,6 +93,7 @@ export default function TransactionsShow(props: TransactionsShowProps) {
 
 function EntryForm({
     entry,
+    savedByCard = false,
     accounts = EMPTY_ACCOUNTS,
     parties = EMPTY_PARTIES,
     taxCodes = EMPTY_TAX_CODES,
@@ -279,9 +281,11 @@ function EntryForm({
                                     <div className="flex items-center gap-2">
                                         <Lock className="h-4 w-4 shrink-0" />
                                         <span>
-                                            {isPartOfReversal
-                                                ? 'Posted entry is immutable.'
-                                                : 'Posted entry is immutable. To amend, create a reversing entry or void it.'}
+                                            {savedByCard
+                                                ? 'Saved with a card. Change it there.'
+                                                : isPartOfReversal
+                                                  ? 'Posted entry is immutable.'
+                                                  : 'Posted entry is immutable. To amend, create a reversing entry or void it.'}
                                         </span>
                                     </div>
                                     {entry.reversed_by_journal_id && (
@@ -470,7 +474,7 @@ function EntryForm({
                                             Post Entry
                                         </button>
                                     )}
-                                    {isPosted && canPost && !isPartOfReversal && (
+                                    {isPosted && canPost && !isPartOfReversal && !savedByCard && (
                                         <>
                                             <button
                                                 type="button"

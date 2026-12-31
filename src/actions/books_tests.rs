@@ -1,0 +1,321 @@
+use laravel::Application;
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::time::Timestamp;
+use laravel::time::civil::Date;
+
+use super::books::{Part, Record, show};
+use crate::accounting::journal::DoorLine;
+use crate::accounting::{CoaPreset, PeriodCloseService, apply_coa_preset};
+use crate::models::{User, WorkspaceRole};
+use crate::tenancy::with_workspace_context;
+
+const COSTS: &str = "60100";
+const DRAWER: &str = "10100";
+
+fn day(text: &str) -> Date {
+    text.parse().expect("a day")
+}
+
+fn amount(text: &str) -> Decimal {
+    text.parse().expect("an amount")
+}
+
+#[derive(Debug, PartialEq, db::FromRow)]
+struct Entry {
+    id: Uuid,
+    status: String,
+    entry_date: Date,
+    tax_day: Option<Date>,
+    reverses_journal_id: Option<Uuid>,
+    reversed_by_journal_id: Option<Uuid>,
+}
+
+/// A business with one cost, which the tests save again and again.
+struct Carinderia {
+    id: Uuid,
+    owner: i64,
+    cost: Uuid,
+    day: Date,
+}
+
+impl Carinderia {
+    async fn open(cost_day: &str) -> laravel::Result<Self> {
+        let owner = User::factory().create().await?.id as i64;
+        let id = str::uuid();
+        db::query!(
+            "INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by)
+             VALUES ({id}, 'Carinderia', 'carinderia', 'PHP', 'Asia/Manila', {owner})"
+        )
+        .insert()
+        .await?;
+        let books = Self {
+            id,
+            owner,
+            cost: str::uuid(),
+            day: day(cost_day),
+        };
+        books
+            .run(async |id| {
+                apply_coa_preset(id, "PHP", CoaPreset::PhilippinesSmb).await?;
+                Ok(())
+            })
+            .await?;
+        Ok(books)
+    }
+
+    async fn run<T>(&self, work: impl AsyncFnOnce(Uuid) -> laravel::Result<T>) -> laravel::Result<T> {
+        let id = self.id;
+        with_workspace_context(id, Some(self.owner), WorkspaceRole::Owner, async move |_| {
+            work(id).await
+        })
+        .await
+    }
+
+    async fn line(&self, number: &str, sum: &str, shop: Option<Uuid>) -> laravel::Result<DoorLine> {
+        let id = self.id;
+        let account = db::query!("SELECT id FROM accounts WHERE workspace_id = {id} AND account_number = {number}")
+            .scalar()
+            .await?;
+        Ok(DoorLine {
+            account_id: account.expect("an account of the preset"),
+            party_id: None,
+            tax_code_id: None,
+            location_id: shop,
+            amount: amount(sum),
+        })
+    }
+
+    /// One part: a cost against the drawer.
+    async fn paid(&self, name: &str, cost: &str, from_drawer: &str, shop: Option<Uuid>) -> laravel::Result<Part> {
+        Ok(Part {
+            name: name.into(),
+            lines: vec![
+                self.line(COSTS, cost, shop).await?,
+                self.line(DRAWER, &format!("-{from_drawer}"), shop).await?,
+            ],
+        })
+    }
+
+    /// Saves a version of the cost the way the door does: the books, and then the receipt.
+    async fn save(&self, version: i32, parts: Vec<Part>) -> laravel::Result<Vec<Uuid>> {
+        let (owner, receipt) = (self.owner, str::uuid());
+        let record = Record {
+            kind: "cost",
+            id: self.cost,
+            day: self.day,
+            words: "Rice",
+        };
+        self.run(async |id| {
+            let posted = show(id, owner, receipt, &record, version, parts).await?;
+            let (key, hash) = (receipt.to_string(), "a".repeat(64));
+            db::query!(
+                "INSERT INTO action_receipts (
+                     id, workspace_id, action, action_version, effect, repeat_key, request_hash, blanks, actor_id
+                 )
+                 VALUES ({receipt}, {id}, 'cost.save', 1, 'book', {key}, {hash}, '{{}}', {owner})"
+            )
+            .insert()
+            .await?;
+            Ok(posted)
+        })
+        .await
+    }
+
+    async fn balance(&self, number: &str, shop: Option<Uuid>) -> laravel::Result<Decimal> {
+        let id = self.id;
+        let balance = db::query!(
+            "SELECT COALESCE(SUM(l.debit - l.credit), 0)
+             FROM journal_lines l
+             JOIN journal_headers h ON h.id = l.journal_header_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE l.workspace_id = {id} AND h.status = 'posted' AND a.account_number = {number}
+               AND l.location_dimension_id IS NOT DISTINCT FROM {shop}"
+        )
+        .scalar()
+        .await?;
+        Ok(balance.expect("a sum"))
+    }
+
+    async fn entry(&self, id: Uuid) -> laravel::Result<Entry> {
+        let entry: Option<Entry> = db::query!(
+            "SELECT id, status, entry_date, tax_day, reverses_journal_id, reversed_by_journal_id
+             FROM journal_headers WHERE id = {id}"
+        )
+        .select_one_as()
+        .await?;
+        Ok(entry.expect("the entry"))
+    }
+
+    /// The lines of an entry as account number, debit and credit.
+    async fn lines(&self, id: Uuid) -> laravel::Result<Vec<(String, Decimal, Decimal)>> {
+        #[derive(db::FromRow)]
+        struct Line {
+            number: String,
+            debit: Decimal,
+            credit: Decimal,
+        }
+        let lines: Vec<Line> = db::query!(
+            "SELECT a.account_number AS number, l.debit, l.credit
+             FROM journal_lines l JOIN accounts a ON a.id = l.account_id
+             WHERE l.journal_header_id = {id} ORDER BY l.line_number"
+        )
+        .select_as()
+        .await?;
+        Ok(lines
+            .into_iter()
+            .map(|line| (line.number, line.debit, line.credit))
+            .collect())
+    }
+
+    /// How many entries, and how many rows of the bridge.
+    async fn counts(&self) -> laravel::Result<(Option<i64>, Option<i64>)> {
+        let id = self.id;
+        Ok((
+            db::query!("SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {id}")
+                .scalar()
+                .await?,
+            db::query!("SELECT COUNT(*) FROM entry_sources WHERE workspace_id = {id}")
+                .scalar()
+                .await?,
+        ))
+    }
+}
+
+fn cost_against_drawer(sum: &str) -> Vec<(String, Decimal, Decimal)> {
+    vec![
+        (COSTS.into(), amount(sum), amount("0")),
+        (DRAWER.into(), amount("0"), amount(sum)),
+    ]
+}
+
+fn drawer_against_cost(sum: &str) -> Vec<(String, Decimal, Decimal)> {
+    let turned = cost_against_drawer(sum).into_iter();
+    turned.map(|(number, debit, credit)| (number, credit, debit)).collect()
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn only_the_difference_is_posted(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let first = books
+        .save(1, vec![books.paid("cost", "1500", "1500", None).await?])
+        .await?;
+    assert_eq!(books.lines(first[0]).await?, cost_against_drawer("1500"));
+    let second = books
+        .save(2, vec![books.paid("cost", "1800", "1800", None).await?])
+        .await?;
+    assert_eq!(books.lines(second[0]).await?, cost_against_drawer("300"));
+    assert_eq!(books.balance(COSTS, None).await?, amount("1800"));
+
+    let third = books.save(3, Vec::new()).await?;
+    assert_eq!(books.lines(third[0]).await?, drawer_against_cost("1800"));
+    assert_eq!(books.balance(COSTS, None).await?, amount("0"));
+    assert_eq!(books.balance(DRAWER, None).await?, amount("0"));
+    // Two entries stood for the cost, so the third one is the opposite of neither.
+    for id in [first[0], second[0], third[0]] {
+        let entry = books.entry(id).await?;
+        assert_eq!((entry.reverses_journal_id, entry.reversed_by_journal_id), (None, None));
+    }
+    assert_eq!(books.counts().await?, (Some(3), Some(3)));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn the_same_again_posts_nothing(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    books
+        .save(1, vec![books.paid("cost", "1500", "1500", None).await?])
+        .await?;
+    let again = books
+        .save(2, vec![books.paid("cost", "1500", "1500", None).await?])
+        .await?;
+    assert!(again.is_empty());
+    assert_eq!(books.counts().await?, (Some(1), Some(1)));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn every_line_keeps_its_shop(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let (id, shop, department) = (books.id, str::uuid(), str::uuid());
+    db::query!(
+        "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name)
+         VALUES ({shop}, {id}, 'location', 'SHOP', 'Shop'), ({department}, {id}, 'department', 'OPS', 'Kitchen')"
+    )
+    .insert()
+    .await?;
+    books
+        .save(1, vec![books.paid("cost", "90", "90", Some(shop)).await?])
+        .await?;
+    assert_eq!(books.balance(COSTS, Some(shop)).await?, amount("90"));
+    assert_eq!(books.balance(COSTS, None).await?, amount("0"));
+
+    books.save(2, Vec::new()).await?;
+    assert_eq!(books.balance(COSTS, Some(shop)).await?, amount("0"));
+    assert_eq!(books.balance(COSTS, None).await?, amount("0"));
+
+    let refused = books
+        .save(3, vec![books.paid("cost", "90", "90", Some(department)).await?])
+        .await
+        .expect_err("a department is no place");
+    assert_eq!(refused.to_string(), "A place of this entry is not in this business");
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_closed_month_writes_today_and_keeps_the_tax_day(app: Application) -> laravel::Result<()> {
+    // Early on January 18 in Manila, still January 17 in UTC.
+    app.travel_to("2027-01-17T17:00:00Z".parse::<Timestamp>()?);
+    let books = Carinderia::open("2026-12-05").await?;
+    let first = books
+        .save(1, vec![books.paid("cost", "1500", "1500", None).await?])
+        .await?;
+    let entry = books.entry(first[0]).await?;
+    assert_eq!((entry.entry_date, entry.tax_day), (day("2026-12-05"), None));
+
+    let owner = books.owner;
+    books
+        .run(async |id| PeriodCloseService::close_period(id, day("2026-12-31"), owner).await)
+        .await?;
+    let second = books
+        .save(2, vec![books.paid("cost", "1800", "1800", None).await?])
+        .await?;
+    let entry = books.entry(second[0]).await?;
+    assert_eq!(entry.entry_date, day("2027-01-18"));
+    assert_eq!(entry.tax_day, Some(day("2026-12-05")));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_full_take_back_links_the_two_entries(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let saved = books.save(1, vec![books.paid("cost", "90", "90", None).await?]).await?[0];
+    let back = books.save(2, Vec::new()).await?[0];
+    let (saved_entry, back_entry) = (books.entry(saved).await?, books.entry(back).await?);
+    assert_eq!(back_entry.reverses_journal_id, Some(saved));
+    assert_eq!(saved_entry.reversed_by_journal_id, Some(back));
+    assert_eq!(
+        (saved_entry.status.as_str(), back_entry.status.as_str()),
+        ("posted", "posted")
+    );
+    assert_eq!(books.lines(back).await?, drawer_against_cost("90"));
+
+    // Saved once more, it is taken back once more.
+    let saved = books.save(3, vec![books.paid("cost", "95", "95", None).await?]).await?[0];
+    let back = books.save(4, Vec::new()).await?[0];
+    assert_eq!(books.entry(back).await?.reverses_journal_id, Some(saved));
+    assert_eq!(books.balance(COSTS, None).await?, amount("0"));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_part_that_fails_leaves_nothing(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let good = books.paid("cost", "90", "90", None).await?;
+    let unbalanced = books.paid("owner", "100", "99", None).await?;
+    let refused = books.save(1, vec![good, unbalanced]).await.expect_err("100 against 99");
+    assert!(refused.to_string().contains("unbalanced"), "{refused}");
+    assert_eq!(books.counts().await?, (Some(0), Some(0)));
+    Ok(())
+}

@@ -1,5 +1,6 @@
 mod account_limit;
 pub mod accounting;
+pub mod actions;
 pub mod ai;
 mod app;
 pub mod assistant;
