@@ -45,6 +45,18 @@ impl Who {
     }
 }
 
+/// How a save of an action is taken back.
+///
+/// Decided: every action says it here, and an Undo matches it without a wildcard, so that no action can be taken back by
+/// accident. The price is that a new action does not compile until it says it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TakenBack {
+    /// As a cost: its entry is taken back, and its rows are marked.
+    Cost,
+    /// It can not be. The words say what to do instead.
+    Never(&'static str),
+}
+
 /// An action as data.
 #[derive(Debug)]
 pub(crate) struct Listed {
@@ -54,6 +66,7 @@ pub(crate) struct Listed {
     pub blanks: &'static [Blank],
     pub effect: Effect,
     pub who: Who,
+    pub taken_back: TakenBack,
 }
 
 /// The actions of the app. The door matches them without a wildcard, so an action without its function does not
@@ -121,6 +134,9 @@ static SHOP_SAVE: Listed = Listed {
     ],
     effect: Effect::Set,
     who: Who::Owner,
+    // Decided: the first save made places and accounts that other shops and entries may use by now, so a shop is changed
+    // and not taken back. The price is that the old values of a changed shop are typed again.
+    taken_back: TakenBack::Never("A shop is not taken back. Change the shop instead."),
 };
 
 static COST_SAVE: Listed = Listed {
@@ -137,4 +153,5 @@ static COST_SAVE: Listed = Listed {
     ],
     effect: Effect::Book,
     who: Who::WhoMayBook,
+    taken_back: TakenBack::Cost,
 };

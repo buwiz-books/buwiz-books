@@ -26,6 +26,8 @@ pub enum Kind {
     Person,
     /// A place of money, such as the drawer.
     Place,
+    /// Something the app made itself, such as a receipt or a question, by its ID.
+    Record,
     Choice(&'static [&'static str]),
     YesNo,
 }
@@ -80,6 +82,7 @@ impl Kind {
             Self::Shop => Filled::Id(id(text).ok_or("Choose a shop.")?),
             Self::Person => Filled::Id(id(text).ok_or("Choose a person.")?),
             Self::Place => Filled::Id(id(text).ok_or("Choose a place of money.")?),
+            Self::Record => Filled::Id(id(text).ok_or("Choose a receipt or a question.")?),
             Self::Choice(choices) => Filled::Words(
                 choices
                     .iter()
