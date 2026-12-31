@@ -73,7 +73,8 @@ Every line judges an account as it will be after the same run: with the subtype 
 mappings that the list writes. So one run decides everything, and applying the same list again with the same on_conflict
 adds nothing.
 
-An active account that a line uses and that has no subtype gets the line's subtype when it is the line's own account.
+An active account that has a line's exact name and the line's type, and no subtype, gets the line's subtype, also when the
+line itself uses another account through a mapping or a tax code. A name that a line claims in 1 counts as its exact name.
 When only a mapping or a tax code leads to it and it has another name, the preview says that it gets no subtype and asks
 to choose one. The preview says this once per account, also when two lines share it.
 

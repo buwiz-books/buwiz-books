@@ -959,26 +959,38 @@ fn lacks_subtype(account: &ExistingAccountRow) -> bool {
     account.subtype.as_deref().is_none_or(|s| s.trim().is_empty())
 }
 
-/// The accounts without a subtype that are a line's own account, with the subtype of that line. A line's own account is
-/// one that it claims by its name, or by a link when the account also has its name.
+/// Whether a line claims the account by its name.
+fn has_claimed_name(account: &ExistingAccountRow, spec: &AccountSpec, is_strict: bool) -> bool {
+    has_line_name(&account.name, spec.name)
+        || (is_strict && account.account_number == spec.number && is_named_by_a_template(&account.name, spec.number))
+}
+
+/// The active accounts without a subtype that have the name and the type of a line, with the subtype of that line. It
+/// does not matter which account the line itself uses.
 fn missing_subtypes(
     preset: CoaPreset,
     specs: &[AccountSpec],
-    links: &LineLinks,
     accounts: &[ExistingAccountRow],
 ) -> (Vec<CoaPresetPlannedFillSubtype>, Vec<(Uuid, String)>) {
     specs
         .iter()
-        .filter_map(|spec| {
-            let line = claimed_account(spec, is_strict_line(preset, spec.number), true, links, accounts)?;
-            let is_the_line = line.matched_by == "name" || has_line_name(&line.account.name, spec.name);
-            (is_the_line && lacks_subtype(line.account)).then(|| {
-                let planned = CoaPresetPlannedFillSubtype {
-                    name: line.account.name.clone(),
-                    subtype: spec.subtype.to_string(),
-                };
-                (planned, (line.account.id, spec.subtype.to_string()))
-            })
+        .flat_map(|spec| {
+            let is_strict = is_strict_line(preset, spec.number);
+            accounts
+                .iter()
+                .filter(move |a| {
+                    a.is_active
+                        && a.account_type == spec.account_type
+                        && lacks_subtype(a)
+                        && has_claimed_name(a, spec, is_strict)
+                })
+                .map(|a| {
+                    let planned = CoaPresetPlannedFillSubtype {
+                        name: a.name.clone(),
+                        subtype: spec.subtype.to_string(),
+                    };
+                    (planned, (a.id, spec.subtype.to_string()))
+                })
         })
         .unzip()
 }
@@ -1012,10 +1024,7 @@ fn claimed_account<'a>(
         return None;
     }
     usable()
-        .filter(|a| {
-            has_line_name(&a.name, spec.name)
-                || (is_strict && a.account_number == spec.number && is_named_by_a_template(&a.name, spec.number))
-        })
+        .filter(|a| has_claimed_name(a, spec, is_strict))
         .min_by_key(|a| {
             let has_full_name = comparable_name(&a.name) == comparable_name(spec.name);
             (!has_full_name, a.account_number != spec.number)
@@ -1586,7 +1595,7 @@ async fn build_preset_plan(
 
     // Every line judges an account with the subtype that this plan gives it, so that applying the list again decides the
     // same.
-    let (will_fill_subtype, fill_subtype_ids) = missing_subtypes(preset, &specs, &links, &existing_accounts);
+    let (will_fill_subtype, fill_subtype_ids) = missing_subtypes(preset, &specs, &existing_accounts);
     for (id, subtype) in &fill_subtype_ids {
         if let Some(account) = existing_accounts.iter_mut().find(|a| a.id == *id) {
             account.subtype = Some(subtype.clone());

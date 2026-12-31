@@ -3913,3 +3913,71 @@ async fn the_3_percent_list_keeps_pt010_off_bank_interest(app: Application) -> l
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn an_account_with_the_name_of_a_line_gets_its_subtype_when_the_line_uses_another(
+    app: Application,
+) -> laravel::Result<()> {
+    for (slug, number, name, subtype, key, other) in [
+        (
+            "own-cash",
+            "10100",
+            "Cash on Hand",
+            "cash",
+            "default_cash",
+            json!({ "name": "GCash", "account_number": "10300", "account_type": "asset", "subtype": "cash" }),
+        ),
+        (
+            "own-bank",
+            "10200",
+            "Cash in Bank",
+            "bank",
+            "default_bank",
+            json!({ "name": "BDO Savings", "account_number": "10400", "account_type": "asset", "subtype": "bank" }),
+        ),
+        (
+            "own-withholding",
+            "21200",
+            "Expanded Withholding Tax Payable",
+            "tax_liability",
+            "withholding_tax_payable",
+            json!({ "name": "BIR Payable", "account_number": "21250", "account_type": "liability", "subtype": "tax_liability" }),
+        ),
+    ] {
+        let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+        import_rows(&app, &owner, slug, json!([other])).await;
+        clear_subtype(slug, number).await?;
+        remap(slug, key, other["account_number"].as_str().expect("number")).await?;
+        let mappings = stored_mappings(slug).await?;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(
+            preview["will_fill_subtype"],
+            json!([{ "name": name, "subtype": subtype }]),
+            "{slug}"
+        );
+        assert_eq!(preview["will_create"], json!([]), "{slug}");
+        assert_eq!(preview["warnings"], json!([]), "{slug}");
+        apply_preset(&app, &owner, slug, &preview).await;
+        assert_eq!(stored_mappings(slug).await?, mappings, "{slug}");
+    }
+
+    let slug = "own-percentage-tax";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb_8_percent").await?;
+    let rows = json!([
+        { "name": "BIR Payable", "account_number": "21350", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    store_tax_code(slug, "NON-VAT-3", Some("21350")).await?;
+    clear_subtype(slug, "21300").await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_eq!(
+        preview["will_fill_subtype"],
+        json!([{ "name": "Percentage Tax Payable", "subtype": "tax_liability" }])
+    );
+    apply_preset(&app, &owner, slug, &preview).await;
+    assert_eq!(
+        tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
+        Some("BIR Payable")
+    );
+    Ok(())
+}
