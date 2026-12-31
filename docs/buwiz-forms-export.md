@@ -48,7 +48,7 @@ Every line of a list finds its account in one fixed order.
 2. Its number: a line with no claim takes the active account on its own number when that account has the line's type,
    has no subtype or one that fits, and no other line claimed it. An account there with no subtype and another name is
    not used: the preview says that it gets no subtype and no category mapping, and the line gets no account. Owner's
-   Draw and the VAT lines never take an account by number.
+   Draw, the VAT lines and the two tax-payable lines (21200 and 21300) never take an account by number.
 3. Only when 1 and 2 found nothing does a deactivated account count: one that the line would claim as in 1, or the one
    on its number as in 2. Then the line stops with the sentence that the account is deactivated.
 4. Otherwise the line makes its account on its own number. When that number is taken: a line that has a category mapping
@@ -59,6 +59,33 @@ Every line of a list finds its account in one fixed order.
 While the number of a line is empty, a deactivated account on another number that has only the line's name does not
 count in 3. An Owner's Draw line with no claim takes the only active account with that subtype. In a list without VAT,
 an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as claimed.
+
+### What the preview says about the labels of a sales account
+
+The preview of a list looks at every active revenue account on 40100, 40200 and 40300, also when the list has no line on
+that number. It also looks at an account that a sales line uses on another number, under a name that any list gives that
+line. One exception: when the VAT list leaves an account with another name on 40300, only the sentence that it stays comes.
+
+- **Label**: the account keeps its VAT label. Change it if the business changed its VAT registration.
+- **Add**: the account has no tax code. Add PT010 if the business pays the 3% percentage tax.
+- **Remove**: the account keeps PT010. Remove it if the business uses the 8% income tax rate.
+
+| VAT label | PT010 | VAT list, 40100 and 40200 | VAT list, 40300 | 3% list, 40100 and 40200 | 3% list, 40300 | 8% list, 40100 and 40200 | 8% list, 40300 |
+|---|---|---|---|---|---|---|---|
+| Vatable | no | - | Label | Label, Add | Label | Label | Label |
+| Vatable | yes | - | Label | Label | Label | Label, Remove | Label, Remove |
+| Zero-rated | no | Label | Label | Label, Add | Label | Label | Label |
+| Zero-rated | yes | Label | Label | Label | Label | Label, Remove | Label, Remove |
+| VAT-exempt | no | Label | - | Label | - | Label | - |
+| VAT-exempt | yes | Label | - | Label | - | Label, Remove | Remove |
+| Non-VAT | no | Label | Label | Add | - | - | - |
+| Non-VAT | yes | Label | Label | - | - | Remove | Remove |
+| None | no | - | - | Add | - | - | - |
+| None | yes | - | - | - | - | Remove | Remove |
+
+**Add** never comes for an account that is marked VAT-exempt or has an exempt income category, whatever its label. An
+account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels, so
+it gives none of these sentences.
 
 ## Tax withheld by customers (Form 2307)
 

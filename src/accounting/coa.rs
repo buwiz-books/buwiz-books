@@ -488,6 +488,9 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 /// Input VAT, output VAT and VAT-exempt sales.
 const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", VAT_EXEMPT_SALES_NUMBER];
 const VAT_EXEMPT_SALES_NUMBER: &str = "40300";
+const SALES_NUMBERS: [&str; 3] = ["40100", "40200", VAT_EXEMPT_SALES_NUMBER];
+/// Expanded withholding tax and percentage tax.
+const TAX_PAYABLE_NUMBERS: [&str; 2] = ["21200", "21300"];
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
@@ -759,6 +762,8 @@ struct ExistingAccountRow {
     subtype: Option<String>,
     is_active: bool,
     vat_classification: Option<String>,
+    is_vat_exempt: bool,
+    bir_income_category: Option<String>,
     default_atc_code: Option<String>,
 }
 
@@ -841,9 +846,13 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
-/// The mappings for which a subtype proves nothing, so their lines look for a name.
-fn has_strict_account(mapping: &MappingSpec) -> bool {
-    matches!(mapping.source_key, "owner_draw" | "input_vat" | "output_vat")
+/// Lines that never take an account by its number: their subtypes cover several kinds of account.
+fn is_strict_line(preset: CoaPreset, number: &str) -> bool {
+    match number {
+        "30300" => true,
+        "12000" | "21100" | "21200" | "21300" => preset.is_philippine(),
+        _ => false,
+    }
 }
 
 fn comparable_name(name: &str) -> String {
@@ -886,16 +895,12 @@ struct LineLinks {
 /// the accounts that a business already has". Claims come before numbers, so that a number never gives a line an account
 /// that belongs to another line.
 fn assign_accounts<'a>(
+    preset: CoaPreset,
     specs: &[AccountSpec],
-    mappings: &[&MappingSpec],
     links: &LineLinks,
     accounts: &'a [ExistingAccountRow],
 ) -> HashMap<&'static str, LineAccount<'a>> {
-    let is_strict = |spec: &AccountSpec| {
-        mappings
-            .iter()
-            .any(|m| m.account_number == spec.number && has_strict_account(m))
-    };
+    let is_strict = |spec: &AccountSpec| is_strict_line(preset, spec.number);
     let mut assigned: HashMap<&'static str, LineAccount> = HashMap::new();
     for is_active in [true, false] {
         for spec in specs {
@@ -999,6 +1004,53 @@ fn only_owner_draw<'a>(
     (spec.subtype == "owner_draw" && draws.next().is_none() && !has_name_of_another_line).then_some(first)
 }
 
+/// The sentences about the VAT label and the tax code of a sales account. `docs/buwiz-forms-export.md` has them as a
+/// table, under "What the preview says about the labels of a sales account".
+fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow) -> Vec<String> {
+    let is_exempt_number = number == VAT_EXEMPT_SALES_NUMBER;
+    let list_labels: &[&str] = match preset {
+        CoaPreset::GeneralSmallBusiness => return Vec::new(),
+        CoaPreset::PhilippinesSmb if is_exempt_number => &["vat_exempt"],
+        CoaPreset::PhilippinesSmb => &["vatable"],
+        CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent if is_exempt_number => {
+            &["vat_exempt", "non_vat"]
+        }
+        CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => &["non_vat"],
+    };
+    let label = account.vat_classification.as_deref();
+    let is_exempt = account.is_vat_exempt
+        || label == Some("vat_exempt")
+        || matches!(
+            account.bir_income_category.as_deref(),
+            Some("exempt_sales" | "exempt_income")
+        );
+    let code = account.default_atc_code.as_deref().map_or("", str::trim);
+
+    let mut sentences = Vec::new();
+    if label.is_some_and(|label| !list_labels.contains(&label)) {
+        sentences.push(format!(
+            "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
+            account.name, account.account_number
+        ));
+    }
+    match preset {
+        CoaPreset::PhilippinesSmbNonVat if code.is_empty() && !is_exempt && !is_exempt_number => {
+            sentences.push(format!(
+                "{} ({}) has no tax code. Add PT010 on the account if the business pays the 3% percentage tax.",
+                account.name, account.account_number
+            ));
+        }
+        CoaPreset::PhilippinesSmbEightPercent if code.eq_ignore_ascii_case("PT010") => {
+            sentences.push(format!(
+                "{} ({}) keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
+                account.name, account.account_number
+            ));
+        }
+        _ => {}
+    }
+    sentences
+}
+
 fn other_use_of_cwt_account<'a>(
     mapping: &MappingSpec,
     targets: &HashMap<&'static str, PlannedAccountTarget>,
@@ -1032,7 +1084,7 @@ async fn build_preset_plan(
 
     let existing_accounts: Vec<ExistingAccountRow> = db::query!(
         "SELECT id, account_number, name, account_type, subtype, is_active, vat_classification,
-                default_atc_code
+                is_vat_exempt, bir_income_category, default_atc_code
          FROM accounts
          WHERE workspace_id = {workspace_id}
          ORDER BY account_number ASC"
@@ -1102,7 +1154,10 @@ async fn build_preset_plan(
             links.tax_codes.entry(number).or_default().push(id);
         }
     }
-    for mapping in PHILIPPINES_TAX_MAPPINGS.iter().filter(|m| has_strict_account(m)) {
+    for mapping in PHILIPPINES_TAX_MAPPINGS
+        .iter()
+        .filter(|m| VAT_ACCOUNT_NUMBERS.contains(&m.account_number))
+    {
         if mappings.iter().any(|m| m.source_key == mapping.source_key) {
             continue;
         }
@@ -1158,12 +1213,11 @@ async fn build_preset_plan(
     } else {
         PERCENTAGE_TAX_WITHHELD_HINT
     };
-    let assigned = assign_accounts(&specs, &mappings, &links, &existing_accounts);
+    let assigned = assign_accounts(preset, &specs, &links, &existing_accounts);
 
     for (idx, spec) in specs.iter().enumerate() {
-        let is_strict = mappings
-            .iter()
-            .any(|m| m.account_number == spec.number && has_strict_account(m));
+        // The account on a tax-payable number can belong to VAT, so its sentence gives no advice to rename it.
+        let has_name_advice = is_strict_line(preset, spec.number) && !TAX_PAYABLE_NUMBERS.contains(&spec.number);
         if let Some(&LineAccount {
             account: existing,
             matched_by,
@@ -1264,7 +1318,7 @@ async fn build_preset_plan(
                             });
                         }
                         let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
-                        if same_type && !is_strict {
+                        if same_type && !has_name_advice {
                             warnings.push(format!(
                                 "{} gets the number {new_num}: {} is used by {}.",
                                 spec.name, spec.number, existing.name
@@ -1302,7 +1356,7 @@ async fn build_preset_plan(
                         create_specs.push((idx, new_num.clone()));
                         resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(new_num));
                     }
-                    "skip" if is_strict || same_type => {
+                    "skip" if has_name_advice || same_type => {
                         let sentence = format!(
                             "Skipped {}: number {} is already used by {}. It gets no account and no category mapping.",
                             spec.name, spec.number, existing.name
@@ -1374,56 +1428,24 @@ async fn build_preset_plan(
         }
     }
 
-    let labelled = specs.iter().flat_map(|spec| {
-        let line = match resolved_spec_accounts.get(spec.number) {
-            Some(PlannedAccountTarget::Existing(id)) => existing_accounts.iter().find(|a| a.id == *id),
+    for number in SALES_NUMBERS {
+        let line = specs.iter().find(|s| s.number == number);
+        let on_number = by_number
+            .get(number)
+            .copied()
+            .filter(|a| a.is_active && a.account_type == "revenue")
+            .filter(|a| line.is_none_or(|line| !keeps_exempt_sales_out(a, line)));
+        let on_another_number = match resolved_spec_accounts.get(number) {
+            Some(PlannedAccountTarget::Existing(id)) => existing_accounts
+                .iter()
+                .find(|a| a.id == *id && a.account_number != number && is_named_by_a_template(&a.name, number)),
             _ => None,
         };
-        // A sales account on the number of a line has labels to check also when the line does not use it, except an
-        // account on the number of VAT-Exempt Sales that stays as it is.
-        let on_number = by_number
-            .get(spec.number)
-            .copied()
-            .filter(|a| a.is_active && spec.account_type == "revenue" && a.account_type == spec.account_type)
-            .filter(|a| !keeps_exempt_sales_out(a, spec));
-        // An account on another number has the labels that the owner chose, unless a list gave it its name.
-        let line = line.filter(|a| {
-            has_line_name(&a.name, spec.name)
-                || (spec.account_type == "revenue" && is_named_by_a_template(&a.name, spec.number))
-        });
-        line.into_iter().chain(on_number).map(move |account| (spec, account))
-    });
-    for (spec, account) in labelled {
-        let keeps_vat_label = spec.vat_classification.is_some()
-            && account.vat_classification.is_some()
-            && account.vat_classification.as_deref() != spec.vat_classification;
-        let vat_label = keeps_vat_label.then(|| {
-            format!(
-                "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
-                account.name, account.account_number
-            )
-        });
-        let account_code = account.default_atc_code.as_deref().map_or("", str::trim);
-        let tax_code = if spec.account_type != "revenue" {
-            None
-        } else if let Some(code) = spec.default_atc_code
-            && account_code.is_empty()
-        {
-            Some(format!(
-                "{} ({}) has no tax code. Add {code} on the account if the business pays the 3% percentage tax.",
-                account.name, account.account_number
-            ))
-        } else if preset == CoaPreset::PhilippinesSmbEightPercent && account_code.eq_ignore_ascii_case("PT010") {
-            Some(format!(
-                "{} ({}) keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
-                account.name, account.account_number
-            ))
-        } else {
-            None
-        };
-        for warning in vat_label.into_iter().chain(tax_code) {
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
+        for account in on_number.into_iter().chain(on_another_number) {
+            for sentence in label_sentences(preset, number, account) {
+                if !warnings.contains(&sentence) {
+                    warnings.push(sentence);
+                }
             }
         }
     }
@@ -1653,6 +1675,7 @@ pub async fn apply_coa_preset_with_options(
     let preset_codes = preset_tax_codes(preset);
     insert_tax_codes(workspace_id, &preset_codes, &account_ids).await?;
     let mut tax_codes_linked = 0;
+    let mut first_linked_account = None;
     for planned in &plan.preview.will_link_tax_codes {
         let account_id = preset_codes
             .iter()
@@ -1666,12 +1689,16 @@ pub async fn apply_coa_preset_with_options(
         .update()
         .await?;
         tax_codes_linked += linked as usize;
+        if linked > 0 && first_linked_account.is_none() {
+            first_linked_account = account_id;
+        }
     }
 
     if let Some(&first_account_id) = created_by_number
         .values()
         .next()
         .or_else(|| plan.fill_subtype_ids.first().map(|(id, _)| id))
+        .or(first_linked_account.as_ref())
     {
         AccountUpdated {
             workspace_id,

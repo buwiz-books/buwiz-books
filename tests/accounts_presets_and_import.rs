@@ -1,7 +1,9 @@
 use app::accounting::expected_account_type_for_mapping;
+use app::events::AccountUpdated;
 use app::models::{User, WorkspaceRole};
 use app::tenancy::with_admin_context;
 use laravel::db;
+use laravel::event;
 use laravel::foundation::Application;
 use laravel::hash::Password;
 use laravel::model::create;
@@ -2175,9 +2177,7 @@ async fn a_skipped_percentage_tax_account_can_be_added_later(app: Application) -
 }
 
 #[laravel::test(app = app::testing::create_with_quickbooks_migration)]
-async fn a_tax_name_of_the_general_list_does_not_take_a_number_of_another_line(
-    app: Application,
-) -> laravel::Result<()> {
+async fn a_tax_name_of_the_general_list_counts_only_on_its_own_number(app: Application) -> laravel::Result<()> {
     let slug = "sales-tax-21300";
     let owner = blank_workspace(&app, slug).await?;
     let rows = json!([
@@ -2185,10 +2185,10 @@ async fn a_tax_name_of_the_general_list_does_not_take_a_number_of_another_line(
     ]);
     import_rows(&app, &owner, slug, rows).await;
     let added = accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
-    assert!(added.iter().all(|a| !a.contains("Percentage Tax Payable")), "{added:?}");
+    assert!(added.iter().any(|a| a == "21301 Percentage Tax Payable"), "{added:?}");
     assert_eq!(
         tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
-        Some("Sales Tax Payable")
+        Some("Percentage Tax Payable")
     );
     Ok(())
 }
@@ -2911,12 +2911,6 @@ async fn the_preview_names_the_tax_codes_of_every_line_without_an_account(app: A
             "21200 Expanded Withholding Tax Payable is deactivated. Activate it to use it.",
         ),
         (
-            "codes-unrelated",
-            "renumber",
-            json!({ "name": "SSS Payable", "account_number": "21200", "account_type": "liability" }),
-            "SSS Payable (21200) is not Expanded Withholding Tax Payable from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
-        ),
-        (
             "codes-other-type",
             "skip",
             json!({ "name": "Van", "account_number": "21200", "account_type": "asset" }),
@@ -3187,5 +3181,218 @@ async fn the_preview_gives_no_hint_when_an_account_for_percentage_tax_withheld_e
             assert_eq!(preview["warnings"], json!([format!("{sentence}{hint}")]), "{slug}");
         }
     }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_tax_payable_lines_do_not_use_another_account_on_their_numbers(app: Application) -> laravel::Result<()> {
+    let slug = "income-tax-21200";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Income Tax Payable", "account_number": "21200", "account_type": "liability", "subtype": "tax_liability" },
+        { "name": "Local Tax Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    for account in ["21201 Expanded Withholding Tax Payable", "21301 Percentage Tax Payable"] {
+        assert!(added.iter().any(|a| a == account), "{account}: {added:?}");
+    }
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "tax:withholding_tax_payable"),
+        Some("21201")
+    );
+    for code in ["EWT-WI010", "EWT-WC100", "EWT-WC120", "EWT-WC158", "EWT-WC160"] {
+        assert_eq!(
+            tax_code_account(slug, code).await?.as_deref(),
+            Some("Expanded Withholding Tax Payable"),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
+        Some("Percentage Tax Payable")
+    );
+
+    let slug = "local-tax-21300";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Local Tax Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_8_percent").await;
+    assert_eq!(
+        preview["warnings"],
+        json!(["Percentage Tax Payable is left out: 21300 is used by Local Tax Payable."])
+    );
+    Ok(())
+}
+
+/// Sets the labels of a revenue account, which the list has as exempt or not only by its label.
+async fn label_account(slug: &str, number: &str, label: Option<&str>, code: Option<&str>) -> laravel::Result<()> {
+    let (slug, number) = (slug.to_string(), number.to_string());
+    let (label, code) = (label.map(str::to_string), code.map(str::to_string));
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET vat_classification = {label}, default_atc_code = {code},
+                    is_vat_exempt = false, bir_income_category = NULL
+             WHERE account_number = {number} AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// The sentences about the labels of the account on that number.
+fn label_warnings(preview: &Value, number: &str) -> Vec<&'static str> {
+    [
+        ("Label", "keeps its VAT label."),
+        ("Add", "has no tax code. Add PT010"),
+        ("Remove", "keeps the 3% tax code PT010."),
+    ]
+    .into_iter()
+    .filter(|(_, sentence)| warns_about(preview, &format!("({number}) {sentence}")))
+    .map(|(name, _)| name)
+    .collect()
+}
+
+#[laravel::test]
+async fn the_preview_gives_the_label_sentences_of_the_table(app: Application) -> laravel::Result<()> {
+    let slug = "label-table";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let lists = [
+        "philippines_smb",
+        "philippines_smb_non_vat",
+        "philippines_smb_8_percent",
+        "general_small_business",
+    ];
+    let pt010 = Some("PT010");
+    // For each list: 40100 and 40200, then 40300. The table is in docs/buwiz-forms-export.md.
+    let table = [
+        (
+            Some("vatable"),
+            None,
+            [["", "Label"], ["Label, Add", "Label"], ["Label", "Label"]],
+        ),
+        (
+            Some("vatable"),
+            pt010,
+            [["", "Label"], ["Label", "Label"], ["Label, Remove", "Label, Remove"]],
+        ),
+        (
+            Some("zero_rated"),
+            None,
+            [["Label", "Label"], ["Label, Add", "Label"], ["Label", "Label"]],
+        ),
+        (
+            Some("zero_rated"),
+            pt010,
+            [
+                ["Label", "Label"],
+                ["Label", "Label"],
+                ["Label, Remove", "Label, Remove"],
+            ],
+        ),
+        (Some("vat_exempt"), None, [["Label", ""], ["Label", ""], ["Label", ""]]),
+        (
+            Some("vat_exempt"),
+            pt010,
+            [["Label", ""], ["Label", ""], ["Label, Remove", "Remove"]],
+        ),
+        (Some("non_vat"), None, [["Label", "Label"], ["Add", ""], ["", ""]]),
+        (
+            Some("non_vat"),
+            pt010,
+            [["Label", "Label"], ["", ""], ["Remove", "Remove"]],
+        ),
+        (None, None, [["", ""], ["Add", ""], ["", ""]]),
+        (None, pt010, [["", ""], ["", ""], ["Remove", "Remove"]]),
+    ];
+    for (label, code, cells) in table {
+        for number in ["40100", "40200", "40300"] {
+            label_account(slug, number, label, code).await?;
+        }
+        for (list, cell) in lists.into_iter().zip(cells.into_iter().chain([["", ""]])) {
+            let preview = preview_preset(&app, &owner, slug, list).await;
+            for (number, expected) in [("40100", cell[0]), ("40200", cell[0]), ("40300", cell[1])] {
+                assert_eq!(
+                    label_warnings(&preview, number).join(", "),
+                    expected,
+                    "{list} {number} {label:?} {code:?}: {preview}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_list_without_vat_checks_the_sales_account_on_the_exempt_number(app: Application) -> laravel::Result<()> {
+    let slug = "delivery-non-vat";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    rename_account(slug, "40300", "Delivery Income").await?;
+    label_account(slug, "40300", Some("vatable"), None).await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert!(
+        warns_about(&preview, "Delivery Income (40300) keeps its VAT label."),
+        "{preview}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_preview_never_adds_pt010_to_exempt_sales(app: Application) -> laravel::Result<()> {
+    let slug = "rice-sales";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
+    rename_account(slug, "40200", "Rice Sales").await?;
+    for (label, is_exempt, category, expected) in [
+        (Some("vat_exempt"), false, None, vec!["Label"]),
+        (None, true, None, vec![]),
+        (Some("non_vat"), false, Some("exempt_sales"), vec![]),
+        (Some("non_vat"), false, Some("exempt_income"), vec![]),
+        (Some("non_vat"), false, None, vec!["Add"]),
+    ] {
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET vat_classification = {label}, is_vat_exempt = {is_exempt},
+                        bir_income_category = {category}, default_atc_code = NULL
+                 WHERE account_number = '40200' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+        assert_eq!(
+            label_warnings(&preview, "40200"),
+            expected,
+            "{label:?} {is_exempt} {category:?}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn applying_a_list_that_only_links_tax_codes_tells_about_the_account(app: Application) -> laravel::Result<()> {
+    let slug = "only-links";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE tax_codes SET account_id = NULL
+             WHERE code = 'VAT-12' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let accounts = stored_accounts(slug).await?;
+    let output_vat = accounts.iter().find(|(n, ..)| n == "21100").expect("Output VAT").1;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    let events = event::fake();
+    apply_preset(&app, &owner, slug, &preview).await;
+    events.assert_dispatched_where::<AccountUpdated>(|event| {
+        event.action == "preset_applied" && event.account_id == output_vat
+    });
     Ok(())
 }
