@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use laravel::db::{self, DatabaseError};
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
@@ -38,6 +36,13 @@ impl TokenEstimate {
         Self {
             tokens_in: count(letters.div_ceil(3) + pictures * Self::TOKENS_PER_PICTURE),
             tokens_out: count(longest_answer),
+        }
+    }
+
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            tokens_in: self.tokens_in.saturating_add(other.tokens_in),
+            tokens_out: self.tokens_out.saturating_add(other.tokens_out),
         }
     }
 }
@@ -120,33 +125,36 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
     }
 }
 
-/// Whether `reserve` would take this call now, as far as money, prices and the model decide it. Saves nothing.
-pub(crate) async fn has_room(reservation: Reservation<'_>) -> laravel::Result<bool> {
-    let refused = AtomicBool::new(false);
-    let refused_here = &refused;
-    let rolled_back: laravel::Result<()> = with_admin_context(async move || {
-        let refuses = match reserve_here(reservation).await? {
-            ReservationOutcome::Rejected(error) => error.is_money_limit(),
-            ReservationOutcome::Unpriced | ReservationOutcome::ModelGone => true,
-            ReservationOutcome::Reserved { .. } | ReservationOutcome::Busy => false,
-        };
-        refused_here.store(refuses, Ordering::Release);
-        Err(laravel::Error::new(500, OnlyAsked))
+/// What `reserve` would answer for this call now. Saves nothing, so the id of a reservation has no row.
+pub(crate) async fn preview(reservation: Reservation<'_>) -> laravel::Result<ReservationOutcome> {
+    let rolled_back: laravel::Result<ReservationOutcome> = with_admin_context(async move || {
+        let outcome = reserve_here(reservation).await?;
+        Err(laravel::Error::new(500, OnlyAsked(outcome)))
     })
     .await;
     match rolled_back {
-        Err(error) if waited_too_long(&error) || error.downcast_ref::<OnlyAsked>().is_some() => {
-            Ok(!refused.load(Ordering::Acquire))
-        }
-        Err(error) => Err(error),
-        Ok(()) => Ok(true),
+        Err(error) if waited_too_long(&error) => Ok(ReservationOutcome::Busy),
+        Err(error) => match error.downcast_ref::<OnlyAsked>() {
+            Some(OnlyAsked(outcome)) => Ok(outcome.clone()),
+            None => Err(error),
+        },
+        outcome => outcome,
     }
 }
 
-/// Rolls back the reservation of `has_room`.
+/// Whether `reserve` would take this call now, as far as money, prices and the model decide it. Saves nothing.
+pub(crate) async fn has_room(reservation: Reservation<'_>) -> laravel::Result<bool> {
+    Ok(match preview(reservation).await? {
+        ReservationOutcome::Rejected(error) => !error.is_money_limit(),
+        ReservationOutcome::Unpriced | ReservationOutcome::ModelGone => false,
+        ReservationOutcome::Reserved { .. } | ReservationOutcome::Busy => true,
+    })
+}
+
+/// Rolls back the reservation of `preview`.
 #[derive(Debug, thiserror::Error)]
 #[error("the reservation is not kept")]
-struct OnlyAsked;
+struct OnlyAsked(ReservationOutcome);
 
 /// Reserves in the caller's transaction.
 async fn reserve_here(reservation: Reservation<'_>) -> laravel::Result<ReservationOutcome> {

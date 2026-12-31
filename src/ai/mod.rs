@@ -830,6 +830,53 @@ impl Ai {
         .await
     }
 
+    /// The money limit that has no room for `requests` together, on the model that the first of them would be asked
+    /// on. When no model has room for the first one today, that is the first model that has room for it on another
+    /// day. Only looks: each call still reserves its own money.
+    pub async fn limit_for_all(&self, task: AiTask, requests: &[AiRequest]) -> laravel::Result<Option<AiError>> {
+        let Some(first) = requests.first() else {
+            return Ok(None);
+        };
+        let capability = if first.requires_vision() {
+            AiCapability::Vision
+        } else {
+            task.capability
+        };
+        let Ok(candidates) = self.chain(task, &[capability]).await? else {
+            return Ok(None);
+        };
+        let mut asked = None;
+        for candidate in candidates.iter().filter(|candidate| candidate.api_key().is_ok()) {
+            let reservation = self.reservation(task, capability, candidate, None, candidate.estimate(first));
+            match usage::preview(reservation).await? {
+                usage::ReservationOutcome::Reserved { .. } => {
+                    asked = Some(candidate);
+                    break;
+                }
+                usage::ReservationOutcome::Rejected(AiError::DailyLimit | AiError::ServerLimit) => {
+                    asked = asked.or(Some(candidate));
+                }
+                usage::ReservationOutcome::Busy | usage::ReservationOutcome::Rejected(AiError::RequestCap) => {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+        let Some(candidate) = asked else {
+            return Ok(None);
+        };
+        let whole = requests
+            .iter()
+            .skip(1)
+            .map(|request| candidate.estimate(request))
+            .fold(candidate.estimate(first), TokenEstimate::plus);
+        let reservation = self.reservation(task, capability, candidate, None, whole);
+        Ok(match usage::preview(reservation).await? {
+            usage::ReservationOutcome::Rejected(error) if error.is_money_limit() => Some(error),
+            _ => None,
+        })
+    }
+
     async fn can_ask_one_of(
         &self,
         later: &VecDeque<(CandidateRow, String)>,

@@ -161,6 +161,9 @@ pub fn page_schema() -> Value {
     })
 }
 
+/// The error of a read whose pages together are more than a whole day allows.
+const TOO_MANY_PAGES: &str = "too_many_pages";
+
 pub(crate) fn page_request(page: &NormalizedImage, index: i32, page_count: i32) -> AiRequest {
     AiRequest::new(SYSTEM_PROMPT)
         .text(format!("Page {} of {page_count}.", index + 1))
@@ -480,6 +483,45 @@ impl StatementReading {
         }
         let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
+
+        // Decided: before the first page is asked, a statement read adds up the estimate for all its pages on the model
+        // that the first page would be asked on. When that sum is more than a whole day's limit (of the business or of
+        // the server), the read fails at once with its own reason and sentence and sends nothing: no later day can
+        // finish it. When the sum fits a whole day but is more than what is left today, the read fails at once with
+        // the day-limit reason and sentence and sends nothing, so no page is paid twice. A model whose prices are 0
+        // skips the check. Price: the estimate is higher than the real cost, so a file that would just have fit is
+        // refused; and money that other calls use while the read runs can still stop it at a later page, then the one
+        // rule holds (failed, read again from the first page).
+        if pages.iter().all(|page| page.status == "pending") {
+            // The estimate counts pictures, not their bytes.
+            let requests: Vec<AiRequest> = pages
+                .iter()
+                .map(|page| {
+                    let image = NormalizedImage {
+                        png: Vec::new(),
+                        width: page.width as u32,
+                        height: page.height as u32,
+                    };
+                    page_request(&image, page.page_index, extraction.page_count)
+                })
+                .collect();
+            if let Some(limit) = ai.limit_for_all(STATEMENT_EXTRACTION, &requests).await? {
+                let (code, reason) = match limit {
+                    AiError::OverDailyLimit => (
+                        TOO_MANY_PAGES,
+                        "This statement has too many pages for what the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes".to_string(),
+                    ),
+                    AiError::OverServerLimit => (
+                        TOO_MANY_PAGES,
+                        "This statement has too many pages for what the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes".to_string(),
+                    ),
+                    other => (other.class(), other.to_string()),
+                };
+                let failed = StatementExtraction::failed(format!("{reason}. Enter the statement details manually."));
+                Self::finish(workspace_id, extraction_id, &failed, Some(code)).await?;
+                return Ok(failed);
+            }
+        }
 
         let already_rejected = first_page_rejected(&pages);
         for page in pages
