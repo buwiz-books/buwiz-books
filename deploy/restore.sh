@@ -12,11 +12,10 @@ sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
 now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
 
-# A backup that still runs is stopped too, and this waits until it has ended.
-systemctl stop books-release@live.timer books-backup.timer books-backup.service
-trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
 exec 9> /run/books-release-live.lock
 flock -n 9 || { echo "A release is running. Try again when it is done." >&2; exit 1; }
+systemctl stop books-release@live.timer books-backup.timer
+trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
 
 # The live copy keeps running until the backup is loaded and has the tables that the current version needs.
 sql -c 'DROP DATABASE IF EXISTS books_live_restored' -c 'CREATE DATABASE books_live_restored' \
@@ -44,6 +43,8 @@ echo "Waiting for the jobs that run now. The site stays open until they are done
 systemctl stop books-schedule@live.timer books-schedule@live.service "${units[@]:2}"
 systemctl stop "${units[@]:0:2}"
 
+# A backup that still runs copies the database that is replaced now. This waits until it has ended.
+systemctl stop books-backup.service
 sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'books_live'" > /dev/null
 sql --single-transaction -c "ALTER DATABASE books_live RENAME TO books_live_before_$now" \
     -c 'ALTER DATABASE books_live_restored RENAME TO books_live'

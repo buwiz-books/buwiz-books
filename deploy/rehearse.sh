@@ -149,6 +149,11 @@ for _ in {1..30}; do
     sleep 1
 done
 pgrep -fx 'sleep 600' > /dev/null || fail "the slow backup did not start"
+exec 8> /run/books-release-live.lock
+flock 8
+! "$here/restore.sh" "$backup" || fail "a restore ran during a release"
+exec 8>&-
+pgrep -fx 'sleep 600' > /dev/null || fail "a refused restore stopped the backup"
 "$here/restore.sh" "$backup"
 rm /usr/local/bin/pg_dump
 ! pgrep -fx 'sleep 600' > /dev/null || fail "the restore did not stop the backup"

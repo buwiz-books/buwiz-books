@@ -714,6 +714,84 @@ exec pg_dump \"$@\"
     Ok(())
 }
 
+/// Runs restore.sh with the exit codes of the release lock and of loading the copy.
+/// Returns whether it succeeded, and the server commands that it ran.
+fn restore(lock: i32, load: i32) -> laravel::Result<(bool, String)> {
+    let (server, tools, backup) = (Folder::new(), Folder::new(), Folder::new());
+    let root = server.0.display();
+    for folder in ["etc/books", "run", "srv/books/live/releases", "var/lib/books/live/app"] {
+        fs::create_dir_all(server.0.join(folder))?;
+    }
+    std::os::unix::fs::symlink("releases", server.0.join("srv/books/live/current"))?;
+    fs::write(server.0.join("etc/books/live.env"), "APP_KEY=new\n")?;
+
+    fs::create_dir(backup.0.join("app"))?;
+    fs::write(backup.0.join("database.dump"), "")?;
+    fs::write(backup.0.join("live.env"), "APP_KEY=kept\n")?;
+    let (packed, text) = run(command("tar")
+        .arg("-czf")
+        .arg(backup.0.join("files.tar.gz"))
+        .arg("-C")
+        .arg(&backup.0)
+        .arg("app"));
+    assert!(packed, "{text}");
+
+    let calls = tools.0.join("calls");
+    let note = format!("echo \"${{0##*/}} $*\" >> '{}'\n", calls.display());
+    fs::write(&calls, "")?;
+    stand_in(&tools, "flock", &format!("exit {lock}\n"))?;
+    stand_in(&tools, "systemctl", &note)?;
+    stand_in(
+        &tools,
+        "runuser",
+        &format!("{note}[[ $* != *pg_restore* ]] || exit {load}\n"),
+    )?;
+    // These need root, or GNU's version...
+    for quiet in ["chown", "sed"] {
+        stand_in(&tools, quiet, "")?;
+    }
+    let restore = fs::read_to_string(script("restore.sh"))?
+        .replace("$EUID == 0", "0 == 0")
+        .replace("/etc/books", &format!("{root}/etc/books"))
+        .replace("/srv/books", &format!("{root}/srv/books"))
+        .replace("/var/lib/books", &format!("{root}/var/lib/books"))
+        .replace("> /run/", &format!("> {root}/run/"));
+    fs::write(tools.0.join("restore.sh"), restore)?;
+
+    let (restored, text) = run(command("bash")
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(tools.0.join("restore.sh"))
+        .arg(&backup.0));
+    Ok((restored, format!("{}{text}", fs::read_to_string(calls)?)))
+}
+
+#[laravel::test]
+async fn a_restore_stops_a_backup_only_when_it_replaces_the_database() -> laravel::Result<()> {
+    let stop = "systemctl stop books-backup.service";
+
+    let (restored, text) = restore(1, 0)?;
+    assert!(!restored, "{text}");
+    assert!(text.contains("A release is running."), "{text}");
+    assert!(!text.contains("systemctl"), "{text}");
+
+    let (restored, text) = restore(0, 1)?;
+    assert!(!restored, "{text}");
+    assert!(text.contains("pg_restore"), "{text}");
+    assert!(!text.contains(stop), "{text}");
+    assert!(
+        text.contains("systemctl start books-release@live.timer books-backup.timer"),
+        "{text}"
+    );
+
+    let (restored, text) = restore(0, 0)?;
+    assert!(restored, "{text}");
+    let (before, after) = text.split_once(stop).expect("the backup is stopped");
+    assert!(before.contains("migrate --force"), "{text}");
+    assert!(!before.contains("pg_terminate_backend"), "{text}");
+    assert!(after.contains("pg_terminate_backend"), "{text}");
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_interrupted_check_leaves_no_database() -> laravel::Result<()> {
     let folder = Folder::new();
