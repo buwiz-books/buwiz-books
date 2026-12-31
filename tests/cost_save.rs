@@ -478,6 +478,42 @@ async fn a_place_that_a_shop_uses_stays_on_its_account(app: Application) -> lara
 }
 
 #[laravel::test]
+async fn a_place_that_a_shop_uses_keeps_its_currency(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let from_the_box = json!({ "what": "Rent", "paid_from": jen.place("10110").await? });
+    jen.act("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    jen.act("cost.save", "rent-key-1", with(jen.ice(shop_id).await?, from_the_box))
+        .await;
+    assert_eq!(jen.rows().await?, TWO_COSTS);
+    let shops = "Cannot change the currency of a financial account while it is the drawer of a shop";
+    let money = "Cannot change the currency of a financial account while the money of a shop is recorded on it";
+    for (number, name, refusal) in [
+        ("10100", "Cash on Hand", Some(shops)),
+        ("10110", "Box at Home", Some(money)),
+        ("10120", "GCash", None),
+    ] {
+        let place = jen.place(number).await?;
+        let changed = jen
+            .app
+            .put(format!("/w/carinderia/financial-accounts/{place}"))
+            .acting_as(&jen.owner)
+            .json(json!({ "name": name, "currency_code": "USD" }))
+            .await;
+        if let Some(refusal) = refusal {
+            assert_eq!(changed.status(), 422, "{number}: {}", changed.text());
+            assert_eq!(changed.json()["message"], refusal);
+        } else {
+            changed.assert_status(200);
+        }
+        let currency: Option<String> = db::query!("SELECT currency_code FROM financial_accounts WHERE id = {place}")
+            .scalar()
+            .await?;
+        assert_eq!(currency.as_deref(), Some(if refusal.is_some() { "PHP" } else { "USD" }));
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_drawer_that_the_shop_gave_up_pays_nothing(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
     let without_a_drawer = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });

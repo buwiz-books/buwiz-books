@@ -4,6 +4,7 @@ Newest first. One line for each change: what changed, in which file, and why. A 
 
 ## 2026-12-31
 
+- **shops keeps its GCash place** (gcash_place_id), found while building pull request 4b of step 1.
 - **A fix or an Undo takes the old entry back in full and posts the new one in full** (BP-38), in [engine.md](engine.md#9-undo-and-fixing), [spec.md](spec.md), [example.md](example.md) and [steps/step-1.md](steps/step-1.md). So a fix lands on the right day and month, the tax summary nets it, and a bank file finds it.
 - **For bank matching, a card fix is an amendment and an Undo is a reversal** (BP-39), in [engine.md](engine.md#9-undo-and-fixing) and [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards). Bank matching has no rule of its own for card entries, so there is one behaviour to know and to test.
 

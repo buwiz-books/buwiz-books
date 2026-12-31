@@ -480,7 +480,7 @@ async fn a_drawer_takes_the_new_name_of_its_shop(app: Application) -> laravel::R
     let renamed = with(shop("Late Wash"), json!({ "shop": shop_id }));
     let body = luz.seen("shop.save", "shop-key-3", renamed.clone()).await;
     let look = luz.knock(&luz.owner, with(body, json!({ "save": false }))).await.json();
-    assert_eq!(look["places"][1]["name"], "Drawer Late Wash", "{look}");
+    assert_eq!(look["places"][0]["name"], "Drawer Late Wash", "{look}");
     assert_eq!(drawer().await?, named("Drawer Night Wash", "Drawer Night Wash"));
     luz.save_shop("shop-key-3", renamed).await;
     assert_eq!(drawer().await?, named("Drawer Late Wash", "Drawer Late Wash"));
@@ -505,5 +505,71 @@ async fn a_drawer_takes_the_new_name_of_its_shop(app: Application) -> laravel::R
     luz.save_shop("shop-key-6", with(shop("Dusk Wash"), json!({ "shop": shop_id })))
         .await;
     assert_eq!(drawer().await?, named("Red box", "Tin can"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_shop_is_not_refused_over_a_place_that_it_does_not_use(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let only_a_drawer = with(shop("The Carinderia"), json!({ "box_at_home": false, "gcash": false }));
+    let shop_id = jen.save_shop("shop-key-1", only_a_drawer.clone()).await;
+    let bank = jen.place("10200").await?;
+    let places_before = places(&jen).await?;
+    // The box, which this shop does not have, shares the account of the bank.
+    point(&jen, "box_at_home", "10200").await?;
+    for (key, closes_at, is_active, currency, kind) in [
+        ("shop-key-2", "21:00", false, "PHP", "bank"),
+        ("shop-key-3", "21:30", true, "USD", "bank"),
+        ("shop-key-4", "22:00", true, "PHP", "cash"),
+    ] {
+        db::query!(
+            "UPDATE financial_accounts SET is_active = {is_active}, currency_code = {currency}, account_kind = {kind}
+             WHERE id = {bank}"
+        )
+        .update()
+        .await?;
+        let later = json!({ "shop": shop_id, "closes_at": closes_at });
+        jen.save_shop(key, with(only_a_drawer.clone(), later)).await;
+        let saved: Option<String> = db::query!("SELECT to_char(closes_at, 'HH24:MI') FROM shops WHERE id = {shop_id}")
+            .scalar()
+            .await?;
+        assert_eq!(saved.as_deref(), Some(closes_at));
+    }
+    assert_eq!(places(&jen).await?.len(), places_before.len());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_shop_asks_nobody_after_its_closer_is_removed(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let (ana, ben) = (jen.member("bookkeeper").await?, jen.member("viewer").await?);
+    let asks = |name: &str, user_id: String| with(shop(name), json!({ "who_closes": user_id }));
+    let hers = jen
+        .save_shop("shop-key-1", asks("The Carinderia", ana.id.to_string()))
+        .await;
+    let his = jen
+        .save_shop("shop-key-2", asks("Night Food", ben.id.to_string()))
+        .await;
+
+    let ana_id = ana.id as i64;
+    let member: Option<Uuid> = db::query!("SELECT id FROM workspace_members WHERE user_id = {ana_id}")
+        .scalar()
+        .await?;
+    app.delete(format!("/w/carinderia/members/{}", member.expect("a member")))
+        .acting_as(&jen.owner)
+        .await
+        .assert_ok();
+    let who_closes = async |shop_id: Uuid| -> laravel::Result<Option<i64>> {
+        let row: Option<(Option<i64>,)> = db::query!("SELECT asks_user_id FROM shops WHERE id = {shop_id}")
+            .select_one_as()
+            .await?;
+        Ok(row.expect("the shop").0)
+    };
+    assert_eq!(who_closes(hers).await?, None);
+    assert_eq!(who_closes(his).await?, Some(ben.id as i64));
+
+    let later = json!({ "shop": hers, "closes_at": "21:00" });
+    jen.save_shop("shop-key-3", with(shop("The Carinderia"), later)).await;
+    assert_eq!(who_closes(hers).await?, None);
     Ok(())
 }

@@ -89,8 +89,9 @@
 //! same moment see each other, and then the level-2 token of the place that it was paid from. A shop takes the token
 //! `shops` of the workspace there, then its own row when it is changed, then the level-2 tokens of all places of the
 //! workspace, then the level-5 workspace mutex, because it can make accounts, and then the row of its income account
-//! `FOR SHARE`, so that the account stays active until the save ends. No other writer takes the row of a
-//! shop or the `shops` token.
+//! `FOR SHARE`, so that the account stays active until the save ends. The
+//! removal of a member takes the `shops` token and then the rows of the shops that ask this person, after the member
+//! row. No other writer takes the row of a shop or the `shops` token.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
 //! right after the level-0 guard, before it looks for a read to reuse and inserts a new one. Three

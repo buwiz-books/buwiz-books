@@ -2,9 +2,11 @@
 
 use external_database::finish_once_waited_for;
 use external_database::raw_postgres::PgConnection;
+use laravel::db;
 use laravel::foundation::Application;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
+use laravel::testing::MakesHttpRequests;
 use serde_json::json;
 use shop::{Business, NOTHING, ONE_COST, shop, with};
 
@@ -146,6 +148,53 @@ async fn a_shop_is_not_saved_while_its_income_account_is_deactivated(_app: Appli
         assert_eq!(answer["answer"], "refused", "{answer}");
         assert!(answer["why"].as_str().unwrap().contains("is not active"), "{answer}");
         assert_eq!(jen.setup().await?, before);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_member_who_is_removed_during_a_save_of_the_shop_is_not_asked(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let ana = jen.member("bookkeeper").await?;
+        let ana_id = ana.id as i64;
+        let member: Option<Uuid> = db::query!("SELECT id FROM workspace_members WHERE user_id = {ana_id}")
+            .scalar()
+            .await?;
+        let member = format!("/w/{}/members/{}", jen.slug, member.expect("a member"));
+        let asks_her = json!({ "shop": shop_id, "who_closes": ana.id.to_string() });
+        let body = jen
+            .seen("shop.save", "shop-key-2", with(shop("The Carinderia"), asks_her))
+            .await;
+        third.batch(HOLD_RECEIPTS).await?;
+        let removal = async {
+            // The save holds the shop by now.
+            for _ in 0..1500 {
+                let waiting: Option<i64> = db::query!(
+                    "SELECT COUNT(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+                .scalar()
+                .await?;
+                if waiting == Some(1) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Ok::<_, laravel::Error>(jen.app.delete(member).acting_as(&jen.owner).await)
+        };
+        let (saved, removed, released) = tokio::join!(
+            jen.knock(&jen.owner, body),
+            removal,
+            finish_once_waited_for(&mut third, 2, ""),
+        );
+        released?;
+        assert_eq!(saved.json()["answer"], "done");
+        removed?.assert_status(200);
+        let still_asked: Option<i64> = db::query!("SELECT COUNT(*) FROM shops WHERE asks_user_id = {ana_id}")
+            .scalar()
+            .await?;
+        assert_eq!(still_asked, Some(0));
         Ok(())
     })
     .await

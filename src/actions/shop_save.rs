@@ -197,10 +197,21 @@ impl Work for ShopSave {
             CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
         }
 
-        assert_one_role_each(workspace_id, self.shop_id, self.has_drawer).await?;
+        self.assert_one_role_each(workspace_id).await?;
         // Decided: the bank, the box at home and GCash are shared by all shops of the business, and only a drawer belongs
         // to one shop. The price is that two shops with a box each see one sum for both.
-        let mut places = vec![mapped_place(workspace_id, "bank", "bank", &BANK).await?];
+        let mut places = Vec::new();
+        // Decided: a bank place that is missing is made here, so that a cost can be paid from it later. One that is there
+        // is not checked, because a shop does not use the bank itself. The price is that a closed bank place is noticed
+        // only when something is paid from it.
+        let bank = CategoryMappingService::find_account(workspace_id, BANK.source_key).await?;
+        let has_bank_place = match &bank {
+            Some(bank) => place_on(workspace_id, bank.id).await?.is_some(),
+            None => false,
+        };
+        if !has_bank_place {
+            places.push(mapped_place(workspace_id, "bank", "bank", &BANK).await?);
+        }
         let drawer_to_rename = match &old {
             Some(old) if old.name != self.name => own_drawer(workspace_id, self.shop_id)
                 .await?
@@ -335,41 +346,48 @@ async fn assert_usable(workspace_id: Uuid, place: &ShopPlace, account_kind: &str
     Ok(())
 }
 
-/// Decided: the drawer, the bank, the box at home and GCash each have an account of their own, so that what comes into
-/// one is never counted in another. A mapping of a box or of GCash counts also when this shop does not use it, because
-/// another shop may. The price is that a person changes the mapping first, and that nothing is saved until then.
-async fn assert_one_role_each(workspace_id: Uuid, shop_id: Option<Uuid>, has_drawer: bool) -> laravel::Result<()> {
-    let mut taken: Vec<(&str, Uuid)> = Vec::new();
-    if has_drawer {
-        let account_id = match own_drawer(workspace_id, shop_id).await? {
-            Some(own) => Some(own.account_id),
-            None => CategoryMappingService::find_account(workspace_id, CASH.source_key)
-                .await?
-                .map(|cash| cash.id),
-        };
-        taken.extend(account_id.map(|id| ("the drawer", id)));
-    }
-    for (role, wanted) in [
-        ("the bank", &BANK),
-        ("the box at home", &BOX_AT_HOME),
-        ("GCash", &GCASH),
-    ] {
-        let Some(account) = CategoryMappingService::find_account(workspace_id, wanted.source_key).await? else {
-            continue;
-        };
-        let is_a_drawer = place_on(workspace_id, account.id)
-            .await?
-            .is_some_and(|place| place.shop_id.is_some());
-        let other = taken.iter().find(|(_, id)| *id == account.id).map(|(role, _)| *role);
-        if let Some(other) = other.or(is_a_drawer.then_some("the drawer of a shop")) {
-            return Err(laravel::Error::msg(format!(
-                "The account '{} {}' is for both {other} and {role}. Give each its own account first.",
-                account.account_number, account.name
-            )));
+impl ShopSave {
+    /// Decided: the drawer, the bank, the box at home and GCash each have an account of their own, so that what comes
+    /// into one is never counted in another. The save is refused when this shop uses one of the two that share an
+    /// account, also when it does not use the other, because another shop may. The price is that a person changes the
+    /// mapping first, and that nothing is saved until then.
+    async fn assert_one_role_each(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        let mut others: Vec<(&str, Uuid, bool)> = Vec::new();
+        if self.has_drawer {
+            let account_id = match own_drawer(workspace_id, self.shop_id).await? {
+                Some(own) => Some(own.account_id),
+                None => CategoryMappingService::find_account(workspace_id, CASH.source_key)
+                    .await?
+                    .map(|cash| cash.id),
+            };
+            others.extend(account_id.map(|id| ("the drawer", id, true)));
         }
-        taken.push((role, account.id));
+        for (role, wanted, is_used) in [
+            ("the bank", &BANK, false),
+            ("the box at home", &BOX_AT_HOME, self.has_box),
+            ("GCash", &GCASH, self.has_gcash),
+        ] {
+            let Some(account) = CategoryMappingService::find_account(workspace_id, wanted.source_key).await? else {
+                continue;
+            };
+            let is_a_drawer = is_used
+                && place_on(workspace_id, account.id)
+                    .await?
+                    .is_some_and(|place| place.shop_id.is_some());
+            let other = others
+                .iter()
+                .find(|(_, id, other_is_used)| *id == account.id && (is_used || *other_is_used))
+                .map(|(role, ..)| *role);
+            if let Some(other) = other.or(is_a_drawer.then_some("the drawer of a shop")) {
+                return Err(laravel::Error::msg(format!(
+                    "The account '{} {}' is for both {other} and {role}. Give each its own account first.",
+                    account.account_number, account.name
+                )));
+            }
+            others.push((role, account.id, is_used));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn mapped_place(

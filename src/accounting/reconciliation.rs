@@ -459,7 +459,7 @@ impl FinancialAccountService {
             }
         }
 
-        if repointing {
+        if repointing || changing_currency {
             let in_use: Option<(bool, bool)> = db::query!(
                 "SELECT shop_id IS NOT NULL,
                         EXISTS (
@@ -471,18 +471,17 @@ impl FinancialAccountService {
             )
             .select_one_as()
             .await?;
-            match in_use {
-                Some((true, _)) => {
-                    return Err(laravel::Error::msg(
-                        "Cannot repoint financial account while it is the drawer of a shop",
-                    ));
-                }
-                Some((_, true)) => {
-                    return Err(laravel::Error::msg(
-                        "Cannot repoint financial account while the money of a shop is recorded on it",
-                    ));
-                }
-                _ => {}
+            let reason = match in_use {
+                Some((true, _)) => Some("it is the drawer of a shop"),
+                Some((_, true)) => Some("the money of a shop is recorded on it"),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                return Err(laravel::Error::msg(if repointing {
+                    format!("Cannot repoint financial account while {reason}")
+                } else {
+                    format!("Cannot change the currency of a financial account while {reason}")
+                }));
             }
         }
 
