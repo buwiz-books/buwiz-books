@@ -3006,15 +3006,8 @@ async fn every_list_checks_the_labels_of_the_sales_accounts_on_its_numbers(app: 
 async fn an_account_that_keeps_vat_exempt_sales_out_gets_no_label_sentence(app: Application) -> laravel::Result<()> {
     let slug = "delivery-label";
     let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
-    with_admin_context(async move || {
-        db::query!(
-            "UPDATE accounts SET name = 'Delivery Income', subtype = 'sales_revenue', vat_classification = 'vatable'
-             WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
-        )
-        .update()
-        .await
-    })
-    .await?;
+    use_exempt_number_for_delivery(slug).await?;
+    label_account(slug, "40300", Some("vatable"), None).await?;
     let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
     assert_eq!(
         preview["warnings"],
@@ -4026,14 +4019,14 @@ async fn an_account_that_stays_on_the_exempt_number_is_checked_like_ordinary_sal
     let keeps_label = "Delivery Income (40300) keeps its VAT label. Change it on the account if the business changed its VAT registration.";
     let keeps_code =
         "Delivery Income (40300) keeps the 3% tax code PT010. Remove it if the business is registered for VAT.";
-    // The cells of 40100 and 40200 for the VAT list. The table is in docs/buwiz-forms-export.md.
+    // The cells of 40100 and 40200 for the VAT list, and those of 40300 with a VAT-exempt label. The table is in docs/buwiz-forms-export.md.
     for (label, code, expected) in [
         (Some("vatable"), None, vec![stays]),
         (Some("vatable"), Some("PT010"), vec![stays, keeps_code]),
         (Some("zero_rated"), None, vec![stays, keeps_label]),
         (Some("zero_rated"), Some("PT010"), vec![stays, keeps_label, keeps_code]),
-        (Some("vat_exempt"), None, vec![stays, keeps_label]),
-        (Some("vat_exempt"), Some("PT010"), vec![stays, keeps_label, keeps_code]),
+        (Some("vat_exempt"), None, vec![stays]),
+        (Some("vat_exempt"), Some("PT010"), vec![stays, keeps_code]),
         (Some("non_vat"), None, vec![stays, keeps_label]),
         (Some("non_vat"), Some("PT010"), vec![stays, keeps_label, keeps_code]),
         (None, None, vec![stays]),
@@ -4174,5 +4167,75 @@ async fn an_account_of_two_sales_lines_is_checked_once(app: Application) -> lara
     .await?;
     let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
     assert_eq!(preview["warnings"], json!([]), "on another number");
+    Ok(())
+}
+
+#[laravel::test]
+async fn exempt_sales_with_another_name_keep_their_label(app: Application) -> laravel::Result<()> {
+    for (slug, label, is_exempt, category) in [
+        ("rice-all", Some("vat_exempt"), false, Some("exempt_sales")),
+        ("rice-category", None, false, Some("exempt_sales")),
+        ("rice-income", None, false, Some("exempt_income")),
+        ("rice-mark", None, true, None),
+        ("rice-label", Some("vat_exempt"), false, None),
+    ] {
+        let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
+        let rows = json!([
+            { "name": "Rice Sales", "account_number": "40300", "account_type": "revenue", "subtype": "sales_revenue" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET vat_classification = {label}, is_vat_exempt = {is_exempt},
+                        bir_income_category = {category}
+                 WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+        assert_eq!(
+            label_warnings(&preview, "40300"),
+            Vec::<&str>::new(),
+            "{slug}: {preview}"
+        );
+
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(
+            label_warnings(&preview, "40300"),
+            Vec::<&str>::new(),
+            "{slug}: {preview}"
+        );
+        assert!(
+            warns_about(
+                &preview,
+                "40300 Rice Sales stays as it is, so VAT-Exempt Sales is not added."
+            ),
+            "{slug}: {preview}"
+        );
+        let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+        assert!(
+            added.iter().all(|a| !a.contains("VAT-Exempt Sales")),
+            "{slug}: {added:?}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_mapped_exempt_sales_account_keeps_its_label_in_the_vat_list(app: Application) -> laravel::Result<()> {
+    let slug = "mapped-exempt";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let rows = json!([
+        { "name": "Rice Sales", "account_number": "40900", "account_type": "revenue", "subtype": "sales_revenue" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    remap(slug, "default_revenue", "40900").await?;
+    for (label, expected) in [("vat_exempt", vec![]), ("non_vat", vec!["Label"])] {
+        label_account(slug, "40900", Some(label), None).await?;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(label_warnings(&preview, "40900"), expected, "{label}: {preview}");
+    }
     Ok(())
 }

@@ -85,16 +85,20 @@ that number. It also looks at the account that a sales line uses on another numb
 
 Decided: the account of a sales line is checked wherever the line found it: on its number, by its name, through a category
 mapping or through a tax code, under any name. The sales labels and PT010 decide what the tax export sends, so the real
-sales account of the business must be checked. An account that two sales lines share is checked once, by its own number, or
-as exempt sales when it is the account of the line on 40300.
+sales account of the business must be checked. An account that two sales lines share is checked once.
 
 Decided: the VAT list gives **Label** when the label differs from the label of the line. A list without VAT (3%, 8%) gives
 it only for a label that a business without VAT cannot have: VATable or zero-rated. Exempt sales are right in a business
 without VAT, and advice to change that label would put the 3% tax on them.
 
-One exception: an account with another name that stays on 40300 in the VAT list holds ordinary sales. It gets the
-sentence that it stays, and then the cells of 40100 and 40200, not those of 40300. So a VATable label without PT010 adds
-nothing, and no sentence asks to make it VAT-exempt.
+**Exempt sales**: an account is exempt sales when one of these is true: its label is VAT-exempt, it has the VAT-exempt mark,
+its income category is Exempt Sales or Tax-Exempt Income, its subtype is Exempt Sales, or it has a name that a list gives to
+its line on 40300 (VAT-Exempt Sales, Tax-Exempt Sales).
+
+An account on 40100 or 40200 has the cells of its number. An account on 40300 or on any other number has the cells of 40300
+when it is exempt sales, and the cells of 40100 and 40200 when it is not. So a VAT-exempt label on it is right in every list,
+and no sentence asks to make ordinary sales VAT-exempt. An account with another name and subtype that stays on 40300 in the
+VAT list also gets the sentence that it stays.
 
 - **Label**: the account keeps its VAT label. Change it if the business changed its VAT registration.
 - **Add**: the account has no tax code. Add PT010 if the business pays the 3% percentage tax.
@@ -116,25 +120,19 @@ nothing, and no sentence asks to make it VAT-exempt.
 | None | no | - | - | Add | - | - | - |
 | None | yes | Remove | Remove | - | Remove | Remove | Remove |
 
-The cells of 40300 are for exempt sales: an account with the subtype Exempt Sales, or with a name that a list gives to its
-line on 40300 (VAT-Exempt Sales, Tax-Exempt Sales). Another account on 40300 gets **Add** and **Remove** in the 3% list as on
-40100 and 40200.
-
-For other accounts, the income category says whether an account holds sales that the 3% tax is on:
+For an account that is not exempt sales, the income category says whether an account holds sales that the 3% tax is on:
 
 | Income category | Sales that the 3% tax is on |
 |---|---|
 | Sales of Goods and Services, Gross Sales, Gross Receipts, Professional and Service Fees, Rental Income | yes |
 | no category | yes |
-| Exempt Sales, Tax-Exempt Income | no |
 | Income Under Final Tax (bank interest, dividends) | no |
 | Capital Gains | no |
 | Other Taxable Income (exchange gains) | no |
 | any other text, for example from an import | no |
 
-An account with the label VAT-exempt, the VAT-exempt mark, the subtype Exempt Sales or one of those names is never such
-sales, whatever its category. In the 3% list, an
-account that is not such sales never gets **Add**, whatever its label, and it gets **Remove** when it has PT010.
+Exempt sales are never such sales, whatever their category. In the 3% list, an account that is not such sales never gets
+**Add**, whatever its label, and it gets **Remove** when it has PT010.
 
 An account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels,
 so it gives none of these sentences.

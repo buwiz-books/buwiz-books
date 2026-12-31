@@ -488,8 +488,7 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 /// Input VAT, output VAT and VAT-exempt sales.
 const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", VAT_EXEMPT_SALES_NUMBER];
 const VAT_EXEMPT_SALES_NUMBER: &str = "40300";
-const SERVICE_REVENUE_NUMBER: &str = "40200";
-const SALES_NUMBERS: [&str; 3] = ["40100", SERVICE_REVENUE_NUMBER, VAT_EXEMPT_SALES_NUMBER];
+const SALES_NUMBERS: [&str; 3] = ["40100", "40200", VAT_EXEMPT_SALES_NUMBER];
 /// Expanded withholding tax and percentage tax.
 const TAX_PAYABLE_NUMBERS: [&str; 2] = ["21200", "21300"];
 const CWT_ACCOUNT_NUMBER: &str = "12100";
@@ -1109,27 +1108,43 @@ impl IncomeCategory {
     }
 }
 
+/// Whether the account is the one of the line on 40300, by its subtype or by a name that a list gives that line.
+fn is_of_exempt_sales_line(account: &ExistingAccountRow) -> bool {
+    normalize_subtype(account.subtype.as_deref()).as_deref() == Some("exempt_sales")
+        || is_named_by_a_template(&account.name, VAT_EXEMPT_SALES_NUMBER)
+}
+
+/// The definition is in `docs/buwiz-forms-export.md`, under "What the preview says about the labels of an account". The
+/// general list gives its exempt sales no label and no category, so the subtype and the name count too.
+fn is_exempt_sales(account: &ExistingAccountRow) -> bool {
+    let category = account.bir_income_category.as_deref().map_or("", str::trim);
+    account.is_vat_exempt
+        || account.vat_classification.as_deref() == Some("vat_exempt")
+        || matches!(
+            IncomeCategory::from_label(category),
+            Some(IncomeCategory::ExemptSales | IncomeCategory::ExemptIncome)
+        )
+        || is_of_exempt_sales_line(account)
+}
+
 /// Whether the account holds sales that the 3% percentage tax is on when the business is not registered for VAT: a
-/// revenue account that is not VAT-exempt, with an ordinary sales or service category or with none. The general list
-/// gives its exempt sales no label and no category, so the subtype and the name count too. An import can bring a
-/// category that is not in the list, and that one does not count.
+/// revenue account that is not exempt sales, with an ordinary sales or service category or with none. An import can
+/// bring a category that is not in the list, and that one does not count.
 fn takes_percentage_tax(account: &ExistingAccountRow) -> bool {
     let category = account.bir_income_category.as_deref().map_or("", str::trim);
     account.account_type == "revenue"
-        && !account.is_vat_exempt
-        && account.vat_classification.as_deref() != Some("vat_exempt")
-        && normalize_subtype(account.subtype.as_deref()).as_deref() != Some("exempt_sales")
-        && !is_named_by_a_template(&account.name, VAT_EXEMPT_SALES_NUMBER)
+        && !is_exempt_sales(account)
         && (category.is_empty() || IncomeCategory::from_label(category).is_some_and(|c| c.is_ordinary_sales()))
 }
 
 /// The sentences about the VAT label and the tax code of a sales account. `docs/buwiz-forms-export.md` has them as a
 /// table, under "What the preview says about the labels of an account".
-fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow) -> Vec<String> {
-    let is_exempt_number = number == VAT_EXEMPT_SALES_NUMBER;
+fn label_sentences(preset: CoaPreset, account: &ExistingAccountRow) -> Vec<String> {
+    let is_on_ordinary_line =
+        SALES_NUMBERS.contains(&account.account_number.as_str()) && account.account_number != VAT_EXEMPT_SALES_NUMBER;
     let list_labels: &[&str] = match preset {
         CoaPreset::GeneralSmallBusiness => return Vec::new(),
-        CoaPreset::PhilippinesSmb if is_exempt_number => &["vat_exempt"],
+        CoaPreset::PhilippinesSmb if !is_on_ordinary_line && is_exempt_sales(account) => &["vat_exempt"],
         CoaPreset::PhilippinesSmb => &["vatable"],
         // Exempt sales are right in a business without VAT, on every number.
         CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => &["vat_exempt", "non_vat"],
@@ -1243,10 +1258,7 @@ fn collect_links(
 
 /// Whether the VAT list leaves the account on the number of VAT-exempt sales as it is and adds no second one.
 fn keeps_exempt_sales_out(preset: CoaPreset, account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
-    preset == CoaPreset::PhilippinesSmb
-        && spec.number == VAT_EXEMPT_SALES_NUMBER
-        && normalize_subtype(account.subtype.as_deref()).as_deref() != Some(spec.subtype)
-        && !is_named_by_a_template(&account.name, spec.number)
+    preset == CoaPreset::PhilippinesSmb && spec.number == VAT_EXEMPT_SALES_NUMBER && !is_of_exempt_sales_line(account)
 }
 
 #[derive(Default)]
@@ -1720,14 +1732,7 @@ async fn build_preset_plan(
             }
         }
     }
-    let is_exempt_sales_account = |account: &ExistingAccountRow| {
-        matches!(
-            resolved_spec_accounts.get(VAT_EXEMPT_SALES_NUMBER),
-            Some(PlannedAccountTarget::Existing(id)) if *id == account.id
-        )
-    };
     for number in SALES_NUMBERS {
-        let line = specs.iter().find(|s| s.number == number);
         let on_number = by_number
             .get(number)
             .copied()
@@ -1736,15 +1741,11 @@ async fn build_preset_plan(
             Some(PlannedAccountTarget::Existing(id)) => existing_accounts
                 .iter()
                 .find(|a| a.id == *id)
-                .filter(|a| !SALES_NUMBERS.contains(&a.account_number.as_str()))
-                .filter(|a| number == VAT_EXEMPT_SALES_NUMBER || !is_exempt_sales_account(a)),
+                .filter(|a| !SALES_NUMBERS.contains(&a.account_number.as_str())),
             _ => None,
         };
         for account in on_number.into_iter().chain(on_another_number) {
-            // An account that stays in the place of VAT-exempt sales holds ordinary sales.
-            let stays = line.is_some_and(|line| keeps_exempt_sales_out(preset, account, line));
-            let number = if stays { SERVICE_REVENUE_NUMBER } else { number };
-            for sentence in label_sentences(preset, number, account) {
+            for sentence in label_sentences(preset, account) {
                 if !warnings.contains(&sentence) {
                     warnings.push(sentence);
                 }
