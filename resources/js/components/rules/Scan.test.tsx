@@ -46,6 +46,7 @@ it('shows every answer of the AI in the size of the text around it', async () =>
         [{ error: 'turned_off' }, 'AI notes are turned off for this workspace.'],
         [{ error: 'unconfigured' }, 'Ask an admin to set a default text model in AI settings.'],
         [{ error: 'daily_limit' }, 'The AI is back tomorrow. The rule result above still applies.'],
+        [{ error: 'server_limit' }, 'The AI on this server has used its money for today.'],
         [{ error: 'over_daily_limit' }, 'This is more than the AI may cost in one day here.'],
         [{ error: 'rate_limited' }, 'AI explanation unavailable (rate limited).'],
         [{ note, model: 'writer' }, 'No rule names this seller.'],

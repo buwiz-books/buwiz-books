@@ -179,6 +179,20 @@ impl Shop {
         .await
     }
 
+    async fn limit_month(self, usd: &str, requests: Option<i32>) -> laravel::Result<()> {
+        let (ws_id, usd) = (self.ws_id, usd.to_string());
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE workspaces SET ai_monthly_budget_usd = {usd}::numeric, ai_monthly_request_cap = {requests}
+                 WHERE id = {ws_id}"
+            )
+            .update()
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Replaces every call so far with one that cost `usd`, `seconds` after midnight in Manila.
     async fn has_used(self, usd: &str, seconds: i32) -> laravel::Result<()> {
         let (ws_id, usd) = (self.ws_id, usd.to_string());
@@ -291,12 +305,12 @@ async fn saving_app(server_limit: &str) -> laravel::Result<Application> {
 }
 
 /// Opens `count` businesses, reserves ten calls at the same moment, spread over them, and returns how many
-/// were taken and how many have to wait for them.
+/// were taken and why the others were refused.
 async fn ten_calls_at_once(
     count: usize,
     daily_limit: &'static str,
     server_limit: &str,
-) -> laravel::Result<(usize, usize)> {
+) -> laravel::Result<(usize, Vec<AiError>)> {
     let app = saving_app(server_limit).await?;
     let opener = app.clone();
     let name = format!("rush-{}", str::uuid().simple());
@@ -350,15 +364,16 @@ async fn ten_calls_at_once(
     })
     .await?;
 
-    let (mut taken, mut busy) = (0, 0);
+    let mut taken = 0;
+    let mut refused = Vec::new();
     for outcome in outcomes {
         match outcome? {
             usage::ReservationOutcome::Reserved { .. } => taken += 1,
-            usage::ReservationOutcome::Busy => busy += 1,
-            other => panic!("neither taken nor busy: {other:?}"),
+            usage::ReservationOutcome::Rejected(error) => refused.push(error),
+            other => panic!("neither taken nor refused: {other:?}"),
         }
     }
-    Ok((taken, busy))
+    Ok((taken, refused))
 }
 
 #[laravel::test]
@@ -647,20 +662,18 @@ async fn open_calls(shop: Shop, count: usize) -> laravel::Result<Vec<Uuid>> {
 }
 
 #[laravel::test]
-async fn a_call_waits_for_the_money_that_open_calls_hold(app: Application) -> laravel::Result<()> {
+async fn the_money_that_open_calls_hold_counts_as_used(app: Application) -> laravel::Result<()> {
     let shop = Shop::open(&app, &make_user("day-held").await?, "day-held").await?;
     shop.limit("0.01").await?;
     let open = open_calls(shop, 3).await?;
     let http = client::fake().prevent_stray_requests();
-    assert_eq!(shop.reserve().await?, usage::ReservationOutcome::Busy);
-    assert_eq!(shop.ask().await?, Err(AiError::Timeout));
+    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
     http.assert_nothing_sent();
-    assert_eq!(shop.calls().await?.len(), 3);
 
-    // The first request of a call fits, and the second one has to wait.
+    // The first request of a call fits, and the second one does not.
     finish(shop, open[0]).await?;
     let http = client::fake().with("api.openai.com/*", 500).prevent_stray_requests();
-    assert_eq!(shop.ask().await?, Err(AiError::Timeout));
+    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
     http.assert_sent_count(1);
 
     finish(shop, open[1]).await?;
@@ -674,22 +687,74 @@ async fn a_call_waits_for_the_money_that_open_calls_hold(app: Application) -> la
 }
 
 #[laravel::test(app = two_call_server)]
-async fn a_call_waits_for_the_money_that_open_calls_of_others_hold(app: Application) -> laravel::Result<()> {
+async fn the_money_that_open_calls_of_others_hold_counts_as_used(app: Application) -> laravel::Result<()> {
     let owner = make_user("day-held-server").await?;
     let first = Shop::open(&app, &owner, "day-held-one").await?;
     let second = Shop::open(&app, &owner, "day-held-two").await?;
     let open = open_calls(first, 2).await?;
-    assert_eq!(second.reserve().await?, usage::ReservationOutcome::Busy);
-    assert!(second.calls().await?.is_empty());
+    let http = client::fake().prevent_stray_requests();
+    let refused = second.ask().await?.unwrap_err();
+    assert_eq!(refused, AiError::ServerLimit);
+    assert_eq!(
+        refused.to_string(),
+        "The AI on this server has used its money for today. You can type the numbers in the boxes. Try again later"
+    );
+    http.assert_nothing_sent();
 
     finish(first, open[0]).await?;
-    let http = client::fake().with("api.openai.com/*", 500).prevent_stray_requests();
-    assert_eq!(second.ask().await?, Err(AiError::Timeout));
-    http.assert_sent_count(1);
-
-    finish(first, open[1]).await?;
     let outcome = second.reserve().await?;
     assert!(is_taken(&outcome), "{outcome:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_free_model_answers_when_the_budget_of_the_month_is_used_up(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("month-chain").await?, "month-chain").await?;
+    let (ws_id, free) = (shop.ws_id, shop.add_model("gpt-4.1-nano", "0").await?);
+    shop.limit_month("0.5", None).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd)
+             VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', 0.5)"
+        )
+        .insert()
+        .await
+    })
+    .await?;
+    let mut reply = openai_reply();
+    reply["choices"][0]["message"]["content"] = json!("{}");
+    let request = question().schema("answer", json!({ "type": "object" }));
+    let bounded = async || {
+        let answer = Ai::for_workspace(shop.ws_id, None)
+            .json_strict_bounded::<Value>(CHAT, &request, &RequestBudget::new(3, Duration::from_secs(20)))
+            .await?;
+        Ok::<_, laravel::Error>(answer.map(|outcome| outcome.value))
+    };
+    let http = client::fake().with("api.openai.com/*", reply).prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Ok("{}".to_string()));
+    assert_eq!(bounded().await?, Ok(json!({})));
+    http.assert_sent_count(2);
+    assert_eq!(shop.answered_by().await?, ["gpt-4.1-nano", "gpt-4.1-nano"]);
+
+    // The cap on requests stops the free model too, and no second model is asked.
+    let http = client::fake().prevent_stray_requests();
+    shop.limit_month("0.5", Some(0)).await?;
+    let before = shop.calls().await?.len();
+    assert_eq!(shop.ask().await?, Err(AiError::RequestCap));
+    assert_eq!(bounded().await?, Err(AiError::RequestCap));
+    assert_eq!(shop.calls().await?.len(), before + 2);
+
+    // No model of the chain fits.
+    shop.limit_month("0.5", None).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET output_price_per_mtok = 1 WHERE id = {free}")
+            .update()
+            .await
+    })
+    .await?;
+    assert_eq!(shop.ask().await?, Err(AiError::Budget));
+    assert_eq!(bounded().await?, Err(AiError::Budget));
+    http.assert_nothing_sent();
     Ok(())
 }
 
@@ -775,7 +840,7 @@ async fn a_business_uses_at_most_two_days_in_one_day_of_the_server(app: Applicat
     assert_eq!(shop.used_today().await?, "0.002548");
 
     // Its own day has room, but the day of the server would pass 2.00.
-    shop.used_at("0.999", 0).await?;
+    shop.used_at("0.996", 0).await?;
     assert_eq!(shop.used_today().await?, "0.002548");
     assert_eq!(
         shop.reserve().await?,
@@ -1088,7 +1153,10 @@ async fn all_businesses_share_the_limit_of_the_server(app: Application) -> larav
 
 #[laravel::test]
 async fn ten_calls_at_once_do_not_pass_the_limit(_app: Application) -> laravel::Result<()> {
-    assert_eq!(ten_calls_at_once(1, "0.01", "5").await?, (3, 7));
+    assert_eq!(
+        ten_calls_at_once(1, "0.01", "5").await?,
+        (3, vec![AiError::DailyLimit; 7])
+    );
     Ok(())
 }
 
@@ -1096,7 +1164,10 @@ async fn ten_calls_at_once_do_not_pass_the_limit(_app: Application) -> laravel::
 async fn ten_calls_of_five_businesses_at_once_do_not_pass_the_limit_of_the_server(
     _app: Application,
 ) -> laravel::Result<()> {
-    assert_eq!(ten_calls_at_once(5, "1.00", "0.01").await?, (3, 7));
+    assert_eq!(
+        ten_calls_at_once(5, "1.00", "0.01").await?,
+        (3, vec![AiError::ServerLimit; 7])
+    );
     Ok(())
 }
 

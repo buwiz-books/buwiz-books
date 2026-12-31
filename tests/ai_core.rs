@@ -602,7 +602,7 @@ async fn an_invalid_reply_is_repaired_once_before_falling_back(app: Application)
     let result = Ai::for_workspace(ws_id, None)
         .json::<Suggestion>(CATEGORIZE, &suggestion_request())
         .await?;
-    assert_eq!(result.unwrap_err(), AiError::Budget);
+    assert_eq!(result.unwrap_err(), AiError::RequestCap);
     capped.assert_sent_count(1);
     Ok(())
 }
@@ -640,7 +640,7 @@ async fn nothing_is_sent_without_a_model_budget_or_a_safe_url(app: Application) 
     })
     .await?;
     let result = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
-    assert_eq!(result.unwrap_err(), AiError::Budget);
+    assert_eq!(result.unwrap_err(), AiError::RequestCap);
 
     http.assert_nothing_sent();
     Ok(())
@@ -1853,12 +1853,12 @@ async fn a_call_has_one_row_with_all_its_tries_and_stops_at_the_request_cap(app:
     let http = client::fake().with("api.openai.com/*", 503).prevent_stray_requests();
     assert_eq!(ask().await?.unwrap_err(), AiError::Provider(503));
     http.assert_sent_count(2);
-    assert_eq!(ask().await?.unwrap_err(), AiError::Budget);
+    assert_eq!(ask().await?.unwrap_err(), AiError::RequestCap);
     http.assert_sent_count(2);
 
     set_limits(ws_id, None, Some(8)).await?;
     let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
-    assert_eq!(ask().await?.unwrap_err(), AiError::Budget);
+    assert_eq!(ask().await?.unwrap_err(), AiError::RequestCap);
     http.assert_sent_count(1);
     assert_eq!(
         tries(ws_id).await?[2..],

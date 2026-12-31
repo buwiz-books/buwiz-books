@@ -173,11 +173,15 @@ struct CandidateRow {
     priced: bool,
 }
 
-/// The models of a chain that were not asked, because a limit for one day has no room for their estimate.
+// Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the
+// month) is skipped and the next model is asked. The refusal is the answer only when no model could be asked, so a
+// cheaper or free model still helps. The price: the answer can come from a model lower in the list. The monthly cap
+// on requests counts requests, not money, and stops at once.
+/// The models of a chain that were not asked, because a money limit has no room for their estimate.
 #[derive(Default)]
 struct Skipped {
     limit: Option<AiError>,
-    /// Whether the day had room for one of the models.
+    /// Whether one of the models could be asked.
     fits: bool,
 }
 
@@ -273,6 +277,7 @@ pub struct Ai {
     deadline: Option<Instant>,
     first_model: Option<String>,
     day_limit: OnceLock<AiError>,
+    cut_off_model: OnceLock<String>,
 }
 
 impl Ai {
@@ -283,20 +288,26 @@ impl Ai {
             deadline: None,
             first_model: None,
             day_limit: OnceLock::new(),
+            cut_off_model: OnceLock::new(),
         }
     }
 
     /// Asks the model with this label before the others of a chain that has it, and none of the others when a
-    /// limit for one day has no room for it.
+    /// money limit refuses it.
     pub fn staying_with(mut self, model_label: Option<String>) -> Self {
         self.first_model = model_label;
         self
     }
 
-    /// The limit for one day that first refused a request of `json`, `text` or `complete`, also when the answer
-    /// was another error or came from another model.
+    /// The used-up day that refused a model of `json`, `text` or `complete` before any model was asked, or that
+    /// refused to send a request again. The next day has room for it.
     pub fn day_limit(&self) -> Option<&AiError> {
         self.day_limit.get()
+    }
+
+    /// The first model of `json`, `text` or `complete` whose reply was cut off.
+    pub fn cut_off_model(&self) -> Option<&str> {
+        self.cut_off_model.get().map(String::as_str)
     }
 
     fn stays_with(&self, candidate: &CandidateRow) -> bool {
@@ -432,7 +443,7 @@ impl Ai {
                         }
                         break;
                     }
-                    Err(error) if error.is_day_limit() => {
+                    Err(error) if error.is_money_limit() => {
                         skipped.add(error);
                         break;
                     }
@@ -581,7 +592,7 @@ impl Ai {
             };
             let mut attempt_request = request.clone();
             let mut cut_off = false;
-            for _ in 0..2 {
+            for attempt in 0..2 {
                 if self.out_of_time() {
                     return Ok(Err(AiError::Timeout));
                 }
@@ -600,12 +611,19 @@ impl Ai {
                         slot
                     }
                     Ok(None) => break,
-                    Err(error) if error.is_day_limit() => {
-                        self.day_limit.get_or_init(|| error.clone());
-                        skipped.add(error);
-                        if self.stays_with(candidate) {
-                            return Ok(Err(skipped.or(last_error)));
+                    // Decided: a page whose reply was cut off gets one larger request if the money allows it. If a
+                    // money limit refuses that request, the page counts as cut off and the read goes on with its
+                    // other pages. It is not kept for the next day, because the same page would be sent, paid for
+                    // and cut off again. The price: a person types the numbers of that page.
+                    Err(error) if error.is_money_limit() && attempt > 0 => break,
+                    Err(error) if error.is_money_limit() => {
+                        if !skipped.fits && matches!(error, AiError::DailyLimit | AiError::ServerLimit) {
+                            self.day_limit.get_or_init(|| error.clone());
                         }
+                        if self.stays_with(candidate) {
+                            return Ok(Err(error));
+                        }
+                        skipped.add(error);
                         break;
                     }
                     Err(error) => return Ok(Err(error)),
@@ -638,6 +656,9 @@ impl Ai {
                             .await?;
                         last_error = error;
                         cut_off = reply.truncated;
+                        if cut_off {
+                            self.cut_off_model.get_or_init(|| candidate.label());
+                        }
                         match candidate.second_request(request, reply) {
                             Some(second) => attempt_request = second,
                             None => break,
@@ -651,7 +672,7 @@ impl Ai {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
                         let mut falls_back = error.falls_back();
-                        if error.is_day_limit() {
+                        if error.is_day_limit() && !cut_off {
                             self.day_limit.get_or_init(|| error.clone());
                             falls_back = !self.stays_with(candidate);
                         }
@@ -709,7 +730,7 @@ impl Ai {
                     slot
                 }
                 Ok(None) => continue,
-                Err(error) if error.is_day_limit() => {
+                Err(error) if error.is_money_limit() => {
                     skipped.add(error);
                     continue;
                 }

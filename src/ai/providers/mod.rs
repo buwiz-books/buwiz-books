@@ -455,7 +455,7 @@ pub(crate) async fn send(
         None => request,
     };
     if !target.attempts.may_send() {
-        return Err(AiError::Budget);
+        return Err(AiError::RequestCap);
     }
     // Bounded retries belong to the gateway, which reserves a call for each send.
     let (max_attempts, timeout, limit) = if let Some(budget) = target.budget {

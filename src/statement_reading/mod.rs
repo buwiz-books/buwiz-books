@@ -415,8 +415,9 @@ impl StatementReading {
     /// Gives a new read the pages that earlier reads of the same file finished before a limit for one day
     /// stopped them, so the new read goes on from the first page that nobody has read. A forced read goes on only
     /// from reads that started after the last finished one: somebody wants that result read again.
-    /// An import needs all pages from one model, so the pages are those of the first of `models`, the chain of the
-    /// new read, that has finished any. The new read asks that model first.
+    /// An import needs all pages from one model, so the pages are those of the model of `models`, the chain of the
+    /// new read, that finished pages last. The new read asks that model first. A page whose reply that model cut
+    /// off stays failed: it would be paid for and cut off again.
     async fn copy_paid_pages(
         workspace_id: Uuid,
         extraction_id: Uuid,
@@ -427,8 +428,8 @@ impl StatementReading {
         let prompt_version = PROMPT_VERSION;
         let (day_limits, models) = (Json(AiError::DAY_LIMITS), Json(models));
         db::query!(
-            "WITH finished_pages AS (
-                 SELECT earlier.page_index, earlier.result, earlier.model, stopped.created_at AS started_at
+            "WITH earlier_pages AS (
+                 SELECT earlier.page_index, earlier.status, earlier.result, earlier.model, stopped.created_at AS started_at
                  FROM statement_extraction_pages earlier
                  INNER JOIN statement_extractions stopped
                      ON stopped.workspace_id = earlier.workspace_id AND stopped.id = earlier.extraction_id
@@ -436,7 +437,7 @@ impl StatementReading {
                    AND stopped.prompt_version = {prompt_version}
                    AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
                    AND stopped.expires_at > now()
-                   AND earlier.status = 'completed'
+                   AND (earlier.status = 'completed' OR (earlier.status = 'failed' AND earlier.model IS NOT NULL))
                    AND NOT ({force_re_read} AND EXISTS (
                        SELECT 1 FROM statement_extractions finished
                        WHERE finished.workspace_id = {workspace_id} AND finished.file_sha256 = {file_sha256}
@@ -446,17 +447,18 @@ impl StatementReading {
              ), chosen AS (
                  SELECT chain.model
                  FROM jsonb_array_elements_text({models}::jsonb) WITH ORDINALITY AS chain (model, place)
-                 WHERE chain.model IN (SELECT model FROM finished_pages)
-                 ORDER BY chain.place
+                 LEFT JOIN earlier_pages ON earlier_pages.model = chain.model AND earlier_pages.status = 'completed'
+                 GROUP BY chain.model, chain.place
+                 ORDER BY max(earlier_pages.started_at) DESC NULLS LAST, chain.place
                  LIMIT 1
              )
              UPDATE statement_extraction_pages page
-             SET status = 'completed', result = paid.result, model = paid.model, updated_at = now()
+             SET status = paid.status, result = paid.result, model = paid.model, updated_at = now()
              FROM (
-                 SELECT DISTINCT ON (finished_pages.page_index) finished_pages.*
-                 FROM finished_pages
-                 INNER JOIN chosen ON chosen.model = finished_pages.model
-                 ORDER BY finished_pages.page_index, finished_pages.started_at DESC
+                 SELECT DISTINCT ON (earlier_pages.page_index) earlier_pages.*
+                 FROM earlier_pages
+                 INNER JOIN chosen ON chosen.model = earlier_pages.model
+                 ORDER BY earlier_pages.page_index, earlier_pages.status, earlier_pages.started_at DESC
              ) paid
              WHERE page.workspace_id = {workspace_id} AND page.extraction_id = {extraction_id}
                AND page.page_index = paid.page_index"
@@ -547,10 +549,16 @@ impl StatementReading {
         let mut day_limit: Option<AiError> = None;
 
         let already_rejected = first_page_rejected(&pages);
-        for page in pages
-            .iter_mut()
-            .filter(|page| !already_rejected && page.status == "pending")
-        {
+        // Whether the next answer replaces the pages that another model finished.
+        let mut starts_again = false;
+        let mut started_again = false;
+        let mut next = 0;
+        while !already_rejected && next < pages.len() {
+            let page = &mut pages[next];
+            next += 1;
+            if page.status != "pending" {
+                continue;
+            }
             let image = NormalizedImage {
                 png: page.png.clone().unwrap_or_default(),
                 width: page.width as u32,
@@ -561,6 +569,9 @@ impl StatementReading {
             let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).staying_with(model_so_far.clone());
             match ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await? {
                 Ok(outcome) => {
+                    if std::mem::take(&mut starts_again) {
+                        Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
+                    }
                     let outcome_model = outcome.model_label;
                     let not_statement = !outcome.value.is_statement;
                     Self::store_page(
@@ -583,14 +594,36 @@ impl StatementReading {
                 Err(error) if retryable_provider_error(&error) => {
                     return Err(laravel::Error::new(500, TransientProviderError(error)));
                 }
+                // Decided: a statement read stays with the model of its finished pages while that model only has to
+                // wait for the next day, because an import needs all pages from one model. When one request is more
+                // than a whole day, or the budget of the month is used up, waiting for the next day does not help,
+                // so the read starts again from the first page with the next model that fits. The price: the
+                // finished pages are read and paid for again.
+                Err(AiError::OverDailyLimit | AiError::OverServerLimit | AiError::Budget)
+                    if model_so_far.is_some() && !started_again =>
+                {
+                    model_so_far = None;
+                    starts_again = true;
+                    started_again = true;
+                    next = 0;
+                    for page in &mut pages {
+                        page.status = "pending".to_string();
+                        page.result = None;
+                        page.model = None;
+                    }
+                }
                 // The page stays unread. A read that starts later takes over the finished pages and reads this one.
-                Err(_) if let Some(limit) = ai.day_limit() => {
-                    day_limit.get_or_insert_with(|| limit.clone());
+                Err(error) if error.is_day_limit() || ai.day_limit().is_some() => {
+                    day_limit.get_or_insert_with(|| ai.day_limit().cloned().unwrap_or(error));
+                    if starts_again {
+                        break;
+                    }
                 }
                 Err(
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff
                     | AiError::Budget
+                    | AiError::RequestCap
                     | AiError::NoPrice
                     | AiError::Auth
                     | AiError::KeyUnreadable),
@@ -603,7 +636,11 @@ impl StatementReading {
                     return Ok(failed);
                 }
                 Err(error) => {
-                    Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, None).await?;
+                    if std::mem::take(&mut starts_again) {
+                        Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
+                    }
+                    let cut_off_by = ai.cut_off_model().filter(|_| error == AiError::Truncated);
+                    Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, cut_off_by).await?;
                     page.status = format!("failed:{}", error.class());
                 }
             }
@@ -866,6 +903,31 @@ impl StatementReading {
         .await
     }
 
+    /// Puts unread pages with the same pictures in the place of the pages of a read. The model of a saved page never
+    /// changes, so the pages are new ones.
+    async fn replace_with_unread_pages(workspace_id: Uuid, extraction_id: Uuid) -> laravel::Result<()> {
+        with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
+            let pages: Vec<PageRow> = db::query!(
+                "DELETE FROM statement_extraction_pages
+                 WHERE workspace_id = {workspace_id} AND extraction_id = {extraction_id}
+                 RETURNING page_index, png, width, height, status, result, model"
+            )
+            .select_as()
+            .await?;
+            for page in pages {
+                let picture = NormalizedImage {
+                    png: page.png.unwrap_or_default(),
+                    width: page.width as u32,
+                    height: page.height as u32,
+                };
+                Self::insert_page(workspace_id, extraction_id, page.page_index, picture, "pending").await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// The model of a failed page is the one that cut off its reply.
     async fn store_page(
         workspace_id: Uuid,
         extraction_id: Uuid,

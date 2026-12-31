@@ -571,7 +571,7 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
         match error {
             AiError::Unconfigured(_) => "ai_unconfigured",
             AiError::TurnedOff => "ai_turned_off",
-            AiError::Budget => "budget_exhausted",
+            AiError::Budget | AiError::RequestCap => "budget_exhausted",
             AiError::DailyLimit => "ai_daily_limit",
             AiError::ServerLimit => "ai_server_limit",
             AiError::OverDailyLimit => "ai_over_daily_limit",
@@ -673,7 +673,7 @@ pub async fn classify_bank_import_rows(
             }
             Ok(Err(native_error)) => {
                 decision_path.record(Some(&native_error));
-                if matches!(native_error, AiError::Budget | AiError::TurnedOff) {
+                if matches!(native_error, AiError::RequestCap | AiError::TurnedOff) {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));
                     }
@@ -708,7 +708,7 @@ pub async fn classify_bank_import_rows(
                     }
                     Ok(Err(structured_error)) => {
                         structured_path.record(Some(&structured_error));
-                        let error = if structured_error.is_day_limit()
+                        let error = if structured_error.is_money_limit()
                             || matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported)
                         {
                             structured_error

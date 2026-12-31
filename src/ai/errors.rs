@@ -28,9 +28,15 @@ pub enum AiError {
     Unsupported,
     #[error("This workspace has used its AI budget for the month")]
     Budget,
+    /// The monthly cap on requests, which counts for free models too.
+    #[error("This workspace has used its AI budget for the month")]
+    RequestCap,
     #[error("The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow")]
     DailyLimit,
-    #[error("The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow")]
+    /// The day of the server ends at midnight UTC, so the text does not name tomorrow.
+    #[error(
+        "The AI on this server has used its money for today. You can type the numbers in the boxes. Try again later"
+    )]
     ServerLimit,
     #[error(
         "This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes"
@@ -65,7 +71,7 @@ impl AiError {
             Self::Truncated => "truncated",
             Self::Refused => "refused",
             Self::Unsupported => "unsupported",
-            Self::Budget => "budget",
+            Self::Budget | Self::RequestCap => "budget",
             Self::DailyLimit => "daily_limit",
             Self::ServerLimit => "server_limit",
             Self::OverDailyLimit => "over_daily_limit",
@@ -83,12 +89,16 @@ impl AiError {
         Self::DAY_LIMITS.contains(&self.class())
     }
 
-    /// Whether the next model in the fallback chain is worth trying. After a limit for one day, a cheaper one
-    /// may still fit.
+    /// Whether a limit on money refused the call. A cheaper model may still fit.
+    pub fn is_money_limit(&self) -> bool {
+        self.is_day_limit() || *self == Self::Budget
+    }
+
+    /// Whether the next model in the fallback chain is worth trying.
     pub fn falls_back(&self) -> bool {
         !matches!(
             self,
-            Self::Unconfigured(_) | Self::TurnedOff | Self::Budget | Self::NoPrice | Self::InTransaction
+            Self::Unconfigured(_) | Self::TurnedOff | Self::RequestCap | Self::NoPrice | Self::InTransaction
         )
     }
 

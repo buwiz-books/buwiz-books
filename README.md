@@ -213,7 +213,7 @@ These switches are optional. Leave them out for step 1 of the [plan](docs/plans/
 | Switch | What it does | In step 1, on a live server |
 | --- | --- | --- |
 | `BOOKS_SIGN_UP` | `open` lets anyone create an account and workspaces | Only invited people can create an account |
-| `BOOKS_AI_SERVER_DAILY_LIMIT_USD` | The most that the AI may cost all workspaces together in one day, which starts at midnight UTC. Each workspace also has its own daily limit in the AI settings, which starts at 1.00. The lowest limit holds. A model whose estimate does not fit is skipped and the next model of the job is asked, so a model with prices of 0 still answers | `5` |
+| `BOOKS_AI_SERVER_DAILY_LIMIT_USD` | The most that the AI may cost all workspaces together in one day, which starts at midnight UTC. Each workspace also has its own daily limit in the AI settings, which starts at 1.00. The lowest limit holds | `5` |
 | `BOOKS_AI_BUSINESS_DAILY_MAX_USD` | The most that the AI may cost one workspace in one day, whatever its admins type in the AI settings. The day starts at midnight in the time zone of the workspace. In one UTC day a workspace reserves at most twice this amount, and it counts for the limit of the server with at most twice this amount | `1.00` |
 | `BOOKS_ASSISTANT_CHAT` | `true` opens the chat, `false` closes it: its messages, threads, runs, memories, reports, name search and draft entries. The items to review on the overview and the approval of a bank match work either way. It is open on a local machine | Closed |
 | `BOOKS_ASSISTANT_PLANNING` | `false` stops the AI from working out typed questions in the chat | On, but the chat is closed |
@@ -221,7 +221,14 @@ These switches are optional. Leave them out for step 1 of the [plan](docs/plans/
 | `BOOKS_ACTIVITY_PILOT` | `true` tries unreleased chat activities. It only works on a local machine | Off |
 | `BOOKS_QUICKBOOKS_MIGRATION` | `true` offers the move from QuickBooks | Hidden, until the move is finished |
 
-A workspace can also turn off each AI job for itself in the AI settings. The AI only calls models with both token prices, so add the prices from the provider's price page there.
+A workspace can also turn off each AI job for itself in the AI settings. The AI only calls models with both token prices, so add the prices from the provider's price page there. The limits count with the prices that admins type: a model whose two prices are 0 counts as free for every money limit.
+
+How the limits for the AI work:
+
+- Decided: held money counts as used. A call is refused with the day limit when what is final, what calls in progress hold and its own estimate do not fit together. The limit is a promise never to pass the amount, and there is one answer instead of two. The price: near the limit a call can be refused a few minutes before a running call ends and frees room.
+- Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the month) is skipped and the next model is asked. The refusal is the answer only when no model could be asked, so a cheaper or free model still helps. The price: the answer can come from a model lower in the list. The monthly cap on requests counts requests, not money, and stops at once.
+- Decided: a statement read stays with the model of its finished pages while that model only has to wait for the next day, because an import needs all pages from one model. When one request is more than a whole day, or the budget of the month is used up, waiting for the next day does not help, so the read starts again from the first page with the next model that fits. The price: the finished pages are read and paid for again.
+- Decided: a page whose reply was cut off gets one larger request if the money allows it. If a money limit refuses that request, the page counts as cut off and the read goes on with its other pages. It is not kept for the next day, because the same page would be sent, paid for and cut off again. The price: a person types the numbers of that page.
 
 Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 

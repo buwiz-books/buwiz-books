@@ -631,6 +631,24 @@ async fn a_used_up_day_is_named_before_a_missing_price(app: Application) -> lara
         .prevent_stray_requests();
     ask().await;
     http.assert_sent(|request| request.url().starts_with("https://api.subq.ai/"));
+
+    // The budget of the month skips the same models.
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_daily_budget_usd = 5, ai_monthly_budget_usd = 1 WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let http = client::fake()
+        .with("api.subq.ai/*", 400)
+        .with("api.openai.com/*", 400)
+        .prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.subq.ai/"));
+    set_default(ws_id, "decision", &[decider]).await?;
+    let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.openai.com/"));
     Ok(())
 }
 
