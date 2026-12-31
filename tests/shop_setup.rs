@@ -1000,3 +1000,31 @@ async fn two_accounts_that_have_the_name_are_refused(app: Application) -> larave
     assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("109001"));
     Ok(())
 }
+
+#[laravel::test]
+async fn an_account_with_the_name_and_a_place_of_another_kind_needs_another_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    add_account(&jen, "10900", "GCash", "asset").await?;
+    make_place(&jen, "10900", "My GCash", "bank").await?;
+    assert_refused(
+        &jen,
+        shop("The Carinderia"),
+        "My GCash is of the kind 'Bank Account', not 'E-Wallet'. Its kind cannot be changed. Give the account GCash another name first, then the shop gets a GCash account of its own.",
+    )
+    .await?;
+
+    let id = jen.id;
+    db::query!("UPDATE accounts SET name = 'Savings' WHERE workspace_id = {id} AND account_number = '10900'")
+        .update()
+        .await?;
+    jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10120"));
+    assert!(
+        places(&jen)
+            .await?
+            .contains(&place("GCash", "ewallet", "10120", "GCash", "e_wallet", false))
+    );
+    Ok(())
+}

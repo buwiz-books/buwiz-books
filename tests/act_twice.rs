@@ -376,7 +376,7 @@ async fn a_look_does_not_wait_for_a_long_import(_app: Application) -> laravel::R
         let ice = jen.ice(shop_id).await?;
         let hold = format!(
             "BEGIN;
-             SELECT id FROM workspaces WHERE id = '{}' FOR SHARE;
+             SELECT id FROM workspaces WHERE id = '{}' FOR NO KEY UPDATE;
              SELECT id FROM shops WHERE id = '{shop_id}' FOR UPDATE",
             jen.id
         );

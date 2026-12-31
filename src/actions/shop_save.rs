@@ -352,6 +352,9 @@ async fn location_of(workspace_id: Uuid, name: &str, old: Option<&Shop>) -> lara
 }
 
 /// A shop keeps the income account that it started with. The row lock keeps the account active until the save ends.
+///
+/// Decided: a look takes this shared lock too, because it plans in the same way as a save. The price is that it waits
+/// while somebody changes this one account.
 async fn income_account(workspace_id: Uuid, old: Option<&Shop>) -> laravel::Result<Account> {
     let account_id = match old {
         Some(old) => old.income_account_id,
@@ -408,25 +411,40 @@ async fn assert_usable(
     wanted: &MappedAccount,
 ) -> laravel::Result<()> {
     let place_id = place.id;
-    let state: Option<(bool, String, String)> = db::query!(
-        "SELECT p.is_active, p.currency_code, w.functional_currency
+    let state: Option<(bool, String, String, String)> = db::query!(
+        "SELECT p.is_active, p.currency_code, w.functional_currency, a.name
          FROM financial_accounts p
+         JOIN accounts a ON a.id = p.account_id
          JOIN workspaces w ON w.id = p.workspace_id
          WHERE p.workspace_id = {workspace_id} AND p.id = {place_id}"
     )
     .select_one_as()
     .await?;
-    let (is_active, currency, functional_currency) =
+    let (is_active, currency, functional_currency, account_name) =
         state.ok_or_else(|| laravel::Error::msg("A place of money of this shop is gone"))?;
     let name = &place.name;
     // The kind comes first, because a place of another kind is of no use when it is opened.
     if place.account_kind != account_kind {
+        let is_mapped = CategoryMappingService::find_account(workspace_id, wanted.source_key)
+            .await?
+            .is_some();
+        // An account that was found by its name has no mapping yet that a person can change.
+        let advice = if is_mapped {
+            format!(
+                "Point the mapping '{}' of {} at another account under Category Mappings.",
+                wanted.source_key.replace('_', " "),
+                role_words(role)
+            )
+        } else {
+            format!(
+                "Give the account {account_name} another name first, then the shop gets a {} account of its own.",
+                wanted.name
+            )
+        };
         return Err(laravel::Error::msg(format!(
-            "{name} is of the kind '{}', not '{}'. Its kind cannot be changed. Point the mapping '{}' of {} at another account under Category Mappings.",
+            "{name} is of the kind '{}', not '{}'. Its kind cannot be changed. {advice}",
             kind_words(&place.account_kind),
             kind_words(account_kind),
-            wanted.source_key.replace('_', " "),
-            role_words(role),
         )));
     }
     if !is_active {

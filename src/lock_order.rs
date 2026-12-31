@@ -93,8 +93,9 @@
 //! place that it would use was made before it got the workspace row, it gives the level-2 tokens and that row back and
 //! takes them again once, with the new place, and is refused when that happens a second time. The
 //! removal of a member takes the `shops` token and then the rows of the shops that ask this person, after the member
-//! row. No other writer takes the row of a shop or the `shops` token. A look at the door writes nothing and takes only
-//! the shared locks: the level-0 guard, the member row, and the income account of a shop.
+//! row. No other writer takes the row of a shop or the `shops` token. A look at the door writes nothing and takes no
+//! lock on the workspace row, no token and no exclusive lock. A look of a cost takes the level-0 guard and the member row
+//! `FOR SHARE`, and a look of a shop takes these two and then the row of its income account `FOR SHARE`.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
 //! right after the level-0 guard, before it looks for a read to reuse and inserts a new one. Three
