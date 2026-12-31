@@ -784,7 +784,7 @@ impl Ai {
                 requests_left,
             } => Ok(Some(Slot {
                 invocation_id,
-                attempts: HttpAttempts::up_to(requests_left),
+                attempts: HttpAttempts::for_call(workspace_id, invocation_id, requests_left),
             })),
             usage::ReservationOutcome::Rejected(error) => Err(error),
             usage::ReservationOutcome::Unpriced => Err(AiError::NoPrice),

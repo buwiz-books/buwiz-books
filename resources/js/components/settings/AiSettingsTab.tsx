@@ -836,8 +836,18 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                     </Field>
                     <div className="text-xs text-slate-500 sm:col-span-2 dark:text-slate-400">
                         <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                            Used today: {usd(settings.used_today_usd)}
+                            Used today: {usd(settings.used_today_usd)} of {usd(settings.budget.daily_limit_usd)}
                         </p>
+                        {settings.budget.server_limits_day && (
+                            <p>
+                                This server allows at most{' '}
+                                {Number(settings.budget.daily_limit_usd).toLocaleString('en-US', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 8,
+                                })}{' '}
+                                USD a day.
+                            </p>
+                        )}
                         <p>{monthUsageText(settings.usage)}</p>
                     </div>
                     <div className="flex items-end sm:justify-end">

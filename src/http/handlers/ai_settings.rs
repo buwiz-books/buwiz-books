@@ -95,6 +95,8 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(request: &Request) -> laravel:
 #[derive(db::FromRow)]
 struct BudgetRow {
     daily_budget_usd: String,
+    daily_limit_usd: String,
+    server_limits_day: bool,
     budget_usd: Option<String>,
     request_cap: Option<i32>,
 }
@@ -130,8 +132,12 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         db::query!("SELECT task, model_ids FROM ai_task_overrides WHERE workspace_id = {ws_id}")
             .select_as()
             .await?;
+    let server_limit = laravel::config().section::<AiLimits>().server_daily_usd.clone();
     let budget: Option<BudgetRow> = db::query!(
-        "SELECT ai_daily_budget_usd::text AS daily_budget_usd, ai_monthly_budget_usd::text AS budget_usd,
+        "SELECT ai_daily_budget_usd::text AS daily_budget_usd,
+                LEAST(ai_daily_budget_usd, {server_limit}::numeric)::text AS daily_limit_usd,
+                {server_limit}::numeric < ai_daily_budget_usd AS server_limits_day,
+                ai_monthly_budget_usd::text AS budget_usd,
                 ai_monthly_request_cap AS request_cap
          FROM workspaces WHERE id = {ws_id}"
     )
@@ -212,6 +218,8 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
             .collect::<Vec<_>>(),
         "budget": {
             "daily_budget_usd": budget.daily_budget_usd,
+            "daily_limit_usd": budget.daily_limit_usd,
+            "server_limits_day": budget.server_limits_day,
             "monthly_budget_usd": budget.budget_usd,
             "monthly_request_cap": budget.request_cap,
         },
@@ -264,13 +272,6 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
             ),
         },
     };
-    let server_limit = laravel::config().section::<AiLimits>().server_daily_usd.clone();
-    if daily_budget.as_ref().is_some_and(|value| *value > server_limit) {
-        laravel::abort!(
-            422,
-            "The most money for one day can't be more than {server_limit} USD, the limit of this server."
-        );
-    }
     let changes_budget = payload.monthly_budget_usd.is_some();
     let budget = match payload.monthly_budget_usd.flatten().as_deref().map(str::trim) {
         None | Some("") => None,

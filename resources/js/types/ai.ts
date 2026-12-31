@@ -63,7 +63,14 @@ export interface AiSettingsPayload {
     defaults: Record<AiCapability, string[]>;
     task_overrides: Record<string, string[]>;
     tasks: AiTaskSpec[];
-    budget: { daily_budget_usd: string; monthly_budget_usd: string | null; monthly_request_cap: number | null };
+    budget: {
+        daily_budget_usd: string;
+        /** The limit that holds: the lower of the amount above and the limit of the server. */
+        daily_limit_usd: string;
+        server_limits_day: boolean;
+        monthly_budget_usd: string | null;
+        monthly_request_cap: number | null;
+    };
     usage: { requests: number; known_cost_usd: string; calls_without_cost: number };
     /** Known costs of today, and estimates for the calls whose cost is not known. */
     used_today_usd: string;

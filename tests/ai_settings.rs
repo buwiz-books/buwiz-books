@@ -1731,7 +1731,7 @@ async fn a_limit_that_is_left_out_keeps_its_value_and_null_removes_it(app: Appli
         saved.assert_status(200);
         assert_eq!(
             saved.json()["budget"],
-            json!({ "daily_budget_usd": "1.00", "monthly_budget_usd": budget, "monthly_request_cap": cap })
+            json!({ "daily_budget_usd": "1.00", "daily_limit_usd": "1.00", "server_limits_day": false, "monthly_budget_usd": budget, "monthly_request_cap": cap })
         );
     }
     Ok(())

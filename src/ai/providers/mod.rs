@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use laravel::config::app::Environment;
 use laravel::db;
-use laravel::http::client::{self, Backoff, PendingRequest, Response, StreamedResponse};
-use laravel::prelude::*;
+use laravel::http::client::{self, PendingRequest, Response, StreamedResponse};
+use laravel::str::Uuid;
 use laravel::stream::StreamExt;
 
 use typesafe_sdk::SystemOneResponse;
@@ -24,6 +24,7 @@ use typesafe_sdk::SystemOneResponse;
 use crate::ai::decision::DecisionRequest;
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiRequest, AiToolCall};
+use crate::ai::usage;
 use crate::http::outbound::{ParsedOutboundUrl, pin_to_checked_addrs, validate_outbound_url, verify_outbound_target};
 use crate::models::{AiCapability, AiProviderKind};
 
@@ -113,14 +114,47 @@ pub struct HttpAttempts {
     sent: Arc<AtomicU32>,
     free: Arc<AtomicU32>,
     limit: Option<u32>,
+    call: Option<ReservedCall>,
+}
+
+/// The reservation that the requests of a call count for. It has room for one request that may cost money, and
+/// for each one that was added later.
+#[derive(Clone, Debug)]
+struct ReservedCall {
+    workspace_id: Uuid,
+    invocation_id: Uuid,
+    added: Arc<AtomicU32>,
 }
 
 impl HttpAttempts {
-    pub fn up_to(limit: Option<u32>) -> Self {
+    pub fn for_call(workspace_id: Uuid, invocation_id: Uuid, limit: Option<u32>) -> Self {
         Self {
             limit,
+            call: Some(ReservedCall {
+                workspace_id,
+                invocation_id,
+                added: Arc::default(),
+            }),
             ..Self::default()
         }
+    }
+
+    /// Makes sure that the day has room for the next request when an earlier one may cost money.
+    async fn make_room(&self) -> Result<(), AiError> {
+        let Some(call) = &self.call else {
+            return Ok(());
+        };
+        if self.billable() <= call.added.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        usage::reserve_resend(call.workspace_id, call.invocation_id)
+            .await
+            .unwrap_or_else(|error| {
+                laravel::report(error);
+                Err(AiError::Timeout)
+            })?;
+        call.added.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     pub fn sent(&self) -> u32 {
@@ -147,11 +181,11 @@ impl HttpAttempts {
     }
 }
 
-/// Whether the provider refused the request or never got it. A request that timed out or broke off may be
-/// done and paid for on the other side.
+/// Whether the provider clearly refused the request or never got it. After any other failure the work may be done
+/// and paid for on the other side.
 fn costs_nothing(error: &client::Error) -> bool {
     match error {
-        client::Error::Status(response) => !matches!(response.status().as_u16(), 408 | 504),
+        client::Error::Status(response) => matches!(response.status().as_u16(), 400..=407 | 409..=499 | 503),
         client::Error::Connection(error) => match error.source() {
             Some(source) => source
                 .downcast_ref::<client::reqwest::Error>()
@@ -369,8 +403,26 @@ fn retry_after_delay(value: &str) -> Option<Duration> {
     Some(Duration::try_from(date.duration_since(laravel::now().timestamp())).unwrap_or_default())
 }
 
-/// How long a request waits before it is sent again after its reply broke off.
-const BROKEN_REPLY_WAIT: Duration = Duration::from_millis(250);
+/// How long a request waits before it is sent again. The wait doubles after each failure without a reply.
+const RESEND_WAIT: Duration = Duration::from_millis(250);
+
+/// How long to wait before the request is sent again after its `failures`th failure, or `None` when that would
+/// not help.
+fn resend_wait(error: &client::Error, failures: u32) -> Option<Duration> {
+    let wait = RESEND_WAIT * 2_u32.saturating_pow(failures - 1);
+    match error {
+        client::Error::Connection(_) => Some(wait),
+        client::Error::Status(response) => match response.status().as_u16() {
+            429 | 503 => {
+                let asked = response.header("retry-after").and_then(retry_after_delay);
+                Some(asked.unwrap_or_default().max(wait))
+            }
+            500.. => Some(wait),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Sends with retries on connection failures, 429 and 5xx (honouring `Retry-After`) and on replies
 /// that break off, reads at most `max_bytes` of the reply, and maps any failure to an `AiError`
@@ -395,64 +447,48 @@ pub(crate) async fn send(
     if !target.attempts.may_send() {
         return Err(AiError::Budget);
     }
-    let max_attempts = target.max_http_attempts;
-    let failed_attempts = Arc::new(AtomicU32::new(0));
-    let (request, limit) = if let Some(budget) = target.budget {
-        let remaining = budget.try_consume_http_attempt()?;
-        let limit = timeout.min(remaining);
-        // Bounded retries belong to the gateway, which reserves a call for each send.
-        (request.timeout(limit).ensure_successful(), limit)
+    // Bounded retries belong to the gateway, which reserves a call for each send.
+    let (max_attempts, timeout, limit) = if let Some(budget) = target.budget {
+        let limit = timeout.min(budget.try_consume_http_attempt()?);
+        (1, limit, limit)
     } else {
-        let failed_attempts = Arc::clone(&failed_attempts);
-        let attempts = target.attempts.clone();
-        let request = request
-            .timeout(timeout)
-            .retry(max_attempts, Backoff::exponential(250.milliseconds()))
-            .retry_when(move |error, _attempt| {
-                let attempts_left = failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 < max_attempts;
-                let again = attempts_left
-                    && attempts.may_send()
-                    && match error {
-                        client::Error::Connection(_) => true,
-                        client::Error::Status(response) => {
-                            let status = response.status().as_u16();
-                            status == 429 || status >= 500
-                        }
-                        _ => false,
-                    };
-                if again {
-                    attempts.record_failure(error);
-                    attempts.record();
-                }
-                again
-            });
-        (request, timeout * 2)
+        (target.max_http_attempts, timeout, timeout * 2)
     };
-    // The client's timeout limits each wait for more of a streamed reply, not the whole of it, and
-    // the client's retries end when a reply begins.
+    let request = request.timeout(timeout).ensure_successful();
+    // The client's timeout limits each wait for more of a streamed reply, not the whole of it.
     let deadline = Instant::now() + limit;
     let exchange = tokio::time::timeout_at(deadline.into(), async {
+        let mut failures = 0;
         loop {
+            if let Err(error) = target.attempts.make_room().await {
+                return Ok(Err(error));
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             target.attempts.record();
-            let response = request.clone().total_timeout(remaining).stream().await?;
-            let body = read_body(response, max_bytes).await;
-            let broke_off = matches!(body, Err(AiError::Unreachable | AiError::Timeout));
-            if !broke_off
-                || target.budget.is_some()
-                || failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 >= max_attempts
-                || !target.attempts.may_send()
-            {
-                return Ok::<_, client::Error>(body);
+            let outcome = match request.clone().total_timeout(remaining).stream().await {
+                Ok(response) => Ok(read_body(response, max_bytes).await),
+                Err(error) => Err(error),
+            };
+            failures += 1;
+            let wait = match &outcome {
+                Ok(Err(AiError::Unreachable | AiError::Timeout)) => Some(RESEND_WAIT),
+                Ok(_) => None,
+                Err(error) => {
+                    target.attempts.record_failure(error);
+                    resend_wait(error, failures)
+                }
+            };
+            match wait {
+                Some(wait)
+                    if failures < max_attempts && target.attempts.may_send() && Instant::now() + wait < deadline =>
+                {
+                    tokio::time::sleep(wait).await;
+                }
+                _ => return outcome,
             }
-            tokio::time::sleep(BROKEN_REPLY_WAIT).await;
         }
     });
-    let exchanged = exchange.await.map_err(|_| AiError::Timeout)?;
-    if let Err(error) = &exchanged {
-        target.attempts.record_failure(error);
-    }
-    match exchanged {
+    match exchange.await.map_err(|_| AiError::Timeout)? {
         Ok(body) => body,
         Err(client::Error::Status(response)) => Err(failure(target, &response).await),
         Err(error) => Err(AiError::from_client(error)),

@@ -1,6 +1,8 @@
 //! What the AI may cost in one day: for one business, and for all businesses of the server together.
 //! The model costs 0.50 for a million tokens in and 2.00 for a million tokens out.
 
+use std::time::{Duration, Instant};
+
 use app::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, usage};
 use app::models::{AiCapability, User, WorkspaceRole, encrypt_api_key, mask_api_key};
 use app::tenancy::with_admin_context;
@@ -23,10 +25,26 @@ const ESTIMATE: usage::TokenEstimate = usage::TokenEstimate {
     tokens_out: 1_024,
 };
 
-fn small_server() -> Application {
+fn server_with(limit: &str) -> Application {
     app::testing::configure()
-        .with_envs([("BOOKS_AI_SERVER_DAILY_LIMIT_USD", "0.02")])
+        .with_envs([("BOOKS_AI_SERVER_DAILY_LIMIT_USD", limit)])
         .create()
+}
+
+fn small_server() -> Application {
+    server_with("0.02")
+}
+
+fn one_call_server() -> Application {
+    server_with("0.003")
+}
+
+fn two_call_server() -> Application {
+    server_with("0.006")
+}
+
+fn half_dollar_server() -> Application {
+    server_with("0.50")
 }
 
 /// A request of 3,000 letters whose answer has at most 1,024 tokens.
@@ -132,9 +150,28 @@ impl Shop {
                 .delete()
                 .await?;
             db::query!(
-                "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd, created_at)
+                "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd, day_limit_usd, created_at)
                  VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', {usd}::numeric,
+                         (SELECT ai_daily_budget_usd FROM workspaces WHERE id = {ws_id}),
                          date_trunc('day', now(), 'Asia/Manila') + {seconds} * INTERVAL '1 second')"
+            )
+            .insert()
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Adds a call that cost `usd`, `hours` after midnight UTC.
+    async fn used_at(self, usd: &str, hours: i32) -> laravel::Result<()> {
+        let (ws_id, usd) = (self.ws_id, usd.to_string());
+        with_admin_context(async move || {
+            db::query!(
+                "INSERT INTO ai_invocations
+                     (id, workspace_id, task, capability, status, cost_usd, day_limit_usd, created_at)
+                 SELECT gen_random_uuid(), id, 'earlier', 'text', 'ok', {usd}::numeric, ai_daily_budget_usd,
+                        date_trunc('day', now(), 'UTC') + {hours} * INTERVAL '1 hour'
+                 FROM workspaces WHERE id = {ws_id}"
             )
             .insert()
             .await?;
@@ -166,12 +203,12 @@ impl Shop {
         with_admin_context(async move || usage::used_today(self.ws_id).await).await
     }
 
-    /// Status, error class, cost and estimate of each call that this test made, in order.
+    /// Status, error class, cost and what counts for the day of each call that this test made, in order.
     async fn calls(self) -> laravel::Result<Vec<String>> {
         let ws_id = self.ws_id;
         with_admin_context(async move || {
             db::query!(
-                "SELECT concat_ws(' ', status, error_class, coalesce(cost_usd::text, '-'), estimated_cost_usd)
+                "SELECT concat_ws(' ', status, error_class, coalesce(cost_usd::text, '-'), day_cost_usd)
                  FROM ai_invocations WHERE workspace_id = {ws_id} AND task <> 'earlier' ORDER BY created_at, id"
             )
             .select_as()
@@ -297,7 +334,7 @@ async fn a_business_stops_at_its_daily_limit(app: Application) -> laravel::Resul
         "The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow"
     );
     http.assert_nothing_sent();
-    assert_eq!(shop.calls().await?, ["rejected daily_limit - 0.00254800"]);
+    assert_eq!(shop.calls().await?, ["rejected daily_limit - 0.00000000"]);
     assert_eq!(shop.used_today().await?, "0.009");
     Ok(())
 }
@@ -309,7 +346,7 @@ async fn the_real_cost_replaces_the_estimate(app: Application) -> laravel::Resul
         .with("api.openai.com/*", openai_reply())
         .prevent_stray_requests();
     assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
-    assert_eq!(shop.calls().await?, ["ok 0.001200 0.00000000"]);
+    assert_eq!(shop.calls().await?, ["ok 0.001200 0.00120000"]);
     assert_eq!(shop.used_today().await?, "0.0012");
     Ok(())
 }
@@ -348,7 +385,7 @@ async fn cost_of(shop: Shop, answer: impl Into<client::FakeHandler>) -> laravel:
 #[laravel::test]
 async fn a_call_that_the_provider_refused_or_never_got_costs_nothing(app: Application) -> laravel::Result<()> {
     let shop = Shop::open(&app, &make_user("day-refused").await?, "day-refused").await?;
-    for status in [401, 403, 429, 500, 503] {
+    for status in [400, 401, 403, 404, 429, 503] {
         let (error, used) = cost_of(shop, status).await?;
         assert_eq!(used, "0", "{status}: {error}");
         assert!(shop.calls().await?[0].ends_with(" 0.000000 0.00000000"), "{status}");
@@ -363,6 +400,11 @@ async fn a_timeout_and_a_broken_reply_keep_the_estimate(app: Application) -> lar
     let shop = Shop::open(&app, &make_user("day-unclear").await?, "day-unclear").await?;
     let (error, used) = cost_of(shop, 408).await?;
     assert_eq!((error, used.as_str()), (AiError::Timeout, "0.002548"));
+    // Each of these is sent three times.
+    for status in [500, 502, 504, 524] {
+        let (error, used) = cost_of(shop, status).await?;
+        assert_eq!(used, "0.007644", "{status}: {error}");
+    }
     let (error, used) = cost_of(shop, "{\"choices\": [").await?;
     assert_eq!((error, used.as_str()), (AiError::SchemaInvalid, "0.002548"));
     Ok(())
@@ -468,23 +510,131 @@ async fn a_business_counts_for_the_server_with_at_most_its_own_limit(app: Applic
 }
 
 #[laravel::test(app = small_server)]
-async fn the_limit_of_a_business_stays_within_the_limit_of_the_server(app: Application) -> laravel::Result<()> {
-    let owner = make_user("day-most").await?;
-    Shop::open(&app, &owner, "day-most").await?;
-    for (amount, status) in [("0.03", 422), ("0.02", 200)] {
+async fn a_limit_that_is_lowered_later_changes_nothing_for_the_server(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-lowered").await?;
+    let first = Shop::open(&app, &owner, "day-lowered-one").await?;
+    let second = Shop::open(&app, &owner, "day-lowered-two").await?;
+    first.used_at("0.018", 0).await?;
+    first.limit("0").await?;
+    assert_eq!(
+        second.reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::ServerLimit)
+    );
+    Ok(())
+}
+
+#[laravel::test(app = small_server)]
+async fn two_days_of_a_business_in_one_day_of_the_server_both_count(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-two").await?;
+    let manila = Shop::open(&app, &owner, "day-two-manila").await?;
+    let other = Shop::open(&app, &owner, "day-two-other").await?;
+    manila.limit("0.01").await?;
+    // Midnight in Manila is at 16:00 UTC.
+    manila.used_at("0.009", 15).await?;
+    assert!(matches!(
+        other.reserve().await?,
+        usage::ReservationOutcome::Reserved { .. }
+    ));
+    manila.used_at("0.009", 17).await?;
+    assert_eq!(
+        other.reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::ServerLimit)
+    );
+    Ok(())
+}
+
+#[laravel::test(app = one_call_server)]
+async fn a_request_is_sent_again_only_while_the_day_has_room(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-again").await?, "day-again").await?;
+    let answers = |first: u16| client::sequence().push(first).push(first).push(openai_reply());
+    let http = client::fake()
+        .with("api.openai.com/*", answers(500))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
+    http.assert_sent_count(1);
+    assert_eq!(shop.calls().await?, ["error daily_limit - 0.00254800"]);
+    assert_eq!(shop.used_today().await?, "0.002548");
+
+    // A refused request costs nothing, so the next one needs no more room.
+    shop.has_used("0", 0).await?;
+    let http = client::fake()
+        .with("api.openai.com/*", answers(503))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
+    http.assert_sent_count(3);
+    assert_eq!(shop.used_today().await?, "0.0012");
+    Ok(())
+}
+
+#[laravel::test(app = two_call_server)]
+async fn a_request_is_sent_again_only_while_the_server_has_room(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-again-server").await?;
+    let shop = Shop::open(&app, &owner, "day-again-one").await?;
+    let other = Shop::open(&app, &owner, "day-again-two").await?;
+    other.used_at("0.002", 0).await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::ServerLimit));
+    http.assert_sent_count(1);
+    assert_eq!(shop.calls().await?, ["error server_limit - 0.00254800"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_call_that_is_dropped_while_it_waits_has_sent_one_request(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-wait").await?, "day-wait").await?;
+    let http = client::fake()
+        .with(
+            "api.openai.com/*",
+            client::response().status(429).header("retry-after", "20"),
+        )
+        .prevent_stray_requests();
+    let answer = Ai::for_workspace(shop.ws_id, None)
+        .until(Instant::now() + Duration::from_secs(2))
+        .text(CHAT, &question())
+        .await?;
+    assert_eq!(answer.map(|outcome| outcome.value), Err(AiError::Timeout));
+    http.assert_sent_count(1);
+    assert_eq!(shop.calls().await?, ["error timeout 0.000000 0.00000000"]);
+    let ws_id = shop.ws_id;
+    let month = with_admin_context(async move || usage::this_month(ws_id).await).await?;
+    assert_eq!(month.requests, 1);
+    Ok(())
+}
+
+#[laravel::test(app = half_dollar_server)]
+async fn the_lower_of_the_two_limits_holds(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-lower").await?;
+    let shop = Shop::open(&app, &owner, "day-lower").await?;
+    let save = async |amount: &str| {
         let saved = app
-            .patch("/w/day-most/ai")
+            .patch("/w/day-lower/ai")
             .acting_as(&owner)
-            .json(json!({ "daily_budget_usd": amount }))
+            .json(json!({ "daily_budget_usd": amount, "monthly_budget_usd": "5" }))
             .await;
-        saved.assert_status(status);
-        if status == 422 {
-            assert_eq!(
-                saved.json()["message"],
-                "The most money for one day can't be more than 0.02 USD, the limit of this server."
-            );
-        }
-    }
+        saved.assert_status(200);
+        saved.json()["budget"].clone()
+    };
+    let limits = |own: &str, holds: &str, server: bool| {
+        json!({
+            "daily_budget_usd": own, "daily_limit_usd": holds, "server_limits_day": server,
+            "monthly_budget_usd": "5.00", "monthly_request_cap": null,
+        })
+    };
+    assert_eq!(save("0.40").await, limits("0.40", "0.40", false));
+    assert_eq!(save("1.00").await, limits("1.00", "0.50", true));
+
+    shop.has_used("0.497", 0).await?;
+    assert!(matches!(
+        shop.reserve().await?,
+        usage::ReservationOutcome::Reserved { .. }
+    ));
+    shop.has_used("0.498", 0).await?;
+    assert_eq!(
+        shop.reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::DailyLimit)
+    );
     Ok(())
 }
 
@@ -512,7 +662,7 @@ async fn all_businesses_share_the_limit_of_the_server(app: Application) -> larav
     let http = client::fake().prevent_stray_requests();
     for shop in [first, second] {
         assert_eq!(shop.ask().await?, Err(AiError::ServerLimit));
-        assert_eq!(shop.calls().await?, ["rejected server_limit - 0.00254800"]);
+        assert_eq!(shop.calls().await?, ["rejected server_limit - 0.00000000"]);
     }
     http.assert_nothing_sent();
     Ok(())

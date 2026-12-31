@@ -266,7 +266,7 @@ pub async fn store(
                 supports_json_schema: connection.supports_json_schema,
                 max_http_attempts: 3,
                 budget: None,
-                attempts: HttpAttempts::up_to(requests_left),
+                attempts: HttpAttempts::for_call(ws_id, invocation_id, requests_left),
             };
             let started = Instant::now();
             let (answer, tokens_in, tokens_out) = if let Some(check) = &check {

@@ -51,7 +51,13 @@ const settings: AiSettingsPayload = {
     },
     task_overrides: { assistant_plan: ['embedder', 'writer'] },
     tasks: [{ name: 'assistant_plan', capability: 'text', label: 'Planning', hint: '' }],
-    budget: { daily_budget_usd: '1.00', monthly_budget_usd: null, monthly_request_cap: null },
+    budget: {
+        daily_budget_usd: '1.00',
+        daily_limit_usd: '0.5',
+        server_limits_day: true,
+        monthly_budget_usd: null,
+        monthly_request_cap: null,
+    },
     usage: { requests: 12, known_cost_usd: '0.041200', calls_without_cost: 1 },
     used_today_usd: '0.009548',
     provider_kinds: [],
@@ -159,7 +165,8 @@ describe('A model whose provider cannot do the work', () => {
 
 describe('Limits', () => {
     it('shows what was used today and saves the limit for one day', async () => {
-        expect(document.body.textContent).toContain('Used today: $0.0095');
+        expect(document.body.textContent).toContain('Used today: $0.0095 of $0.50');
+        expect(document.body.textContent).toContain('This server allows at most 0.50 USD a day.');
         const field = [...document.querySelectorAll('label')].find((label) =>
             label.textContent?.includes('Most money for one day (USD)'),
         )!;

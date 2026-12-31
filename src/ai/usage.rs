@@ -10,6 +10,7 @@ use crate::tenancy::with_admin_context;
 struct LimitsRow {
     requests_left: Option<i64>,
     over_spend: bool,
+    day_limit: Decimal,
     over_day_alone: bool,
     over_day: bool,
 }
@@ -87,8 +88,9 @@ fn waited_too_long(error: &laravel::Error) -> bool {
 ///
 /// It also rejects a call that could take today's money past the limit of the workspace, whose day starts at
 /// its own midnight, or past the limit that all workspaces of the server share, whose day starts at midnight
-/// UTC. A call counts with its estimate until its real cost is known. In the total of the server a workspace
-/// counts with at most its own limit, so its prices and token counts cannot use up what the others have left.
+/// UTC. The limit of a workspace is the lower of its own amount and the limit of the server. A call counts with
+/// its estimate until its real cost is known. For the server it counts with at most the limit that its workspace
+/// has now, so the prices and token counts of one workspace cannot use up what the others have left.
 /// A call that is larger than a whole limit gets an error of its own, because waiting for a day does not help.
 ///
 /// Reservations of one workspace wait for each other with the `ai-usage` token, only for the short
@@ -156,8 +158,10 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
             "SELECT
                  w.ai_monthly_request_cap - usage.requests AS requests_left,
                  COALESCE(w.ai_monthly_budget_usd <= usage.spend, false) AS over_spend,
+                 LEAST(w.ai_daily_budget_usd, {server_limit}::numeric) AS day_limit,
                  {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day_alone,
-                 today.spend + {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day
+                 today.spend + {estimated_cost}::numeric
+                     > LEAST(w.ai_daily_budget_usd, {server_limit}::numeric) AS over_day
              FROM workspaces w
              CROSS JOIN LATERAL (
                  SELECT COALESCE(SUM(http_attempts), 0)::bigint AS requests, COALESCE(SUM(cost_usd), 0) AS spend
@@ -167,7 +171,7 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
                    AND i.created_at >= date_trunc('month', {reserved_at}::timestamptz)
              ) usage
              CROSS JOIN LATERAL (
-                 SELECT COALESCE(SUM(COALESCE(cost_usd, 0) + COALESCE(estimated_cost_usd, 0)), 0) AS spend
+                 SELECT COALESCE(SUM(day_cost_usd), 0) AS spend
                  FROM ai_invocations i
                  WHERE i.workspace_id = w.id
                    AND i.status <> 'rejected'
@@ -180,10 +184,11 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         .await?;
 
         let requests_left = limits.as_ref().and_then(|limits| limits.requests_left);
+        let day_limit = limits.as_ref().map(|limits| limits.day_limit.clone());
         let reached = match limits {
             Some(limits) if limits.over_spend || requests_left.is_some_and(|left| left <= 0) => Some(AiError::Budget),
-            Some(limits) if limits.over_day_alone => Some(AiError::OverDailyLimit),
             _ if estimated_cost > server_limit => Some(AiError::OverServerLimit),
+            Some(limits) if limits.over_day_alone => Some(AiError::OverDailyLimit),
             Some(limits) if limits.over_day => Some(AiError::DailyLimit),
             _ => None,
         };
@@ -197,10 +202,10 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
             "INSERT INTO ai_invocations
                  (id, workspace_id, user_id, task, capability, connection_id, model_id, provider_kind, model_name,
                   prompt_fingerprint, status, error_class, http_attempts, latency_ms, estimated_cost_usd,
-                  created_at)
+                  unknown_requests, day_limit_usd, created_at)
              VALUES ({id}, {workspace_id}, {user_id}, {task}, {capability}, {connection_id}, {model_id}, {kind},
                      {model_name}, {prompt_fingerprint}, {status}, {error_class}, {http_attempts}, {latency_ms},
-                     {estimated_cost}, {reserved_at}::timestamptz)"
+                     {estimated_cost}, {http_attempts}, {day_limit}, {reserved_at}::timestamptz)"
         )
         .insert()
         .await?;
@@ -209,28 +214,15 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         }
 
         // The row is saved first, so nothing waits for another workspace while the token of the server is held.
-        db::query!("SELECT pg_advisory_xact_lock(hashtextextended('ai-usage-server', 0))")
-            .statement()
+        if server_is_over(&server_limit).await? {
+            db::query!(
+                "UPDATE ai_invocations
+                 SET status = 'rejected', error_class = 'server_limit', http_attempts = 0, unknown_requests = 0,
+                     latency_ms = 0
+                 WHERE id = {id}"
+            )
+            .update()
             .await?;
-        let over_server = db::query!(
-            "UPDATE ai_invocations SET status = 'rejected', error_class = 'server_limit', http_attempts = 0, latency_ms = 0
-             WHERE id = {id}
-               AND {server_limit}::numeric < (
-                   SELECT SUM(LEAST(today.spend, w.ai_daily_budget_usd))
-                   FROM (
-                       SELECT workspace_id,
-                              SUM(COALESCE(cost_usd, 0) + COALESCE(estimated_cost_usd, 0)) AS spend
-                       FROM ai_invocations
-                       WHERE status <> 'rejected'
-                         AND created_at >= date_trunc('day', {reserved_at}::timestamptz, 'UTC')
-                       GROUP BY workspace_id
-                   ) today
-                   INNER JOIN workspaces w ON w.id = today.workspace_id
-               )"
-        )
-        .update()
-        .await?;
-        if over_server > 0 {
             return Ok(ReservationOutcome::Rejected(AiError::ServerLimit));
         }
 
@@ -242,6 +234,71 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
     .await;
     match outcome {
         Err(error) if waited_too_long(&error) => Ok(ReservationOutcome::Busy),
+        outcome => outcome,
+    }
+}
+
+/// Whether today's calls of all workspaces count for more than the server allows. Holds the token of the server
+/// until the caller's transaction ends.
+async fn server_is_over(server_limit: &Decimal) -> laravel::Result<bool> {
+    db::query!("SELECT pg_advisory_xact_lock(hashtextextended('ai-usage-server', 0))")
+        .statement()
+        .await?;
+    let over: Option<bool> = db::query!(
+        "SELECT COALESCE(SUM(server_cost_usd), 0) > {server_limit}::numeric
+         FROM ai_invocations
+         WHERE status <> 'rejected'
+           AND created_at >= date_trunc('day', clock_timestamp(), 'UTC')"
+    )
+    .scalar()
+    .await?;
+    Ok(over.unwrap_or(false))
+}
+
+/// Counts one more estimate for a reserved call that is sent again after a request that may cost money, or
+/// returns the limit that leaves no room for it.
+pub(crate) async fn reserve_resend(workspace_id: Uuid, invocation_id: Uuid) -> laravel::Result<Result<(), AiError>> {
+    let server_limit = laravel::config().section::<AiLimits>().server_daily_usd.clone();
+    let outcome = with_admin_context(async move || {
+        db::query!("SELECT set_config('lock_timeout', {LOCK_WAIT}, true)")
+            .statement()
+            .await?;
+        let lock_key = format!("ai-usage:{workspace_id}");
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
+            .statement()
+            .await?;
+        let has_room = db::query!(
+            "UPDATE ai_invocations call
+             SET unknown_requests = call.unknown_requests + 1
+             FROM workspaces w
+             WHERE call.id = {invocation_id} AND call.workspace_id = {workspace_id} AND w.id = {workspace_id}
+               AND call.estimated_cost_usd + (
+                   SELECT COALESCE(SUM(i.day_cost_usd), 0)
+                   FROM ai_invocations i
+                   WHERE i.workspace_id = {workspace_id}
+                     AND i.status <> 'rejected'
+                     AND i.created_at >= date_trunc('day', call.created_at, COALESCE(NULLIF(w.timezone, ''), 'UTC'))
+               ) <= LEAST(w.ai_daily_budget_usd, {server_limit}::numeric)"
+        )
+        .update()
+        .await?;
+        if has_room == 0 {
+            return Ok(Err(AiError::DailyLimit));
+        }
+        if server_is_over(&server_limit).await? {
+            db::query!(
+                "UPDATE ai_invocations SET unknown_requests = unknown_requests - 1
+                 WHERE id = {invocation_id} AND workspace_id = {workspace_id}"
+            )
+            .update()
+            .await?;
+            return Ok(Err(AiError::ServerLimit));
+        }
+        Ok(Ok(()))
+    })
+    .await;
+    match outcome {
+        Err(error) if waited_too_long(&error) => Ok(Err(AiError::Timeout)),
         outcome => outcome,
     }
 }
@@ -305,8 +362,8 @@ pub async fn finalize(finalization: Finalization<'_>) -> laravel::Result<Uuid> {
                  tokens_in = {tokens_in},
                  tokens_out = {tokens_out},
                  cost_usd = CASE WHEN {billable_attempts} = 0 THEN 0 ELSE answer.cost END,
-                 estimated_cost_usd = estimated_cost_usd
-                     * GREATEST({billable_attempts} - CASE WHEN answer.cost IS NULL THEN 0 ELSE 1 END, 0),
+                 unknown_requests =
+                     GREATEST({billable_attempts} - CASE WHEN answer.cost IS NULL THEN 0 ELSE 1 END, 0),
                  latency_ms = {latency_ms}
              FROM (
                  SELECT (SELECT ({tokens_in}::numeric * m.input_price_per_mtok
@@ -396,7 +453,7 @@ pub async fn this_month(workspace_id: Uuid) -> laravel::Result<MonthUsage> {
 /// calls. Reads in the caller's transaction.
 pub async fn used_today(workspace_id: Uuid) -> laravel::Result<String> {
     let used: Option<String> = db::query!(
-        "SELECT trim_scale(COALESCE(SUM(COALESCE(i.cost_usd, 0) + COALESCE(i.estimated_cost_usd, 0)), 0))::text
+        "SELECT trim_scale(COALESCE(SUM(i.day_cost_usd), 0))::text
          FROM ai_invocations i
          INNER JOIN workspaces w ON w.id = i.workspace_id
          WHERE i.workspace_id = {workspace_id}
