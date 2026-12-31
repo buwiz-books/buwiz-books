@@ -7,5 +7,7 @@ OnFailure=books-alert@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/books-backup
+# A backup that hangs gives the lock back. It may wait two hours for the lock itself.
+TimeoutStartSec=3h
 # The backup is stored, and it emailed the founders itself that its totals are missing.
 SuccessExitStatus=10

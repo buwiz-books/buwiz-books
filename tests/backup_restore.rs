@@ -909,6 +909,52 @@ async fn a_release_goes_on_without_totals_but_not_without_a_backup() -> laravel:
 }
 
 #[laravel::test]
+async fn a_release_says_that_it_does_nothing_while_the_lock_is_held() -> laravel::Result<()> {
+    let (server, tools) = (Folder::new(), Folder::new());
+    let root = server.0.display();
+    for folder in ["etc/books", "run"] {
+        fs::create_dir_all(server.0.join(folder))?;
+    }
+    fs::write(server.0.join("etc/books/server.conf"), "RELEASES_URL=releases\n")?;
+    provide_flock(&tools)?;
+    stand_in(&tools, "curl", "echo 'looked for a release' >&2\nexit 1\n")?;
+    let release = fs::read_to_string(script("bin/books-release"))?
+        .replace("/etc/books", &format!("{root}/etc/books"))
+        .replace("/srv/books", &format!("{root}/srv/books"))
+        .replace("\"/run/", &format!("\"{root}/run/"))
+        .replace("2> /dev/null) || exit 0", ") || exit 0");
+    fs::write(tools.0.join("books-release"), release)?;
+    let release = || {
+        run(command("bash")
+            .env("PATH", path_with(&[&tools.0]))
+            .arg(tools.0.join("books-release"))
+            .arg("live"))
+    };
+
+    let backup = fs::File::create(server.0.join("run/books-release-live.lock"))?;
+    backup.lock()?;
+    assert_eq!(
+        release(),
+        (
+            true,
+            "A backup, a restore, a check or a setup is running. This run does nothing.\n".into()
+        )
+    );
+
+    drop(backup);
+    assert_eq!(release(), (true, "looked for a release\n".into()));
+    Ok(())
+}
+
+#[test]
+fn a_backup_that_hangs_is_stopped_after_its_wait_for_the_lock() {
+    let unit = fs::read_to_string(script("systemd/books-backup.service")).unwrap();
+    assert!(unit.lines().any(|line| line == "TimeoutStartSec=3h"), "{unit}");
+    let backup = fs::read_to_string(script("bin/books-backup")).unwrap();
+    assert!(backup.contains("flock -w 7200 9"), "the wait is two hours: {backup}");
+}
+
+#[laravel::test]
 async fn a_copy_is_made_without_the_file_that_counts() -> laravel::Result<()> {
     let books = books().await?;
     let installed = installed_with("")?;

@@ -55,7 +55,7 @@ To restore, download `database.dump`, `files.tar.gz` and `live.env` of one backu
 sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 ```
 
-A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. The restore also refuses a `live.env` without an `APP_KEY`. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
+A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. A release tries again a minute later, and a daily backup that isn't done after three hours is stopped and counts as failed. The restore also refuses a `live.env` without an `APP_KEY`. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
 ### Check that a backup comes back
 
