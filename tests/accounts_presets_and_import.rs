@@ -163,7 +163,7 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
     assert!(
         warns_about(
             &preview,
-            "Percentage Tax Withheld (Form 2307) gets the number 12201: 12200 is used by Prepaid rent."
+            "Percentage Tax Withheld (Form 2307) is left out: 12200 is used by Prepaid rent."
         ),
         "{preview}"
     );
@@ -770,7 +770,7 @@ async fn a_template_maps_an_account_with_another_name_only_when_its_subtype_is_t
             "Cash on Hand gets the number 10101: 10100 is used by Land.",
             "Supplies (12000) is not Input VAT Receivable from the template, so Input VAT Receivable gets the number 12001.",
             "Expanded Withholding Tax Payable gets the number 21201: 21200 is used by SSS Payable.",
-            "Service Revenue gets the number 40201: 40200 is used by Consulting."
+            "Service Revenue is left out: 40200 is used by Consulting."
         ])
     );
 
@@ -1291,7 +1291,7 @@ async fn a_mapped_account_is_the_account_of_the_list(app: Application) -> larave
 }
 
 #[laravel::test]
-async fn vat_exempt_sales_is_added_once_when_its_number_is_taken(app: Application) -> laravel::Result<()> {
+async fn another_account_on_the_number_of_vat_exempt_sales_adds_no_second_one(app: Application) -> laravel::Result<()> {
     let slug = "delivery-income";
     let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
     let rows = json!([
@@ -1299,20 +1299,19 @@ async fn vat_exempt_sales_is_added_once_when_its_number_is_taken(app: Applicatio
     ]);
     import_rows(&app, &owner, slug, rows).await;
     let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
-    assert_eq!(
-        added,
-        [
-            "12000 Input VAT Receivable",
-            "21100 Output VAT Payable",
-            "40301 VAT-Exempt Sales"
-        ]
-    );
+    assert_eq!(added, ["12000 Input VAT Receivable", "21100 Output VAT Payable"]);
 
     for (number, name) in [("40300", "Delivery Fees"), ("21100", "VAT to Pay")] {
         rename_account(slug, number, name).await?;
         let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
         assert!(added.is_empty(), "{name}: {added:?}");
     }
+    assert!(
+        account_names(slug)
+            .await?
+            .iter()
+            .all(|account| !account.contains("VAT-Exempt Sales"))
+    );
     Ok(())
 }
 
@@ -1985,7 +1984,7 @@ async fn the_label_check_reads_the_account_on_the_number_of_the_list(app: Applic
 }
 
 #[laravel::test(app = app::testing::create_with_quickbooks_migration)]
-async fn a_line_without_a_mapping_gets_the_next_free_number(app: Application) -> laravel::Result<()> {
+async fn a_line_that_nothing_would_find_again_is_left_out(app: Application) -> laravel::Result<()> {
     let slug = "vat-on-percentage-tax-8";
     let owner = blank_workspace(&app, slug).await?;
     let rows = json!([
@@ -1999,26 +1998,19 @@ async fn a_line_without_a_mapping_gets_the_next_free_number(app: Application) ->
             .await
     };
     post("preview", "error").await.assert_status(422);
-    for (on_conflict, warning) in [
-        (
-            "skip",
-            "Skipped Percentage Tax Payable: number 21300 is already used by Output VAT Payable. It gets no account and no category mapping.",
-        ),
-        (
-            "renumber",
-            "Percentage Tax Payable gets the number 21301: 21300 is used by Output VAT Payable.",
-        ),
-    ] {
+    for on_conflict in ["skip", "renumber"] {
         let preview: Value = post("preview", on_conflict).await.json();
-        assert_eq!(preview["warnings"], json!([warning]), "{on_conflict}");
+        assert_eq!(
+            preview["warnings"],
+            json!(["Percentage Tax Payable is left out: 21300 is used by Output VAT Payable."]),
+            "{on_conflict}"
+        );
     }
 
     post("apply", "renumber").await.assert_status(200);
     let accounts = stored_accounts(slug).await?;
     assert!(
-        accounts
-            .iter()
-            .any(|(number, _, name, _)| number == "21301" && name == "Percentage Tax Payable"),
+        accounts.iter().all(|(_, _, name, _)| name != "Percentage Tax Payable"),
         "{accounts:?}"
     );
     for _ in 0..2 {
@@ -2410,7 +2402,7 @@ async fn the_output_vat_account_is_found_by_its_tax_code(app: Application) -> la
 #[laravel::test]
 async fn the_preview_names_an_account_that_keeps_a_vat_list_line_out(app: Application) -> laravel::Result<()> {
     for (slug, subtype) in [
-        ("delivery-with-subtype", Some("exempt_sales")),
+        ("delivery-with-subtype", Some("sales_revenue")),
         ("delivery-without", None),
     ] {
         let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
@@ -2704,5 +2696,102 @@ async fn an_active_account_of_a_tax_code_comes_before_a_deactivated_one(app: App
     let mappings = stored_mappings(slug).await?;
     assert_eq!(mapped_number(&mappings, "tax:withholding_tax_payable"), Some("21600"));
     assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21200"));
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn an_active_account_on_the_number_comes_before_a_deactivated_name(app: Application) -> laravel::Result<()> {
+    for (slug, drawer, cash) in [
+        ("cash-drawer", true, "10100 Cash Drawer"),
+        ("no-cash-drawer", false, "10100 Cash on Hand"),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let mut rows = vec![
+            json!({ "name": "Cash on Hand", "account_number": "10900", "account_type": "asset", "subtype": "cash", "status": "deactivated" }),
+        ];
+        if drawer {
+            rows.push(
+                json!({ "name": "Cash Drawer", "account_number": "10100", "account_type": "asset", "subtype": "cash" }),
+            );
+        }
+        import_rows(&app, &owner, slug, json!(rows)).await;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(preview["warnings"], json!([]), "{slug}");
+        accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+        let accounts = account_names(slug).await?;
+        assert!(accounts.iter().any(|a| a == cash), "{accounts:?}");
+        assert!(accounts.iter().all(|a| !a.starts_with("10101")), "{accounts:?}");
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, "core:default_cash"),
+            Some("10100"),
+            "{slug}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_line_that_is_left_out_stays_out_after_a_rename_and_a_change_of_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "prepaid-rent";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Prepaid rent", "account_number": "12200", "account_type": "asset", "subtype": "prepaid_expenses" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(
+        added.iter().all(|a| !a.contains("Percentage Tax Withheld")),
+        "{added:?}"
+    );
+    rename_account(slug, "12200", "Prepaid shop rent").await?;
+    for preset in [
+        "philippines_smb_non_vat",
+        "philippines_smb_8_percent",
+        "philippines_smb",
+    ] {
+        let added = accounts_added_by(&app, &owner, slug, preset).await?;
+        assert!(added.is_empty(), "{preset}: {added:?}");
+    }
+
+    let slug = "supplies";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Supplies", "account_number": "12000", "account_type": "asset", "subtype": "inventory" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert_eq!(
+        preview["warnings"],
+        json!(["Tax Receivable is left out: 12000 is used by Supplies."])
+    );
+    let added = accounts_added_by(&app, &owner, slug, "general_small_business").await?;
+    assert!(added.iter().all(|a| !a.contains("Tax Receivable")), "{added:?}");
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert_eq!(added.iter().filter(|a| a.starts_with("120")).count(), 1, "{added:?}");
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "tax:input_vat"),
+        Some("12001")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_names_a_percentage_tax_account_with_another_subtype(app: Application) -> laravel::Result<()> {
+    for (slug, number) in [("withheld-on-12200", "12200"), ("withheld-on-12900", "12900")] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": "Percentage Tax Withheld (Form 2307)", "account_number": number, "account_type": "asset", "subtype": "tax_asset" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(
+            preview["warnings"],
+            json!([format!(
+                "Percentage Tax Withheld (Form 2307) ({number}) is not marked as percentage tax withheld. Create another account with that subtype to record it."
+            )])
+        );
+    }
     Ok(())
 }

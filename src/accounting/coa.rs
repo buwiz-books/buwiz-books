@@ -486,7 +486,8 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 ];
 
 /// Input VAT, output VAT and VAT-exempt sales.
-const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", "40300"];
+const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", VAT_EXEMPT_SALES_NUMBER];
+const VAT_EXEMPT_SALES_NUMBER: &str = "40300";
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
@@ -881,22 +882,22 @@ struct LineLinks {
 
 /// Every line of a list finds its account in one fixed order.
 ///
-/// Pass 1, claims. A line claims an account of its type by: (1) its category mapping; (2) the account that its own tax
-/// codes post to, the first code in the list's order that has one; (3) the line's exact name (with the names that already
-/// count for the VAT lines). Active accounts come first in all three: only when no active account is found in (1) to (3)
-/// does a deactivated one count, and then the line stops with the sentence that the account is deactivated. Two lines may
-/// claim the same account.
+/// 1. Claims among active accounts: its category mapping, then the account that its own tax codes post to, then the
+///    line's exact name. Two lines may claim the same account.
+/// 2. Its number: a line with no claim takes the active account on its own number when that account has the line's
+///    type, has no subtype or one that fits, and no other line claimed it. Owner's Draw and the VAT lines never take
+///    an account by number.
+/// 3. Only when 1 and 2 found nothing does a deactivated account count: one that the line would claim as in 1, or the
+///    one on its number as in 2. Then the line stops with the sentence that the account is deactivated.
+/// 4. Otherwise the line makes its account on its own number. When that number is taken: a line that has a category
+///    mapping or tax codes, so that a later run finds it again, gets the next free number per on_conflict. A line that
+///    only its name would find again is left out, with one line in the preview, so that applying or changing a list
+///    again never adds a second account for it.
 ///
-/// Pass 2, numbers. A line with no claim takes the account on its own number only when that account has the line's type,
-/// has no subtype or one that fits, and no other line claimed it in pass 1. The VAT lines and Owner's Draw never take an
-/// account by number. In a list without VAT, the accounts of VAT (mapped, or posted to by a VAT tax code) count as
+/// While the number of a line is empty, a deactivated account on another number that has only the line's name does not
+/// count in 3. An Owner's Draw line with no claim takes the only active account with that subtype. In a list without
+/// VAT, an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as
 /// claimed.
-///
-/// A line with neither creates its account on its number, or on the next free number when the number is taken, and the
-/// preview says so.
-///
-/// An Owner's Draw line with no claim takes the only active account with that subtype. In a list without VAT, an account
-/// with the name of a VAT line counts as claimed too.
 fn assign_accounts<'a>(
     specs: &[AccountSpec],
     mappings: &[&MappingSpec],
@@ -908,82 +909,89 @@ fn assign_accounts<'a>(
             .iter()
             .any(|m| m.account_number == spec.number && has_strict_account(m))
     };
-    let mut assigned: HashMap<&'static str, LineAccount> = specs
-        .iter()
-        .filter_map(|spec| Some((spec.number, claimed_account(spec, is_strict(spec), links, accounts)?)))
-        .collect();
-
-    let claimed: HashSet<Uuid> = assigned.values().map(|line| line.account.id).collect();
-    for spec in specs {
-        if assigned.contains_key(spec.number) {
-            continue;
+    let mut assigned: HashMap<&'static str, LineAccount> = HashMap::new();
+    for is_active in [true, false] {
+        for spec in specs {
+            if assigned.contains_key(spec.number) {
+                continue;
+            }
+            if let Some(line) = claimed_account(spec, is_strict(spec), is_active, links, accounts) {
+                assigned.insert(spec.number, line);
+            }
         }
-        let is_free = |a: &ExistingAccountRow| {
-            !claimed.contains(&a.id)
-                && links
-                    .vat_accounts
-                    .iter()
-                    .all(|(number, id)| *number == spec.number || *id != a.id)
-        };
-        let (account, matched_by) = if is_strict(spec) {
-            (only_owner_draw(spec, specs, accounts), "name")
-        } else {
-            let on_number = accounts.iter().find(|a| {
-                a.account_number == spec.number && a.account_type == spec.account_type && !is_another_kind(a, spec)
-            });
-            (on_number, "number")
-        };
-        if let Some(account) = account.filter(|a| is_free(a)) {
-            assigned.insert(spec.number, LineAccount { account, matched_by });
+
+        let claimed: HashSet<Uuid> = assigned.values().map(|line| line.account.id).collect();
+        for spec in specs {
+            if assigned.contains_key(spec.number) {
+                continue;
+            }
+            let is_free = |a: &ExistingAccountRow| {
+                !claimed.contains(&a.id)
+                    && links
+                        .vat_accounts
+                        .iter()
+                        .all(|(number, id)| *number == spec.number || *id != a.id)
+            };
+            let (account, matched_by) = if is_strict(spec) {
+                (only_owner_draw(spec, specs, accounts), "name")
+            } else {
+                let on_number = accounts.iter().find(|a| {
+                    a.is_active == is_active
+                        && a.account_number == spec.number
+                        && a.account_type == spec.account_type
+                        && !is_another_kind(a, spec)
+                });
+                (on_number, "number")
+            };
+            if let Some(account) = account.filter(|a| is_free(a)) {
+                assigned.insert(spec.number, LineAccount { account, matched_by });
+            }
         }
     }
     assigned
 }
 
-/// The account that a line claims in pass 1 of `assign_accounts`.
+/// The active or deactivated account that a line claims by a link or by its name.
 fn claimed_account<'a>(
     spec: &AccountSpec,
     is_strict: bool,
+    is_active: bool,
     links: &LineLinks,
     accounts: &'a [ExistingAccountRow],
 ) -> Option<LineAccount<'a>> {
-    [true, false].into_iter().find_map(|is_active| {
-        let usable = || {
-            accounts
-                .iter()
-                .filter(move |a| a.is_active == is_active && a.account_type == spec.account_type)
-        };
-        let mapped = links.mapped.get(spec.number);
-        let codes = links.tax_codes.get(spec.number).into_iter().flatten();
-        let linked = mapped
-            .into_iter()
-            .chain(codes)
-            .find_map(|id| usable().find(|a| a.id == *id));
-        let named = || {
-            usable()
-                .filter(|a| {
-                    has_line_name(&a.name, spec.name)
-                        || (is_strict
-                            && a.account_number == spec.number
-                            && is_named_by_a_template(&a.name, spec.number))
-                })
-                .min_by_key(|a| {
-                    let has_full_name = comparable_name(&a.name) == comparable_name(spec.name);
-                    (!has_full_name, a.account_number != spec.number)
-                })
-        };
-        linked
-            .map(|account| LineAccount {
-                account,
-                matched_by: "link",
-            })
-            .or_else(|| {
-                named().map(|account| LineAccount {
-                    account,
-                    matched_by: "name",
-                })
-            })
-    })
+    let usable = || {
+        accounts
+            .iter()
+            .filter(|a| a.is_active == is_active && a.account_type == spec.account_type)
+    };
+    let mapped = links.mapped.get(spec.number);
+    let codes = links.tax_codes.get(spec.number).into_iter().flatten();
+    let linked = mapped
+        .into_iter()
+        .chain(codes)
+        .find_map(|id| usable().find(|a| a.id == *id));
+    if let Some(account) = linked {
+        return Some(LineAccount {
+            account,
+            matched_by: "link",
+        });
+    }
+    if !is_active && accounts.iter().all(|a| a.account_number != spec.number) {
+        return None;
+    }
+    usable()
+        .filter(|a| {
+            has_line_name(&a.name, spec.name)
+                || (is_strict && a.account_number == spec.number && is_named_by_a_template(&a.name, spec.number))
+        })
+        .min_by_key(|a| {
+            let has_full_name = comparable_name(&a.name) == comparable_name(spec.name);
+            (!has_full_name, a.account_number != spec.number)
+        })
+        .map(|account| LineAccount {
+            account,
+            matched_by: "name",
+        })
 }
 
 /// For the line Owner's Draw, the only active equity account with that subtype, unless its name is another line.
@@ -1127,6 +1135,19 @@ async fn build_preset_plan(
             .iter()
             .all(|t| t.code != code.code || t.account_id.is_none())
     };
+    let links_a_new_account = |number: &str| {
+        mappings
+            .iter()
+            .any(|m| m.account_number == number && mapped_account(m).is_none())
+            || preset_codes
+                .iter()
+                .any(|c| c.account_number == Some(number) && has_no_account(c))
+    };
+    let keeps_exempt_sales_out = |account: &ExistingAccountRow, spec: &AccountSpec| {
+        preset == CoaPreset::PhilippinesSmb
+            && spec.number == VAT_EXEMPT_SALES_NUMBER
+            && !is_named_by_a_template(&account.name, spec.number)
+    };
     let assigned = assign_accounts(&specs, &mappings, &links, &existing_accounts);
 
     for (idx, spec) in specs.iter().enumerate() {
@@ -1149,7 +1170,8 @@ async fn build_preset_plan(
                 });
             }
             let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
-            let other_use = matched_by == "number" && has_other_use(existing, spec.name, spec.subtype);
+            let has_another_use = has_other_use(existing, spec.name, spec.subtype);
+            let other_use = matched_by == "number" && has_another_use;
             let is_the_line = matched_by != "link" || has_line_name(&existing.name, spec.name);
             if existing.is_active && is_the_line && lacks_subtype && !spec.subtype.is_empty() && !other_use {
                 will_fill_subtype.push(CoaPresetPlannedFillSubtype {
@@ -1158,19 +1180,25 @@ async fn build_preset_plan(
                 });
                 fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
             }
-            let has_a_free_number = preset == CoaPreset::PhilippinesSmb
-                && !is_strict
-                && matched_by == "number"
-                && existing.is_active
-                && VAT_ACCOUNT_NUMBERS.contains(&spec.number)
-                && !is_named_by_a_template(&existing.name, spec.number);
+            let has_a_free_number =
+                matched_by == "number" && existing.is_active && keeps_exempt_sales_out(existing, spec);
             if has_a_free_number {
                 warnings.push(format!(
                     "{} {} stays as it is, so {} is not added.",
                     existing.account_number, existing.name, spec.name
                 ));
             }
-            if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && other_use {
+            if !existing.is_active {
+                let warning = format!(
+                    "{} {} is deactivated. Activate it to use it.",
+                    existing.account_number, existing.name
+                );
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+                explained_numbers.insert(spec.number);
+                continue;
+            } else if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_another_use {
                 warnings.push(format!(
                     "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
                     existing.name, existing.account_number
@@ -1181,16 +1209,6 @@ async fn build_preset_plan(
                         "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
                         existing.name, existing.account_number, spec.name
                     ));
-                }
-                explained_numbers.insert(spec.number);
-                continue;
-            } else if !existing.is_active {
-                let warning = format!(
-                    "{} {} is deactivated. Activate it to use it.",
-                    existing.account_number, existing.name
-                );
-                if !warnings.contains(&warning) {
-                    warnings.push(warning);
                 }
                 explained_numbers.insert(spec.number);
                 continue;
@@ -1208,7 +1226,24 @@ async fn build_preset_plan(
                         preset_account_type: spec.account_type.to_string(),
                     });
                 }
+                let stays = same_type && keeps_exempt_sales_out(existing, spec);
                 match on_conflict {
+                    mode if !links_a_new_account(spec.number)
+                        && (mode == "renumber" || stays || (mode == "skip" && same_type)) =>
+                    {
+                        warnings.push(if stays {
+                            format!(
+                                "{} {} stays as it is, so {} is not added.",
+                                existing.account_number, existing.name, spec.name
+                            )
+                        } else {
+                            format!(
+                                "{} is left out: {} is used by {}.",
+                                spec.name, spec.number, existing.name
+                            )
+                        });
+                        explained_numbers.insert(spec.number);
+                    }
                     "renumber" => {
                         let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
                         if same_type && !is_strict {
