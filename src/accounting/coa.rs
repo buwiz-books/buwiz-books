@@ -46,6 +46,10 @@ impl CoaPreset {
     pub fn is_philippine(self) -> bool {
         self != Self::GeneralSmallBusiness
     }
+
+    fn is_without_vat(self) -> bool {
+        matches!(self, Self::PhilippinesSmbNonVat | Self::PhilippinesSmbEightPercent)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,8 +139,6 @@ pub struct CoaPresetApplyResult {
 
 /// The templates a workspace can use. The Philippine ones are only for a workspace in the Philippines.
 pub fn preset_catalog(applied_preset_id: Option<&str>, is_philippine: bool) -> CoaPresetCatalog {
-    let ph_count = COMMON_ACCOUNTS.len() + PHILIPPINES_EXTRA_ACCOUNTS.len();
-    let gen_count = COMMON_ACCOUNTS.len();
     let mut catalog = CoaPresetCatalog {
         applied_preset_id: applied_preset_id.map(ToString::to_string),
         recommended_preset_id: if is_philippine {
@@ -151,23 +153,23 @@ pub fn preset_catalog(applied_preset_id: Option<&str>, is_philippine: bool) -> C
                 label: CoaPreset::PhilippinesSmb.label(),
                 description: "5-digit Philippine SMB chart of accounts with BIR VAT, EWT, and Percentage Tax mappings. Sales are VATable.",
                 industries: &["Services", "Retail", "Consulting", "Agency"],
-                account_count: ph_count,
+                account_count: preset_specs(CoaPreset::PhilippinesSmb).len(),
             },
             CoaPresetSummary {
                 id: CoaPreset::PhilippinesSmbNonVat.as_str(),
                 version: 1,
                 label: CoaPreset::PhilippinesSmbNonVat.label(),
-                description: "The same accounts for a business that is not registered for VAT. Sales have the 3% percentage tax code PT010, and there are no VAT tax codes.",
+                description: "For a business that is not registered for VAT. Sales have the 3% percentage tax code PT010, and there are no VAT accounts or VAT tax codes.",
                 industries: &["Services", "Retail", "Consulting", "Agency"],
-                account_count: ph_count,
+                account_count: preset_specs(CoaPreset::PhilippinesSmbNonVat).len(),
             },
             CoaPresetSummary {
                 id: CoaPreset::PhilippinesSmbEightPercent.as_str(),
                 version: 1,
                 label: CoaPreset::PhilippinesSmbEightPercent.label(),
-                description: "The same accounts for a business that is not registered for VAT and uses the 8% income tax rate. Sales have no percentage tax code.",
+                description: "For a business that is not registered for VAT and uses the 8% income tax rate. Sales have no percentage tax code, and there are no VAT accounts.",
                 industries: &["Services", "Retail", "Consulting", "Agency"],
-                account_count: ph_count,
+                account_count: preset_specs(CoaPreset::PhilippinesSmbEightPercent).len(),
             },
             CoaPresetSummary {
                 id: CoaPreset::GeneralSmallBusiness.as_str(),
@@ -175,7 +177,7 @@ pub fn preset_catalog(applied_preset_id: Option<&str>, is_philippine: bool) -> C
                 label: CoaPreset::GeneralSmallBusiness.label(),
                 description: "Clean international small-business chart of accounts for any functional currency.",
                 industries: &["General", "SaaS", "Services"],
-                account_count: gen_count,
+                account_count: preset_specs(CoaPreset::GeneralSmallBusiness).len(),
             },
         ],
     };
@@ -330,6 +332,19 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
         is_vat_exempt: false,
         default_atc_code: None,
     },
+    // Credit like every equity account, so what the owner takes shows as a minus in equity.
+    AccountSpec {
+        number: "30300",
+        name: "Owner's Draw",
+        account_type: "equity",
+        subtype: "owner_draw",
+        normal_balance: "credit",
+        is_system: true,
+        bir_income_category: None,
+        vat_classification: None,
+        is_vat_exempt: false,
+        default_atc_code: None,
+    },
     AccountSpec {
         number: "40100",
         name: "Sales Revenue - Vatable",
@@ -452,6 +467,8 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
     },
 ];
 
+/// Input VAT, output VAT and VAT-exempt sales.
+const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", "40300"];
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
@@ -528,6 +545,11 @@ const CORE_MAPPINGS: &[MappingSpec] = &[
     },
     MappingSpec {
         mapping_type: "core",
+        source_key: "owner_draw",
+        account_number: "30300",
+    },
+    MappingSpec {
+        mapping_type: "core",
         source_key: "default_revenue",
         account_number: "40100",
     },
@@ -581,6 +603,9 @@ fn preset_specs(preset: CoaPreset) -> Vec<AccountSpec> {
     if preset.is_philippine() {
         specs.extend_from_slice(PHILIPPINES_EXTRA_ACCOUNTS);
     }
+    if preset.is_without_vat() {
+        specs.retain(|spec| !VAT_ACCOUNT_NUMBERS.contains(&spec.number));
+    }
     for spec in &mut specs {
         match preset {
             CoaPreset::PhilippinesSmb => {}
@@ -615,11 +640,21 @@ fn preset_specs(preset: CoaPreset) -> Vec<AccountSpec> {
     specs
 }
 
+fn preset_mappings(preset: CoaPreset) -> Vec<&'static MappingSpec> {
+    let mut mappings: Vec<&MappingSpec> = CORE_MAPPINGS.iter().collect();
+    if preset.is_philippine() {
+        mappings.extend(PHILIPPINES_TAX_MAPPINGS);
+    }
+    if preset.is_without_vat() {
+        mappings.retain(|mapping| !VAT_ACCOUNT_NUMBERS.contains(&mapping.account_number));
+    }
+    mappings
+}
+
 /// Applies a COA preset idempotently without deleting existing workspace accounts.
 pub async fn apply_coa_preset(workspace_id: Uuid, currency_code: &str, preset: CoaPreset) -> laravel::Result<usize> {
     assert_operational_write_allowed(workspace_id).await?;
     let currency = normalize_currency(currency_code)?;
-    let include_ph_tax = preset.is_philippine();
 
     let specs = preset_specs(preset);
 
@@ -659,12 +694,7 @@ pub async fn apply_coa_preset(workspace_id: Uuid, currency_code: &str, preset: C
         number_to_id.insert(spec.number, account_id);
     }
 
-    let mut mappings: Vec<&MappingSpec> = CORE_MAPPINGS.iter().collect();
-    if include_ph_tax {
-        mappings.extend(PHILIPPINES_TAX_MAPPINGS.iter());
-    }
-
-    for mapping in mappings {
+    for mapping in preset_mappings(preset) {
         let Some(&account_id) = number_to_id.get(mapping.account_number) else {
             return Err(laravel::Error::msg(format!(
                 "COA preset {} failed to resolve required mapping {}:{} -> {}",
@@ -814,7 +844,6 @@ async fn build_preset_plan(
         )));
     }
 
-    let include_ph_tax = preset.is_philippine();
     let specs = preset_specs(preset);
 
     let existing_accounts: Vec<ExistingAccountRow> = db::query!(
@@ -983,16 +1012,11 @@ async fn build_preset_plan(
         }
     }
 
-    let mut mappings: Vec<&'static MappingSpec> = CORE_MAPPINGS.iter().collect();
-    if include_ph_tax {
-        mappings.extend(PHILIPPINES_TAX_MAPPINGS.iter());
-    }
-
     let mut will_map = Vec::new();
     let mut keeps_existing_mappings = 0usize;
     let mut mappings_to_write = Vec::new();
 
-    for mapping in mappings {
+    for mapping in preset_mappings(preset) {
         if existing_mapping_set.contains(&(mapping.mapping_type.to_string(), mapping.source_key.to_string())) {
             keeps_existing_mappings += 1;
         } else if let Some(name) = other_use_of_cwt_account(mapping, &resolved_spec_accounts, &existing_accounts) {

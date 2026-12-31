@@ -114,7 +114,9 @@ pub fn expected_account_type_for_mapping(mapping_type: &str, source_key: &str) -
     match (mapping_type, source_key) {
         ("core", "default_cash" | "default_bank" | "accounts_receivable") => Some("asset"),
         ("core", "accounts_payable") => Some("liability"),
-        ("core", "retained_earnings" | "owner_equity" | "owners_equity" | "opening_balance_equity") => Some("equity"),
+        ("core", "retained_earnings" | "owner_equity" | "owners_equity" | "owner_draw" | "opening_balance_equity") => {
+            Some("equity")
+        }
         ("core", "default_revenue") => Some("revenue"),
         ("core", "default_cogs") => Some("cost_of_revenue"),
         ("core", "default_expense") => Some("expense"),

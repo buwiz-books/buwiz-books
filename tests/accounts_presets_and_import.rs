@@ -1,3 +1,4 @@
+use app::accounting::expected_account_type_for_mapping;
 use app::models::{User, WorkspaceRole};
 use app::tenancy::with_admin_context;
 use laravel::db;
@@ -859,5 +860,194 @@ async fn an_import_names_the_row_number_that_was_sent(app: Application) -> larav
     refused.assert_status(422);
     let body = refused.json().to_string();
     assert!(body.contains("Row 9:"), "{body}");
+    Ok(())
+}
+
+async fn workspace_with_preset(app: &Application, slug: &str, preset: &str) -> laravel::Result<User> {
+    let owner = make_user("List Owner", &format!("{slug}@example.com")).await?;
+    app.post("/workspaces")
+        .acting_as(&owner)
+        .json(json!({ "name": slug, "slug": slug, "country_code": "PH", "coa_preset": preset }))
+        .await
+        .assert_status(201);
+    Ok(owner)
+}
+
+/// The number, id, name and state of each account.
+async fn stored_accounts(slug: &str) -> laravel::Result<Vec<(String, Uuid, String, bool)>> {
+    let slug = slug.to_string();
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT a.account_number, a.id, a.name, a.is_active
+             FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+             WHERE w.slug = {slug} ORDER BY a.account_number"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+/// Each mapping as "type:key", with the number of its account.
+async fn stored_mappings(slug: &str) -> laravel::Result<Vec<(String, String)>> {
+    let slug = slug.to_string();
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT m.mapping_type || ':' || m.source_key, a.account_number
+             FROM category_mappings m
+             JOIN accounts a ON a.id = m.account_id
+             JOIN workspaces w ON w.id = m.workspace_id
+             WHERE w.slug = {slug} ORDER BY 1"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+fn mapped_number<'a>(mappings: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    mappings
+        .iter()
+        .find(|(mapping, _)| mapping == key)
+        .map(|(_, number)| number.as_str())
+}
+
+const VAT_ACCOUNTS: [&str; 3] = ["12000", "21100", "40300"];
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_business_without_vat_has_no_vat_accounts(app: Application) -> laravel::Result<()> {
+    for (slug, blank_slug, preset) in [
+        ("three-percent", "three-percent-later", "philippines_smb_non_vat"),
+        ("eight-percent", "eight-percent-later", "philippines_smb_8_percent"),
+    ] {
+        let owner = workspace_with_preset(&app, slug, preset).await?;
+        let blank_owner = blank_workspace(&app, blank_slug).await?;
+        let preview = preview_preset(&app, &blank_owner, blank_slug, preset).await;
+        assert_eq!(preview["warnings"], json!([]), "{preview}");
+        apply_preset(&app, &blank_owner, blank_slug, &preview).await;
+
+        let catalog: Value = app
+            .get(format!("/w/{slug}/accounts/presets"))
+            .acting_as(&owner)
+            .await
+            .json();
+        let listed = catalog["presets"]
+            .as_array()
+            .expect("presets")
+            .iter()
+            .find(|p| p["id"] == preset)
+            .expect("preset")["account_count"]
+            .clone();
+
+        for slug in [slug, blank_slug] {
+            let accounts = stored_accounts(slug).await?;
+            assert_eq!(accounts.len(), 20, "{slug}");
+            assert_eq!(listed, 20, "{slug}");
+            assert!(
+                accounts
+                    .iter()
+                    .all(|(number, ..)| !VAT_ACCOUNTS.contains(&number.as_str())),
+                "{slug}: {accounts:?}"
+            );
+            let mappings = stored_mappings(slug).await?;
+            assert_eq!(mapped_number(&mappings, "tax:input_vat"), None, "{slug}");
+            assert_eq!(mapped_number(&mappings, "tax:output_vat"), None, "{slug}");
+            assert_eq!(
+                mapped_number(&mappings, "tax:withholding_tax_payable"),
+                Some("21200"),
+                "{slug}"
+            );
+            assert_eq!(mapped_number(&mappings, "tax:cwt_receivable"), Some("12100"), "{slug}");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_vat_business_keeps_its_vat_accounts(app: Application) -> laravel::Result<()> {
+    let slug = "vat-accounts";
+    workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let accounts = stored_accounts(slug).await?;
+    assert_eq!(accounts.len(), 23);
+    for number in VAT_ACCOUNTS {
+        assert!(accounts.iter().any(|(stored, ..)| stored == number), "{number}");
+    }
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:input_vat"), Some("12000"));
+    assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21100"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn changing_the_list_deletes_no_account(app: Application) -> laravel::Result<()> {
+    let slug = "changed-list";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    // A list that was made before it had an account for what the owner takes.
+    with_admin_context(async move || {
+        db::query!(
+            "DELETE FROM category_mappings WHERE source_key = 'owner_draw'
+               AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "DELETE FROM accounts WHERE account_number = '30300'
+               AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .delete()
+        .await
+    })
+    .await?;
+    let accounts = stored_accounts(slug).await?;
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(accounts.len(), 22);
+
+    for preset in [
+        "philippines_smb_non_vat",
+        "philippines_smb_8_percent",
+        "general_small_business",
+    ] {
+        let preview = preview_preset(&app, &owner, slug, preset).await;
+        apply_preset(&app, &owner, slug, &preview).await;
+
+        let mut now = stored_accounts(slug).await?;
+        now.retain(|(number, ..)| number != "30300");
+        assert_eq!(now, accounts, "{preset}");
+        let mut now = stored_mappings(slug).await?;
+        assert_eq!(mapped_number(&now, "core:owner_draw"), Some("30300"), "{preset}");
+        now.retain(|(key, _)| key != "core:owner_draw");
+        assert_eq!(now, mappings, "{preset}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_list_has_an_account_for_what_the_owner_takes(app: Application) -> laravel::Result<()> {
+    for (slug, preset) in [
+        ("draw-vat", "philippines_smb"),
+        ("draw-non-vat", "philippines_smb_non_vat"),
+        ("draw-eight", "philippines_smb_8_percent"),
+        ("draw-general", "general_small_business"),
+    ] {
+        workspace_with_preset(&app, slug, preset).await?;
+        let draw: Option<(String, String, Option<String>)> = with_admin_context(async move || {
+            db::query!(
+                "SELECT a.name, a.account_type, a.subtype
+                 FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+                 WHERE w.slug = {slug} AND a.account_number = '30300'"
+            )
+            .select_one_as()
+            .await
+        })
+        .await?;
+        assert_eq!(
+            draw,
+            Some(("Owner's Draw".into(), "equity".into(), Some("owner_draw".into()))),
+            "{preset}"
+        );
+        let mappings = stored_mappings(slug).await?;
+        assert_eq!(mapped_number(&mappings, "core:owner_draw"), Some("30300"), "{preset}");
+    }
+    assert_eq!(expected_account_type_for_mapping("core", "owner_draw"), Some("equity"));
     Ok(())
 }
