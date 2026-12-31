@@ -473,6 +473,20 @@ async fn a_stored_name_that_looks_the_same_is_found(app: Application) -> laravel
 }
 
 #[laravel::test]
+async fn a_curly_apostrophe_finds_the_plain_one(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let cost = with(jen.ice(shop_id).await?, json!({ "what": "Helpers\u{2019} Pay" }));
+    assert_eq!(jen.act("cost.save", "pay-key-1", cost).await["answer"], "done");
+    let id = jen.id;
+    let account: Option<String> =
+        db::query!("SELECT a.name FROM costs c JOIN accounts a ON a.id = c.account_id WHERE c.workspace_id = {id}")
+            .scalar()
+            .await?;
+    assert_eq!(account.as_deref(), Some("Helpers' Pay"));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_broken_body_is_not_an_answer(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
     let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;

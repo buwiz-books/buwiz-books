@@ -1364,3 +1364,24 @@ async fn a_stored_name_that_looks_the_same_is_the_same_name(app: Application) ->
     assert_eq!(drawers, ["Cash on Hand", "Drawer Caf\u{E9} Ana 2"]);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_curly_apostrophe_is_the_plain_one(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    add_account(&jen, "60900", "Helpers\u{2019} Pay", "expense").await?;
+    jen.save_shop("shop-key-1", shop("Jen's Carinderia")).await;
+    assert_eq!(mapped(&jen, "helpers_pay").await?.as_deref(), Some("60900"));
+    let id = jen.id;
+    let accounts: Option<i64> =
+        db::query!("SELECT COUNT(*) FROM accounts WHERE workspace_id = {id} AND name LIKE 'Helpers%Pay'")
+            .scalar()
+            .await?;
+    assert_eq!(accounts, Some(1));
+
+    assert_refused(
+        &jen,
+        shop("Jen\u{2019}s Carinderia"),
+        "There is a shop with the name Jen\u{2019}s Carinderia already.",
+    )
+    .await
+}
