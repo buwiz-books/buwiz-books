@@ -836,6 +836,10 @@ async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Resul
 ///
 /// The column `shop_id` of the place says for which shop it was made or taken as a drawer, and it stays when the shop
 /// gives the drawer up. The column `drawer_place_id` of the shop says which place is its drawer now.
+///
+/// Decided: a money line of another shop counts here also when it was taken back, because its entries stay in the
+/// history of the account, and a drawer is one shop's place alone. The price is that after a cost from Cash on Hand was
+/// undone, another shop still gets a drawer account of its own.
 async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>, place_id: Uuid) -> laravel::Result<bool> {
     let is_taken: Option<bool> = db::query!(
         "SELECT EXISTS (

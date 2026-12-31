@@ -8,6 +8,8 @@ use shop::{Business, shop, with};
 
 #[path = "support/shop.rs"]
 mod shop;
+#[path = "support/undo.rs"]
+mod undo;
 
 /// Places of money: name, kind, account number, account name, account subtype, and whether it belongs to a shop.
 type Place = (String, String, String, String, Option<String>, bool);
@@ -639,6 +641,22 @@ async fn cash_that_another_shop_pays_from_is_no_drawer(app: Application) -> lara
         place("Cash", "cash", "10100", "Cash on Hand", "cash", true)
     );
     Ok(())
+}
+
+#[laravel::test]
+async fn cash_that_another_shop_paid_from_is_no_drawer_after_an_undo(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let cash = make_place(&jen, "10100", "Cash", "cash").await?;
+    let shop_id = jen.save_shop("shop-key-1", without_places("The Carinderia")).await;
+    let ice = jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+    let undone = jen.undo(&ice, json!({})).await?;
+    assert_eq!(undone["answer"], "done", "{undone}");
+    let states: Vec<String> = db::query!("SELECT state FROM money_lines WHERE place_id = {cash}")
+        .select_as()
+        .await?;
+    assert_eq!(states, ["taken_back"]);
+
+    assert_gets_its_own_drawer(&jen, shop("Night Food")).await
 }
 
 #[laravel::test]
