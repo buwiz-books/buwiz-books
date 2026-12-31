@@ -1,9 +1,18 @@
+use std::time::Duration;
+
 use app::mail::PasswordLinkMailable;
 use app::models::User;
+use laravel::db;
+use laravel::http::client;
 use laravel::mail::{self, MailFake};
+use laravel::task;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
+
+#[path = "support/password_links.rs"]
+mod password_links;
+use password_links::wait_for_links;
 
 const NEW_PASSWORD: &str = "a-new-password";
 
@@ -42,9 +51,11 @@ fn wait_in_minutes(refused: &TestResponse) -> i64 {
 
 /// Asks for a password link, and returns its path from the email.
 async fn ask_for_link(app: &Application, mail: &MailFake, email: &str) -> String {
+    let links = mail.queued::<PasswordLinkMailable>().len();
     post(app, 200, None, "/forgot-password", &json!({ "email": email }))
         .await
         .assert_ok();
+    wait_for_links(mail, links + 1).await;
     newest_link(mail, email)
 }
 
@@ -256,7 +267,72 @@ async fn the_answer_does_not_show_who_has_an_account(app: Application) -> larave
             format!("If {email} has an account, we've sent a link to it.")
         );
     }
+    wait_for_links(&mail, 1).await;
     newest_link(&mail, &user.email);
+    Ok(())
+}
+
+fn with_resend() -> Application {
+    app::testing::configure()
+        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
+        .create()
+}
+
+fn with_saved_jobs() -> Application {
+    app::testing::configure()
+        .with_env("QUEUE_CONNECTION", "database")
+        .create()
+}
+
+/// Asks for a link for an unknown and a known address, which get the same answer.
+async fn ask_for_both(app: &Application, known: &str) {
+    let mut answers = Vec::new();
+    for email in ["nobody@books.test", known] {
+        let answer = post(app, 1, None, "/forgot-password", &json!({ "email": email })).await;
+        answer.assert_ok();
+        answers.push(answer.text().replace(email, "ADDRESS"));
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[laravel::test(app = with_resend)]
+async fn the_answer_is_the_same_when_the_mail_fails(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let user = User::factory().create().await?;
+    let outage = client::fake().with("api.resend.com/*", 503);
+    ask_for_both(&app, &user.email).await;
+    task::timeout(30.seconds(), async {
+        while outage.sent().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    drop(outage);
+
+    app.travel(1.minute());
+    let mail = mail::fake();
+    let link = ask_for_link(&app, &mail, &user.email).await;
+    save_password(&app, None, &link, [NEW_PASSWORD; 2])
+        .await
+        .assert_redirect_to("/workspaces/create");
+    Ok(())
+}
+
+#[laravel::test(app = with_saved_jobs)]
+async fn the_answer_is_the_same_when_the_queue_fails(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let user = User::factory().create().await?;
+    db::query!("ALTER TABLE jobs ADD CONSTRAINT no_new_jobs CHECK (false) NOT VALID")
+        .statement()
+        .await?;
+    ask_for_both(&app, &user.email).await;
+
+    app.travel(1.minute());
+    let mail = mail::fake();
+    let link = ask_for_link(&app, &mail, &user.email).await;
+    save_password(&app, None, &link, [NEW_PASSWORD; 2])
+        .await
+        .assert_redirect_to("/workspaces/create");
     Ok(())
 }
 
@@ -304,7 +380,7 @@ async fn the_newest_link_works_until_the_next_one_can_be_sent(app: Application) 
     let user = User::factory().create().await?;
     let ask = json!({ "email": user.email });
     // A stranger asks for each link as soon as the limits allow one.
-    for _ in 0..40 {
+    for round in 1..=40 {
         let mut network = 1;
         let refused = loop {
             let answer = post(&app, network, None, "/forgot-password", &ask).await;
@@ -313,6 +389,7 @@ async fn the_newest_link_works_until_the_next_one_can_be_sent(app: Application) 
             }
             network += 1;
         };
+        wait_for_links(&mail, round).await;
         app.travel(wait_in_minutes(&refused).minutes());
     }
 
@@ -362,6 +439,7 @@ async fn a_link_never_leads_to_the_host_of_the_request(app: Application) -> lara
         .json(json!({ "email": user.email }))
         .await
         .assert_ok();
+    wait_for_links(&mail, 1).await;
     newest_link(&mail, &user.email);
     Ok(())
 }

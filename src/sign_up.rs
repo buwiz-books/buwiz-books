@@ -69,9 +69,10 @@ pub(crate) async fn may_open_account(email: &str) -> laravel::Result<bool> {
 
 /// Whether a sign-in code goes to this address: it has an account, or may open one.
 pub(crate) async fn may_get_code(email: &str) -> laravel::Result<bool> {
-    if may_open_account(email).await? {
-        return Ok(true);
-    }
+    Ok(may_open_account(email).await? || has_account(email).await?)
+}
+
+pub(crate) async fn has_account(email: &str) -> laravel::Result<bool> {
     let email = email.trim().to_lowercase();
     let has_account: Option<bool> = db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE email = {email})")
         .scalar()

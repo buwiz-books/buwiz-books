@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticated};
 use laravel::cache;
@@ -56,7 +57,8 @@ struct Address {
 }
 
 impl RegisterInput {
-    /// An address that may not open an account gets one answer from `register`, whether it is known or not.
+    /// While only invited people come in, an address that can't open an account gets one answer from `register`,
+    /// whether it is known or not.
     async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let address = Address {
             email: self.email.clone(),
@@ -65,12 +67,14 @@ impl RegisterInput {
         if address.validate().await.is_err() {
             return Ok(rules);
         }
-        let may_open_account = sign_up::may_open_account(&self.email).await?;
-        let _ = self.may_open_account.set(may_open_account);
-        if !may_open_account {
-            return Ok(rules);
+        if sign_up::is_open() {
+            let _ = self.may_open_account.set(true);
+            return Ok(rules.field("email", [Rule::unique(User::email)]));
         }
-        Ok(rules.field("email", [Rule::unique(User::email)]))
+        let has_account = sign_up::has_account(&self.email).await?;
+        let may_open_account = sign_up::may_open_account(&self.email).await?;
+        let _ = self.may_open_account.set(may_open_account && !has_account);
+        Ok(rules)
     }
 }
 
@@ -278,7 +282,14 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
     .await;
     let user = match created {
         // Somebody else can take the address between the rules and here.
-        Err(error) if db::is_unique_violation(&error) => invalid!(email => "The email has already been taken."),
+        Err(error) if db::is_unique_violation(&error) => {
+            let refusal = if sign_up::is_open() {
+                "The email has already been taken."
+            } else {
+                sign_up::INVITATION_NEEDED
+            };
+            invalid!(email => refusal);
+        }
         created => created?,
     };
 
@@ -406,29 +417,30 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
 /// Who the address is gets looked up in the background, so the request does the same work for everybody.
 async fn hand_over_sign_in_code(email: &str) {
     let address = email.to_owned();
-    let handed_over = task::background(async move { send_sign_in_code(&address).await });
+    let handed_over = task::background(async move { send_sign_in_code(&address, EmailOtpCode::SEND_LIMIT).await });
     // A server that is stopping takes no more background work, so the request sends the code itself.
     if handed_over.is_err()
-        && let Err(error) = send_sign_in_code(email).await
+        && let Err(error) = send_sign_in_code(email, EmailOtpCode::SEND_LIMIT).await
     {
         laravel::report(error);
     }
 }
 
 /// Emails a sign-in code to an address that may get one. While a code is on its way there, that one is enough.
-pub async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
+pub async fn send_sign_in_code(email: &str, limit: Duration) -> laravel::Result<()> {
     if !sign_up::may_get_code(email).await? {
         return Ok(());
     }
-    let sending = format!("sign-in-code:{email}");
-    // The lifetime only counts when the server ends during the send.
-    if !cache::add(&sending, true, 45.seconds()).await? {
+    // Longer than `EmailOtpCode::SEND_LIMIT`, so it only runs out when the server ends during the send.
+    let sending = cache::lock(&format!("sign-in-code:{email}"), 45.seconds())?;
+    if !sending.acquire().await? {
         return Ok(());
     }
-    let sent = EmailOtpCode::send(email, EmailOtpMailable::new).await;
-    let ended = cache::forget(&sending).await;
+    // Not `get`: it would release the lock when the person leaves, while the send goes on.
+    let sent = EmailOtpCode::send_within(limit, email, EmailOtpMailable::new).await;
+    let released = sending.release().await;
     sent?;
-    ended?;
+    released?;
     Ok(())
 }
 

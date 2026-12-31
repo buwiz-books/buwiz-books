@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use laravel::db;
 use laravel::mail::{self, Mailable};
 use laravel::model::model;
@@ -23,6 +25,7 @@ pub struct EmailOtpCode {
 
 impl EmailOtpCode {
     pub const LIFETIME_MINUTES: i32 = 10;
+    pub const SEND_LIMIT: Duration = Duration::from_secs(30);
     pub const REFUSED: &str = "This code doesn't work. Use the newest code we sent, or ask for a new one.";
 
     /// Emails a new 6-digit code, which then replaces the one sent before. Only its hash is stored.
@@ -30,11 +33,20 @@ impl EmailOtpCode {
     /// Count it with an `AccountLimit` first. As each code allows five tries, that also limits how often someone can
     /// guess.
     pub async fn send<M: Mailable + 'static>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
+        Self::send_within(Self::SEND_LIMIT, email, mailable).await
+    }
+
+    /// A send that takes longer than `limit` fails and stores no code.
+    pub async fn send_within<M: Mailable + 'static>(
+        limit: Duration,
+        email: &str,
+        mailable: impl FnOnce(String) -> M,
+    ) -> laravel::Result<()> {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let code_hash = hash_code(email, &code);
         let (email, mailable) = (email.to_owned(), mailable(code));
         // A spawned task finishes even when the person leaves the page, so a code that was sent is stored too.
-        task::spawn(async move {
+        task::spawn(task::timeout(limit, async move {
             mail::to(&email).send(mailable).await?;
 
             // Together, so the earlier code works until the new one is stored.
@@ -59,8 +71,8 @@ impl EmailOtpCode {
                 Ok(())
             })
             .await
-        })
-        .await?
+        }))
+        .await??
     }
 
     /// Whether the last code sent to `email` can still be used.

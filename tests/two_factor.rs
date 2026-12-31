@@ -7,6 +7,10 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
+#[path = "support/password_links.rs"]
+mod password_links;
+use password_links::wait_for_links;
+
 const PAGE: &str = "/account/two-factor";
 const CHALLENGE: &str = "/two-factor-challenge";
 
@@ -52,10 +56,12 @@ async fn is_signed_in(app: &Application, browser: &TestResponse) -> bool {
 
 /// What the page of a new password link sends.
 async fn new_password(app: &Application, mail: &MailFake, user: &User) -> Value {
+    let links = mail.queued::<PasswordLinkMailable>().len();
     app.post("/forgot-password")
         .json(json!({ "email": user.email }))
         .await
         .assert_ok();
+    wait_for_links(mail, links + 1).await;
     let url = mail
         .queued::<PasswordLinkMailable>()
         .last()
