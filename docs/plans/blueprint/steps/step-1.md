@@ -172,7 +172,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 ## 3. The journal is ready for cards
 
-**Why.** A card saves through the door. So the journal must know four things first: the day that counts for tax, which entries belong to the door, the proof of each save, and how to post only the difference.
+**Why.** A card saves through the door. So the journal must know four things first: the day that counts for tax, which entries belong to the door, the proof of each save, and how to take an entry back and post it again.
 
 **Files**
 
@@ -180,9 +180,9 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 |---|---|---|
 | database/migrations/2027_02_03_000001_add_tax_day_and_keep_door_entries.rs | new | See below. |
 | database/migrations/2027_02_03_000002_create_action_receipts_and_entry_sources.rs | new | See below. |
-| src/accounting/journal.rs | exists | create_door_entry: takes one place (location) for each line, an optional tax_day and an optional reverses (the id of the entry that is taken back). It writes all three while the entry is still a draft, with source 'system', and then posts at once, because after posting the database refuses a change. link_take_back sets only reversed_by_journal_id on the old entry, after the new one is posted. is_door_entry. fetch_header_for_update answers for 'system': "This entry was saved with a card. Take it back there." |
+| src/accounting/journal.rs | exists | create_door_entry: takes one place (location) for each line and an optional tax_day. It writes both while the entry is still a draft, with source 'system', and then posts at once, because after posting the database refuses a change. take_back_door_entry posts the exact opposite of an entry, with its lines as they are, also when an account is not active any more. It writes reverses_journal_id while the new entry is still a draft. link_take_back then sets only reversed_by_journal_id on the old entry, after the new one is posted. is_door_entry. fetch_header_for_update answers for 'system': "This entry was saved with a card. Take it back there." |
 | src/accounting/reports.rs | exists | tax_summary reads COALESCE(jh.tax_day, jh.entry_date) in its five queries. No other report changes. |
-| src/actions/mod.rs, src/actions/books.rs | new | show(record, version, parts): adds up the posted lines that the bridge links, takes them away from the wanted lines, and posts the rest. No rest means no entry. It compares by account, person, tax code and place. When only one entry stands for a part and the part goes back to nothing, the new entry is its exact opposite, and the two are linked. |
+| src/actions/mod.rs, src/actions/books.rs | new | show(record, version, parts): compares each part with the entry that stands for it, by account, person, tax code, place, amount and day. The same means no entry. A part that changed is taken back in full: the old entry gets its exact opposite, and the two are linked. Then one new entry with all lines is posted. A part that goes back to nothing is only taken back. A take-back has the entry date of the old entry. The new entry has the day of the record. When that month is closed, the entry is written today and keeps its tax day. |
 | src/actions/books_tests.rs | new | Tests inside the crate. Everything that needs create_door_entry stands here. |
 | src/lib.rs | exists | pub mod actions. |
 | src/http/handlers/transactions.rs | exists | show gets savedByCard. |
@@ -195,7 +195,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 **Migration 2**
 
 - `action_receipts`: action TEXT NOT NULL. action_version INTEGER NOT NULL CHECK (> 0). effect TEXT NOT NULL CHECK (IN 'set','book','send'). repeat_key TEXT NOT NULL, 8 to 120 letters. request_hash TEXT NOT NULL, 64 hex letters. blanks JSONB NOT NULL. before JSONB. records JSONB NOT NULL DEFAULT '[]'. started_by TEXT NOT NULL DEFAULT 'person' CHECK (IN 'person','job'). actor_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT. why TEXT. undoes_receipt_id UUID, double key to action_receipts. CHECK ((action = 'undo') = (undoes_receipt_id IS NOT NULL)). UNIQUE (workspace_id, action, repeat_key). Unique index (workspace_id, undoes_receipt_id) WHERE it is not empty. Index (workspace_id, created_at DESC).
-- `entry_sources`: journal_id UUID NOT NULL, double key to journal_headers. receipt_id UUID NOT NULL, double key to action_receipts. record_type TEXT NOT NULL. record_id UUID NOT NULL. version INTEGER NOT NULL CHECK (> 0). part TEXT NOT NULL. UNIQUE (journal_id). UNIQUE (workspace_id, record_type, record_id, version, part).
+- `entry_sources`: journal_id UUID NOT NULL, double key to journal_headers. receipt_id UUID NOT NULL, double key to action_receipts. record_type TEXT NOT NULL. record_id UUID NOT NULL. version INTEGER NOT NULL CHECK (> 0). part TEXT NOT NULL. takes_back BOOLEAN NOT NULL DEFAULT false. UNIQUE (journal_id). Unique index (workspace_id, record_type, record_id, version, part) WHERE NOT takes_back: a version of a part has one new entry, next to its take-backs. The key to action_receipts is checked at the end of the save, because the receipt says how many entries there are.
 - `REVOKE UPDATE, DELETE ON action_receipts, entry_sources FROM app_runtime`. Rows are only added. Without the right UPDATE, PostgreSQL also refuses SELECT ... FOR UPDATE and FOR SHARE on these two tables. So nobody locks a receipt row, see 5.
 
 **Routes.** No new route.
@@ -210,19 +210,24 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 - `door_entries::the_database_refuses_too`: plain SQL with the app login can not change it.
 - `door_entries::a_bank_match_is_still_allowed`.
 - `door_entries::the_entry_page_says_how_to_change_it`.
-- `books_tests::only_the_difference_is_posted`: 1,500, then 1,800: the second entry is 300. Then nothing: the third is 1,800 the other way. The account ends at 0.
+- `books_tests::a_changed_part_is_taken_back_and_posted_again`: 1,500, then 1,800: the second entry is 1,500 the other way, linked to the first. The third is 1,800. Then nothing: 1,800 the other way. The account ends at 0. A part that stays the same gets no entry.
+- `books_tests::a_record_on_another_day_moves_its_entry`: 90 goes from January 17 to January 18. The old day ends at 0, the new day has 90.
+- `books_tests::a_corrected_tax_without_a_tax_code_ends_at_nothing`: 120, then 100, then nothing. The tax summary shows 120, 100 and nothing.
+- `books_tests::an_entry_on_an_inactive_account_is_still_taken_back`: the take-back is posted, a new entry is refused.
+- `books_tests::after_a_month_is_opened_again_each_entry_is_taken_back_on_its_own_date`: 90 on December 5. December is closed, and the fix to 100 is written on January 18. December is opened again and the cost is taken back. The sum is 0, and each take-back is linked to one entry.
+- `books_tests::a_bank_file_finds_the_corrected_cost`: 1,500 is corrected to 1,800. A row of 1,800 finds the new entry. A row of 1,500 finds nothing.
 - `books_tests::the_same_again_posts_nothing`: 0 entries.
 - `books_tests::every_line_keeps_its_shop`: 90 on that shop, 0 after it is taken back.
-- `books_tests::a_closed_month_writes_today_and_keeps_the_tax_day`: closed through December 31, 2026, today is January 18, 2027. The entry has entry_date January 18 and tax_day December 5.
+- `books_tests::a_closed_month_writes_today_and_keeps_the_tax_day`: closed through December 31, 2026, today is January 18, 2027. The take-back and the new entry have entry_date January 18 and tax_day December 5.
 - `books_tests::a_full_take_back_links_the_two_entries`: the new one says which entry it reverses, the old one says by which it is reversed, both are posted.
 - `books_tests::a_part_that_fails_leaves_nothing`: 100 against 99: 0 entries, 0 bridge rows.
-- `action_tables::the_app_login_can_not_change_or_delete_a_receipt`, `one_key_gives_one_receipt`, `one_receipt_is_taken_back_once`, `another_business_sees_nothing`.
+- `action_tables::the_app_login_can_not_change_or_delete_a_receipt`, `one_key_gives_one_receipt`, `the_app_login_can_not_change_or_delete_a_bridge_row`, `a_version_of_a_part_has_one_new_entry`, `one_receipt_is_taken_back_once`, `another_business_sees_nothing`.
 
 **Done when**
 
 - The old tests in tests/tax_summary.rs, tests/forms_contract.rs, tests/journal_engine.rs and tests/rls_and_schema_audit.rs are green without a change.
 - Entry number, event and log line come from the old code. There is no second way to write an entry.
-- create_door_entry, link_take_back and show are pub(crate) and carry the mark for "not used yet". 4b takes it away. is_door_entry is used here already, so it has no mark.
+- show is pub(crate) and carries the mark for "not used yet". 4b takes it away. create_door_entry and take_back_door_entry are used by show, so they have no mark. is_door_entry is used here already, so it has no mark.
 
 **Evidence.** src/accounting/journal.rs:409-508 (the one writer), 425 (month check), 1465-1506 (lines without a place), 1508-1549 (post), 1551-1568 (fetch_header_for_update), 1088-1242 (amend), 67-88 (inputs). src/accounting/reports.rs:1277, 1328-1329, 1429-1430, 1515-1516, 1543-1544, 1566-1567. database/migrations/2026_12_06_000001_phase2_ledger_amendments_and_analytical_edits.rs:37-168 (both functions). database/migrations/2026_12_12_000001_ledger_source_and_location_dimension.rs:7-8 ('system'), 15-16 (place on a line). database/migrations/2027_01_07_000002_allow_migration_journal_target_ownership.rs:241-262 (the source never changes).
 
@@ -322,14 +327,14 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 ## 5. Undo, and every sum is as before
 
-**Why.** Undo is what makes one press safe. It never deletes. It posts the other way, only for what is still there.
+**Why.** Undo is what makes one press safe. It never deletes. It takes back in full what still stands.
 
 **Files**
 
 | Path | State | What |
 |---|---|---|
 | src/actions/kinds.rs | made in 4b | The kind Record: a receipt or a question, named by its id and found only inside the business. |
-| src/actions/undo.rs | new | One blank: receipt. The key is the id of that receipt. It checks that nothing newer changed the thing, asks when the month is closed, posts the difference, sets the rows to taken_back and writes a receipt with undoes_receipt_id. It never locks the receipt row, because the app login has no right to change it. It takes the key token of the receipt, then the row of the shop day or of the cost, and then it reads. The unique index on undoes_receipt_id is the last wall. |
+| src/actions/undo.rs | new | One blank: receipt. The key is the id of that receipt. It checks that nothing newer changed the thing, asks when the month is closed, takes the entries back, sets the rows to taken_back and writes a receipt with undoes_receipt_id. It never locks the receipt row, because the app login has no right to change it. It takes the key token of the receipt, then the row of the shop day or of the cost, and then it reads. The unique index on undoes_receipt_id is the last wall. |
 | src/actions/mod.rs, src/actions/cost_save.rs, src/actions/receipts.rs | made in 3 and 4b | Each action says how it is taken back, or that it can not be. A late repeat answers already_taken_back. A check function: every 'system' entry has one bridge row. Every receipt says in records how many entries it made, and the bridge has exactly that many. 0 is allowed, because a fix of only a name posts nothing. |
 | src/console/mod.rs | exists | check_receipts once a night. The scheduler counts in UTC, so 19:00 UTC is 3 am in Manila. In this pull request it only writes a report line. From 10 on it also asks one question. |
 | tests/support/report_snapshot.rs | new | Reads all reports into one value. A row with 0 is no row. |
@@ -501,7 +506,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 - `the_carwash_starts_with_its_real_money`: 113,920, 980, 4,395, 110,505.
 - `a_deposit_is_not_ours_yet`: with a deposit of 1,000: Customer Deposits 1,000, Owner's Capital 66,635.
 - `an_empty_line_is_not_zero`. `old_debts_are_not_sales_and_old_bills_are_not_costs`: the profit report and the tax summary show 0.
-- `changing_a_start_number_posts_only_the_difference`: box 5,830 to 5,900: one entry of 70.
+- `changing_a_start_number_takes_back_and_posts_again`: box 5,830 to 5,900: the old entry is taken back and one new entry is posted.
 - `undo_of_the_start_waits_for_saved_days`.
 
 **Tests of the closing**
@@ -535,7 +540,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 | Path | State | What |
 |---|---|---|
-| src/actions/day_fix.rs | new | Takes only what changes, reads the rest from the saved rows, runs the same sum, posts the difference. Old rows become replaced. |
+| src/actions/day_fix.rs | new | Takes only what changes, reads the rest from the saved rows, runs the same sum, takes back what changed and posts it again. Old rows become replaced. |
 | src/actions/day_rest.rs | new | "We were closed": once, or this weekday every week. missing_days(shop, from, to) for 14. |
 | src/actions/day_show.rs | new | One day in simple numbers. It only reads. |
 | src/actions/mod.rs, src/http/handlers/today.rs | made in 3 and 6 | Three more actions. The shops this person may close, the state of the day, the names for the boxes. |
@@ -563,11 +568,11 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 - `the_page_does_not_show_what_should_be_in_the_drawer`: before the count there is no such number in the page data.
 - `a_viewer_can_look_and_has_no_save`: and the door answers 403.
 - `home_stays_as_it_is_without_a_shop`.
-- `the_market_was_1400`: sold goes from 3,850 to 3,750. Dr Sales Revenue 100, Cr Cash on Hand 100. Dr Cash on Hand 100, Cr Cost of Goods Sold 100. The card shows both changes before Save.
-- `a_sale_after_the_total`: a plate for 120. Already inside: nothing. Not inside: drawer 3,390, stays 2,820, sold 3,970, one entry of 120.
+- `the_market_was_1400`: sold goes from 3,850 to 3,750. The entries of 3,850 sold and 2,090 paid out are taken back. New ones of 3,750 and 1,990 are posted. The card shows both changes before Save.
+- `a_sale_after_the_total`: a plate for 120. Already inside: nothing. Not inside: drawer 3,390, stays 2,820, sold 3,970. The entry of 3,850 sold is taken back and one of 3,970 is posted.
 - `the_morning_ice_was_100`: the ice of the morning has its own receipt. The fix of the day makes a new version of it: cost 100, sold 3,860. Undo of the old ice is then refused, because something newer changed it.
 - `undo_of_a_fix_brings_back_the_day_before_it`: 3,850.
-- `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The entry of 100 has entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
+- `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The take-back of 3,850 and the new entry of 3,950 have entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
 - `we_were_closed_today`: 0 entries. `a_closed_sunday_is_never_missing`: January 17, 2027. `a_day_with_money_can_not_be_a_rest_day`: the answer names the ice.
 - `a_business_in_another_country_has_no_invoice_line`.
 - `one_day_never_says_profit`.

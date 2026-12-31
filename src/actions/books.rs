@@ -1,6 +1,7 @@
 //! The bridge from what a card saved to the journal.
 
 use laravel::db;
+use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 
@@ -23,17 +24,35 @@ pub(crate) struct Part {
     pub lines: Vec<DoorLine>,
 }
 
+/// A line of an entry that stands for a part: nothing took the entry back yet.
 #[derive(db::FromRow)]
-struct BookedLine {
+struct StandingLine {
     part: String,
     journal_id: Uuid,
-    /// The entry neither takes back another one nor was taken back.
-    stands: bool,
+    entry_date: Date,
+    tax_day: Option<Date>,
     account_id: Uuid,
     party_id: Option<Uuid>,
     tax_code_id: Option<Uuid>,
     location_id: Option<Uuid>,
-    amount: laravel::numeric::Decimal,
+    amount: Decimal,
+}
+
+impl StandingLine {
+    /// The day that counts for tax.
+    fn counts_on(&self) -> Date {
+        self.tax_day.unwrap_or(self.entry_date)
+    }
+
+    fn line(&self) -> DoorLine {
+        DoorLine {
+            account_id: self.account_id,
+            party_id: self.party_id,
+            tax_code_id: self.tax_code_id,
+            location_id: self.location_id,
+            amount: self.amount.clone(),
+        }
+    }
 }
 
 #[derive(db::FromRow)]
@@ -43,11 +62,25 @@ struct Books {
     books_closed_through: Option<Date>,
 }
 
-/// Makes the books show exactly `parts` for this version of the record, and returns the entries that it posted. Each
-/// part gets one entry with only the difference, or none. A part that is not in `parts` goes back to nothing.
+impl Books {
+    /// The entry date and the tax day of an entry that belongs on `date` and counts for tax on `counts_on`. When the
+    /// month of `date` is closed, the entry is written today.
+    fn days(&self, date: Date, counts_on: Date) -> (Date, Option<Date>) {
+        let entry_date = if self.books_closed_through.is_some_and(|closed| date <= closed) {
+            date_in_timezone(laravel::now().timestamp(), &self.timezone)
+        } else {
+            date
+        };
+        (entry_date, (entry_date != counts_on).then_some(counts_on))
+    }
+}
+
+/// Makes the books show exactly `parts` for this version of the record, and returns the entries that it posted. A part
+/// that is the same on the same day posts nothing. A part that changed is taken back in full, and then posted again in
+/// full. A part that is not in `parts` is only taken back.
 ///
-/// In a closed month the entry is written today and keeps the day of the record for tax. The caller holds the record,
-/// so that no other save of it runs, and writes the receipt `receipt_id` in the same transaction.
+/// The caller holds the record, so that no other save of it runs, and writes the receipt `receipt_id` in the same
+/// transaction.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the door calls it once it has an action that books")
@@ -67,14 +100,9 @@ pub(crate) async fn show(
     .select_one_as()
     .await?
     .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
-    let entry_date = if books.books_closed_through.is_some_and(|closed| record.day <= closed) {
-        date_in_timezone(laravel::now().timestamp(), &books.timezone)
-    } else {
-        record.day
-    };
 
-    let booked = booked_lines(workspace_id, record).await?;
-    for line in &booked {
+    let standing = standing_lines(workspace_id, record).await?;
+    for line in &standing {
         if parts.iter().all(|part| part.name != line.part) {
             parts.push(Part {
                 name: line.part.clone(),
@@ -85,73 +113,68 @@ pub(crate) async fn show(
 
     let mut posted = Vec::new();
     for Part { name, lines } in parts {
-        let goes_back_to_nothing = lines.iter().all(|line| line.amount.is_zero());
-        let mut difference = Vec::new();
-        for line in lines {
-            add(&mut difference, line);
-        }
-        let mut standing: Vec<Uuid> = Vec::new();
-        for line in booked.iter().filter(|line| line.part == name) {
-            if line.stands && !standing.contains(&line.journal_id) {
-                standing.push(line.journal_id);
-            }
-            add(
-                &mut difference,
-                DoorLine {
-                    account_id: line.account_id,
-                    party_id: line.party_id,
-                    tax_code_id: line.tax_code_id,
-                    location_id: line.location_id,
-                    amount: -&line.amount,
-                },
-            );
-        }
-        difference.retain(|line| !line.amount.is_zero());
-        if difference.is_empty() {
+        let mut standing: Vec<&StandingLine> = standing.iter().filter(|line| line.part == name).collect();
+        let wanted = net(lines);
+        let shown = net(standing.iter().map(|line| line.line()));
+        let same_lines = wanted.len() == shown.len() && wanted.iter().all(|line| shown.contains(line));
+        if same_lines && standing.iter().all(|line| line.counts_on() == record.day) {
             continue;
         }
 
-        let reverses = match standing[..] {
-            [only] if goes_back_to_nothing => Some(only),
-            _ => None,
-        };
-        let entry = JournalService::create_door_entry(
-            workspace_id,
-            &books.functional_currency,
-            actor_user_id,
-            DoorEntryInput {
+        standing.dedup_by_key(|line| line.journal_id);
+        for entry in standing {
+            let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on());
+            let taken_back = JournalService::take_back_door_entry(
+                workspace_id,
+                actor_user_id,
+                entry.journal_id,
                 entry_date,
-                tax_day: (entry_date != record.day).then_some(record.day),
-                description: record.words.to_string(),
-                reverses,
-                lines: difference,
-            },
-        )
-        .await?;
-        let journal_id = entry.header.id;
-        if let Some(taken_back) = reverses {
-            JournalService::link_take_back(workspace_id, taken_back, journal_id).await?;
+                tax_day,
+            )
+            .await?;
+            posted.push((taken_back.header.id, name.clone(), true));
         }
+        if !wanted.is_empty() {
+            let (entry_date, tax_day) = books.days(record.day, record.day);
+            let input = DoorEntryInput {
+                entry_date,
+                tax_day,
+                description: record.words.to_string(),
+                lines: wanted,
+            };
+            let entry =
+                JournalService::create_door_entry(workspace_id, &books.functional_currency, actor_user_id, input)
+                    .await?;
+            posted.push((entry.header.id, name, false));
+        }
+    }
 
-        let (id, record_type, record_id) = (str::uuid(), record.kind, record.id);
+    let (record_type, record_id) = (record.kind, record.id);
+    for (journal_id, part, takes_back) in &posted {
+        let id = str::uuid();
         db::query!(
-            "INSERT INTO entry_sources (id, workspace_id, journal_id, receipt_id, record_type, record_id, version, part)
-             VALUES ({id}, {workspace_id}, {journal_id}, {receipt_id}, {record_type}, {record_id}, {version}, {name})"
+            "INSERT INTO entry_sources (
+                 id, workspace_id, journal_id, receipt_id, record_type, record_id, version, part, takes_back
+             )
+             VALUES (
+                 {id}, {workspace_id}, {journal_id}, {receipt_id}, {record_type}, {record_id}, {version}, {part},
+                 {takes_back}
+             )"
         )
         .insert()
         .await?;
-        posted.push(journal_id);
     }
-    Ok(posted)
+    Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
 }
 
-/// The posted lines of the record, in the order in which they were booked.
-async fn booked_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<BookedLine>> {
+/// The lines of the entries that stand for the record, entry by entry.
+async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<StandingLine>> {
     let (record_type, record_id) = (record.kind, record.id);
     db::query!(
         "SELECT source.part,
                 source.journal_id,
-                (jh.reverses_journal_id IS NULL AND jh.reversed_by_journal_id IS NULL) AS stands,
+                jh.entry_date,
+                jh.tax_day,
                 jl.account_id,
                 jl.party_id,
                 jl.tax_code_id,
@@ -163,19 +186,26 @@ async fn booked_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Resul
          WHERE source.workspace_id = {workspace_id}
            AND source.record_type = {record_type}
            AND source.record_id = {record_id}
+           AND NOT source.takes_back
            AND jh.status = 'posted'
+           AND jh.reversed_by_journal_id IS NULL
          ORDER BY source.version, source.part, jl.line_number"
     )
     .select_as()
     .await
 }
 
-/// Adds the line to the one with the same account, person, tax code and place, or puts it at the end.
-fn add(lines: &mut Vec<DoorLine>, line: DoorLine) {
+/// One line for each account, person, tax code and place, without the ones that come to zero.
+fn net(lines: impl IntoIterator<Item = DoorLine>) -> Vec<DoorLine> {
     let key = |line: &DoorLine| (line.account_id, line.party_id, line.tax_code_id, line.location_id);
-    let amount = line.amount.round(MONEY_SCALE);
-    match lines.iter_mut().find(|other| key(other) == key(&line)) {
-        Some(same) => same.amount += amount,
-        None => lines.push(DoorLine { amount, ..line }),
+    let mut net: Vec<DoorLine> = Vec::new();
+    for line in lines {
+        let amount = line.amount.round(MONEY_SCALE);
+        match net.iter_mut().find(|other| key(other) == key(&line)) {
+            Some(same) => same.amount += amount,
+            None => net.push(DoorLine { amount, ..line }),
+        }
     }
+    net.retain(|line| !line.amount.is_zero());
+    net
 }

@@ -60,16 +60,26 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
              record_id UUID NOT NULL,
              version INTEGER NOT NULL CHECK (version > 0),
              part TEXT NOT NULL,
+             takes_back BOOLEAN NOT NULL DEFAULT false,
              created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
              UNIQUE (workspace_id, id),
              UNIQUE (journal_id),
-             UNIQUE (workspace_id, record_type, record_id, version, part),
              FOREIGN KEY (workspace_id, journal_id)
                  REFERENCES journal_headers (workspace_id, id) ON DELETE RESTRICT,
              FOREIGN KEY (workspace_id, receipt_id)
                  REFERENCES action_receipts (workspace_id, id) ON DELETE RESTRICT
                  DEFERRABLE INITIALLY DEFERRED
          )"
+    )
+    .statement()
+    .await?;
+
+    // A version of a part has one new entry, next to the entries that take back the ones before it.
+    db::query!(
+        tx,
+        "CREATE UNIQUE INDEX idx_entry_sources_one_new_entry
+         ON entry_sources (workspace_id, record_type, record_id, version, part)
+         WHERE NOT takes_back"
     )
     .statement()
     .await?;

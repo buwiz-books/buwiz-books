@@ -2,6 +2,10 @@
 
 Newest first. One line for each change: what changed, in which file, and why. A choice between options also gets a row in [decisions.md](decisions.md).
 
+## 2026-12-31
+
+- **A fix or an Undo takes the old entry back in full and posts the new one in full** (BP-38), in [engine.md](engine.md#9-undo-and-fixing), [spec.md](spec.md), [example.md](example.md) and [steps/step-1.md](steps/step-1.md). So a fix lands on the right day and month, the tax summary nets it, and a bank file finds it.
+
 ## 2026-12-25
 
 - **The plan is written into this folder** (BP-20). It carries what the pictures and the notes of 2026-12-23 and 2026-12-24 say: the engine first, six steps, step 1 as 15 pull requests.

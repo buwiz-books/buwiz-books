@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use laravel::Application;
 use laravel::db;
 use laravel::numeric::Decimal;
@@ -6,8 +8,9 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
 use super::books::{Part, Record, show};
+use crate::accounting::bank_reference::{RepeatCandidate, find_possible_duplicates_except};
 use crate::accounting::journal::DoorLine;
-use crate::accounting::{CoaPreset, PeriodCloseService, apply_coa_preset};
+use crate::accounting::{AccountService, CoaPreset, PeriodCloseService, TaxExportService, apply_coa_preset};
 use crate::models::{User, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 
@@ -85,6 +88,32 @@ impl Carinderia {
             location_id: shop,
             amount: amount(sum),
         })
+    }
+
+    /// One part between two accounts.
+    async fn between(&self, debit: &str, credit: &str, sum: &str) -> laravel::Result<Part> {
+        Ok(Part {
+            name: "cost".into(),
+            lines: vec![
+                self.line(debit, sum, None).await?,
+                self.line(credit, &format!("-{sum}"), None).await?,
+            ],
+        })
+    }
+
+    /// What the costs of one day come to.
+    async fn costs_on(&self, date: &str) -> laravel::Result<Decimal> {
+        let (id, date) = (self.id, day(date));
+        let sum = db::query!(
+            "SELECT COALESCE(SUM(l.debit - l.credit), 0)
+             FROM journal_lines l
+             JOIN journal_headers h ON h.id = l.journal_header_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE l.workspace_id = {id} AND h.entry_date = {date} AND a.account_number = {COSTS}"
+        )
+        .scalar()
+        .await?;
+        Ok(sum.expect("a sum"))
     }
 
     /// One part: a cost against the drawer.
@@ -196,28 +225,42 @@ fn drawer_against_cost(sum: &str) -> Vec<(String, Decimal, Decimal)> {
 }
 
 #[laravel::test(app = crate::testing::create)]
-async fn only_the_difference_is_posted(_app: Application) -> laravel::Result<()> {
+async fn a_changed_part_is_taken_back_and_posted_again(_app: Application) -> laravel::Result<()> {
     let books = Carinderia::open("2027-01-18").await?;
+    let owner_took = async || books.paid("owner", "300", "300", None).await;
     let first = books
-        .save(1, vec![books.paid("cost", "1500", "1500", None).await?])
+        .save(
+            1,
+            vec![books.paid("cost", "1500", "1500", None).await?, owner_took().await?],
+        )
         .await?;
     assert_eq!(books.lines(first[0]).await?, cost_against_drawer("1500"));
-    let second = books
-        .save(2, vec![books.paid("cost", "1800", "1800", None).await?])
-        .await?;
-    assert_eq!(books.lines(second[0]).await?, cost_against_drawer("300"));
-    assert_eq!(books.balance(COSTS, None).await?, amount("1800"));
 
-    let third = books.save(3, Vec::new()).await?;
+    // The part of the owner is the same, so nothing is posted for it.
+    let second = books
+        .save(
+            2,
+            vec![books.paid("cost", "1800", "1800", None).await?, owner_took().await?],
+        )
+        .await?;
+    let [back, again] = second[..] else {
+        panic!("two entries: {second:?}")
+    };
+    assert_eq!(books.lines(back).await?, drawer_against_cost("1500"));
+    assert_eq!(books.entry(back).await?.reverses_journal_id, Some(first[0]));
+    assert_eq!(books.entry(first[0]).await?.reversed_by_journal_id, Some(back));
+    assert_eq!(books.lines(again).await?, cost_against_drawer("1800"));
+    assert_eq!(books.entry(again).await?.reverses_journal_id, None);
+    assert_eq!(books.balance(COSTS, None).await?, amount("2100"));
+
+    let third = books.save(3, vec![owner_took().await?]).await?;
+    assert_eq!(third.len(), 1);
     assert_eq!(books.lines(third[0]).await?, drawer_against_cost("1800"));
+    assert_eq!(books.entry(third[0]).await?.reverses_journal_id, Some(again));
+    books.save(4, Vec::new()).await?;
     assert_eq!(books.balance(COSTS, None).await?, amount("0"));
     assert_eq!(books.balance(DRAWER, None).await?, amount("0"));
-    // Two entries stood for the cost, so the third one is the opposite of neither.
-    for id in [first[0], second[0], third[0]] {
-        let entry = books.entry(id).await?;
-        assert_eq!((entry.reverses_journal_id, entry.reversed_by_journal_id), (None, None));
-    }
-    assert_eq!(books.counts().await?, (Some(3), Some(3)));
+    assert_eq!(books.counts().await?, (Some(6), Some(6)));
     Ok(())
 }
 
@@ -251,12 +294,19 @@ async fn every_line_keeps_its_shop(_app: Application) -> laravel::Result<()> {
     assert_eq!(books.balance(COSTS, Some(shop)).await?, amount("90"));
     assert_eq!(books.balance(COSTS, None).await?, amount("0"));
 
-    books.save(2, Vec::new()).await?;
+    // Without its shop it is another cost, although the amount is the same.
+    books.save(2, vec![books.paid("cost", "90", "90", None).await?]).await?;
+    assert_eq!(books.balance(COSTS, Some(shop)).await?, amount("0"));
+    assert_eq!(books.balance(COSTS, None).await?, amount("90"));
+    books
+        .save(3, vec![books.paid("cost", "90", "90", Some(shop)).await?])
+        .await?;
+    books.save(4, Vec::new()).await?;
     assert_eq!(books.balance(COSTS, Some(shop)).await?, amount("0"));
     assert_eq!(books.balance(COSTS, None).await?, amount("0"));
 
     let refused = books
-        .save(3, vec![books.paid("cost", "90", "90", Some(department)).await?])
+        .save(5, vec![books.paid("cost", "90", "90", Some(department)).await?])
         .await
         .expect_err("a department is no place");
     assert_eq!(refused.to_string(), "A place of this entry is not in this business");
@@ -281,9 +331,12 @@ async fn a_closed_month_writes_today_and_keeps_the_tax_day(app: Application) -> 
     let second = books
         .save(2, vec![books.paid("cost", "1800", "1800", None).await?])
         .await?;
-    let entry = books.entry(second[0]).await?;
-    assert_eq!(entry.entry_date, day("2027-01-18"));
-    assert_eq!(entry.tax_day, Some(day("2026-12-05")));
+    assert_eq!(second.len(), 2);
+    for id in second {
+        let entry = books.entry(id).await?;
+        assert_eq!(entry.entry_date, day("2027-01-18"));
+        assert_eq!(entry.tax_day, Some(day("2026-12-05")));
+    }
     Ok(())
 }
 
@@ -317,5 +370,129 @@ async fn a_part_that_fails_leaves_nothing(_app: Application) -> laravel::Result<
     let refused = books.save(1, vec![good, unbalanced]).await.expect_err("100 against 99");
     assert!(refused.to_string().contains("unbalanced"), "{refused}");
     assert_eq!(books.counts().await?, (Some(0), Some(0)));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_record_on_another_day_moves_its_entry(_app: Application) -> laravel::Result<()> {
+    let mut books = Carinderia::open("2027-01-17").await?;
+    books.save(1, vec![books.paid("cost", "90", "90", None).await?]).await?;
+    books.day = day("2027-01-18");
+    let moved = books.save(2, vec![books.paid("cost", "90", "90", None).await?]).await?;
+    assert_eq!(moved.len(), 2);
+    assert_eq!(books.costs_on("2027-01-17").await?, amount("0"));
+    assert_eq!(books.costs_on("2027-01-18").await?, amount("90"));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_corrected_tax_without_a_tax_code_ends_at_nothing(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let uncoded_tax = async || {
+        books
+            .run(async |id| {
+                let report = TaxExportService::tax_summary(id, day("2027-01-01"), day("2027-03-31")).await?;
+                Ok(report
+                    .uncoded_tax_accounts
+                    .into_iter()
+                    .map(|account| (account.account_number, account.amount))
+                    .collect::<Vec<_>>())
+            })
+            .await
+    };
+    for (version, sum) in [(1, "120"), (2, "100")] {
+        books
+            .save(version, vec![books.between(DRAWER, "21100", sum).await?])
+            .await?;
+        assert_eq!(uncoded_tax().await?, [("21100".to_string(), amount(sum))]);
+    }
+    books.save(3, Vec::new()).await?;
+    assert_eq!(uncoded_tax().await?, []);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn an_entry_on_an_inactive_account_is_still_taken_back(_app: Application) -> laravel::Result<()> {
+    const RENT: &str = "60200";
+    let books = Carinderia::open("2027-01-18").await?;
+    let saved = books.save(1, vec![books.between(RENT, DRAWER, "90").await?]).await?[0];
+    let rent = books.line(RENT, "0", None).await?.account_id;
+    books.run(async |id| AccountService::deactivate(id, rent).await).await?;
+
+    let refused = books
+        .save(2, vec![books.between(RENT, DRAWER, "95").await?])
+        .await
+        .expect_err("a new entry needs active accounts");
+    assert!(refused.to_string().contains("inactive"), "{refused}");
+    assert_eq!(books.counts().await?, (Some(1), Some(1)));
+
+    let back = books.save(2, Vec::new()).await?;
+    assert_eq!(books.entry(back[0]).await?.reverses_journal_id, Some(saved));
+    assert_eq!(books.balance(RENT, None).await?, amount("0"));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn after_a_month_is_opened_again_each_entry_is_taken_back_on_its_own_date(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2027-01-18T04:00:00Z".parse::<Timestamp>()?);
+    let books = Carinderia::open("2026-12-05").await?;
+    let (december, january, owner) = (day("2026-12-05"), day("2027-01-18"), books.owner);
+    let first = books.save(1, vec![books.paid("cost", "90", "90", None).await?]).await?;
+    books
+        .run(async |id| PeriodCloseService::close_period(id, day("2026-12-31"), owner).await)
+        .await?;
+    let fixed = books
+        .save(2, vec![books.paid("cost", "100", "100", None).await?])
+        .await?;
+    books
+        .run(async |id| PeriodCloseService::reopen_period(id, None, "A late receipt", owner).await)
+        .await?;
+    app.travel_to("2027-01-20T04:00:00Z".parse::<Timestamp>()?);
+    let undone = books.save(3, Vec::new()).await?;
+
+    let ([saved], [back, new], [new_back]) = (&first[..], &fixed[..], &undone[..]) else {
+        panic!("one, two and one entries: {first:?} {fixed:?} {undone:?}")
+    };
+    for (entry, entry_date, tax_day, reverses, reversed_by) in [
+        (saved, december, None, None, Some(*back)),
+        (back, january, Some(december), Some(*saved), None),
+        (new, january, Some(december), None, Some(*new_back)),
+        (new_back, january, Some(december), Some(*new), None),
+    ] {
+        let entry = books.entry(*entry).await?;
+        assert_eq!((entry.entry_date, entry.tax_day), (entry_date, tax_day));
+        assert_eq!(
+            (entry.reverses_journal_id, entry.reversed_by_journal_id),
+            (reverses, reversed_by)
+        );
+    }
+    assert_eq!(books.balance(COSTS, None).await?, amount("0"));
+    assert_eq!(books.balance(DRAWER, None).await?, amount("0"));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_bank_file_finds_the_corrected_cost(_app: Application) -> laravel::Result<()> {
+    const BANK: &str = "10200";
+    let books = Carinderia::open("2027-01-18").await?;
+    books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?;
+    let corrected = books.save(2, vec![books.between(COSTS, BANK, "1800").await?]).await?;
+
+    let bank = books.line(BANK, "0", None).await?.account_id;
+    let rows = ["-1800", "-1500", "1500"].map(|sum| {
+        Some(RepeatCandidate {
+            entry_date: day("2027-01-18"),
+            signed_amount: amount(sum),
+            description: "Rice".into(),
+            reference: None,
+        })
+    });
+    let found = books
+        .run(async |id| find_possible_duplicates_except(id, bank, &rows, &BTreeSet::new()).await)
+        .await?;
+    let found: Vec<Option<Uuid>> = found.into_iter().map(|entry| Some(entry?.journal_id)).collect();
+    assert_eq!(found, [Some(corrected[1]), None, None]);
     Ok(())
 }

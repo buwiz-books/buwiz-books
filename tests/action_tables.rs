@@ -119,6 +119,44 @@ async fn the_app_login_can_not_change_or_delete_a_bridge_row(_app: Application) 
 }
 
 #[laravel::test]
+async fn a_version_of_a_part_has_one_new_entry(_app: Application) -> laravel::Result<()> {
+    let carinderia = Business::open("carinderia").await?;
+    let receipt = carinderia.receipt("cost.save", "ice-on-monday", None).await?;
+    carinderia
+        .run(async |id, _| {
+            apply_coa_preset(id, "PHP", CoaPreset::PhilippinesSmb).await?;
+            Ok(())
+        })
+        .await?;
+    let record = str::uuid();
+    let bridge = async |takes_back: bool| {
+        carinderia
+            .run(async |id, owner| {
+                let ice = [("60100", None, "90", "0"), ("10100", None, "0", "90")];
+                let entry = post_door_entry(id, owner, "2027-01-18".parse()?, None, None, &ice).await?;
+                let source = str::uuid();
+                db::query!(
+                    "INSERT INTO entry_sources (
+                         id, workspace_id, journal_id, receipt_id, record_type, record_id, version, part, takes_back
+                     )
+                     VALUES ({source}, {id}, {entry}, {receipt}, 'cost', {record}, 2, 'cost', {takes_back})"
+                )
+                .insert()
+                .await?;
+                Ok(())
+            })
+            .await
+    };
+    for takes_back in [true, true, false] {
+        bridge(takes_back).await?;
+    }
+    let second = bridge(false).await.expect_err("the version has its new entry");
+    assert!(db::is_unique_violation(&second), "{second:?}");
+    assert_eq!(carinderia.count("entry_sources").await?, Some(3));
+    Ok(())
+}
+
+#[laravel::test]
 async fn one_key_gives_one_receipt(_app: Application) -> laravel::Result<()> {
     let carinderia = Business::open("carinderia").await?;
     carinderia.receipt("cost.save", "ice-on-monday", None).await?;

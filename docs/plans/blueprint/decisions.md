@@ -57,7 +57,7 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | BP-23 | 2026-12-24 | One rule for saving alone: two proofs from two sources. No levels to set. In step 1 everything is one press. | [engine.md](engine.md#8-alone-or-ask-first) |
 | BP-24 | 2026-12-24 | The list of things that always need a press, and a limit that starts at 20,000. | [engine.md](engine.md#8-alone-or-ask-first) |
 | BP-25 | 2026-12-24 | The app never pays and never erases. | [engine.md](engine.md#8-alone-or-ask-first) |
-| BP-26 | 2026-12-24 | One Undo, which writes only the difference. The tax day of a sale never moves. | [engine.md](engine.md#9-undo-and-fixing) |
+| BP-26 | 2026-12-24 | The tax day of a sale never moves. | [engine.md](engine.md#9-undo-and-fixing) |
 | BP-27 | 2026-12-24 | The AI never writes a number. A model may fill a card only after an exam of 40 sentences. | [engine.md](engine.md#4-numbers), [engine.md](engine.md#12-the-ai) |
 | BP-28 | 2026-12-24 | A session is a shortcut for the person, and a wall for a helper and for another program. | [engine.md](engine.md#6-sessions) |
 | BP-29 | 2026-12-24 | A workflow has one to eight steps in a row, without branches. A press turns on one exact version. | [engine.md](engine.md#7-runs-by-itself) |
@@ -69,6 +69,7 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | BP-35 | 2026-12-24 | On a phone the app is the web app on the Home Screen. A separate phone app is not planned. | [steps/step-1.md](steps/step-1.md) |
 | BP-36 | 2026-12-25 | The older open work in [the index of plans](../README.md) waits while this plan runs. | [README.md](README.md) |
 | BP-37 | 2026-12-25 | When one business pays for another, each business gets its own save, and both carry the same pair number. The door still opens one business at a time. | [steps/step-3.md](steps/step-3.md) |
+| BP-38 | 2026-12-31 | A fix or an Undo takes the old entry back in full and posts the new one in full, each on its own day. Nothing is erased. | [engine.md](engine.md#9-undo-and-fixing) |
 
 ## Replaced
 
@@ -78,3 +79,4 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | The first order of the plan, in eleven parts, with the features one by one. Its features and rules stay. | 2026-12-24 | BP-13, BP-21 |
 | Screens that are picked page by page, each in three designs. The mechanics of those pages stay. | 2026-12-24 | BP-13 |
 | A proposal that the app never sends a tax return | 2026-12-23 | BP-04 |
+| One Undo, which writes only the difference. It was the first half of BP-26. | 2026-12-31 | BP-38 |
