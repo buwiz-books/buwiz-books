@@ -104,7 +104,7 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Json<Value>> {
              FROM workspaces w
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
              WHERE wm.user_id = {user_id}
-             ORDER BY w.created_at ASC"
+             ORDER BY w.created_at ASC, wm.created_at ASC, wm.id ASC"
         )
         .select_as()
         .await
@@ -200,9 +200,10 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
         .await?
         .ok_or_else(|| laravel::Error::msg("Failed to create workspace"))?;
 
+        // Each test runs in one transaction, where now() never changes, and the order of joining counts.
         db::query!(
-            "INSERT INTO workspace_members (id, workspace_id, user_id, role)
-             VALUES ({member_id}, {ws_id}, {user_id}, 'owner')"
+            "INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
+             VALUES ({member_id}, {ws_id}, {user_id}, 'owner', clock_timestamp())"
         )
         .insert()
         .await?;

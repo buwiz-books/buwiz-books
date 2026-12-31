@@ -386,6 +386,11 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                         {otpRequestForm.processing ? 'Sending code...' : 'Resend verification code'}
                                     </button>
                                 )}
+                                {otpRequestForm.errors.email && (
+                                    <p role="alert" className="mt-1 text-red-600 dark:text-red-400">
+                                        {otpRequestForm.errors.email}
+                                    </p>
+                                )}
                             </div>
                         </form>
                     )}

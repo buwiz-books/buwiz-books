@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 #[path = "support/external_database.rs"]
 mod external_database;
 
+use external_database::finish_once_waited_for;
+use external_database::raw_postgres::PgConnection;
+
 const PASSWORD: &str = "password123";
 
 async fn open_page(app: &Application, session: &TestResponse, page: &str) -> TestResponse {
@@ -454,5 +457,147 @@ async fn codes_tried_at_the_same_time_stay_within_the_limits(_app: Application) 
     external_database::drop_database(database).await?;
 
     assert_eq!(outcome?, ([0, 0, 1], Some(5)));
+    Ok(())
+}
+
+/// Registers an address in a transaction that stays open.
+async fn hold_address(url: &str) -> laravel::Result<PgConnection> {
+    let mut colleague = PgConnection::connect(url).await?;
+    colleague
+        .batch(
+            "BEGIN;
+             INSERT INTO users (name, email, password, created_at, updated_at)
+             VALUES ('First Person', 'taken@books.test', 'hash', now(), now())",
+        )
+        .await?;
+    Ok(colleague)
+}
+
+/// Signs up with an address that a colleague takes while the request waits to save it.
+async fn sign_up_at_the_same_moment(app: &Application, url: &str) -> laravel::Result<TestResponse> {
+    let mut colleague = hold_address(url).await?;
+    let form = json!({
+        "name": "New Person",
+        "email": "taken@books.test",
+        "password": PASSWORD,
+        "password_confirmation": PASSWORD,
+    });
+    let sign_up = async { app.post("/auth/register").json(form).await };
+    let (answer, taken) = tokio::join!(sign_up, finish_once_waited_for(&mut colleague, 1, "SELECT 1"));
+    taken?;
+    Ok(answer)
+}
+
+#[laravel::test]
+async fn an_address_taken_at_the_same_moment_is_an_error_on_the_field(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("taken_address").await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let answers = external_app
+        .scope(async move || {
+            let at_once = sign_up_at_the_same_moment(&app, &url).await?;
+            let later = app
+                .post("/auth/register")
+                .json(json!({
+                    "name": "New Person",
+                    "email": "taken@books.test",
+                    "password": PASSWORD,
+                    "password_confirmation": PASSWORD,
+                }))
+                .await;
+            Ok::<_, laravel::Error>([at_once, later])
+        })
+        .await;
+    external_database::drop_database(database).await?;
+
+    let [at_once, later] = answers?;
+    at_once.assert_status(422).assert_invalid(&["email"]);
+    assert_eq!(at_once.json(), later.json());
+    Ok(())
+}
+
+/// Uses a code for an address that a colleague registers while the request waits to save it, and returns the accounts
+/// with the address that have a confirmed email.
+async fn code_at_the_same_moment(app: &Application, url: &str) -> laravel::Result<(TestResponse, Vec<String>)> {
+    let _mail = mail::fake();
+    let code = send_code("taken@books.test").await?;
+    let mut colleague = hold_address(url).await?;
+    let body = json!({ "email": "taken@books.test", "code": code });
+    let sign_in = async { app.post("/auth/otp/verify").json(body).await };
+    let (answer, taken) = tokio::join!(sign_in, finish_once_waited_for(&mut colleague, 1, "SELECT 1"));
+    taken?;
+    let names = db::query!("SELECT name FROM users WHERE email = 'taken@books.test' AND email_verified_at IS NOT NULL")
+        .select_as()
+        .await?;
+    Ok((answer, names))
+}
+
+#[laravel::test]
+async fn a_code_opens_the_account_that_was_registered_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("code_at_once").await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || code_at_the_same_moment(&app, &url).await)
+        .await;
+    external_database::drop_database(database).await?;
+
+    let (answer, names) = outcome?;
+    answer.assert_ok();
+    assert_eq!(answer.json()["user"]["name"], "First Person");
+    assert_eq!(names, ["First Person"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_that_is_too_long_leaves_the_code_unused(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    let email = "long-name@books.test";
+    let code = send_code(email).await?;
+    let sign_up = |length: usize| {
+        app.post("/auth/otp/verify")
+            .json(json!({ "email": email, "code": code, "name": "n".repeat(length) }))
+    };
+    sign_up(121).await.assert_status(422).assert_invalid(&["name"]);
+    sign_up(120).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_with_a_control_character_leaves_the_code_unused(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    let email = "control@books.test";
+    let sign_up = json!({
+        "name": "A\u{0}B",
+        "email": email,
+        "password": PASSWORD,
+        "password_confirmation": PASSWORD,
+    });
+    app.post("/auth/register")
+        .json(sign_up)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["name"]);
+
+    let code = send_code(email).await?;
+    let use_code = |name: &str| {
+        app.post("/auth/otp/verify")
+            .json(json!({ "email": email, "code": code, "name": name }))
+    };
+    use_code("A\u{0}B").await.assert_status(422).assert_invalid(&["name"]);
+    use_code("Ana B").await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_last_code_works_when_a_new_one_cannot_be_stored(_app: Application) -> laravel::Result<()> {
+    let (_mail, email) = (mail::fake(), "stored@books.test");
+    let code = send_code(email).await?;
+    db::query!("ALTER TABLE email_otp_codes ADD CONSTRAINT no_new_codes CHECK (consumed_at IS NOT NULL) NOT VALID")
+        .statement()
+        .await?;
+
+    assert!(send_code(email).await.is_err());
+    assert!(EmailOtpCode::redeem(email, &code).await?);
     Ok(())
 }

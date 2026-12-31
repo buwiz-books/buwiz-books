@@ -1,9 +1,20 @@
 use laravel::mail::{Mailable, Message};
 
+use crate::models::EmailOtpCode;
+
 #[derive(Debug, Clone)]
 pub struct EmailOtpMailable {
     pub code: String,
     pub expires_in_minutes: i32,
+}
+
+impl EmailOtpMailable {
+    pub(crate) fn new(code: String) -> Self {
+        Self {
+            code,
+            expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+        }
+    }
 }
 
 impl Mailable for EmailOtpMailable {

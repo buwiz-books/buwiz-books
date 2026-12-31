@@ -440,8 +440,8 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
         }
 
         db::query!(
-            "INSERT INTO workspace_members (id, workspace_id, user_id, role)
-             VALUES ({member_id}, {ws_id}, {user_id}, {invite_role})"
+            "INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at)
+             VALUES ({member_id}, {ws_id}, {user_id}, {invite_role}, clock_timestamp())"
         )
         .insert()
         .await?;

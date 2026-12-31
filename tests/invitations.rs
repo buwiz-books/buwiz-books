@@ -511,6 +511,33 @@ async fn a_member_who_may_not_invite_any_more_leaves_nothing_working(app: Applic
 }
 
 #[laravel::test]
+async fn a_new_role_runs_the_same_clean_up(app: Application) -> laravel::Result<()> {
+    let (mail, _deliveries) = (mail::fake(), queue::fake());
+    let owner = create_team(&app).await?;
+    connect_apps(&app, &owner).await;
+    for role in ["accountant", "bookkeeper", "viewer"] {
+        let admin = join(&app, &mail, &owner, "admin").await?;
+        let token = connect_apps(&app, &admin).await;
+        assert_eq!(still_working().await?, 4);
+
+        change_role(&app, &owner, &admin, role).await;
+        read_tax_figures(&app, &token).await.assert_status(401);
+        let id = admin.id as i64;
+        let living_keys: Option<i64> =
+            db::query!("SELECT count(*) FROM workspace_api_tokens WHERE created_by = {id} AND revoked_at IS NULL")
+                .scalar()
+                .await?;
+        let active_addresses: Option<i64> =
+            db::query!("SELECT count(*) FROM webhook_endpoints WHERE created_by = {id} AND is_active")
+                .scalar()
+                .await?;
+        assert_eq!((living_keys, active_addresses), (Some(0), Some(0)), "{role}");
+        assert_eq!(still_working().await?, 2, "the token and the webhook of the owner");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_owner_who_becomes_an_admin_keeps_what_an_admin_may_have(app: Application) -> laravel::Result<()> {
     let (mail, _deliveries) = (mail::fake(), queue::fake());
     let owner = create_team(&app).await?;
