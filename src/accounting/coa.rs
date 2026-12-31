@@ -816,8 +816,8 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
-/// The mappings whose account is never guessed from a subtype. It is the account that already has the mapping, or the
-/// one with the number and the name of the template, or else a new one.
+/// The mappings whose account is never guessed from a subtype. It is the account that already has the mapping, or an
+/// active one with the name of the template, or else a new one.
 fn has_strict_account(mapping: &MappingSpec) -> bool {
     matches!(mapping.source_key, "owner_draw" | "input_vat" | "output_vat")
 }
@@ -923,12 +923,11 @@ async fn build_preset_plan(
             continue;
         }
         let is_strict = strict_mapping.is_some();
-        let named = by_name_and_type
-            .get(&(spec.name.to_lowercase(), spec.account_type))
-            .filter(|_| !is_strict);
+        let named = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type));
         if let Some(existing) = by_number.get(spec.number) {
             let same_type = existing.account_type == spec.account_type;
-            if same_type && (!is_strict || existing.name.trim().eq_ignore_ascii_case(spec.name)) {
+            let has_name = existing.name.trim().eq_ignore_ascii_case(spec.name);
+            if same_type && (!is_strict || (has_name && (existing.is_active || named.is_none()))) {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: existing.name.clone(),
                     account_number: Some(existing.account_number.clone()),

@@ -1295,3 +1295,24 @@ async fn another_account_on_the_number_of_vat_exempt_sales_adds_no_second_one(ap
     );
     Ok(())
 }
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn an_owners_draw_on_another_number_is_the_account_of_the_list(app: Application) -> laravel::Result<()> {
+    let slug = "draw-on-39000";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Owner's Draw", "account_number": "39000", "account_type": "equity", "subtype": "owner_draw" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_8_percent").await?;
+    assert!(
+        added.iter().all(|account| !account.contains("Owner's Draw")),
+        "{added:?}"
+    );
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "core:owner_draw"),
+        Some("39000")
+    );
+    Ok(())
+}
