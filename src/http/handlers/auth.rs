@@ -1,5 +1,4 @@
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticated};
 use laravel::cache;
@@ -13,6 +12,7 @@ use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
 use laravel::task;
+use laravel::time::ToSpan;
 use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::email_verification_codes;
-use crate::http::json::is_inertia;
+use crate::http::json::{is_inertia, saved};
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
 use crate::sign_up;
@@ -393,6 +393,8 @@ pub async fn me(auth: Auth<User>) -> laravel::Result<Json<Value>> {
     })))
 }
 
+const RESTARTING: &str = "Books is restarting. Try again in a moment.";
+
 pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
@@ -401,7 +403,16 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         EmailOtpCode::send(&email, EmailOtpMailable::new).await?;
         format!("We sent a 6-digit code to {email}.")
     } else {
-        hand_over_sign_in_code(&email).await;
+        let address = email.clone();
+        // In the background, where who the address is gets looked up, so the request does the same work for everybody.
+        // Only a server that is stopping refuses it.
+        if task::background(async move { send_sign_in_code(&address).await }).is_err() {
+            return Ok(saved(
+                is_inertia,
+                Redirect::back().with_errors(InvalidInput::new().with("email", RESTARTING)),
+                (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "message": RESTARTING }))),
+            ));
+        }
         format!("If {email} can sign in here, we've sent a 6-digit code to it.")
     };
 
@@ -417,29 +428,18 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
     .into_response())
 }
 
-/// Who the address is gets looked up in the background, so the request does the same work for everybody.
-async fn hand_over_sign_in_code(email: &str) {
-    let address = email.to_owned();
-    let handed_over = task::background(async move { send_sign_in_code(&address, EmailOtpCode::MAIL_LIMIT).await });
-    // A server that is stopping takes no more background work, so the request sends the code itself.
-    if handed_over.is_err()
-        && let Err(error) = send_sign_in_code(email, EmailOtpCode::MAIL_LIMIT).await
-    {
-        laravel::report(error);
-    }
-}
-
 /// Emails a sign-in code to an address that may get one. While a code is on its way there, that one is enough.
-pub async fn send_sign_in_code(email: &str, mail_limit: Duration) -> laravel::Result<()> {
+pub async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
     if !sign_up::may_get_code(email).await? {
         return Ok(());
     }
-    let sending = cache::lock(&format!("sign-in-code:{email}"), EmailOtpCode::SEND_LOCK)?;
+    // The mail client's own limits bound a send. The lock ends by itself after 15 seconds, below the 20 seconds that a
+    // stopping server waits for background work.
+    let sending = cache::lock(&format!("sign-in-code:{email}"), 15.seconds())?;
     if !sending.acquire().await? {
         return Ok(());
     }
-    // Not `get`: it would release the lock when the person leaves, while the send goes on.
-    let sent = EmailOtpCode::send_within(mail_limit, email, EmailOtpMailable::new).await;
+    let sent = EmailOtpCode::send(email, EmailOtpMailable::new).await;
     let released = sending.release().await;
     sent?;
     released?;

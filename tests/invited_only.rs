@@ -1,15 +1,13 @@
 use std::net::TcpListener;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use app::http::handlers::auth::send_sign_in_code;
 use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use app::models::{EmailOtpCode, User};
 use laravel::cache;
-use laravel::config::mail::{MailerConfig, Resend};
 use laravel::db;
 use laravel::http::client;
-use laravel::mail::{self, Email, MailFake, SentMessage, Transport};
+use laravel::mail::{self, MailFake};
 use laravel::task;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -74,7 +72,7 @@ async fn wait_until(is_done: impl AsyncFn() -> laravel::Result<bool>) -> laravel
 /// Waits until no code is on its way to the address.
 async fn wait_for_the_end_of_the_send(email: &str) -> laravel::Result<()> {
     wait_until(async || {
-        let lock = cache::lock(&format!("sign-in-code:{email}"), EmailOtpCode::SEND_LOCK)?;
+        let lock = cache::lock(&format!("sign-in-code:{email}"), 15.seconds())?;
         Ok(lock.get(async || Ok(())).await?.is_some())
     })
     .await
@@ -133,7 +131,7 @@ async fn a_stranger_gets_no_account(app: Application) -> laravel::Result<()> {
     ] {
         let ask = json!({ "email": "stranger@books.test" });
         app.post(paths[0]).json(ask).await.assert_ok();
-        send_sign_in_code("stranger@books.test", EmailOtpCode::MAIL_LIMIT).await?;
+        send_sign_in_code("stranger@books.test").await?;
         mail.assert_not_sent::<EmailOtpMailable>();
 
         // The invitation of someone with a code can end before they use it.
@@ -288,7 +286,7 @@ async fn asking_for_a_code_says_the_same_to_everybody(app: Application) -> larav
     assert_eq!(stranger.json(), member.json());
 
     wait_for_codes(JEN, 1).await?;
-    send_sign_in_code("stranger@books.test", EmailOtpCode::MAIL_LIMIT).await?;
+    send_sign_in_code("stranger@books.test").await?;
     mail.assert_sent_times::<EmailOtpMailable>(1);
     mail.assert_sent_to::<EmailOtpMailable>(JEN);
     Ok(())
@@ -325,6 +323,39 @@ async fn the_page_for_the_code_says_the_same_to_everybody(app: Application) -> l
     Ok(())
 }
 
+/// Stops the application the way a server does that can't take its address.
+async fn stop(app: &Application) {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let served = app.clone().serve(taken.local_addr().unwrap()).await;
+    assert!(served.is_err());
+}
+
+#[laravel::test(app = invited_only)]
+async fn a_stopping_server_asks_everybody_to_try_again(app: Application) {
+    let mail = mail::fake();
+    stop(&app).await;
+    let says = "Books is restarting. Try again in a moment.";
+    let mut answers = Vec::new();
+    for email in ["stranger@books.test", FOUNDER] {
+        let answer = ask_for_code(&app, email).await;
+        answer.assert_status(503);
+        assert_eq!(answer.json()["message"], says);
+        answers.push(answer.text());
+
+        app.post("/login/otp")
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .from("/login")
+            .json(json!({ "email": email }))
+            .header("Accept", "text/html, application/xhtml+xml")
+            .await
+            .assert_redirect_to("/login")
+            .assert_invalid_messages(&[("email", says)]);
+    }
+    assert_eq!(answers[0], answers[1]);
+    mail.assert_nothing_sent();
+}
+
 #[laravel::test(app = invited_only)]
 async fn asking_for_codes_has_the_same_limit_for_everybody(app: Application) -> laravel::Result<()> {
     let _mail = mail::fake();
@@ -357,7 +388,7 @@ async fn ask_during_a_send(app: &Application, url: &str) -> laravel::Result<(Vec
 
     ask_for_code(app, FOUNDER).await.assert_ok();
     // The same work as the request's own, awaited here to know that it has ended.
-    task::timeout(30.seconds(), send_sign_in_code(FOUNDER, EmailOtpCode::MAIL_LIMIT)).await??;
+    task::timeout(30.seconds(), send_sign_in_code(FOUNDER)).await??;
     finish_once_waited_for(&mut colleague, 1, "SELECT 1").await?;
     wait_for_codes(FOUNDER, 1).await?;
     let codes = sent_codes(&mail);
@@ -381,107 +412,6 @@ async fn a_request_during_a_send_gets_the_code_on_its_way(_app: Application) -> 
     Ok(())
 }
 
-/// Never finishes a mail.
-struct HeldMail;
-
-impl Transport for HeldMail {
-    async fn send(&self, _email: &Email) -> laravel::Result<SentMessage> {
-        std::future::pending().await
-    }
-}
-
-fn invited_only_with_held_mail() -> Application {
-    app::testing::configure()
-        .with_envs(INVITED_ONLY)
-        .with_env("MAIL_MAILER", "held")
-        .with_config(|config, _| {
-            config.mail.add_mailer("held", MailerConfig::custom("held"));
-        })
-        .with_services(|app| {
-            app.mail().extend("held", async |_, _| Ok(HeldMail));
-        })
-        .create()
-}
-
-/// Takes connections and never answers.
-static SILENT_PROVIDER: LazyLock<TcpListener> = LazyLock::new(|| TcpListener::bind("127.0.0.1:0").unwrap());
-
-fn invited_only_with_silent_provider() -> Application {
-    app::testing::configure()
-        .with_envs(INVITED_ONLY)
-        .with_env("MAIL_MAILER", "silent")
-        .with_config(|config, _| {
-            let mut provider = Resend::new("re_test");
-            provider.endpoint = format!("http://{}", SILENT_PROVIDER.local_addr().unwrap());
-            provider.timeout = 100.milliseconds().into();
-            config.mail.add_mailer("silent", provider);
-        })
-        .create()
-}
-
-/// Uses the code of a mail that takes longer than its limit, and then asks for a new one.
-async fn use_the_code_of_a_slow_mail(app: &Application, mail_limit: Duration) -> laravel::Result<()> {
-    app.freeze_time();
-    let mut code = String::new();
-    EmailOtpCode::send_within(mail_limit, FOUNDER, |sent| {
-        code.clone_from(&sent);
-        EmailOtpMailable {
-            code: sent,
-            expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
-        }
-    })
-    .await?;
-    verify_code(app, FOUNDER, &code).await.assert_ok();
-
-    send_sign_in_code(FOUNDER, mail_limit).await?;
-    let mail = mail::fake();
-    ask_for_code(app, FOUNDER).await.assert_ok();
-    wait_for_codes(FOUNDER, 3).await?;
-    verify_code(app, FOUNDER, &sent_codes(&mail)[0]).await.assert_ok();
-    Ok(())
-}
-
-#[laravel::test(app = invited_only_with_held_mail)]
-async fn the_code_of_a_mail_past_its_limit_works(app: Application) -> laravel::Result<()> {
-    use_the_code_of_a_slow_mail(&app, Duration::from_millis(100)).await
-}
-
-#[laravel::test(app = invited_only_with_silent_provider)]
-async fn the_code_of_a_mail_works_when_the_provider_does_not_answer_in_time(app: Application) -> laravel::Result<()> {
-    use_the_code_of_a_slow_mail(&app, EmailOtpCode::MAIL_LIMIT).await
-}
-
-/// Stores a code only after the time limit of its mail has passed, and returns the answer to that code.
-async fn store_slowly(app: &Application, url: &str) -> laravel::Result<TestResponse> {
-    let mail = mail::fake();
-    let mut colleague = PgConnection::connect(url).await?;
-    colleague
-        .batch("BEGIN; LOCK TABLE email_otp_codes IN SHARE ROW EXCLUSIVE MODE")
-        .await?;
-    let mail_limit = Duration::from_millis(100);
-    let finish_late = async {
-        wait_until(async || Ok(sent_codes(&mail).len() == 1)).await?;
-        tokio::time::sleep(mail_limit * 3).await;
-        finish_once_waited_for(&mut colleague, 1, "SELECT 1").await
-    };
-    let (sent, finished) = tokio::join!(send_sign_in_code(FOUNDER, mail_limit), finish_late);
-    finished?;
-    sent?;
-    Ok(verify_code(app, FOUNDER, &sent_codes(&mail)[0]).await)
-}
-
-#[laravel::test]
-async fn a_slow_store_after_the_mail_still_stores_the_code(_app: Application) -> laravel::Result<()> {
-    let (external_app, database) = external_database::migrated_app_with("slow_store", &INVITED_ONLY).await?;
-    let url = external_database::database_url(&database)?;
-    let app = external_app.clone();
-    let answer = external_app.scope(async move || store_slowly(&app, &url).await).await;
-    external_database::drop_database(database).await?;
-
-    answer?.assert_ok();
-    Ok(())
-}
-
 /// Lets the lock of a waiting send run out and takes it, and returns whether it is still held after that send.
 async fn take_the_lock_during_a_send(app: &Application, url: &str) -> laravel::Result<bool> {
     let mail = mail::fake();
@@ -489,14 +419,14 @@ async fn take_the_lock_during_a_send(app: &Application, url: &str) -> laravel::R
     colleague
         .batch("BEGIN; LOCK TABLE email_otp_codes IN SHARE ROW EXCLUSIVE MODE")
         .await?;
-    let other = cache::lock(&format!("sign-in-code:{FOUNDER}"), EmailOtpCode::SEND_LOCK)?;
+    let other = cache::lock(&format!("sign-in-code:{FOUNDER}"), 15.seconds())?;
     let take_over = async {
         wait_until(async || Ok(sent_codes(&mail).len() == 1)).await?;
         app.travel(16.seconds());
         assert!(other.acquire().await?);
         finish_once_waited_for(&mut colleague, 1, "SELECT 1").await
     };
-    let (sent, taken) = tokio::join!(send_sign_in_code(FOUNDER, EmailOtpCode::MAIL_LIMIT), take_over);
+    let (sent, taken) = tokio::join!(send_sign_in_code(FOUNDER), take_over);
     sent?;
     taken?;
     other.release().await
@@ -573,7 +503,7 @@ async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_
     drop(mail);
 
     let outage = client::fake().with("api.resend.com/*", 503);
-    assert!(send_sign_in_code(JEN, EmailOtpCode::MAIL_LIMIT).await.is_err());
+    assert!(send_sign_in_code(JEN).await.is_err());
     outage.assert_sent_count(1);
     let stranger = ask_for_code(&app, "stranger@books.test").await;
     let member = ask_for_code(&app, JEN).await;
