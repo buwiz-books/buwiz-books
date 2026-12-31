@@ -60,9 +60,9 @@ While the number of a line is empty, a deactivated account on another number tha
 count in 3. An Owner's Draw line with no claim takes the only active account with that subtype. In a list without VAT,
 an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as claimed.
 
-### What the preview says about the labels of a sales account
+### What the preview says about the labels of an account
 
-The preview of a list looks at every active revenue account on 40100, 40200 and 40300, also when the list has no line on
+**Sales accounts.** The preview of a list looks at every active revenue account on 40100, 40200 and 40300, also when the list has no line on
 that number. It also looks at an account that a sales line uses on another number, under a name that any list gives that
 line. One exception: when the VAT list leaves an account with another name on 40300, only the sentence that it stays comes.
 
@@ -86,6 +86,19 @@ line. One exception: when the VAT list leaves an account with another name on 40
 **Add** never comes for an account that is marked VAT-exempt or has an exempt income category, whatever its label. An
 account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels, so
 it gives none of these sentences.
+
+**Other lines of the list that carry a VAT label.** The account that such a line uses gets **Label** when it has a label
+that differs from the label of the line, and it is on the number of the line or has the name of the line. An account that
+the line uses only through a mapping or a tax code, with another name on another number, gets none. These lines never give
+**Add** or **Remove**.
+
+| Line | Label of the line | VAT list | 3% list | 8% list |
+|---|---|---|---|---|
+| 12000 and 21100, input and output VAT | Vatable | Label if it differs | - | - |
+| 21300, percentage tax | Non-VAT | Label if it differs | Label if it differs | Label if it differs |
+| 50100, cost of goods sold | Vatable | Label if it differs | Label if it differs | Label if it differs |
+| 60100 to 60400, expenses | Vatable | Label if it differs | Label if it differs | Label if it differs |
+| 70100 and 80100, exchange gain and loss | Non-VAT | Label if it differs | Label if it differs | Label if it differs |
 
 ## Tax withheld by customers (Form 2307)
 

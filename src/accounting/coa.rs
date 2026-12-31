@@ -1004,8 +1004,15 @@ fn only_owner_draw<'a>(
     (spec.subtype == "owner_draw" && draws.next().is_none() && !has_name_of_another_line).then_some(first)
 }
 
+fn vat_label_sentence(account: &ExistingAccountRow) -> String {
+    format!(
+        "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
+        account.name, account.account_number
+    )
+}
+
 /// The sentences about the VAT label and the tax code of a sales account. `docs/buwiz-forms-export.md` has them as a
-/// table, under "What the preview says about the labels of a sales account".
+/// table, under "What the preview says about the labels of an account".
 fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow) -> Vec<String> {
     let is_exempt_number = number == VAT_EXEMPT_SALES_NUMBER;
     let list_labels: &[&str] = match preset {
@@ -1028,10 +1035,7 @@ fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow
 
     let mut sentences = Vec::new();
     if label.is_some_and(|label| !list_labels.contains(&label)) {
-        sentences.push(format!(
-            "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
-            account.name, account.account_number
-        ));
+        sentences.push(vat_label_sentence(account));
     }
     match preset {
         CoaPreset::PhilippinesSmbNonVat if code.is_empty() && !is_exempt && !is_exempt_number => {
@@ -1428,6 +1432,24 @@ async fn build_preset_plan(
         }
     }
 
+    for spec in specs.iter().filter(|s| !SALES_NUMBERS.contains(&s.number)) {
+        let Some(PlannedAccountTarget::Existing(id)) = resolved_spec_accounts.get(spec.number) else {
+            continue;
+        };
+        let keeps_label = |a: &&ExistingAccountRow| {
+            a.id == *id
+                && (a.account_number == spec.number || has_line_name(&a.name, spec.name))
+                && spec.vat_classification.is_some()
+                && a.vat_classification.is_some()
+                && a.vat_classification.as_deref() != spec.vat_classification
+        };
+        if let Some(account) = existing_accounts.iter().find(keeps_label) {
+            let sentence = vat_label_sentence(account);
+            if !warnings.contains(&sentence) {
+                warnings.push(sentence);
+            }
+        }
+    }
     for number in SALES_NUMBERS {
         let line = specs.iter().find(|s| s.number == number);
         let on_number = by_number

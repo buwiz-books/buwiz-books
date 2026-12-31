@@ -3227,7 +3227,7 @@ async fn the_tax_payable_lines_do_not_use_another_account_on_their_numbers(app: 
     Ok(())
 }
 
-/// Sets the labels of a revenue account, which the list has as exempt or not only by its label.
+/// Sets the VAT label and the tax code of an account that nothing else marks as exempt.
 async fn label_account(slug: &str, number: &str, label: Option<&str>, code: Option<&str>) -> laravel::Result<()> {
     let (slug, number) = (slug.to_string(), number.to_string());
     let (label, code) = (label.map(str::to_string), code.map(str::to_string));
@@ -3394,5 +3394,92 @@ async fn applying_a_list_that_only_links_tax_codes_tells_about_the_account(app: 
     events.assert_dispatched_where::<AccountUpdated>(|event| {
         event.action == "preset_applied" && event.account_id == output_vat
     });
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_preview_gives_the_label_sentence_for_the_other_lines_of_the_table(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "other-lines";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let vat = ["philippines_smb"].as_slice();
+    let philippine = [
+        "philippines_smb",
+        "philippines_smb_non_vat",
+        "philippines_smb_8_percent",
+    ]
+    .as_slice();
+    let table = [
+        ("12000", "vatable", vat),
+        ("21100", "vatable", vat),
+        ("21300", "non_vat", philippine),
+        ("50100", "vatable", philippine),
+        ("60100", "vatable", philippine),
+        ("60200", "vatable", philippine),
+        ("60300", "vatable", philippine),
+        ("60400", "vatable", philippine),
+        ("70100", "non_vat", philippine),
+        ("80100", "non_vat", philippine),
+    ];
+    for label in [
+        Some("vatable"),
+        Some("zero_rated"),
+        Some("vat_exempt"),
+        Some("non_vat"),
+        None,
+    ] {
+        for (number, ..) in table {
+            label_account(slug, number, label, None).await?;
+        }
+        for list in philippine.iter().copied().chain(["general_small_business"]) {
+            let preview = preview_preset(&app, &owner, slug, list).await;
+            for (number, line_label, lists) in table {
+                let expected: &[&str] = if lists.contains(&list) && label.is_some_and(|l| l != line_label) {
+                    &["Label"]
+                } else {
+                    &[]
+                };
+                assert_eq!(
+                    label_warnings(&preview, number),
+                    expected,
+                    "{list} {number} {label:?}: {preview}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_expense_account_gets_the_label_sentence_on_its_number_or_by_its_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "own-expense-label";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    label_account(slug, "60100", Some("non_vat"), None).await?;
+    let mut current = "60100";
+    for (number, name, expected) in [
+        ("60100", "Office Costs", vec!["Label"]),
+        ("60900", "Salaries", vec![]),
+        ("60900", "Operating Expenses", vec!["Label"]),
+    ] {
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET account_number = {number}, name = {name}
+                 WHERE account_number = {current} AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        current = number;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, "core:default_expense"),
+            Some(number)
+        );
+        assert_eq!(label_warnings(&preview, number), expected, "{name}: {preview}");
+    }
     Ok(())
 }
