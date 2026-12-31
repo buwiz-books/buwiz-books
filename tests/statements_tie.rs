@@ -122,6 +122,7 @@ fn every_subtype_of_the_account_form_has_its_part_of_the_cash_flow() {
         "additional_paid_in_capital",
         "common_stock",
         "other_comprehensive_income",
+        "owner_draw",
         "owners_equity",
         "preferred_stock",
         "retained_earnings",

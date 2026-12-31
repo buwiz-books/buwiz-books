@@ -100,6 +100,7 @@ export const SUBTYPE_ICONS: Record<string, string> = {
     additional_paid_in_capital: 'AdditionalPaidInCapital',
     common_stock: 'Certificate01',
     other_comprehensive_income: 'OtherComprehensiveIncome',
+    owner_draw: 'UserCoins01',
     owners_equity: 'UserCoins01',
     preferred_stock: 'Certificate01',
     retained_earnings: 'RetainedEarning',

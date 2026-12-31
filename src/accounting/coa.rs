@@ -334,7 +334,7 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
     },
     // Credit like every equity account, so what the owner takes shows as a minus in equity.
     AccountSpec {
-        number: "30300",
+        number: OWNER_DRAW_NUMBER,
         name: "Owner's Draw",
         account_type: "equity",
         subtype: "owner_draw",
@@ -469,6 +469,7 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 
 /// Input VAT, output VAT and VAT-exempt sales.
 const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", "40300"];
+const OWNER_DRAW_NUMBER: &str = "30300";
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
@@ -546,7 +547,7 @@ const CORE_MAPPINGS: &[MappingSpec] = &[
     MappingSpec {
         mapping_type: "core",
         source_key: "owner_draw",
-        account_number: "30300",
+        account_number: OWNER_DRAW_NUMBER,
     },
     MappingSpec {
         mapping_type: "core",
@@ -815,6 +816,11 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
+/// The accounts that a template adds under the next free number when an account of another kind has their number.
+fn moves_to_a_free_number(preset: CoaPreset, number: &str) -> bool {
+    number == OWNER_DRAW_NUMBER || (preset == CoaPreset::PhilippinesSmb && VAT_ACCOUNT_NUMBERS.contains(&number))
+}
+
 fn other_use_of_cwt_account<'a>(
     mapping: &MappingSpec,
     targets: &HashMap<&'static str, PlannedAccountTarget>,
@@ -894,9 +900,23 @@ async fn build_preset_plan(
     let mut explained_numbers: HashSet<&'static str> = HashSet::new();
     let mut other_accounts: HashMap<&'static str, (&ExistingAccountRow, &'static str)> = HashMap::new();
 
+    let mappings = preset_mappings(preset);
+    let is_mapped = |number: &str| {
+        mappings.iter().any(|m| {
+            m.account_number == number
+                && existing_mapping_set.contains(&(m.mapping_type.to_string(), m.source_key.to_string()))
+        })
+    };
+
     for (idx, spec) in specs.iter().enumerate() {
         if let Some(existing) = by_number.get(spec.number) {
-            if existing.account_type == spec.account_type {
+            let same_type = existing.account_type == spec.account_type;
+            // An account that already has the mapping does this work, also under another name.
+            let needs_free_number = same_type
+                && moves_to_a_free_number(preset, spec.number)
+                && is_another_kind(existing, spec)
+                && !is_mapped(spec.number);
+            if same_type && !needs_free_number {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: existing.name.clone(),
                     account_number: Some(existing.account_number.clone()),
@@ -950,14 +970,22 @@ async fn build_preset_plan(
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(named.id));
             } else {
-                conflicts.push(CoaPresetConflict {
-                    account_number: spec.number.to_string(),
-                    existing_account_type: existing.account_type.clone(),
-                    preset_account_type: spec.account_type.to_string(),
-                });
+                if !same_type {
+                    conflicts.push(CoaPresetConflict {
+                        account_number: spec.number.to_string(),
+                        existing_account_type: existing.account_type.clone(),
+                        preset_account_type: spec.account_type.to_string(),
+                    });
+                }
                 match on_conflict {
                     "renumber" => {
                         let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
+                        if same_type {
+                            warnings.push(format!(
+                                "{} ({}) is not {} from the template, so {} gets the number {new_num}.",
+                                existing.name, existing.account_number, spec.name, spec.name
+                            ));
+                        }
                         will_create.push(CoaPresetPlannedCreate {
                             name: spec.name.to_string(),
                             account_number: new_num.clone(),
@@ -1016,7 +1044,7 @@ async fn build_preset_plan(
     let mut keeps_existing_mappings = 0usize;
     let mut mappings_to_write = Vec::new();
 
-    for mapping in preset_mappings(preset) {
+    for mapping in mappings {
         if existing_mapping_set.contains(&(mapping.mapping_type.to_string(), mapping.source_key.to_string())) {
             keeps_existing_mappings += 1;
         } else if let Some(name) = other_use_of_cwt_account(mapping, &resolved_spec_accounts, &existing_accounts) {
