@@ -1533,6 +1533,75 @@ async fn a_long_file_is_read_by_a_free_model_and_by_the_first_model_that_has_roo
 }
 
 #[laravel::test]
+async fn a_long_file_starts_when_a_later_model_has_room_for_all_its_pages(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-later-model").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let paid = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+    let free = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[paid, free]).await?;
+    // A page costs about 0.20 on the first model, as estimated.
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 6.9 WHERE id = {paid}")
+            .update()
+            .await?;
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0 WHERE id = {free}")
+            .update()
+            .await
+    })
+    .await?;
+    let mut page = openai_reply(&november_page().to_string());
+    page["usage"] = json!({ "prompt_tokens": 26_600, "completion_tokens": 8_000 });
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with("api.openai.com/v1/chat/completions", page)
+        .prevent_stray_requests();
+    let id = start_pages(ws_id, owner, 10).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
+    http.assert_sent_count(10);
+    let answered: Vec<(String, i64)> = with_admin_context(async move || {
+        db::query!(
+            "SELECT model_name, COUNT(*) FROM ai_invocations
+             WHERE workspace_id = {ws_id} AND status = 'ok' GROUP BY model_name ORDER BY model_name"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(answered, [("gpt-4.1".to_string(), 5), ("gpt-4.1-nano".to_string(), 5)]);
+
+    // Without the free model no day can finish the file. With a cheaper one that has no room left, another day can.
+    let mut reasons = Vec::new();
+    for chain in [vec![paid], vec![paid, free]] {
+        set_default(ws_id, "vision", &chain).await?;
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET input_price_per_mtok = 0.5, output_price_per_mtok = 2 WHERE id = {free}")
+                .update()
+                .await
+        })
+        .await?;
+        let started = StatementReading::start_with_file_outcome(
+            ws_id,
+            owner,
+            "pages.png",
+            "image/png",
+            (0..10)
+                .map(|page| normalize_image(&png(800, 600 + page)))
+                .collect::<laravel::Result<Vec<_>>>()?,
+            Some(png(800, 600)),
+            true,
+        )
+        .await?
+        .expect("vision is configured");
+        StatementReading::run(ws_id, started.extraction_id).await?;
+        reasons.push(read_error(ws_id, started.extraction_id).await?.unwrap_or_default());
+    }
+    assert_eq!(reasons, ["too_many_pages", "daily_limit"]);
+    http.assert_sent_count(10);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_read_that_goes_on_after_its_first_page_needs_room_only_for_the_next_page(
     app: Application,
 ) -> laravel::Result<()> {

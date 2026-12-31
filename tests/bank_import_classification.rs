@@ -653,6 +653,67 @@ async fn a_used_up_day_is_named_before_a_missing_price(app: Application) -> lara
 }
 
 #[laravel::test]
+async fn a_day_limit_of_the_decision_models_is_named_only_when_no_text_model_was_asked(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-asked@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-asked").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let decider = connection(ws_id, "subq", None).await?;
+    let decider = model(ws_id, decider, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[decider]).await?;
+    let conn = connection(ws_id, "openai", None).await?;
+    let writer = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd)
+             VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    for (text, price, status, sent, reason) in [
+        (vec![writer], Some("0"), 401, 1, "provider_auth"),
+        (vec![writer], Some("0"), 503, 3, "provider_error"),
+        (vec![writer], Some("0"), 400, 2, "ai_daily_limit"),
+        (vec![writer], Some("1"), 401, 0, "ai_daily_limit"),
+        (vec![writer], None, 401, 0, "ai_daily_limit"),
+        (vec![], Some("0"), 401, 0, "ai_daily_limit"),
+    ] {
+        set_default(ws_id, "text", &text).await?;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE ai_models SET input_price_per_mtok = {price}::text::numeric,
+                                      output_price_per_mtok = {price}::text::numeric
+                 WHERE id = {writer}"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        let http = client::fake().with("api.openai.com/*", status).prevent_stray_requests();
+        let response = app
+            .post("/w/bank-ai-asked/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await;
+        response.assert_status(200);
+        assert_eq!(
+            response.json()["rows"][0]["category_suggestion"]["reason"],
+            reason,
+            "{status} {price:?} {text:?}"
+        );
+        http.assert_sent_count(sent);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_unusable_reply_or_key_is_explained_in_plain_words(app: Application) -> laravel::Result<()> {
     let owner = make_user("bank-ai-reasons@example.com").await;
     let ws_id = create_workspace(&app, &owner, "bank-ai-reasons").await;

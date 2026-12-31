@@ -830,11 +830,12 @@ impl Ai {
         .await
     }
 
-    /// The money limit that has no room for `requests` together, on the model that the first of them would be asked
-    /// on. When no model has room for the first one today, that is the first model that has room for it on another
-    /// day. Only looks: each call still reserves its own money.
+    /// The money limit that keeps every model of the chain from answering all `requests`, or nothing when one model
+    /// has room for them together. A limit that ends with the day is named before one that needs a cheaper model or
+    /// a higher limit. Only looks: each call still reserves its own money.
     pub async fn limit_for_all(&self, task: AiTask, requests: &[AiRequest]) -> laravel::Result<Option<AiError>> {
-        let Some(first) = requests.first() else {
+        // One request alone meets the same limits when it is made.
+        let [first, _, ..] = requests else {
             return Ok(None);
         };
         let capability = if first.requires_vision() {
@@ -845,36 +846,36 @@ impl Ai {
         let Ok(candidates) = self.chain(task, &[capability]).await? else {
             return Ok(None);
         };
-        let mut asked = None;
+        let mut limit = None;
         for candidate in candidates.iter().filter(|candidate| candidate.api_key().is_ok()) {
-            let reservation = self.reservation(task, capability, candidate, None, candidate.estimate(first));
+            let whole = requests
+                .iter()
+                .map(|request| candidate.estimate(request))
+                .fold(TokenEstimate::default(), TokenEstimate::plus);
+            let reservation = self.reservation(task, capability, candidate, None, whole);
             match usage::preview(reservation).await? {
-                usage::ReservationOutcome::Reserved { .. } => {
-                    asked = Some(candidate);
-                    break;
+                usage::ReservationOutcome::Rejected(error @ (AiError::DailyLimit | AiError::ServerLimit)) => {
+                    if !matches!(limit, Some(AiError::DailyLimit | AiError::ServerLimit)) {
+                        limit = Some(error);
+                    }
                 }
-                usage::ReservationOutcome::Rejected(AiError::DailyLimit | AiError::ServerLimit) => {
-                    asked = asked.or(Some(candidate));
+                usage::ReservationOutcome::Rejected(AiError::OverDailyLimit) => {
+                    if matches!(limit, None | Some(AiError::OverServerLimit)) {
+                        limit = Some(AiError::OverDailyLimit);
+                    }
                 }
-                usage::ReservationOutcome::Busy | usage::ReservationOutcome::Rejected(AiError::RequestCap) => {
-                    return Ok(None);
+                usage::ReservationOutcome::Rejected(AiError::OverServerLimit) => {
+                    limit = limit.or(Some(AiError::OverServerLimit));
                 }
-                _ => {}
+                usage::ReservationOutcome::Rejected(AiError::Budget)
+                | usage::ReservationOutcome::Unpriced
+                | usage::ReservationOutcome::ModelGone => {}
+                usage::ReservationOutcome::Reserved { .. }
+                | usage::ReservationOutcome::Rejected(_)
+                | usage::ReservationOutcome::Busy => return Ok(None),
             }
         }
-        let Some(candidate) = asked else {
-            return Ok(None);
-        };
-        let whole = requests
-            .iter()
-            .skip(1)
-            .map(|request| candidate.estimate(request))
-            .fold(candidate.estimate(first), TokenEstimate::plus);
-        let reservation = self.reservation(task, capability, candidate, None, whole);
-        Ok(match usage::preview(reservation).await? {
-            usage::ReservationOutcome::Rejected(error) if error.is_money_limit() => Some(error),
-            _ => None,
-        })
+        Ok(limit)
     }
 
     async fn can_ask_one_of(

@@ -21,7 +21,7 @@ struct ReservedModel {
 }
 
 /// The most tokens that one request is expected to use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenEstimate {
     pub tokens_in: i64,
     pub tokens_out: i64,

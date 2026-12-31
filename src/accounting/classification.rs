@@ -708,8 +708,20 @@ pub async fn classify_bank_import_rows(
                     }
                     Ok(Err(structured_error)) => {
                         structured_path.record(Some(&structured_error));
+                        // A money limit is the answer only when no model was asked, in either of the two jobs.
+                        let text_was_asked = !matches!(
+                            structured_error,
+                            AiError::Unconfigured(_)
+                                | AiError::Unsupported
+                                | AiError::NoPrice
+                                | AiError::KeyUnreadable
+                                | AiError::TurnedOff
+                                | AiError::RequestCap
+                                | AiError::InTransaction
+                        );
                         let error = if structured_error.is_money_limit()
                             || matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported)
+                            || (native_error.is_money_limit() && text_was_asked)
                         {
                             structured_error
                         } else {
