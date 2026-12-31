@@ -3,6 +3,7 @@
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use migration_state::set_migration_state;
@@ -432,84 +433,83 @@ async fn a_business_that_is_being_moved_saves_nothing(app: Application) -> larav
     Ok(())
 }
 
+/// The places of the Carinderia, and why each keeps its account and its currency. The bank paid a cost.
+const KEPT_PLACES: [(&str, &str); 4] = [
+    ("10100", "it is the drawer of a shop"),
+    ("10110", "a shop uses it as its box at home"),
+    ("10120", "a shop uses it as its GCash"),
+    ("10200", "the money of a shop is recorded on it"),
+];
+
+async fn change_place(jen: &Business, place: Uuid, change: Value) -> laravel::Result<TestResponse> {
+    let name: Option<String> = db::query!("SELECT name FROM financial_accounts WHERE id = {place}")
+        .scalar()
+        .await?;
+    Ok(jen
+        .app
+        .put(format!("/w/carinderia/financial-accounts/{place}"))
+        .acting_as(&jen.owner)
+        .json(with(json!({ "name": name }), change))
+        .await)
+}
+
+/// Expects the refusal of `change` for each place. After that the shop gives its GCash up, and the place of it is given
+/// back.
+async fn assert_places_are_kept(app: &Application, change: Value, refusal: &str) -> laravel::Result<(Business, Uuid)> {
+    let (jen, shop_id) = carinderia(app).await?;
+    let from_the_bank = json!({ "what": "Rent", "paid_from": jen.place("10200").await? });
+    let paid = jen
+        .act("cost.save", "rent-key-1", with(jen.ice(shop_id).await?, from_the_bank))
+        .await;
+    assert_eq!(paid["answer"], "done", "{paid}");
+    for (number, reason) in KEPT_PLACES {
+        let place = jen.place(number).await?;
+        let refused = change_place(&jen, place, change.clone()).await?;
+        assert_eq!(refused.status(), 422, "{number}: {}", refused.text());
+        assert_eq!(refused.json()["message"], format!("{refusal} while {reason}"));
+        let kept: Option<String> = db::query!(
+            "SELECT p.currency_code FROM financial_accounts p JOIN accounts a ON a.id = p.account_id
+             WHERE p.id = {place} AND a.account_number = {number}"
+        )
+        .scalar()
+        .await?;
+        assert_eq!(kept.as_deref(), Some("PHP"));
+    }
+    let gcash = jen.place("10120").await?;
+    let without_gcash = json!({ "shop": shop_id, "gcash": false });
+    jen.save_shop("shop-key-2", with(shop("The Carinderia"), without_gcash))
+        .await;
+    Ok((jen, gcash))
+}
+
 #[laravel::test]
 async fn a_place_that_a_shop_uses_stays_on_its_account(app: Application) -> laravel::Result<()> {
-    let (jen, shop_id) = carinderia(&app).await?;
-    jen.act("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
-    let from_the_box = with(
-        jen.ice(shop_id).await?,
-        json!({ "what": "Rent", "paid_from": jen.place("10110").await? }),
-    );
-    jen.act("cost.save", "rent-key-1", from_the_box).await;
-    assert_eq!(jen.rows().await?, TWO_COSTS);
-
-    let made = jen
-        .app
-        .post("/w/carinderia/accounts")
-        .acting_as(&jen.owner)
-        .json(json!({ "account_number": "10950", "name": "Spare", "account_type": "asset" }))
-        .await;
-    made.assert_status(201);
-    let spare = made.json()["account"]["id"].clone();
-    let shops = "Cannot repoint financial account while it is the drawer of a shop";
-    let money = "Cannot repoint financial account while the money of a shop is recorded on it";
-    for (number, name, refusal) in [
-        ("10100", "Cash on Hand", Some(shops)),
-        ("10110", "Box at Home", Some(money)),
-        ("10120", "GCash", None),
-    ] {
-        let place = jen.place(number).await?;
-        let moved = jen
-            .app
-            .put(format!("/w/carinderia/financial-accounts/{place}"))
-            .acting_as(&jen.owner)
-            .json(json!({ "name": name, "account_id": spare }))
-            .await;
-        if let Some(refusal) = refusal {
-            assert_eq!(moved.status(), 422, "{number}: {}", moved.text());
-            assert_eq!(moved.json()["message"], refusal);
-            assert_eq!(jen.place(number).await?, place);
-        } else {
-            moved.assert_status(200);
-            assert_eq!(jen.place("10950").await?, place);
-        }
-    }
+    let spare = str::uuid();
+    let refusal = "Cannot repoint financial account";
+    let (jen, gcash) = assert_places_are_kept(&app, json!({ "account_id": spare }), refusal).await?;
+    let id = jen.id;
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code)
+         VALUES ({spare}, {id}, '10950', 'Spare', 'asset', 'debit', 'PHP')"
+    )
+    .insert()
+    .await?;
+    // No open shop has it, and no money is on it.
+    change_place(&jen, gcash, json!({ "account_id": spare }))
+        .await?
+        .assert_status(200);
+    assert_eq!(jen.place("10950").await?, gcash);
     Ok(())
 }
 
 #[laravel::test]
 async fn a_place_that_a_shop_uses_keeps_its_currency(app: Application) -> laravel::Result<()> {
-    let (jen, shop_id) = carinderia(&app).await?;
-    let from_the_box = json!({ "what": "Rent", "paid_from": jen.place("10110").await? });
-    jen.act("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
-    jen.act("cost.save", "rent-key-1", with(jen.ice(shop_id).await?, from_the_box))
-        .await;
-    assert_eq!(jen.rows().await?, TWO_COSTS);
-    let shops = "Cannot change the currency of a financial account while it is the drawer of a shop";
-    let money = "Cannot change the currency of a financial account while the money of a shop is recorded on it";
-    for (number, name, refusal) in [
-        ("10100", "Cash on Hand", Some(shops)),
-        ("10110", "Box at Home", Some(money)),
-        ("10120", "GCash", None),
-    ] {
-        let place = jen.place(number).await?;
-        let changed = jen
-            .app
-            .put(format!("/w/carinderia/financial-accounts/{place}"))
-            .acting_as(&jen.owner)
-            .json(json!({ "name": name, "currency_code": "USD" }))
-            .await;
-        if let Some(refusal) = refusal {
-            assert_eq!(changed.status(), 422, "{number}: {}", changed.text());
-            assert_eq!(changed.json()["message"], refusal);
-        } else {
-            changed.assert_status(200);
-        }
-        let currency: Option<String> = db::query!("SELECT currency_code FROM financial_accounts WHERE id = {place}")
-            .scalar()
-            .await?;
-        assert_eq!(currency.as_deref(), Some(if refusal.is_some() { "PHP" } else { "USD" }));
-    }
+    let in_dollars = json!({ "currency_code": "USD" });
+    let refusal = "Cannot change the currency of a financial account";
+    let (jen, gcash) = assert_places_are_kept(&app, in_dollars.clone(), refusal).await?;
+    let changed = change_place(&jen, gcash, in_dollars).await?;
+    changed.assert_status(200);
+    assert_eq!(changed.json()["financial_account"]["currency_code"], "USD");
     Ok(())
 }
 

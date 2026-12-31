@@ -326,24 +326,67 @@ async fn place_on(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Optio
 }
 
 /// Decided: a place that a person made on the account is used as it is, or the save is refused. It is never changed
-/// here, because its bank checks belong to it. The price is one trip to the page of financial accounts.
-async fn assert_usable(workspace_id: Uuid, place: &ShopPlace, account_kind: &str) -> laravel::Result<()> {
+/// here, because its bank checks belong to it. The price is one trip to another page.
+async fn assert_usable(
+    workspace_id: Uuid,
+    place: &ShopPlace,
+    role: &str,
+    account_kind: &str,
+    wanted: &MappedAccount,
+) -> laravel::Result<()> {
     let place_id = place.id;
-    let is_usable: Option<bool> = db::query!(
-        "SELECT p.is_active AND p.account_kind = {account_kind} AND p.currency_code = w.functional_currency
+    let state: Option<(bool, String, String)> = db::query!(
+        "SELECT p.is_active, p.currency_code, w.functional_currency
          FROM financial_accounts p
          JOIN workspaces w ON w.id = p.workspace_id
          WHERE p.workspace_id = {workspace_id} AND p.id = {place_id}"
     )
-    .scalar()
+    .select_one_as()
     .await?;
-    if is_usable != Some(true) {
+    let (is_active, currency, functional_currency) =
+        state.ok_or_else(|| laravel::Error::msg("A place of money of this shop is gone"))?;
+    let name = &place.name;
+    // The kind comes first, because a place of another kind is of no use when it is opened.
+    if place.account_kind != account_kind {
         return Err(laravel::Error::msg(format!(
-            "{} is closed, holds another currency, or is of another kind. Change it under Financial accounts first.",
-            place.name
+            "{name} is of the kind '{}', not '{}'. Its kind cannot be changed. Point the mapping '{}' of {} at another account under Category Mappings.",
+            kind_words(&place.account_kind),
+            kind_words(account_kind),
+            wanted.source_key.replace('_', " "),
+            role_words(role),
+        )));
+    }
+    if !is_active {
+        return Err(laravel::Error::msg(format!(
+            "{name} is closed. Open it under Financial Accounts first."
+        )));
+    }
+    if currency != functional_currency {
+        return Err(laravel::Error::msg(format!(
+            "{name} holds {currency} and the business uses {functional_currency}. Change its currency under Financial Accounts first."
         )));
     }
     Ok(())
+}
+
+/// The kinds of financial accounts, as the page shows them.
+fn kind_words(account_kind: &str) -> &str {
+    match account_kind {
+        "bank" => "Bank Account",
+        "cash" => "Cash on Hand",
+        "ewallet" => "E-Wallet",
+        "credit_card" => "Credit Card",
+        _ => "Other",
+    }
+}
+
+fn role_words(role: &str) -> &str {
+    match role {
+        "drawer" => "the drawer",
+        "bank" => "the bank",
+        "box_at_home" => "the box at home",
+        _ => "GCash",
+    }
 }
 
 impl ShopSave {
@@ -356,9 +399,12 @@ impl ShopSave {
         if self.has_drawer {
             let account_id = match own_drawer(workspace_id, self.shop_id).await? {
                 Some(own) => Some(own.account_id),
-                None => CategoryMappingService::find_account(workspace_id, CASH.source_key)
-                    .await?
-                    .map(|cash| cash.id),
+                None if is_cash_free(workspace_id, self.shop_id).await? => {
+                    CategoryMappingService::find_account(workspace_id, CASH.source_key)
+                        .await?
+                        .map(|cash| cash.id)
+                }
+                None => None,
             };
             others.extend(account_id.map(|id| ("the drawer", id, true)));
         }
@@ -402,7 +448,7 @@ async fn mapped_place(
         None => None,
     };
     if let Some(place) = &place {
-        assert_usable(workspace_id, place, account_kind).await?;
+        assert_usable(workspace_id, place, role, account_kind, wanted).await?;
     }
     Ok(PlannedPlace {
         role,
@@ -455,12 +501,43 @@ async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Resul
     .await
 }
 
-/// Decided: a drawer stays with its shop, also when the shop has no drawer for a while. The first shop with a drawer
-/// gets Cash on Hand, and each further one an account of its own. The price is an account that stays in the list when a
-/// shop gives its drawer up.
+/// Decided: the drawer of a shop is a place that this shop alone uses, because the shop counts it in the evening. The
+/// place on Cash on Hand becomes a drawer only when it is not there yet, or when it has no shop, no open shop has it as
+/// its box or its GCash, and it has no money lines of another shop. The price is one more account for a shop that
+/// comes later.
+async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Result<bool> {
+    let Some(cash) = CategoryMappingService::find_account(workspace_id, CASH.source_key).await? else {
+        return Ok(true);
+    };
+    let account_id = cash.id;
+    let is_taken: Option<bool> = db::query!(
+        "SELECT EXISTS (
+             SELECT 1 FROM financial_accounts p
+             WHERE p.workspace_id = {workspace_id} AND p.account_id = {account_id}
+               AND (p.shop_id IS NOT NULL
+                    OR EXISTS (
+                        SELECT 1 FROM shops s
+                        WHERE s.workspace_id = p.workspace_id AND s.closed_on IS NULL
+                          AND p.id IN (s.box_place_id, s.gcash_place_id)
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM money_lines m
+                        WHERE m.workspace_id = p.workspace_id AND m.place_id = p.id
+                          AND m.shop_id IS DISTINCT FROM {shop_id}
+                    ))
+         )"
+    )
+    .scalar()
+    .await?;
+    Ok(is_taken != Some(true))
+}
+
+/// Decided: a drawer stays with its shop, also when the shop has no drawer for a while. A shop gets Cash on Hand while
+/// it is free, and else an account of its own. The price is an account that stays in the list when a shop gives its
+/// drawer up.
 async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> laravel::Result<PlannedPlace> {
     if let Some(own) = own_drawer(workspace_id, shop_id).await? {
-        assert_usable(workspace_id, &own, "cash").await?;
+        assert_usable(workspace_id, &own, "drawer", "cash", &CASH).await?;
         return Ok(PlannedPlace {
             role: "drawer",
             name: own.name,
@@ -469,14 +546,7 @@ async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> l
             place_id: Some(own.id),
         });
     }
-    let cash = CategoryMappingService::find_account(workspace_id, CASH.source_key).await?;
-    let taken = match &cash {
-        Some(cash) => place_on(workspace_id, cash.id)
-            .await?
-            .is_some_and(|place| place.shop_id.is_some()),
-        None => false,
-    };
-    if !taken {
+    if is_cash_free(workspace_id, shop_id).await? {
         return mapped_place(workspace_id, "drawer", "cash", &CASH).await;
     }
     Ok(PlannedPlace {

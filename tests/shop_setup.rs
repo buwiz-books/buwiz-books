@@ -1,7 +1,7 @@
 //! A shop with its places of money and its accounts.
 
 use laravel::db;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use shop::{Business, shop, with};
@@ -571,5 +571,118 @@ async fn a_shop_asks_nobody_after_its_closer_is_removed(app: Application) -> lar
     let later = json!({ "shop": hers, "closes_at": "21:00" });
     jen.save_shop("shop-key-3", with(shop("The Carinderia"), later)).await;
     assert_eq!(who_closes(hers).await?, None);
+    Ok(())
+}
+
+/// A place of money that a person makes on the account with this number.
+async fn make_place(business: &Business, number: &str, name: &str, kind: &str) -> laravel::Result<Uuid> {
+    let (id, workspace_id) = (str::uuid(), business.id);
+    db::query!(
+        "INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
+         SELECT {id}::uuid, {workspace_id}::uuid, a.id, {name}::text, {kind}::text, 'PHP'
+         FROM accounts a WHERE a.workspace_id = {workspace_id} AND a.account_number = {number}"
+    )
+    .insert()
+    .await?;
+    Ok(id)
+}
+
+fn without_places(name: &str) -> Value {
+    let none = json!({ "drawer": false, "box_at_home": false, "gcash": false, "stays_in_drawer": "" });
+    with(shop(name), none)
+}
+
+/// Saves "Night Food" with a drawer, and expects that the look shows a drawer of its own and that the place on Cash on
+/// Hand stays without a shop.
+async fn assert_gets_its_own_drawer(jen: &Business, blanks: Value) -> laravel::Result<()> {
+    let body = jen.seen("shop.save", "night-key-1", blanks).await;
+    let look = jen
+        .knock(&jen.owner, with(body.clone(), json!({ "save": false })))
+        .await
+        .json();
+    let shown = look["places"].as_array().expect("the places");
+    let drawer = json!({ "place": "drawer", "name": "Drawer Night Food", "is_new": true });
+    assert!(shown.contains(&drawer), "{look}");
+    let saved = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(saved["answer"], "done", "{saved}");
+    let mut drawers = places(jen).await?;
+    drawers.retain(|place| place.5);
+    let own = place("Drawer Night Food", "cash", "10101", "Drawer Night Food", "cash", true);
+    assert_eq!(drawers, [own]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn cash_that_another_shop_pays_from_is_no_drawer(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    make_place(&jen, "10100", "Cash", "cash").await?;
+    let shop_id = jen.save_shop("shop-key-1", without_places("The Carinderia")).await;
+    let ice = jen.ice(shop_id).await?;
+    let paid = jen.act("cost.save", "ice-key-1", ice.clone()).await;
+    assert_eq!(paid["answer"], "done", "{paid}");
+
+    assert_gets_its_own_drawer(&jen, shop("Night Food")).await?;
+    let next = jen
+        .act("cost.save", "ice-key-2", with(ice, json!({ "day": "2027-01-19" })))
+        .await;
+    assert_eq!(next["answer"], "done", "{next}");
+
+    // The shop that paid from it can still take it as its drawer.
+    let only_a_drawer = json!({ "shop": shop_id, "drawer": true });
+    jen.save_shop("shop-key-2", with(without_places("The Carinderia"), only_a_drawer))
+        .await;
+    assert_eq!(
+        places(&jen).await?[0],
+        place("Cash", "cash", "10100", "Cash on Hand", "cash", true)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_box_or_the_gcash_of_a_shop_is_no_drawer(app: Application) -> laravel::Result<()> {
+    for (slug, role, kind) in [("carinderia", "box_at_home", "cash"), ("carwash", "gcash", "ewallet")] {
+        let jen = Business::without_vat(&app, slug).await?;
+        make_place(&jen, "10100", "Shared", kind).await?;
+        point(&jen, role, "10100").await?;
+        let with_it = with(without_places("The Carinderia"), json!({ role: true }));
+        jen.save_shop("shop-key-1", with_it).await;
+        assert_gets_its_own_drawer(&jen, shop("Night Food")).await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_place_that_can_not_be_used_says_why(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let cash = make_place(&jen, "10100", "Till", "cash").await?;
+    let only_a_drawer = with(without_places("The Carinderia"), json!({ "drawer": true }));
+    for (is_active, currency, kind, why) in [
+        (
+            false,
+            "PHP",
+            "cash",
+            "Till is closed. Open it under Financial Accounts first.",
+        ),
+        (
+            true,
+            "USD",
+            "cash",
+            "Till holds USD and the business uses PHP. Change its currency under Financial Accounts first.",
+        ),
+        (
+            true,
+            "PHP",
+            "bank",
+            "Till is of the kind 'Bank Account', not 'Cash on Hand'. Its kind cannot be changed. Point the mapping 'default cash' of the drawer at another account under Category Mappings.",
+        ),
+    ] {
+        db::query!(
+            "UPDATE financial_accounts SET is_active = {is_active}, currency_code = {currency}, account_kind = {kind}
+             WHERE id = {cash}"
+        )
+        .update()
+        .await?;
+        assert_refused(&jen, only_a_drawer.clone(), why).await?;
+    }
     Ok(())
 }

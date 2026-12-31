@@ -459,23 +459,38 @@ impl FinancialAccountService {
             }
         }
 
+        // Decided: a place of money that an open shop has as its drawer, its box or its GCash, or that has money lines,
+        // keeps its account and its currency, because the shop and its entries count on both. The price is that the shop
+        // gives the place up first, and that a place with money on it stays as it is.
         if repointing || changing_currency {
-            let in_use: Option<(bool, bool)> = db::query!(
-                "SELECT shop_id IS NOT NULL,
-                        EXISTS (
-                            SELECT 1 FROM money_lines
-                            WHERE workspace_id = {workspace_id} AND place_id = {financial_account_id}
+            let reason: Option<String> = db::query!(
+                "SELECT CASE
+                     WHEN p.shop_id IS NOT NULL THEN 'it is the drawer of a shop'
+                     WHEN EXISTS (
+                         SELECT 1 FROM shops s
+                         WHERE s.workspace_id = p.workspace_id AND s.box_place_id = p.id AND s.closed_on IS NULL
+                     ) THEN 'a shop uses it as its box at home'
+                     WHEN EXISTS (
+                         SELECT 1 FROM shops s
+                         WHERE s.workspace_id = p.workspace_id AND s.gcash_place_id = p.id AND s.closed_on IS NULL
+                     ) THEN 'a shop uses it as its GCash'
+                     ELSE 'the money of a shop is recorded on it'
+                 END
+                 FROM financial_accounts p
+                 WHERE p.workspace_id = {workspace_id} AND p.id = {financial_account_id}
+                   AND (p.shop_id IS NOT NULL
+                        OR EXISTS (
+                            SELECT 1 FROM shops s
+                            WHERE s.workspace_id = p.workspace_id AND s.closed_on IS NULL
+                              AND p.id IN (s.box_place_id, s.gcash_place_id)
                         )
-                 FROM financial_accounts
-                 WHERE workspace_id = {workspace_id} AND id = {financial_account_id}"
+                        OR EXISTS (
+                            SELECT 1 FROM money_lines m
+                            WHERE m.workspace_id = p.workspace_id AND m.place_id = p.id
+                        ))"
             )
-            .select_one_as()
+            .scalar()
             .await?;
-            let reason = match in_use {
-                Some((true, _)) => Some("it is the drawer of a shop"),
-                Some((_, true)) => Some("the money of a shop is recorded on it"),
-                _ => None,
-            };
             if let Some(reason) = reason {
                 return Err(laravel::Error::msg(if repointing {
                     format!("Cannot repoint financial account while {reason}")
