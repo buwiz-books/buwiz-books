@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use laravel::db;
 use laravel::mail::{self, Mailable};
 use laravel::model::model;
@@ -23,6 +25,12 @@ pub struct EmailOtpCode {
 
 impl EmailOtpCode {
     pub const LIFETIME_MINUTES: i32 = 10;
+    // A mail with no answer after 10 seconds counts as failed: no code is stored, the last one keeps working and the next
+    // request sends a new one at once. The code of a mail that arrives later is not stored, because storing it would end
+    // the last code that works, and two sends could then end in the wrong order. Storing a mailed code has no limit.
+    // The lock of a send is longer than the mail's limit, and shorter than the 20 seconds a stopping server waits.
+    pub const MAIL_LIMIT: Duration = Duration::from_secs(10);
+    pub const SEND_LOCK: Duration = Duration::from_secs(15);
     pub const REFUSED: &str = "This code doesn't work. Use the newest code we sent, or ask for a new one.";
 
     /// Emails a new 6-digit code, which then replaces the one sent before. Only its hash is stored.
@@ -30,12 +38,21 @@ impl EmailOtpCode {
     /// Count it with an `AccountLimit` first. As each code allows five tries, that also limits how often someone can
     /// guess.
     pub async fn send<M: Mailable + 'static>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
+        Self::send_within(Self::MAIL_LIMIT, email, mailable).await
+    }
+
+    /// A mail that takes longer than `mail_limit` fails and stores no code. Storing a mailed code has no limit.
+    pub async fn send_within<M: Mailable + 'static>(
+        mail_limit: Duration,
+        email: &str,
+        mailable: impl FnOnce(String) -> M,
+    ) -> laravel::Result<()> {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
         let code_hash = hash_code(email, &code);
         let (email, mailable) = (email.to_owned(), mailable(code));
         // A spawned task finishes even when the person leaves the page, so a code that was sent is stored too.
         task::spawn(async move {
-            mail::to(&email).send(mailable).await?;
+            task::timeout(mail_limit, mail::to(&email).send(mailable)).await??;
 
             // Together, so the earlier code works until the new one is stored.
             db::transaction(async |_| {

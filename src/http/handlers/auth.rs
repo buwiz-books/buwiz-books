@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticated};
 use laravel::cache;
@@ -12,7 +13,6 @@ use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
 use laravel::task;
-use laravel::time::ToSpan;
 use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -406,7 +406,7 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         let address = email.clone();
         // In the background, where who the address is gets looked up, so the request does the same work for everybody.
         // Only a server that is stopping refuses it.
-        if task::background(async move { send_sign_in_code(&address).await }).is_err() {
+        if task::background(async move { send_sign_in_code(&address, EmailOtpCode::MAIL_LIMIT).await }).is_err() {
             return Ok(saved(
                 is_inertia,
                 Redirect::back().with_errors(InvalidInput::new().with("email", RESTARTING)),
@@ -429,17 +429,15 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
 }
 
 /// Emails a sign-in code to an address that may get one. While a code is on its way there, that one is enough.
-pub async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
+pub async fn send_sign_in_code(email: &str, mail_limit: Duration) -> laravel::Result<()> {
     if !sign_up::may_get_code(email).await? {
         return Ok(());
     }
-    // The mail client's own limits bound a send. The lock ends by itself after 15 seconds, below the 20 seconds that a
-    // stopping server waits for background work.
-    let sending = cache::lock(&format!("sign-in-code:{email}"), 15.seconds())?;
+    let sending = cache::lock(&format!("sign-in-code:{email}"), EmailOtpCode::SEND_LOCK)?;
     if !sending.acquire().await? {
         return Ok(());
     }
-    let sent = EmailOtpCode::send(email, EmailOtpMailable::new).await;
+    let sent = EmailOtpCode::send_within(mail_limit, email, EmailOtpMailable::new).await;
     let released = sending.release().await;
     sent?;
     released?;
