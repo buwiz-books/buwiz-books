@@ -2795,3 +2795,143 @@ async fn the_preview_names_a_percentage_tax_account_with_another_subtype(app: Ap
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn a_list_without_vat_names_the_labels_of_an_account_that_its_line_does_not_use(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "consulting-label";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'Consulting', subtype = 'sales', default_atc_code = 'PT010'
+             WHERE account_number = '40200' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let label = "Consulting (40200) keeps its VAT label.";
+    let left_out = "Service Revenue is left out: 40200 is used by Consulting.";
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert!(warns_about(&preview, left_out), "{preview}");
+    assert!(warns_about(&preview, label), "{preview}");
+
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET vat_classification = NULL
+             WHERE account_number = '40200' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_8_percent").await;
+    assert!(warns_about(&preview, left_out), "{preview}");
+    assert!(
+        warns_about(&preview, "Consulting (40200) keeps the 3% tax code PT010."),
+        "{preview}"
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_lists_only_the_numbers_of_lines_that_get_a_new_one(app: Application) -> laravel::Result<()> {
+    let slug = "van-on-rent";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Deposits", "account_number": "10100", "account_type": "liability" },
+        { "name": "Van", "account_number": "60200", "account_type": "asset", "subtype": "fixed_assets" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    let conflicts = preview["conflicts"].as_array().expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "{preview}");
+    assert_eq!(conflicts[0]["account_number"], "10100");
+    assert!(
+        warns_about(&preview, "Rent Expense is left out: 60200 is used by Van."),
+        "{preview}"
+    );
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.iter().any(|a| a == "10101 Cash on Hand"), "{added:?}");
+    assert!(added.iter().all(|a| !a.contains("Rent Expense")), "{added:?}");
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_asks_to_activate_only_an_account_that_the_line_would_use(app: Application) -> laravel::Result<()> {
+    let slug = "inactive-unrelated";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Till", "account_number": "10100", "account_type": "asset", "subtype": "cash", "status": "deactivated" },
+        { "name": "Land", "account_number": "10200", "account_type": "asset", "status": "deactivated" },
+        { "name": "Prepaid rent", "account_number": "12100", "account_type": "asset", "status": "deactivated" },
+        { "name": "Prepaid ads", "account_number": "12200", "account_type": "asset", "status": "deactivated" },
+        { "name": "Delivery Income", "account_number": "40300", "account_type": "revenue", "status": "deactivated" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "10100 Till is deactivated. Activate it to use it.",
+            "Land (10200) is not Cash in Bank from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+            "40300 Delivery Income stays as it is, so VAT-Exempt Sales is not added.",
+            "Prepaid ads (12200) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
+            "Cannot set mapping tax:cwt_receivable because account 12100 (Prepaid rent) is not marked as creditable withholding tax"
+        ])
+    );
+    accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    let mappings = stored_mappings(slug).await?;
+    for key in ["core:default_cash", "core:default_bank", "tax:cwt_receivable"] {
+        assert_eq!(mapped_number(&mappings, key), None, "{key}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_exempt_sales_account_with_a_new_name_is_the_account_of_its_line(app: Application) -> laravel::Result<()> {
+    let slug = "exempt-renamed";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    rename_account(slug, "40300", "Rice Sales").await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["warnings"], json!([]));
+    assert_eq!(preview["is_noop"], true, "{preview}");
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_names_the_tax_codes_of_every_line_without_an_account(app: Application) -> laravel::Result<()> {
+    let codes = "Tax codes without an account: EWT-WI010, EWT-WC100, EWT-WC120, EWT-WC158, EWT-WC160.";
+    for (slug, on_conflict, account, sentence) in [
+        (
+            "codes-deactivated",
+            "renumber",
+            json!({ "name": "Expanded Withholding Tax Payable", "account_number": "21200", "account_type": "liability", "subtype": "tax_liability", "status": "deactivated" }),
+            "21200 Expanded Withholding Tax Payable is deactivated. Activate it to use it.",
+        ),
+        (
+            "codes-unrelated",
+            "renumber",
+            json!({ "name": "SSS Payable", "account_number": "21200", "account_type": "liability" }),
+            "SSS Payable (21200) is not Expanded Withholding Tax Payable from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+        ),
+        (
+            "codes-other-type",
+            "skip",
+            json!({ "name": "Van", "account_number": "21200", "account_type": "asset" }),
+            "Skipped Expanded Withholding Tax Payable (liability): account number 21200 is already used by asset.",
+        ),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        import_rows(&app, &owner, slug, json!([account])).await;
+        let preview: Value = app
+            .post(format!("/w/{slug}/accounts/presets/preview"))
+            .acting_as(&owner)
+            .json(json!({ "preset_id": "philippines_smb", "options": { "on_conflict": on_conflict } }))
+            .await
+            .json();
+        assert_eq!(preview["warnings"][0], format!("{sentence} {codes}"), "{slug}");
+    }
+    Ok(())
+}
