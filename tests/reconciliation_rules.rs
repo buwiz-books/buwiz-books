@@ -932,6 +932,44 @@ async fn a_reversal_without_a_replacement_can_be_matched(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_reversal_on_the_same_day_is_left_out_with_its_entry(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "same-day-reversal").await?;
+    let day = "2026-11-05";
+    let cheque = books.post_entry(day, "500").await?;
+    books.amend(&cheque, day, None).await.assert_status(200);
+    let rec = books.start("2026-11-01", "2026-11-30", "1000", "1000").await?;
+    let line = books.add_lines(rec, &[(day, "500")]).await?[0];
+
+    let page = books.get(&format!("reconciliations/{rec}")).await.json();
+    assert_eq!(offered_lines(&page), Vec::<String>::new());
+    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
+    let refused = books.match_line(rec, line, &cheque).await;
+    assert_eq!(refused.status(), 422, "body: {}", refused.text());
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_entry_that_is_corrected_on_a_later_day_can_be_matched_on_its_own(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "later-correction").await?;
+    let later = "2026-12-03";
+    let deposit = books.post_entry("2026-11-05", "500").await?;
+    let same_amount = books.deposit(later, "PHP", None, "500");
+    books.amend(&deposit, later, Some(same_amount)).await.assert_status(200);
+
+    let november = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
+    let line = books.add_lines(november, &[("2026-11-05", "500")]).await?[0];
+    let page = books.get(&format!("reconciliations/{november}")).await.json();
+    assert_eq!(offered_lines(&page), [deposit.bank_line_id.to_string()]);
+    books.match_line(november, line, &deposit).await.assert_status(200);
+    books.finalize(november).await.assert_status(200);
+
+    let december = books.start("2026-12-01", "2026-12-31", "500", "500").await?;
+    let page = books.get(&format!("reconciliations/{december}")).await.json();
+    assert_eq!(offered_lines(&page), Vec::<String>::new());
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_entry_voided_after_a_reopen_keeps_the_reconciliation_open_for_repair(
     app: Application,
 ) -> laravel::Result<()> {

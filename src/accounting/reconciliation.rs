@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use laravel::db;
 use laravel::numeric::Decimal;
@@ -280,7 +280,31 @@ struct CandidateJournalLine {
     foreign_credit: Decimal,
     entry_date: Date,
     status: String,
-    is_replaced: bool,
+}
+
+/// A line of an entry that is taken back, takes another one back or replaces one.
+#[derive(db::FromRow)]
+struct CorrectedLine {
+    id: Uuid,
+    journal_id: Uuid,
+    /// The entry before it in the correction: the one that it takes back, or the take-back of the one that it replaces.
+    follows: Option<Uuid>,
+    entry_date: Date,
+    currency_code: String,
+    debit: Decimal,
+    credit: Decimal,
+    foreign_debit: Decimal,
+    foreign_credit: Decimal,
+    is_matched: bool,
+}
+
+impl CorrectedLine {
+    fn cancels(&self, other: &Self) -> bool {
+        self.entry_date == other.entry_date
+            && self.currency_code == other.currency_code
+            && (&self.debit, &self.credit) == (&other.credit, &other.debit)
+            && (&self.foreign_debit, &self.foreign_credit) == (&other.foreign_credit, &other.foreign_debit)
+    }
 }
 
 #[derive(db::FromRow)]
@@ -1145,16 +1169,12 @@ impl ReconciliationService {
         let expected_positive = statement_amount > Decimal::from(0);
         let mut matched_signed_sum = Decimal::from(0);
         let mut resolved: Vec<(Uuid, Decimal)> = Vec::with_capacity(journal_line_ids.len());
+        let left_out = Self::left_out_lines(workspace_id, fa.account_id).await?;
 
         for jl_id in &journal_line_ids {
             let jl: Option<CandidateJournalLine> = db::query!(
                 "SELECT jl.id, jl.account_id, jl.currency_code, jl.debit, jl.credit,
-                        jl.foreign_debit, jl.foreign_credit, jh.entry_date, jh.status,
-                        EXISTS (
-                            SELECT 1 FROM journal_headers successor
-                            WHERE successor.workspace_id = jh.workspace_id
-                              AND successor.replaces_journal_id IN (jh.id, jh.reverses_journal_id)
-                        ) AS is_replaced
+                        jl.foreign_debit, jl.foreign_credit, jh.entry_date, jh.status
                  FROM journal_lines jl
                  INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
                  WHERE jl.id = {jl_id} AND jl.workspace_id = {workspace_id}"
@@ -1170,7 +1190,7 @@ impl ReconciliationService {
             if jl.status != "posted" {
                 return Err(laravel::Error::msg("Only posted journal lines can be reconciled"));
             }
-            if jl.is_replaced {
+            if left_out.contains(&jl.id) {
                 return Err(laravel::Error::msg(
                     "This entry was corrected. Match the entry that replaced it.",
                 ));
@@ -1354,18 +1374,20 @@ impl ReconciliationService {
     }
 
     /// Moves the matches of an entry that a card took back to the entry that the card posted instead. A statement line
-    /// whose match fits no line of it, or has no such entry, is open again. A finished reconciliation keeps its matches.
-    /// The caller holds the lock of the original entry.
+    /// whose match fits no line of it, or has no such entry, is open again, unless `keep_others`: the bank still shows
+    /// the money on the day of the original entry when its take-back has a later one. A finished reconciliation keeps
+    /// its matches. The caller holds the lock of the original entry.
     pub(crate) async fn move_or_release_matches(
         workspace_id: Uuid,
         actor_user_id: i64,
         original_lines: &[JournalLine],
         replacement: Option<&JournalWithLines>,
+        keep_others: bool,
     ) -> laravel::Result<()> {
         let matches = Self::fit_matches(workspace_id, original_lines, replacement).await?;
         let released: BTreeSet<(Uuid, Uuid)> = matches
             .iter()
-            .filter(|(_, new_line)| new_line.is_none())
+            .filter(|(_, new_line)| new_line.is_none() && !keep_others)
             .map(|(matched, _)| (matched.reconciliation_id, matched.statement_line_id))
             .collect();
         for (matched, new_line) in &matches {
@@ -1381,6 +1403,66 @@ impl ReconciliationService {
             Self::announce_update(&rec, "unmatched").await?;
         }
         Ok(())
+    }
+
+    /// The lines of an account that no bank line can be matched to, because they come in pairs that cancel: a line of an
+    /// entry and one of its take-back, or a line of a take-back and one of the entry that is posted instead. Both lines
+    /// of a pair have the same date, and none is matched. Every other line can be matched.
+    pub(crate) async fn left_out_lines(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
+        let lines: Vec<CorrectedLine> = db::query!(
+            "SELECT jl.id, jh.id AS journal_id,
+                    COALESCE(jh.reverses_journal_id, replaced.reversed_by_journal_id) AS follows,
+                    jh.entry_date, jl.currency_code, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit,
+                    EXISTS (SELECT 1 FROM reconciliation_matches rm WHERE rm.journal_line_id = jl.id) AS is_matched
+             FROM journal_lines jl
+             INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
+             LEFT JOIN journal_headers replaced ON replaced.id = jh.replaces_journal_id
+             WHERE jl.workspace_id = {workspace_id}
+               AND jl.account_id = {account_id}
+               AND jh.status = 'posted'
+               AND (jh.reverses_journal_id IS NOT NULL
+                    OR jh.reversed_by_journal_id IS NOT NULL
+                    OR jh.replaces_journal_id IS NOT NULL)
+             ORDER BY jl.line_number"
+        )
+        .select_as()
+        .await?;
+
+        let mut entries: HashMap<Uuid, Vec<&CorrectedLine>> = HashMap::new();
+        for line in &lines {
+            entries.entry(line.journal_id).or_default().push(line);
+        }
+        let followers: HashMap<Uuid, Uuid> = lines
+            .iter()
+            .filter_map(|line| Some((line.follows?, line.journal_id)))
+            .collect();
+        let mut left_out = HashSet::new();
+        // An entry can be corrected again and again. Each line cancels one other line at most, and the oldest go first,
+        // so that the line that is left over is the one of the entry that stands.
+        for (first, entry) in &entries {
+            if entry[0].follows.is_some_and(|before| entries.contains_key(&before)) {
+                continue;
+            }
+            let mut open: Vec<&CorrectedLine> = Vec::new();
+            let mut next = Some(*first);
+            while let Some(journal_id) = next {
+                let mut still_open = Vec::new();
+                for line in entries
+                    .get(&journal_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|line| !line.is_matched)
+                {
+                    match open.iter().position(|before| before.cancels(line)) {
+                        Some(position) => left_out.extend([open.remove(position).id, line.id]),
+                        None => still_open.push(*line),
+                    }
+                }
+                open = still_open;
+                next = followers.get(&journal_id).copied();
+            }
+        }
+        Ok(left_out)
     }
 
     /// The matches of an entry outside finished reconciliations, each with the line of the replacement that it fits.
@@ -2056,6 +2138,7 @@ impl ReconciliationService {
         Ok(total)
     }
 
+    /// What the lines without a match come to. The pairs of [`Self::left_out_lines`] add nothing to it.
     async fn compute_uncleared_total(
         workspace_id: Uuid,
         account_id: Uuid,
@@ -2082,15 +2165,7 @@ impl ReconciliationService {
                    AND jl.currency_code = {ccy}
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {as_of}
-                   AND rm.id IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.id
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.reverses_journal_id
-                   )"
+                   AND rm.id IS NULL"
             )
             .select_as()
             .await?
@@ -2104,15 +2179,7 @@ impl ReconciliationService {
                    AND jl.account_id = {account_id}
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {as_of}
-                   AND rm.id IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.id
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {workspace_id} AND successor.replaces_journal_id = jh.reverses_journal_id
-                   )"
+                   AND rm.id IS NULL"
             )
             .select_as()
             .await?

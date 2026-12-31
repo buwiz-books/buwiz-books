@@ -479,7 +479,7 @@ pub async fn show(
         let rec_id = detail.reconciliation.id;
         let foreign_ccy_filter = (fa.currency_code != ws_currency_inner).then(|| fa.currency_code.clone());
         let is_cancelled = detail.reconciliation.status == "cancelled";
-        let ledger_rows: Vec<ReconLedgerRow> = if is_cancelled {
+        let mut ledger_rows: Vec<ReconLedgerRow> = if is_cancelled {
             Vec::new()
         } else if let Some(ccy) = foreign_ccy_filter {
             db::query!(
@@ -504,14 +504,6 @@ pub async fn show(
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {end_date}
                    AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
-                   )
                  ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
             )
             .select_as()
@@ -538,19 +530,14 @@ pub async fn show(
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {end_date}
                    AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM journal_headers successor
-                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
-                   )
                  ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
             )
             .select_as()
             .await?
         };
+
+        let left_out = ReconciliationService::left_out_lines(ws_id, acct_id).await?;
+        ledger_rows.retain(|row| !left_out.contains(&row.journal_line_id));
 
         let matched_entries: Vec<MatchedEntryRow> = db::query!(
             "SELECT rm.id AS match_id, jh.status
@@ -1685,14 +1672,6 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jh.status = 'posted'
                AND jh.entry_date BETWEEN {oldest_date} AND {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
-               AND NOT EXISTS (
-                   SELECT 1 FROM journal_headers successor
-                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM journal_headers successor
-                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
-               )
              ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
         )
         .select_as()
@@ -1718,22 +1697,16 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jh.status = 'posted'
                AND jh.entry_date BETWEEN {oldest_date} AND {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
-               AND NOT EXISTS (
-                   SELECT 1 FROM journal_headers successor
-                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM journal_headers successor
-                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id
-               )
              ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
         )
         .select_as()
         .await?
     };
 
+    let left_out = ReconciliationService::left_out_lines(ws_id, acct_id).await?;
     Ok(rows
         .into_iter()
+        .filter(|row| !left_out.contains(&row.journal_line_id))
         .map(|row| {
             let (d, c) = if use_foreign {
                 (row.foreign_debit, row.foreign_credit)

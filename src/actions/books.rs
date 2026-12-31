@@ -85,7 +85,7 @@ impl Books {
 /// Makes the books show exactly `parts` for this version of the record, and returns the entries that it posted. A part
 /// that is the same on the same day posts nothing. A part that changed is taken back in full, and then posted again in
 /// full. A part that is not in `parts` is only taken back. A bank match goes along when the new entry has the same amount
-/// on the same account. A finished bank check stays as it is, and the take-back is an open line of the next one.
+/// on the same account. It stays where it is in a finished bank check, or when the take-back has a later date.
 ///
 /// The caller holds the record, so that no other save of it runs, and writes the receipt `receipt_id` in the same
 /// transaction.
@@ -131,21 +131,17 @@ pub(crate) async fn show(
 
         standing.dedup_by_key(|line| line.journal_id);
         let mut taken_back_entries = Vec::new();
-        let mut replaces = None;
+        let replaces = standing.first().map(|line| line.journal_id);
         for entry in standing {
             let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
-            taken_back_entries.push(JournalService::get_journal(workspace_id, entry.journal_id).await?);
-            let waits_for_the_bank = JournalService::is_in_finalized_reconciliation(entry.journal_id).await?;
-            if !waits_for_the_bank && !wanted.is_empty() {
-                replaces = Some(entry.journal_id);
-            }
+            let old = JournalService::get_journal(workspace_id, entry.journal_id).await?;
+            taken_back_entries.push((old, entry_date > entry.entry_date));
             let taken_back = JournalService::take_back_door_entry(
                 workspace_id,
                 actor_user_id,
                 entry.journal_id,
                 entry_date,
                 tax_day,
-                !waits_for_the_bank && wanted.is_empty(),
             )
             .await?;
             posted.push((taken_back.header.id, name.clone(), true));
@@ -166,9 +162,15 @@ pub(crate) async fn show(
             posted.push((entry.header.id, name, false));
             new_entry = Some(entry);
         }
-        for old in taken_back_entries {
-            ReconciliationService::move_or_release_matches(workspace_id, actor_user_id, &old.lines, new_entry.as_ref())
-                .await?;
+        for (old, taken_back_later) in taken_back_entries {
+            ReconciliationService::move_or_release_matches(
+                workspace_id,
+                actor_user_id,
+                &old.lines,
+                new_entry.as_ref(),
+                taken_back_later,
+            )
+            .await?;
         }
     }
 

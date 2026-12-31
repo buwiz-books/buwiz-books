@@ -70,6 +70,7 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | BP-36 | 2026-12-25 | The older open work in [the index of plans](../README.md) waits while this plan runs. | [README.md](README.md) |
 | BP-37 | 2026-12-25 | When one business pays for another, each business gets its own save, and both carry the same pair number. The door still opens one business at a time. | [steps/step-3.md](steps/step-3.md) |
 | BP-38 | 2026-12-31 | A fix or an Undo takes the old entry back in full and posts the new one in full, each on its own day. Nothing is erased. | [engine.md](engine.md#9-undo-and-fixing) |
+| BP-39 | 2026-12-31 | Bank matching looks at each line on a bank account, not at the whole entry. Two lines are left out only when they cancel, have the same date, are not matched, and belong to an entry and its take-back, or to a take-back and the new entry of the same fix. Every other line can be matched. A match goes along to a new line that fits. If none fits, it is removed, but it stays when the take-back has a later date. A finished bank check never changes. | [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards) |
 
 ## Replaced
 
