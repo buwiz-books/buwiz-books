@@ -563,8 +563,9 @@ impl StatementReading {
                         break;
                     }
                 }
-                // Decided: a read that a money limit stops at any request ends as failed, never as completed with
-                // pages missing. The price: the next upload pays the pages that were already read again.
+                // Decided: a read ends as failed with a money limit's reason only when that refusal is the answer for a
+                // page. A refused model is skipped, so an answer of another model decides the page, usable or not. The
+                // price: such a page can be stored as failed while the read goes on.
                 Err(
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff

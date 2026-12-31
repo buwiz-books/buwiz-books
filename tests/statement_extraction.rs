@@ -2089,6 +2089,72 @@ async fn a_read_that_a_day_limit_refuses_fails_and_starts_from_the_first_page_ag
 }
 
 #[laravel::test]
+async fn a_page_that_another_model_answers_after_a_day_limit_is_what_that_answer_makes_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-limit-answer").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let paid = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+    let free = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[paid, free]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0 WHERE id = {free}")
+            .update()
+            .await
+    })
+    .await?;
+    let page = openai_reply(&november_page().to_string());
+    let unusable = openai_reply("no JSON");
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(page.clone())
+                .push(unusable.clone())
+                .push(unusable)
+                .push(page),
+        )
+        .prevent_stray_requests();
+    // After the first page, the paid model does not fit the day any more.
+    lower_daily_limit_after_a_call("0.03").await?;
+    let id = start_pages(ws_id, owner, 3).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    http.assert_sent_count(4);
+    let pages = page_statuses(ws_id, id).await?;
+    let pages: Vec<_> = pages.iter().map(|(_, status)| status.as_str()).collect();
+    assert_eq!(pages, ["completed", "failed", "completed"]);
+    assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
+    assert!(!result.check("pages_complete").unwrap().passed);
+
+    let calls: Vec<(String, String)> = with_admin_context(async move || {
+        db::query!(
+            "SELECT model_name, COALESCE(error_class, 'none') FROM ai_invocations
+             WHERE workspace_id = {ws_id} ORDER BY 1, 2"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    let calls: Vec<_> = calls
+        .iter()
+        .map(|(model, error)| (model.as_str(), error.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("gpt-4.1", "daily_limit"),
+            ("gpt-4.1", "daily_limit"),
+            ("gpt-4.1", "none"),
+            ("gpt-4.1-nano", "none"),
+            ("gpt-4.1-nano", "schema_invalid"),
+            ("gpt-4.1-nano", "schema_invalid"),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_busy_provider_is_tried_again_when_the_fallback_does_not_fit_the_day(
     app: Application,
 ) -> laravel::Result<()> {
