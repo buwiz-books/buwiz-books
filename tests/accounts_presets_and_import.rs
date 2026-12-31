@@ -3034,3 +3034,64 @@ async fn the_preview_checks_the_vat_label_and_the_tax_code_separately(app: Appli
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(app: Application) -> laravel::Result<()> {
+    for (slug, preset, key, name, number, account_type, label) in [
+        (
+            "own-exempt-sales",
+            "philippines_smb_non_vat",
+            "default_revenue",
+            "Exempt Sales",
+            "40900",
+            "revenue",
+            "vat_exempt",
+        ),
+        (
+            "own-salaries",
+            "philippines_smb",
+            "default_expense",
+            "Salaries",
+            "60900",
+            "expense",
+            "non_vat",
+        ),
+    ] {
+        let owner = workspace_with_preset(&app, slug, preset).await?;
+        let rows = json!([{ "name": name, "account_number": number, "account_type": account_type }]);
+        import_rows(&app, &owner, slug, rows).await;
+        remap(slug, key, number).await?;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET vat_classification = {label}
+                 WHERE account_number = {number} AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        let preview = preview_preset(&app, &owner, slug, preset).await;
+        assert_eq!(preview["warnings"], json!([]), "{slug}");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_says_how_to_record_percentage_tax_withheld_when_its_line_is_left_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "advances-on-12200";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Advances to Suppliers", "account_number": "12200", "account_type": "asset", "subtype": "prepaid_expenses" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "Percentage Tax Withheld (Form 2307) is left out: 12200 is used by Advances to Suppliers. Create another account with that subtype to record it."
+        ])
+    );
+    Ok(())
+}

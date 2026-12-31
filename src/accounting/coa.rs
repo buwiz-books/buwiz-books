@@ -491,6 +491,8 @@ const VAT_EXEMPT_SALES_NUMBER: &str = "40300";
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
+/// The reports find the account for percentage tax withheld only by its subtype.
+const PERCENTAGE_TAX_WITHHELD_HINT: &str = "Create another account with that subtype to record it.";
 
 const PHILIPPINES_EXTRA_ACCOUNTS: &[AccountSpec] = &[
     AccountSpec {
@@ -1202,7 +1204,7 @@ async fn build_preset_plan(
                 continue;
             } else if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_another_use {
                 warnings.push(format!(
-                    "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
+                    "{} ({}) is not marked as percentage tax withheld. {PERCENTAGE_TAX_WITHHELD_HINT}",
                     existing.name, existing.account_number
                 ));
             } else if spec.number != CWT_ACCOUNT_NUMBER && is_unrelated {
@@ -1227,7 +1229,7 @@ async fn build_preset_plan(
                     mode if !links_a_new_account(spec.number)
                         && (mode == "renumber" || stays || (mode == "skip" && same_type)) =>
                     {
-                        let sentence = if stays {
+                        let mut sentence = if stays {
                             format!(
                                 "{} {} stays as it is, so {} is not added.",
                                 existing.account_number, existing.name, spec.name
@@ -1238,6 +1240,9 @@ async fn build_preset_plan(
                                 spec.name, spec.number, existing.name
                             )
                         };
+                        if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER {
+                            sentence = format!("{sentence} {PERCENTAGE_TAX_WITHHELD_HINT}");
+                        }
                         warnings.push(without_account(spec, sentence));
                         explained_numbers.insert(spec.number);
                     }
@@ -1372,6 +1377,8 @@ async fn build_preset_plan(
             .copied()
             .filter(|a| a.is_active && spec.account_type == "revenue" && a.account_type == spec.account_type)
             .filter(|a| !keeps_exempt_sales_out(a, spec));
+        // An account with another name on another number has the labels that the owner chose.
+        let line = line.filter(|a| has_line_name(&a.name, spec.name));
         line.into_iter().chain(on_number).map(move |account| (spec, account))
     });
     for (spec, account) in labelled {
