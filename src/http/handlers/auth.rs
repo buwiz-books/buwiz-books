@@ -112,6 +112,8 @@ pub struct OtpVerifyInput {
     #[validate(max_length(120), not_regex(r"\p{Cc}"))]
     pub name: Option<String>,
     #[serde(default)]
+    pub remember: bool,
+    #[serde(default)]
     pub redirect: Option<String>,
 }
 
@@ -243,7 +245,7 @@ pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<R
 }
 
 async fn start_page(user_id: i64) -> laravel::Result<String> {
-    Ok(match first_workspace(user_id).await? {
+    Ok(match workspace_to_open(user_id).await? {
         Some(slug) => format!("/w/{slug}"),
         None => "/workspaces/create".to_string(),
     })
@@ -253,14 +255,16 @@ pub(crate) fn see_other(location: impl Into<String>) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location.into())]).into_response()
 }
 
-async fn first_workspace(user_id: i64) -> laravel::Result<Option<String>> {
+/// The business that the person opened last, or the oldest one when there is none or the person left it.
+async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
     with_admin_context(async move || {
         db::query!(
             "SELECT w.slug
              FROM workspaces w
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
+             INNER JOIN users u ON u.id = wm.user_id
              WHERE wm.user_id = {user_id}
-             ORDER BY w.created_at ASC
+             ORDER BY w.id IS NOT DISTINCT FROM u.last_workspace_id DESC, w.created_at ASC
              LIMIT 1"
         )
         .scalar()
@@ -477,7 +481,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
             "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
              VALUES ({display_name}, {email}, now(), {random_pw}, now(), now())
              ON CONFLICT (email) DO NOTHING
-             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, last_workspace_id, created_at, updated_at"
         )
         .insert_returning_as::<User>()
         .await?;
@@ -492,13 +496,13 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     let user = with_confirmed_email(user).await?;
 
     stash_redirect(input.request(), input.redirect.as_deref());
-    auth.login(&user).with_two_factor().await?;
+    auth.login(&user).with_two_factor().remember(input.remember).await?;
     signed_in(&user, input.request(), input.redirect.as_deref()).await
 }
 
 async fn user_by_email(email: &str) -> laravel::Result<Option<User>> {
     db::query!(
-        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at
+        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, locale, last_workspace_id, created_at, updated_at
          FROM users
          WHERE email = {email}"
     )
@@ -521,7 +525,7 @@ async fn with_confirmed_email(user: User) -> laravel::Result<User> {
              remember_token = NULL,
              updated_at = now()
          WHERE id = {id}
-         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, last_workspace_id, created_at, updated_at"
     )
     .update_returning_as()
     .await?

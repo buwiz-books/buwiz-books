@@ -236,6 +236,38 @@ async fn an_address_taken_at_the_same_moment_gets_the_same_refusal(_app: Applica
 }
 
 #[laravel::test(app = invited_only)]
+async fn a_code_sign_in_can_be_remembered_and_opens_the_last_business(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let founder = founder_with_workspace(&app).await?;
+    create_workspace(&app, &founder, "bakery").await.assert_status(201);
+    app.get("/w/bakery")
+        .acting_as(&founder)
+        .header("X-Inertia", "true")
+        .await
+        .assert_ok();
+    for (count, remember) in [(1, true), (2, false)] {
+        ask_for_code(&app, FOUNDER).await.assert_ok();
+        wait_for_codes(FOUNDER, count).await?;
+        let code = sent_codes(&mail).pop();
+        let signed_in = app
+            .post("/auth/otp/verify")
+            .json(json!({ "email": FOUNDER, "code": code, "remember": remember }))
+            .await;
+        signed_in.assert_ok();
+        if remember {
+            signed_in.assert_cookie_present("remember_web");
+        } else {
+            signed_in.assert_cookie_missing("remember_web");
+        }
+        app.get("/home")
+            .with_cookies_from(&signed_in)
+            .await
+            .assert_redirect_to("/w/bakery");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = invited_only)]
 async fn asking_for_a_code_says_the_same_to_everybody(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     User::factory().state(|user, _| user.email(JEN)).create().await?;

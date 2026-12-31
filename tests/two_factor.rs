@@ -195,6 +195,29 @@ async fn a_password_an_email_code_and_a_password_link_all_ask_for_the_second_cod
 }
 
 #[laravel::test]
+async fn a_remembered_email_code_still_asks_for_the_second_code(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (user, credentials) = enrolled().await?;
+    app.post("/login/otp")
+        .json(json!({ "email": user.email }))
+        .await
+        .assert_ok();
+    let code = mail.sent::<EmailOtpMailable>()[0].mailable().code.clone();
+    let body = json!({ "email": user.email, "code": code, "remember": true });
+    let asked = post(&app, None, "/login/otp/verify", body).await;
+    asked
+        .assert_redirect_to(CHALLENGE)
+        .assert_cookie_missing("remember_web");
+    assert!(!is_signed_in(&app, &asked).await);
+
+    let code = credentials.current_code();
+    let signed_in = post(&app, Some(&asked), CHALLENGE, json!({ "code": code })).await;
+    app.travel(3.hours());
+    assert!(is_signed_in(&app, &signed_in).await);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_recovery_code_works_once_and_returns_to_the_page(app: Application) -> laravel::Result<()> {
     let (user, credentials) = enrolled().await?;
     let recovery = credentials.recovery_codes()[0].to_string();
