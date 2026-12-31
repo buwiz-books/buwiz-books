@@ -10,6 +10,7 @@ pub mod request;
 pub mod switches;
 pub mod usage;
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use laravel::db::{self, Json};
@@ -20,12 +21,13 @@ use typesafe_sdk::SystemOneResponse;
 pub use decision::DecisionRequest;
 pub use errors::AiError;
 pub use providers::RequestBudget;
-pub use request::{AiMessage, AiRequest, AiTool, AiToolCall, OutputSchema, Part};
+pub use request::{AiMessage, AiRequest, AiTool, AiToolCall, OutputSchema, Part, TypicalUse};
 pub use switches::AiSwitch;
 
 use crate::models::{AiCapability, AiProviderKind};
 use crate::tenancy::with_admin_context;
 use providers::{HttpAttempts, ProviderDecisionReply, ProviderReply, ProviderTarget};
+use usage::TokenEstimate;
 
 /// Every use of AI in the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +173,47 @@ struct CandidateRow {
     priced: bool,
 }
 
+// Decided: a model that a money limit refuses is skipped for the next one, so a cheaper or free model still helps.
+// The price: the answer can come from a model lower in the list. README: "How the limits for the AI work".
+/// What the models of a chain did with the request that the chain is at.
+#[derive(Default)]
+struct Skipped {
+    refusal: Option<AiError>,
+    failure: Option<AiError>,
+}
+
+impl Skipped {
+    /// Keeps the limit that ends with the day before one that needs a cheaper model, and a missing price last.
+    fn add(&mut self, refusal: AiError) {
+        let replaces = match self.refusal {
+            None | Some(AiError::NoPrice) => true,
+            Some(AiError::OverDailyLimit | AiError::OverServerLimit) => refusal != AiError::NoPrice,
+            Some(_) => false,
+        };
+        if replaces {
+            self.refusal = Some(refusal);
+        }
+    }
+
+    fn failed(&mut self, error: &AiError) {
+        if error.was_asked() {
+            self.failure = Some(error.clone());
+        }
+    }
+
+    /// The repair of an unusable reply and the larger request after a cut-off one are requests of their own.
+    fn starts_another_request(&mut self) {
+        *self = Self::default();
+    }
+
+    fn or(self, last_error: AiError) -> AiError {
+        match self.refusal {
+            Some(refusal) => self.failure.unwrap_or(refusal),
+            None => last_error,
+        }
+    }
+}
+
 /// A call that is reserved and may be sent.
 struct Slot {
     invocation_id: Uuid,
@@ -215,6 +258,22 @@ impl CandidateRow {
         request.schema.is_some().then(|| repair_request(request, &reply.text))
     }
 
+    fn estimate(&self, request: &AiRequest) -> TokenEstimate {
+        let longest_answer = AiProviderKind::parse(&self.kind).map_or(request.max_tokens, |kind| {
+            providers::output_limit(kind, &self.model_id, request.max_tokens)
+        });
+        request.estimate(longest_answer)
+    }
+
+    fn typical_estimate(&self, request: &AiRequest, typical: &TypicalUse) -> TokenEstimate {
+        let kind = AiProviderKind::parse(&self.kind);
+        let thinks = kind.is_some_and(|kind| providers::thinks_by_default(kind, &self.model_id));
+        let picture = kind
+            .and_then(|kind| providers::picture_tokens(kind, typical.picture))
+            .unwrap_or(TokenEstimate::TOKENS_PER_PICTURE);
+        request.estimate_with(typical.answer + if thinks { typical.thinking } else { 0 }, picture)
+    }
+
     fn serves(&self, capability: AiCapability) -> bool {
         AiProviderKind::parse(&self.kind).is_some_and(|kind| providers::serves(kind, &self.model_id, capability))
     }
@@ -233,10 +292,13 @@ struct ChainRow {
     model_ids: Json<Vec<Uuid>>,
 }
 
+#[derive(Clone)]
 pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
+    /// Models that the calls of this gateway ask after the others.
+    moved_to_the_end: Vec<Uuid>,
 }
 
 impl Ai {
@@ -245,6 +307,7 @@ impl Ai {
             workspace_id,
             user_id,
             deadline: None,
+            moved_to_the_end: Vec::new(),
         }
     }
 
@@ -304,7 +367,8 @@ impl Ai {
 
     /// Runs a schema-only structured request under a shared HTTP attempt + wall-clock deadline
     /// budget, using strict whole-response JSON parsing (rejecting prose/fences). After a transient
-    /// provider error the next attempt goes to the next model; only the last model is asked again.
+    /// provider error the next attempt goes to the next model; only the last model that can be asked is
+    /// asked again.
     pub async fn json_strict_bounded<T: DeserializeOwned>(
         &self,
         task: AiTask,
@@ -325,20 +389,22 @@ impl Ai {
         };
 
         let mut last_error = AiError::Timeout;
-        let mut with_keys = Vec::with_capacity(candidates.len());
+        let mut skipped = Skipped::default();
+        let mut later = VecDeque::with_capacity(candidates.len());
         for candidate in candidates {
             match candidate.api_key() {
-                Ok(api_key) => with_keys.push((candidate, api_key)),
+                Ok(api_key) => later.push_back((candidate, api_key)),
                 Err(error) => last_error = error,
             }
         }
         let fingerprint = request.fingerprint();
-        let mut candidates = with_keys.into_iter().peekable();
-        while let Some((mut candidate, api_key)) = candidates.next() {
+        while let Some((mut candidate, api_key)) = later.pop_front() {
             if !budget.can_attempt() {
                 break;
             }
-            let is_last = candidates.peek().is_none();
+            let is_last = !self
+                .can_ask_one_of(&later, task, capability, request, &fingerprint, budget)
+                .await?;
             let send_budget = if is_last {
                 budget.clone()
             } else {
@@ -355,7 +421,13 @@ impl Ai {
                 };
                 let reserved = tokio::time::timeout(
                     remaining,
-                    self.reserve(task, capability, &candidate, Some(&fingerprint)),
+                    self.reserve(
+                        task,
+                        capability,
+                        &candidate,
+                        Some(&fingerprint),
+                        candidate.estimate(&attempt_request),
+                    ),
                 )
                 .await
                 .unwrap_or(Ok(Err(AiError::Timeout)))?;
@@ -365,6 +437,10 @@ impl Ai {
                         if budget.http_attempts_used() == 0 {
                             last_error = AiError::Unconfigured(capability.as_str());
                         }
+                        break;
+                    }
+                    Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
+                        skipped.add(error);
                         break;
                     }
                     Err(error) => return Ok(Err(error)),
@@ -398,9 +474,13 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
+                        skipped.failed(&last_error);
                         cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
-                            Some(second) if attempt == 0 && budget.can_attempt() => attempt_request = second,
+                            Some(second) if attempt == 0 && budget.can_attempt() => {
+                                skipped.starts_another_request();
+                                attempt_request = second;
+                            }
                             _ => break,
                         }
                     }
@@ -417,10 +497,16 @@ impl Ai {
                         }
                         let falls_back = error.falls_back();
                         last_error = after_cut_off(cut_off, error);
+                        skipped.failed(&last_error);
                         if !falls_back || !budget.can_attempt() {
                             return Ok(Err(last_error));
                         }
                         if attempt == 0 {
+                            // The failed call can have used the room that a later model had before it.
+                            let is_last = is_last
+                                || !self
+                                    .can_ask_one_of(&later, task, capability, request, &fingerprint, budget)
+                                    .await?;
                             match transport_error {
                                 AiError::Unsupported
                                     if candidate.supports_json_schema
@@ -454,7 +540,7 @@ impl Ai {
                 }
             }
         }
-        Ok(Err(last_error))
+        Ok(Err(skipped.or(last_error)))
     }
 
     pub async fn text(&self, task: AiTask, request: &AiRequest) -> laravel::Result<Result<AiOutcome<String>, AiError>> {
@@ -499,6 +585,7 @@ impl Ai {
 
         let fingerprint = request.fingerprint();
         let mut last_error = AiError::Unconfigured(capability.as_str());
+        let mut skipped = Skipped::default();
         for candidate in &candidates {
             let api_key = match candidate.api_key() {
                 Ok(api_key) => api_key,
@@ -511,16 +598,26 @@ impl Ai {
             };
             let mut attempt_request = request.clone();
             let mut cut_off = false;
-            for _ in 0..2 {
+            for attempt in 0..2 {
                 if self.out_of_time() {
                     return Ok(Err(AiError::Timeout));
                 }
                 let reserved = self
-                    .before_deadline(self.reserve(task, capability, candidate, Some(&fingerprint)))
+                    .before_deadline(self.reserve(
+                        task,
+                        capability,
+                        candidate,
+                        Some(&fingerprint),
+                        candidate.estimate(&attempt_request),
+                    ))
                     .await?;
                 let slot = match reserved {
                     Ok(Some(slot)) => slot,
                     Ok(None) => break,
+                    Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
+                        skipped.add(error);
+                        break;
+                    }
                     Err(error) => return Ok(Err(error)),
                 };
 
@@ -550,10 +647,14 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
+                        skipped.failed(&last_error);
                         cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
-                            Some(second) => attempt_request = second,
-                            None => break,
+                            Some(second) if attempt == 0 => {
+                                skipped.starts_another_request();
+                                attempt_request = second;
+                            }
+                            _ => break,
                         }
                     }
                     None => {
@@ -565,6 +666,7 @@ impl Ai {
                         }
                         let falls_back = error.falls_back();
                         last_error = after_cut_off(cut_off, error);
+                        skipped.failed(&last_error);
                         if !falls_back {
                             return Ok(Err(last_error));
                         }
@@ -573,7 +675,7 @@ impl Ai {
                 }
             }
         }
-        Ok(Err(last_error))
+        Ok(Err(skipped.or(last_error)))
     }
 
     /// Runs typed System One questions on a native decision provider. The chain leaves out models
@@ -595,6 +697,7 @@ impl Ai {
 
         let fingerprint = request.prompt.map(request::fingerprint);
         let mut last_error = AiError::Unconfigured(capability.as_str());
+        let mut skipped = Skipped::default();
         for candidate in &candidates {
             if self.out_of_time() {
                 return Ok(Err(AiError::Timeout));
@@ -609,11 +712,15 @@ impl Ai {
                 }
             };
             let reserved = self
-                .before_deadline(self.reserve(task, capability, candidate, fingerprint.as_deref()))
+                .before_deadline(self.reserve(task, capability, candidate, fingerprint.as_deref(), request.estimate()))
                 .await?;
             let slot = match reserved {
                 Ok(Some(slot)) => slot,
                 Ok(None) => continue,
+                Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
+                    skipped.add(error);
+                    continue;
+                }
                 Err(error) => return Ok(Err(error)),
             };
 
@@ -629,6 +736,7 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
+                        skipped.failed(&last_error);
                         continue;
                     }
                     self.record_answer(&slot, reply.tokens_in, reply.tokens_out, elapsed)
@@ -648,13 +756,14 @@ impl Ai {
                     }
                     let falls_back = error.falls_back();
                     last_error = error;
+                    skipped.failed(&last_error);
                     if !falls_back {
                         return Ok(Err(last_error));
                     }
                 }
             }
         }
-        Ok(Err(last_error))
+        Ok(Err(skipped.or(last_error)))
     }
 
     async fn call_with_budget(
@@ -730,6 +839,134 @@ impl Ai {
             candidates(workspace_id, task.name, &capabilities).await
         })
         .await
+        .map(|chain| {
+            chain.map(|mut candidates| {
+                candidates.sort_by_key(|row| {
+                    (
+                        row.status == "invalid",
+                        self.moved_to_the_end.contains(&row.model_row_id),
+                    )
+                });
+                candidates
+            })
+        })
+    }
+
+    // Decided: the models that cannot pay for all requests move to the end of the chain, in their old order, so a
+    // model that fits is asked first and a call always has a next model. The price: when the models that fit fail, a
+    // dear model can use the money that the check counted on.
+    /// This gateway with the models that have room for all `requests` together first, or the money limit when no
+    /// model has. A limit that ends with the day is named before one that needs a cheaper model or a higher limit.
+    /// Only looks: each call still reserves its own money, for its longest answer. So the last request counts with
+    /// that whole reservation, and the others with their typical use.
+    pub async fn for_all(
+        &self,
+        task: AiTask,
+        requests: &[(AiRequest, TypicalUse)],
+    ) -> laravel::Result<Result<Self, AiError>> {
+        // One request alone meets the same limits when it is made.
+        let [others @ .., (last, _)] = requests else {
+            return Ok(Ok(self.clone()));
+        };
+        if others.is_empty() {
+            return Ok(Ok(self.clone()));
+        }
+        let capability = if last.requires_vision() {
+            AiCapability::Vision
+        } else {
+            task.capability
+        };
+        let Ok(candidates) = self.chain(task, &[capability]).await? else {
+            return Ok(Ok(self.clone()));
+        };
+        let mut limit = None;
+        let mut fitting = Vec::new();
+        for candidate in &candidates {
+            // A connection whose key was refused cannot be counted on.
+            if candidate.status == "invalid" || candidate.api_key().is_err() {
+                continue;
+            }
+            let whole = others
+                .iter()
+                .map(|(request, typical)| candidate.typical_estimate(request, typical))
+                .fold(candidate.estimate(last), TokenEstimate::plus);
+            let reservation = self.reservation(task, capability, candidate, None, whole);
+            match usage::preview(reservation).await? {
+                usage::ReservationOutcome::Rejected(error @ (AiError::DailyLimit | AiError::ServerLimit)) => {
+                    if !matches!(limit, Some(AiError::DailyLimit | AiError::ServerLimit)) {
+                        limit = Some(error);
+                    }
+                }
+                usage::ReservationOutcome::Rejected(AiError::OverDailyLimit) => {
+                    if matches!(limit, None | Some(AiError::OverServerLimit)) {
+                        limit = Some(AiError::OverDailyLimit);
+                    }
+                }
+                usage::ReservationOutcome::Rejected(AiError::OverServerLimit) => {
+                    limit = limit.or(Some(AiError::OverServerLimit));
+                }
+                usage::ReservationOutcome::Rejected(AiError::Budget)
+                | usage::ReservationOutcome::Unpriced
+                | usage::ReservationOutcome::ModelGone => {}
+                usage::ReservationOutcome::Reserved { .. } => fitting.push(candidate.model_row_id),
+                usage::ReservationOutcome::Rejected(_) | usage::ReservationOutcome::Busy => {
+                    if fitting.is_empty() {
+                        return Ok(Ok(self.clone()));
+                    }
+                }
+            }
+        }
+        if fitting.is_empty() {
+            return Ok(limit.map_or_else(|| Ok(self.clone()), Err));
+        }
+        let mut ai = self.clone();
+        let models = candidates.iter().map(|candidate| candidate.model_row_id);
+        ai.moved_to_the_end = models.filter(|model| !fitting.contains(model)).collect();
+        Ok(Ok(ai))
+    }
+
+    async fn can_ask_one_of(
+        &self,
+        later: &VecDeque<(CandidateRow, String)>,
+        task: AiTask,
+        capability: AiCapability,
+        request: &AiRequest,
+        fingerprint: &str,
+        budget: &RequestBudget,
+    ) -> laravel::Result<bool> {
+        for (next, _) in later {
+            let Some(remaining) = budget.remaining_time() else {
+                return Ok(true);
+            };
+            let reservation = self.reservation(task, capability, next, Some(fingerprint), next.estimate(request));
+            if tokio::time::timeout(remaining, usage::has_room(reservation))
+                .await
+                .unwrap_or(Ok(true))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn reservation<'a>(
+        &self,
+        task: AiTask,
+        capability: AiCapability,
+        candidate: &CandidateRow,
+        prompt_fingerprint: Option<&'a str>,
+        estimate: TokenEstimate,
+    ) -> usage::Reservation<'a> {
+        usage::Reservation {
+            workspace_id: self.workspace_id,
+            user_id: self.user_id,
+            task: task.name.as_str(),
+            capability: capability.as_str(),
+            connection_id: candidate.connection_id,
+            model_id: candidate.model_row_id,
+            prompt_fingerprint,
+            estimate,
+        }
     }
 
     /// Reserves a call to `candidate`, or returns `None` when an admin has deleted the model since the
@@ -740,31 +977,25 @@ impl Ai {
         capability: AiCapability,
         candidate: &CandidateRow,
         prompt_fingerprint: Option<&str>,
+        estimate: TokenEstimate,
     ) -> laravel::Result<Result<Option<Slot>, AiError>> {
         // A second request or a fallback can come minutes after the chain was read.
         let workspace_id = self.workspace_id;
         if !with_admin_context(async move || task.name.switch().is_on(workspace_id).await).await? {
             return Ok(Err(AiError::TurnedOff));
         }
-        let outcome = usage::reserve(usage::Reservation {
-            workspace_id,
-            user_id: self.user_id,
-            task: task.name.as_str(),
-            capability: capability.as_str(),
-            connection_id: candidate.connection_id,
-            model_id: candidate.model_row_id,
-            prompt_fingerprint,
-        })
-        .await?;
+        let outcome =
+            usage::reserve(self.reservation(task, capability, candidate, prompt_fingerprint, estimate)).await?;
         Ok(match outcome {
             usage::ReservationOutcome::Reserved {
                 invocation_id,
                 requests_left,
             } => Ok(Some(Slot {
                 invocation_id,
-                attempts: HttpAttempts::up_to(requests_left),
+                attempts: HttpAttempts::for_call(workspace_id, invocation_id, requests_left),
             })),
-            usage::ReservationOutcome::Rejected(_) => Err(AiError::Budget),
+            usage::ReservationOutcome::Rejected(error) => Err(error),
+            usage::ReservationOutcome::Unpriced => Err(AiError::NoPrice),
             usage::ReservationOutcome::ModelGone => Ok(None),
             usage::ReservationOutcome::Busy => Err(AiError::Timeout),
         })
@@ -794,6 +1025,7 @@ impl Ai {
             workspace_id: self.workspace_id,
             error,
             http_attempts: slot.attempts.sent(),
+            billable_attempts: slot.attempts.billable(),
             tokens_in,
             tokens_out,
             latency_ms,
@@ -804,7 +1036,8 @@ impl Ai {
 
 /// The task override's usable models if one exists and yields at least one usable candidate for
 /// `capabilities`, else the capability default's usable models, in order, with the connections whose
-/// key was refused at the end. With a money limit, only models with both token prices are usable.
+/// key was refused at the end. Every workspace has a money limit for the day, so only models with both token
+/// prices are asked.
 /// Reads in the caller's transaction.
 async fn candidates(
     workspace_id: Uuid,
@@ -814,8 +1047,6 @@ async fn candidates(
     let Some(capability) = capabilities.first().copied() else {
         return Ok(Err(AiError::Unconfigured("")));
     };
-    let needs_price = usage::has_money_limit(workspace_id).await?;
-    let mut left_out_for_price = false;
     let task_name = task.as_str();
     let capability_name = capability.as_str();
     let chains: Vec<ChainRow> = db::query!(
@@ -855,11 +1086,12 @@ async fn candidates(
         .await?;
 
         let mut ordered: Vec<CandidateRow> = Vec::new();
+        let mut left_out_for_price = false;
         for id in model_ids {
             if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
                 let row = rows.swap_remove(index);
                 if row.usable_for(capabilities) && row.serves(capability) {
-                    if needs_price && !row.priced {
+                    if !row.priced {
                         left_out_for_price = true;
                     } else {
                         ordered.push(row);
@@ -871,23 +1103,24 @@ async fn candidates(
             ordered.sort_by_key(|row| row.status == "invalid");
             return Ok(Ok(ordered));
         }
+        // Decided: a job's own models are the admin's choice of where its data goes, so a missing price never moves
+        // the job to the default chain. The price: the job stops until an admin adds a price.
+        if left_out_for_price {
+            return Ok(Err(AiError::NoPrice));
+        }
     }
-    Ok(Err(if left_out_for_price {
-        AiError::NoPrice
-    } else {
-        AiError::Unconfigured(capability.as_str())
-    }))
+    Ok(Err(AiError::Unconfigured(capability.as_str())))
 }
 
-/// The names of the models that `task` asks for `capability` now, in order. Reads in the caller's
-/// transaction.
+/// The names of the models that `task` asks for `capability` now, in order, or why it asks none. Reads in the
+/// caller's transaction.
 pub async fn model_labels(
     workspace_id: Uuid,
     task: AiTaskName,
     capability: AiCapability,
-) -> laravel::Result<Vec<String>> {
-    let candidates = candidates(workspace_id, task, &[capability]).await?.unwrap_or_default();
-    Ok(candidates.iter().map(CandidateRow::label).collect())
+) -> laravel::Result<Result<Vec<String>, AiError>> {
+    let candidates = candidates(workspace_id, task, &[capability]).await?;
+    Ok(candidates.map(|candidates| candidates.iter().map(CandidateRow::label).collect()))
 }
 
 async fn mark_connection_invalid(workspace_id: Uuid, connection_id: Uuid) -> laravel::Result<()> {

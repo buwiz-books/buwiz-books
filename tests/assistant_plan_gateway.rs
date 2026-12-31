@@ -523,7 +523,7 @@ async fn planner_rechecks_the_last_monthly_slot_for_schema_and_transport_retries
             &[],
         )
         .await?;
-        assert_eq!(result.unwrap_err(), PlanCallError::Provider(AiError::Budget));
+        assert_eq!(result.unwrap_err(), PlanCallError::Provider(AiError::RequestCap));
         http.assert_sent_count(1);
         let rows = invocations(ws_id).await?;
         assert_eq!(rows.len(), 2);
@@ -647,7 +647,7 @@ async fn rejects_mixed_tools_schema_expired_deadline_quota_cap_and_empty_catalog
     http.assert_nothing_sent();
     assert!(invocations(ws_id).await?.is_empty());
 
-    // 5. Existing workspace monthly quota cap blocks planning with AiError::Budget and 0 HTTP sends.
+    // 5. Existing workspace monthly quota cap blocks planning with AiError::RequestCap and 0 HTTP sends.
     with_admin_context(async move || {
         db::query!("UPDATE workspaces SET ai_monthly_request_cap = 0 WHERE id = {ws_id}")
             .statement()
@@ -666,7 +666,7 @@ async fn rejects_mixed_tools_schema_expired_deadline_quota_cap_and_empty_catalog
     )
     .await?
     .unwrap_err();
-    assert_eq!(err, PlanCallError::Provider(AiError::Budget));
+    assert_eq!(err, PlanCallError::Provider(AiError::RequestCap));
     http.assert_nothing_sent();
 
     let rows = invocations(ws_id).await?;

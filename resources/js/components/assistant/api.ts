@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect } from 'react';
 import { TOO_MANY_REQUESTS } from '@/lib/requestError';
+import { AI_DAY_LIMITS } from '@/types/ai';
 import type { AppliedView, GuidedAction } from './tokens';
 
 export interface Snapshot {
@@ -61,6 +62,7 @@ export function aiRefusal(error: string, model: 'text' | 'vision' = 'text') {
         unconfigured: `Ask an admin to set a default ${model} model in AI settings.`,
         turned_off: 'AI chat is turned off for this workspace.',
         budget: 'The workspace AI budget is exhausted.',
+        ...AI_DAY_LIMITS,
         no_price: 'No AI model has a price yet. Ask an admin to add the prices in AI settings.',
         auth: 'Ask an admin to check the AI connection.',
         key_unreadable: 'Books can’t read the saved AI key. Ask an owner or admin to enter it again in AI settings.',

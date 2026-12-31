@@ -8,14 +8,15 @@ mod systemone;
 
 pub(crate) use systemone::validate_base_url as validate_systemone_base_url;
 
+use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use laravel::config::app::Environment;
 use laravel::db;
-use laravel::http::client::{self, Backoff, PendingRequest, Response, StreamedResponse};
-use laravel::prelude::*;
+use laravel::http::client::{self, PendingRequest, Response, StreamedResponse};
+use laravel::str::Uuid;
 use laravel::stream::StreamExt;
 
 use typesafe_sdk::SystemOneResponse;
@@ -23,6 +24,7 @@ use typesafe_sdk::SystemOneResponse;
 use crate::ai::decision::DecisionRequest;
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiRequest, AiToolCall};
+use crate::ai::usage;
 use crate::http::outbound::{ParsedOutboundUrl, pin_to_checked_addrs, validate_outbound_url, verify_outbound_target};
 use crate::models::{AiCapability, AiProviderKind};
 
@@ -110,19 +112,68 @@ impl RequestBudget {
 #[derive(Clone, Debug, Default)]
 pub struct HttpAttempts {
     sent: Arc<AtomicU32>,
+    free: Arc<AtomicU32>,
     limit: Option<u32>,
+    call: Option<ReservedCall>,
+}
+
+/// The reservation that the requests of a call count for. It has room for one request that may cost money, and
+/// for each one that was added later.
+#[derive(Clone, Debug)]
+struct ReservedCall {
+    workspace_id: Uuid,
+    invocation_id: Uuid,
+    added: Arc<AtomicU32>,
 }
 
 impl HttpAttempts {
-    pub fn up_to(limit: Option<u32>) -> Self {
+    pub fn for_call(workspace_id: Uuid, invocation_id: Uuid, limit: Option<u32>) -> Self {
         Self {
-            sent: Arc::default(),
             limit,
+            call: Some(ReservedCall {
+                workspace_id,
+                invocation_id,
+                added: Arc::default(),
+            }),
+            ..Self::default()
         }
+    }
+
+    /// Makes sure that the day has room for the next request when an earlier one may cost money.
+    async fn make_room(&self) -> Result<(), AiError> {
+        let Some(call) = &self.call else {
+            return Ok(());
+        };
+        if self.billable() <= call.added.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        usage::reserve_resend(call.workspace_id, call.invocation_id)
+            .await
+            .unwrap_or_else(|error| {
+                laravel::report(error);
+                Err(AiError::Timeout)
+            })?;
+        call.added.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     pub fn sent(&self) -> u32 {
         self.sent.load(Ordering::Acquire)
+    }
+
+    /// The requests that may cost money. A request that is still open when the call is dropped is one of them.
+    pub fn billable(&self) -> u32 {
+        self.sent().saturating_sub(self.free.load(Ordering::Acquire))
+    }
+
+    fn record_failure(&self, error: &client::Error) {
+        if costs_nothing(error) {
+            self.record_free();
+        }
+    }
+
+    fn record_free(&self) {
+        self.free.fetch_add(1, Ordering::AcqRel);
     }
 
     fn may_send(&self) -> bool {
@@ -131,6 +182,27 @@ impl HttpAttempts {
 
     fn record(&self) {
         self.sent.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether a provider that answers with this status clearly refused the request.
+fn refuses_for_free(status: u16) -> bool {
+    matches!(status, 400..=407 | 409..=499 | 503 | 529)
+}
+
+/// Whether the provider clearly refused the request or never got it. After any other failure the work may be done
+/// and paid for on the other side.
+fn costs_nothing(error: &client::Error) -> bool {
+    match error {
+        client::Error::Status(response) => refuses_for_free(response.status().as_u16()),
+        client::Error::Invalid(_) => true,
+        client::Error::Connection(error) => match error.source() {
+            Some(source) => source
+                .downcast_ref::<client::reqwest::Error>()
+                .is_some_and(client::reqwest::Error::is_connect),
+            None => !error.is_timeout(),
+        },
+        _ => false,
     }
 }
 
@@ -218,6 +290,18 @@ pub fn thinks_by_default(kind: AiProviderKind, model_id: &str) -> bool {
             is_reasoning_model(kind, id.split_once('/').map_or(&id, |(_, model)| model))
         }
         _ => is_reasoning_model(kind, &id),
+    }
+}
+
+/// The most tokens that a picture of this size counts as, or `None` when the provider counts by model.
+pub(crate) fn picture_tokens(kind: AiProviderKind, (width, height): (u32, u32)) -> Option<usize> {
+    let squares = |edge: u32| width.div_ceil(edge) as usize * height.div_ceil(edge) as usize;
+    match kind {
+        // One token for each square of 28 pixels.
+        AiProviderKind::Anthropic => Some(squares(28)),
+        // Models up to 2.5 count 258 for each square of 768 pixels, newer ones 1,120 for a picture.
+        AiProviderKind::Gemini => Some((squares(768) * 258).max(1_120)),
+        _ => None,
     }
 }
 
@@ -332,8 +416,8 @@ pub(crate) fn endpoint(target: &ProviderTarget<'_>, path: &str) -> String {
 
 fn retry_after_delay(value: &str) -> Option<Duration> {
     let value = value.trim();
-    if let Ok(seconds) = value.parse() {
-        return Some(Duration::from_secs(seconds));
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
     }
     let date = laravel::time::fmt::rfc2822::DateTimeParser::new()
         .parse_timestamp(value)
@@ -341,8 +425,26 @@ fn retry_after_delay(value: &str) -> Option<Duration> {
     Some(Duration::try_from(date.duration_since(laravel::now().timestamp())).unwrap_or_default())
 }
 
-/// How long a request waits before it is sent again after its reply broke off.
-const BROKEN_REPLY_WAIT: Duration = Duration::from_millis(250);
+/// How long a request waits before it is sent again. The wait doubles after each failure without a reply.
+const RESEND_WAIT: Duration = Duration::from_millis(250);
+
+/// How long to wait before the request is sent again after its `failures`th failure, or `None` when that would
+/// not help.
+fn resend_wait(error: &client::Error, failures: u32) -> Option<Duration> {
+    let wait = RESEND_WAIT * 2_u32.saturating_pow(failures - 1);
+    match error {
+        client::Error::Connection(_) => Some(wait),
+        client::Error::Status(response) => match response.status().as_u16() {
+            429 | 503 => {
+                let asked = response.header("retry-after").and_then(retry_after_delay);
+                Some(asked.unwrap_or_default().max(wait))
+            }
+            500.. => Some(wait),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// Sends with retries on connection failures, 429 and 5xx (honouring `Retry-After`) and on replies
 /// that break off, reads at most `max_bytes` of the reply, and maps any failure to an `AiError`
@@ -365,58 +467,52 @@ pub(crate) async fn send(
         None => request,
     };
     if !target.attempts.may_send() {
-        return Err(AiError::Budget);
+        return Err(AiError::RequestCap);
     }
-    let max_attempts = target.max_http_attempts;
-    let failed_attempts = Arc::new(AtomicU32::new(0));
-    let (request, limit) = if let Some(budget) = target.budget {
-        let remaining = budget.try_consume_http_attempt()?;
-        let limit = timeout.min(remaining);
-        // Bounded retries belong to the gateway, which reserves a call for each send.
-        (request.timeout(limit).ensure_successful(), limit)
+    // Bounded retries belong to the gateway, which reserves a call for each send.
+    let (max_attempts, timeout, limit) = if let Some(budget) = target.budget {
+        let limit = timeout.min(budget.try_consume_http_attempt()?);
+        (1, limit, limit)
     } else {
-        let failed_attempts = Arc::clone(&failed_attempts);
-        let attempts = target.attempts.clone();
-        let request = request
-            .timeout(timeout)
-            .retry(max_attempts, Backoff::exponential(250.milliseconds()))
-            .retry_when(move |error, _attempt| {
-                let attempts_left = failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 < max_attempts;
-                let again = attempts_left
-                    && attempts.may_send()
-                    && match error {
-                        client::Error::Connection(_) => true,
-                        client::Error::Status(response) => {
-                            let status = response.status().as_u16();
-                            status == 429 || status >= 500
-                        }
-                        _ => false,
-                    };
-                if again {
-                    attempts.record();
-                }
-                again
-            });
-        (request, timeout * 2)
+        (target.max_http_attempts, timeout, timeout * 2)
     };
-    // The client's timeout limits each wait for more of a streamed reply, not the whole of it, and
-    // the client's retries end when a reply begins.
+    let request = request.timeout(timeout).ensure_successful();
+    // The client's timeout limits each wait for more of a streamed reply, not the whole of it.
     let deadline = Instant::now() + limit;
     let exchange = tokio::time::timeout_at(deadline.into(), async {
+        let mut failures = 0;
+        let mut failed = None;
         loop {
+            // The provider was asked, so its error stays the answer when the day has no room to ask it again.
+            if let Err(error) = target.attempts.make_room().await {
+                return failed.unwrap_or(Ok(Err(error)));
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             target.attempts.record();
-            let response = request.clone().total_timeout(remaining).stream().await?;
-            let body = read_body(response, max_bytes).await;
-            let broke_off = matches!(body, Err(AiError::Unreachable | AiError::Timeout));
-            if !broke_off
-                || target.budget.is_some()
-                || failed_attempts.fetch_add(1, Ordering::Relaxed) + 1 >= max_attempts
-                || !target.attempts.may_send()
-            {
-                return Ok::<_, client::Error>(body);
+            let outcome = match request.clone().total_timeout(remaining).stream().await {
+                Ok(response) => Ok(read_body(response, max_bytes).await),
+                Err(error) => Err(error),
+            };
+            failures += 1;
+            let wait = match &outcome {
+                Ok(Err(AiError::Unreachable | AiError::Timeout)) => Some(RESEND_WAIT),
+                Ok(_) => None,
+                Err(error) => {
+                    target.attempts.record_failure(error);
+                    resend_wait(error, failures)
+                }
+            };
+            match wait {
+                Some(wait)
+                    if failures < max_attempts
+                        && target.attempts.may_send()
+                        && Instant::now().checked_add(wait).is_some_and(|next| next < deadline) =>
+                {
+                    failed = Some(outcome);
+                    tokio::time::sleep(wait).await;
+                }
+                _ => return outcome,
             }
-            tokio::time::sleep(BROKEN_REPLY_WAIT).await;
         }
     });
     match exchange.await.map_err(|_| AiError::Timeout)? {
@@ -504,6 +600,25 @@ pub(crate) fn json_body(body: &[u8]) -> Result<serde_json::Value, AiError> {
     serde_json::from_slice(body).map_err(|_| AiError::SchemaInvalid)
 }
 
-pub(crate) fn token_count(value: &serde_json::Value) -> Option<i32> {
-    value.as_i64().and_then(|n| i32::try_from(n).ok())
+/// The count that the provider reports, if it does. A count below 0 breaks the whole reply, because it would
+/// lower what the workspace has used.
+pub(crate) fn token_count(value: &serde_json::Value) -> Result<Option<i32>, AiError> {
+    match value.as_i64() {
+        Some(count) if count < 0 => Err(AiError::SchemaInvalid),
+        count => Ok(count.and_then(|count| i32::try_from(count).ok())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_counts_by_its_size_when_the_provider_says_how() {
+        let page = (1_545, 2_000);
+        assert_eq!(picture_tokens(AiProviderKind::Anthropic, page), Some(56 * 72));
+        assert_eq!(picture_tokens(AiProviderKind::Gemini, page), Some(9 * 258));
+        assert_eq!(picture_tokens(AiProviderKind::Gemini, (300, 300)), Some(1_120));
+        assert_eq!(picture_tokens(AiProviderKind::OpenAi, page), None);
+    }
 }

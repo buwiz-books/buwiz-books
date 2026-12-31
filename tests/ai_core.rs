@@ -34,6 +34,11 @@ const DECIDE: AiTask = AiTask {
     capability: AiCapability::Decision,
 };
 
+const ESTIMATE: usage::TokenEstimate = usage::TokenEstimate {
+    tokens_in: 1_000,
+    tokens_out: 1_024,
+};
+
 #[derive(Debug, Deserialize, PartialEq)]
 struct Suggestion {
     category: String,
@@ -597,7 +602,7 @@ async fn an_invalid_reply_is_repaired_once_before_falling_back(app: Application)
     let result = Ai::for_workspace(ws_id, None)
         .json::<Suggestion>(CATEGORIZE, &suggestion_request())
         .await?;
-    assert_eq!(result.unwrap_err(), AiError::Budget);
+    assert_eq!(result.unwrap_err(), AiError::RequestCap);
     capped.assert_sent_count(1);
     Ok(())
 }
@@ -635,7 +640,7 @@ async fn nothing_is_sent_without_a_model_budget_or_a_safe_url(app: Application) 
     })
     .await?;
     let result = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
-    assert_eq!(result.unwrap_err(), AiError::Budget);
+    assert_eq!(result.unwrap_err(), AiError::RequestCap);
 
     http.assert_nothing_sent();
     Ok(())
@@ -701,6 +706,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
                             connection_id,
                             model_id,
                             prompt_fingerprint: None,
+                            estimate: ESTIMATE,
                         })
                         .await
                     });
@@ -827,6 +833,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
             connection_id: conn,
             model_id,
             prompt_fingerprint: None,
+            estimate: ESTIMATE,
         })
     };
     let released_id = match reserve().await? {
@@ -846,6 +853,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         workspace_id: ws_id,
         error: Some(&unconfigured),
         http_attempts: 0,
+        billable_attempts: 0,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 5,
@@ -862,6 +870,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         workspace_id: ws_id,
         error: None,
         http_attempts: 1,
+        billable_attempts: 1,
         tokens_in: Some(10),
         tokens_out: Some(20),
         latency_ms: 40,
@@ -903,6 +912,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         workspace_id: ws_id,
         error: Some(&AiError::Timeout),
         http_attempts: 1,
+        billable_attempts: 1,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 30,
@@ -1128,6 +1138,74 @@ async fn a_reply_that_breaks_off_is_asked_for_again(_app: Application) -> larave
         assert_eq!(reply.map(|reply| reply.text), answer.map(str::to_string), "{case}");
     }
     assert_eq!(budget.http_attempts_used(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_try_that_broke_off_counts_with_its_estimate(app: Application) -> laravel::Result<()> {
+    let body = openai_reply("Hello").to_string();
+    let whole = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let broken = (whole[..whole.len() - body.len() / 2].to_string(), Then::HangsUp);
+    let unanswered = (String::new(), Then::HangsUp);
+    let busy = (
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
+        Then::HangsUp,
+    );
+    let whole = (whole, Then::HangsUp);
+    // 1,000 tokens in and 1,024 out are estimated at 0.002548. The answer costs 0.0012.
+    let request = AiRequest::new("a".repeat(1_000))
+        .text("b".repeat(2_000))
+        .timeout(Duration::from_secs(5));
+    let task = AiTask {
+        name: AiTaskName::WorkspaceAssistant,
+        capability: AiCapability::Text,
+    };
+    // Only a local server can break off a reply, and the address of OpenAI is fixed.
+    with_admin_context(async || {
+        db::query!("ALTER TABLE ai_connections DROP CONSTRAINT ai_connections_base_url_matches_kind")
+            .statement()
+            .await
+    })
+    .await?;
+    for (slug, replies, answered, cost, used) in [
+        (
+            "ai-third-try",
+            vec![&broken, &unanswered, &whole],
+            true,
+            Some("0.001200"),
+            "0.006296",
+        ),
+        (
+            "ai-busy-first",
+            vec![&busy, &broken, &whole],
+            true,
+            Some("0.001200"),
+            "0.003748",
+        ),
+        ("ai-nobody-there", vec![], false, Some("0.000000"), "0"),
+        (
+            "ai-no-answer",
+            vec![&broken, &unanswered, &busy],
+            false,
+            None,
+            "0.005096",
+        ),
+    ] {
+        let ws_id = workspace(&app, slug).await?;
+        let base_url = scripted_provider(replies.into_iter().cloned().collect()).await;
+        let conn = connection(ws_id, "openai", Some(&base_url), true).await?;
+        let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+        set_default(ws_id, "text", &[text]).await?;
+
+        let answer = Ai::for_workspace(ws_id, None).text(task, &request).await?;
+        assert_eq!(answer.is_ok(), answered, "{slug}");
+        assert_eq!(invocations(ws_id).await?[0].cost.as_deref(), cost, "{slug}");
+        let today = with_admin_context(async move || usage::used_today(ws_id).await).await?;
+        assert_eq!(today, used, "{slug}");
+    }
     Ok(())
 }
 
@@ -1775,12 +1853,12 @@ async fn a_call_has_one_row_with_all_its_tries_and_stops_at_the_request_cap(app:
     let http = client::fake().with("api.openai.com/*", 503).prevent_stray_requests();
     assert_eq!(ask().await?.unwrap_err(), AiError::Provider(503));
     http.assert_sent_count(2);
-    assert_eq!(ask().await?.unwrap_err(), AiError::Budget);
+    assert_eq!(ask().await?.unwrap_err(), AiError::RequestCap);
     http.assert_sent_count(2);
 
     set_limits(ws_id, None, Some(8)).await?;
     let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
-    assert_eq!(ask().await?.unwrap_err(), AiError::Budget);
+    assert_eq!(ask().await?.unwrap_err(), AiError::RequestCap);
     http.assert_sent_count(1);
     assert_eq!(
         tries(ws_id).await?[2..],
@@ -1843,7 +1921,7 @@ async fn a_reply_without_token_counts_has_an_unknown_cost(app: Application) -> l
 }
 
 #[laravel::test]
-async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Application) -> laravel::Result<()> {
+async fn a_model_without_prices_is_passed_over(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-no-price").await?;
     let openai = connection(ws_id, "openai", None, true).await?;
     let anthropic = connection(ws_id, "anthropic", None, true).await?;
@@ -1856,7 +1934,6 @@ async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Applicatio
     })
     .await?;
     set_default(ws_id, "text", &[unpriced, priced]).await?;
-    set_limits(ws_id, Some("5"), None).await?;
 
     let http = client::fake()
         .with("api.openai.com/*", openai_reply(r#"{"category":"Meals"}"#))
@@ -1881,13 +1958,62 @@ async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Applicatio
     assert_eq!(error, AiError::NoPrice);
     assert!(error.to_string().contains("Add them in the AI settings"));
     http.assert_sent_count(1);
+    Ok(())
+}
 
-    set_limits(ws_id, None, None).await?;
-    let outcome = ai
-        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
-        .await?
-        .expect("answer");
-    assert_eq!(outcome.value.category, "Meals");
+#[laravel::test]
+async fn a_task_with_its_own_models_leaves_them_only_when_none_is_usable_for_another_reason_than_the_price(
+    app: Application,
+) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-own-price").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let unpriced = model(ws_id, openai, "gpt-unpriced", json!(["text"])).await?;
+    let off = model(ws_id, openai, "gpt-off", json!(["text"])).await?;
+    let deleted = str::uuid();
+    let priced = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let default = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[default]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = NULL WHERE id IN ({unpriced}, {off})")
+            .update()
+            .await?;
+        db::query!("UPDATE ai_models SET enabled = false WHERE id = {off}")
+            .update()
+            .await
+    })
+    .await?;
+    let ai = Ai::for_workspace(ws_id, None);
+
+    for (own, answer) in [
+        (vec![unpriced], Err(AiError::NoPrice)),
+        (vec![deleted, off, unpriced], Err(AiError::NoPrice)),
+        (vec![unpriced, priced], Ok("Own".to_string())),
+        (vec![off], Ok("Default".to_string())),
+        (vec![deleted], Ok("Default".to_string())),
+    ] {
+        let model_ids = serde_json::to_string(&own).unwrap();
+        with_admin_context(async move || {
+            db::query!(
+                "INSERT INTO ai_task_overrides (id, workspace_id, task, model_ids)
+                 VALUES (gen_random_uuid(), {ws_id}, 'bank_import_classification_structured', {model_ids}::jsonb)
+                 ON CONFLICT (workspace_id, task) DO UPDATE SET model_ids = EXCLUDED.model_ids"
+            )
+            .insert()
+            .await
+        })
+        .await?;
+        let http = client::fake()
+            .with("api.openai.com/*", openai_reply(r#"{"category":"Own"}"#))
+            .with(
+                "api.anthropic.com/*",
+                json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": "Default" } }] }),
+            )
+            .prevent_stray_requests();
+        let result = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+        http.assert_sent_count(usize::from(answer.is_ok()));
+        assert_eq!(result.map(|outcome| outcome.value.category), answer);
+    }
     Ok(())
 }
 
@@ -2056,6 +2182,67 @@ async fn a_model_that_is_deleted_during_a_call_is_passed_over(app: Application) 
 }
 
 #[laravel::test]
+async fn a_model_that_loses_its_price_during_a_call_is_passed_over(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-model-unpriced").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let first = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let unpriced = model(ws_id, openai, "gpt-unpriced", json!(["text"])).await?;
+    let third = model(ws_id, openai, "gpt-4.1", json!(["text"])).await?;
+    with_admin_context(async || {
+        db::query!(
+            "CREATE FUNCTION a_call_ends() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 UPDATE ai_models SET input_price_per_mtok = NULL WHERE model_id = 'gpt-unpriced';
+                 RETURN NEW;
+             END $$"
+        )
+        .statement()
+        .await?;
+        watch_the_end_of_calls().await
+    })
+    .await?;
+    let ai = Ai::for_workspace(ws_id, None);
+
+    for bounded in [false, true] {
+        for (chain, sent, answer) in [
+            (vec![first, unpriced, third], 2, Ok("Fees".to_string())),
+            (vec![first, unpriced], 1, Err(AiError::Refused)),
+        ] {
+            set_default(ws_id, "text", &chain).await?;
+            with_admin_context(async move || {
+                db::query!("UPDATE ai_models SET input_price_per_mtok = 1 WHERE id = {unpriced}")
+                    .update()
+                    .await
+            })
+            .await?;
+            let mut declined = openai_reply("");
+            declined["choices"][0]["message"]["refusal"] = json!("No");
+            let http = client::fake()
+                .with(
+                    "api.openai.com/*",
+                    client::sequence()
+                        .push(declined)
+                        .push(openai_reply("{\"category\": \"Fees\"}")),
+                )
+                .prevent_stray_requests();
+            let request = suggestion_request();
+            let result = if bounded {
+                let budget = RequestBudget::new(3, Duration::from_secs(10));
+                ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &request, &budget)
+                    .await?
+                    .map(|outcome| outcome.value.category)
+            } else {
+                ai.json::<Suggestion>(CATEGORIZE, &request)
+                    .await?
+                    .map(|outcome| outcome.value.category)
+            };
+            assert_eq!(result, answer, "bounded: {bounded}");
+            http.assert_sent_count(sent);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_reservation_left_open_for_an_hour_is_closed_and_still_counts(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-abandoned").await?;
     with_admin_context(async move || {
@@ -2171,6 +2358,7 @@ async fn an_import_that_holds_the_workspace_does_not_hold_up_a_reservation(_app:
                 connection_id,
                 model_id,
                 prompt_fingerprint: None,
+                estimate: ESTIMATE,
             })
             .await;
             let _ = release_tx.send(());

@@ -165,8 +165,8 @@ async fn decide_with_transport(
 
     let response = send(target, pending, request.timeout, MAX_REPLY_BYTES).await?;
     let payload = json_body(&response)?;
-    let tokens_in = token_count(&payload["usage"]["input_tokens"]);
-    let tokens_out = token_count(&payload["usage"]["output_tokens"]);
+    let tokens_in = token_count(&payload["usage"]["input_tokens"])?;
+    let tokens_out = token_count(&payload["usage"]["output_tokens"])?;
     let response = serde_json::from_value::<SystemOneResponse>(payload).map_err(|_| AiError::SchemaInvalid)?;
     Ok(ProviderDecisionReply {
         response,

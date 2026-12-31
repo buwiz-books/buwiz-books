@@ -59,6 +59,8 @@ async fn fixture(app: &Application, slug: &str) -> laravel::Result<Fixture> {
             "connection_id": connection_id.to_string(),
             "model_id": "gpt-4.1-mini",
             "capabilities": ["text", "vision"],
+            "input_price_per_mtok": "0.40",
+            "output_price_per_mtok": "1.60",
         }))
         .await;
     resp.assert_status(201);

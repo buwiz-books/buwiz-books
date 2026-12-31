@@ -181,10 +181,15 @@ describe('aiErrorText', () => {
         'refused',
         'unsupported',
         'budget',
+        'daily_limit',
+        'server_limit',
+        'over_daily_limit',
+        'over_server_limit',
         'no_price',
         'provider',
     ])('has its own text for %s', (reason) => {
         expect(AI_ERROR_MESSAGES[reason]).toMatch(/\.$/);
+        expect(AI_ERROR_MESSAGES[reason]).not.toContain('boxes');
         if (reason !== 'provider') expect(aiErrorText(reason, 'connection-test')).not.toBe(AI_ERROR_MESSAGES.provider);
     });
 

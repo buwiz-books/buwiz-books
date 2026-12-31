@@ -38,6 +38,7 @@ fn dt(s: &str) -> Date {
     s.parse::<Date>().expect("valid date")
 }
 
+/// The approval of a match belongs to the bank page, so it works while the chat is closed.
 async fn migrated_writes_app(prefix: &str, enabled: bool) -> laravel::Result<(Application, String)> {
     let database = format!("{prefix}_{}", str::uuid().simple());
     external_database::admin_execute(format!("CREATE DATABASE {database}")).await?;
@@ -47,6 +48,7 @@ async fn migrated_writes_app(prefix: &str, enabled: bool) -> laravel::Result<(Ap
         .with_envs([
             ("DATABASE_URL", url.clone()),
             ("ADMIN_DATABASE_URL", url),
+            ("BOOKS_ASSISTANT_CHAT", "false".to_string()),
             (
                 "BOOKS_ASSISTANT_DRAFT_WRITES",
                 if enabled { "true" } else { "false" }.to_string(),

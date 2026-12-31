@@ -16,9 +16,9 @@ const SIMPLE_PAGES = new Set(['Account/Show']);
 
 export function AssistantLayout({ children }: { children: ReactNode }) {
     const { component, props } = usePage<SharedProps>();
-    const { auth, workspace } = props;
+    const { auth, workspace, chat_open: chatOpen } = props;
     if (SIMPLE_PAGES.has(component)) return children;
-    if (!auth?.user || !workspace || !canDraftJournals(workspace.role)) return children;
+    if (!chatOpen || !auth?.user || !workspace || !canDraftJournals(workspace.role)) return children;
     const identity = `${auth.user.id}:${workspace.id}:${workspace.slug}`;
     return (
         <Session key={identity} workspace={workspace}>

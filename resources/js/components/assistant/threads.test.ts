@@ -38,6 +38,7 @@ import type { Metric, QueryResult } from './activity';
 import contract from './contract.json';
 import { parseOperations } from './operations';
 import { ledgerItem } from '@/components/transactions/assistant';
+import { AI_DAY_LIMITS } from '@/types/ai';
 import type { LedgerRowData } from '@/types/books';
 
 const item: ContextItem = {
@@ -554,6 +555,7 @@ describe('Thread ownership', () => {
         ['refused', 'The AI model declined this request. Try asking it in another way.'],
         ['unsupported', general],
         ['budget', 'The workspace AI budget is exhausted.'],
+        ...Object.entries(AI_DAY_LIMITS),
         ['provider', general],
     ])('explains in chat why the AI gave no answer: %s', async (error, text) => {
         using post = vi.spyOn(globalThis, 'fetch');

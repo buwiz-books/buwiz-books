@@ -175,11 +175,11 @@ pub async fn store(
         laravel::abort!(422, "Unknown capability.");
     };
     let ws_id = admin.ws_id;
-    let (model, connection, needs_price) = admin
+    let (model, connection) = admin
         .read(async move || {
             let model = find_model(ws_id, id).await?;
             let connection = find_connection(ws_id, model.connection_id).await?;
-            Ok((model, connection, usage::has_money_limit(ws_id).await?))
+            Ok((model, connection))
         })
         .await?;
     if !model.declares(capability) {
@@ -214,7 +214,7 @@ pub async fn store(
         payload["verification"] = verification(false, Some(AiError::KeyUnreadable.class()));
         return Ok(Json(payload));
     };
-    if needs_price && (model.input_price_per_mtok.is_none() || model.output_price_per_mtok.is_none()) {
+    if model.input_price_per_mtok.is_none() || model.output_price_per_mtok.is_none() {
         let mut payload = admin.read(async move || settings_payload(ws_id).await).await?;
         payload["verification"] = verification(false, Some(AiError::NoPrice.class()));
         return Ok(Json(payload));
@@ -231,6 +231,13 @@ pub async fn store(
         || request::fingerprint(DECISION_QUESTION),
         |check| check.request.fingerprint(),
     );
+    let estimate = check.as_ref().map_or_else(
+        || decision.estimate(),
+        |check| {
+            let longest_answer = providers::output_limit(kind, &model.model_id, check.request.max_tokens);
+            check.request.estimate(longest_answer)
+        },
+    );
     let outcome: Result<Answer, AiError> = match usage::reserve(usage::Reservation {
         workspace_id: ws_id,
         user_id: Some(admin.user_id),
@@ -239,10 +246,12 @@ pub async fn store(
         connection_id: connection.id,
         model_id: model.id,
         prompt_fingerprint: Some(&fingerprint),
+        estimate,
     })
     .await?
     {
-        usage::ReservationOutcome::Rejected(_) => Err(AiError::Budget),
+        usage::ReservationOutcome::Rejected(error) => Err(error),
+        usage::ReservationOutcome::Unpriced => Err(AiError::NoPrice),
         usage::ReservationOutcome::ModelGone => laravel::abort!(404, "AI model not found."),
         usage::ReservationOutcome::Busy => Err(AiError::Timeout),
         usage::ReservationOutcome::Reserved {
@@ -257,7 +266,7 @@ pub async fn store(
                 supports_json_schema: connection.supports_json_schema,
                 max_http_attempts: 3,
                 budget: None,
-                attempts: HttpAttempts::up_to(requests_left),
+                attempts: HttpAttempts::for_call(ws_id, invocation_id, requests_left),
             };
             let started = Instant::now();
             let (answer, tokens_in, tokens_out) = if let Some(check) = &check {
@@ -299,6 +308,7 @@ pub async fn store(
                 workspace_id: ws_id,
                 error: answer.as_ref().err(),
                 http_attempts: target.attempts.sent(),
+                billable_attempts: target.attempts.billable(),
                 tokens_in,
                 tokens_out,
                 latency_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
