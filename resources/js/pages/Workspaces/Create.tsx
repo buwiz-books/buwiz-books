@@ -72,6 +72,7 @@ export default function WorkspaceCreate({
         timezone: defaultTimezone,
         blank_for_migration: false,
         coa_preset: '',
+        is_practice: false,
     });
 
     const asksVat = form.data.country_code === 'PH' && !form.data.blank_for_migration;
@@ -427,6 +428,16 @@ export default function WorkspaceCreate({
                             </div>
                         </fieldset>
                     )}
+
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <input
+                            type="checkbox"
+                            checked={form.data.is_practice}
+                            onChange={(e) => form.setData('is_practice', e.target.checked)}
+                            className="size-5 accent-[#2a9d8f]"
+                        />
+                        Only for practice. Nothing goes out.
+                    </label>
 
                     {form.data.functional_currency && (
                         <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/30">

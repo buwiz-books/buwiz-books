@@ -420,11 +420,37 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | resources/js/pages/Transactions/Show.tsx | exists | The line from 3 gets the button Undo. |
 | resources/js/lib/money.ts, resources/js/types/books.ts | exists | An option for no centavos. Types. |
 | lang/fil.json | made in 2 | The new texts. |
+| resources/js/components/PracticeLine.tsx | new | The line that both layouts show. |
+| src/http/handlers/transactions.rs | exists | The entry page gets the ID of the receipt, for its Undo. |
 | tests/act_page.rs, tests/practice_business.rs | new | The tests below. |
+| tests/support/act_page.rs, tests/support/practice.rs | new | The checks that every test of the two files runs. |
 
 **Migration.** `ALTER TABLE workspaces ADD COLUMN is_practice BOOLEAN NOT NULL DEFAULT FALSE`. Every business of today stays a real one.
 
 **Routes.** GET /w/{slug}/today. GET /w/{slug}/shop.
+
+**What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, and the phone keeps the key and the numbers exactly until a receipt of that key is on the card.
+
+| After a press comes | The card shows | Key and numbers on the phone |
+|---|---|---|
+| ready (the press was only a look) | The lines, and "Is this right? Press again." | kept |
+| done, already_done | The saved card, with the values of the receipt | dropped. The next card is empty and has a new key. |
+| already_taken_back | The saved card, "Taken back" | dropped. The numbers stay in the boxes, with a new key. |
+| refused with a receipt (saved before, with other values) | The saved card with what was saved, and the sentence of the door | the same |
+| needs_blank | The sentence at each blank | kept |
+| question another_one, closed_month | The question. Yes looks again with the answer, No goes back. | kept, with the answer |
+| question look_again | The question and the new lines. Its Save saves these. | kept |
+| refused | The sentence of the door | kept |
+| No answer: lost, later than 30 seconds, 5xx, or not an answer of the door | "No answer yet. Your numbers are kept. Press again." | kept |
+| 401 | "You are signed out. Your numbers are kept." and Sign in | kept |
+| 403, 409, 422 | The sentence of the server | kept |
+
+- A press saves only what the door showed for exactly these blanks. The card looks by itself when the person stops typing, so one press is the rule and a fast thumb presses twice.
+- A look without a press shows only what is ready or saved. A number that is half typed is no mistake yet.
+- The phone keeps a card from its first press. After a reload the card looks with the same key: a save that landed comes back as the saved card.
+- A second press on the way sends nothing.
+- The key of an Undo is the ID of the receipt, so the phone keeps nothing for it. A shop has no Undo.
+- A place is offered for a shop only when `cost.save` takes it. `tests/support/act_page.rs` asks the door about every place each time a test opens the page.
 
 **Tests**
 

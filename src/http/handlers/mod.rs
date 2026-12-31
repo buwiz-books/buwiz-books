@@ -53,6 +53,7 @@ pub mod rule_feedback;
 pub mod rule_scans;
 pub mod statement_extractions;
 pub mod statement_proof_pages;
+pub mod today;
 pub mod transactions;
 pub mod two_factor;
 pub mod two_factor_challenges;

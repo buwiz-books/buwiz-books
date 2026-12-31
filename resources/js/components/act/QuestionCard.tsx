@@ -1,0 +1,79 @@
+import { Link, usePage } from '@inertiajs/react';
+import type { Card } from '@/lib/act';
+import { useTexts } from '@/lib/texts';
+import type { Question, Says } from '@/types/act';
+
+export const BIG_BUTTON =
+    'flex min-h-14 w-full items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-4 text-lg font-bold text-white hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] aria-disabled:opacity-60';
+export const QUIET_BUTTON =
+    'flex min-h-12 w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] aria-disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800';
+
+/** A question of the door, with its two answers. */
+export function QuestionCard({ card, question }: { card: Card; question: Question }) {
+    const { t, said } = useTexts();
+    const yes = () => {
+        switch (question.question) {
+            case 'another_one':
+                return t('Yes, another one');
+            case 'closed_month':
+                return t('Write it today');
+            case 'look_again':
+                return t('Save');
+        }
+    };
+    return (
+        <div
+            role="alertdialog"
+            aria-label={said(question.words)}
+            className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/40"
+        >
+            <p className="text-base font-semibold text-amber-950 dark:text-amber-100">{said(question.words)}</p>
+            <button type="button" onClick={() => void card.act.yes()} className={BIG_BUTTON}>
+                {yes()}
+            </button>
+            <button type="button" onClick={() => card.act.no()} className={QUIET_BUTTON}>
+                {t('No')}
+            </button>
+        </div>
+    );
+}
+
+/** One line about the last answer. The blanks and the questions speak for themselves. */
+export function Note({ says }: { says: Says | null }) {
+    const { t, said } = useTexts();
+    const { url } = usePage();
+    const words = () => {
+        switch (says?.kind) {
+            case undefined:
+            case 'question':
+            case 'saved':
+                return null;
+            case 'check':
+                return t('Is this right? Press again.');
+            case 'needs_blank':
+                return t('Something is missing.');
+            case 'refused':
+                return said(says.why);
+            case 'no_answer':
+                return t('No answer yet. Your numbers are kept. Press again.');
+            case 'signed_out':
+                return t('You are signed out. Your numbers are kept.');
+            case 'stopped':
+                return says.why ? said(says.why) : t('Not saved. Reload the page and try again.');
+        }
+    };
+    return (
+        <div role="status">
+            {words() && (
+                <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium text-slate-900 dark:bg-slate-800 dark:text-slate-100">
+                    {words()}
+                </p>
+            )}
+            {says?.kind === 'signed_out' && (
+                <Link href={url} className={`${QUIET_BUTTON} mt-3`}>
+                    {t('Sign in')}
+                </Link>
+            )}
+        </div>
+    );
+}

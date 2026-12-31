@@ -151,4 +151,20 @@ describe('the entry page', () => {
         expect(page).toContain('Saved with a card. Change it there.');
         expect(page).not.toMatch(/Reverse \/ Amend|Void Entry|To amend/);
     });
+
+    it('takes a save with a card back until it is taken back', () => {
+        const withReceipt = (overrides: Partial<JournalEntryDetail>) =>
+            renderToStaticMarkup(
+                <TransactionsShow
+                    entry={entryOf({ status: 'posted', ...overrides })}
+                    savedByCard
+                    receiptId="receipt-1"
+                />,
+            );
+
+        expect(withReceipt({})).toContain('>Undo</button>');
+        expect(withReceipt({ reversed_by_journal_id: 'reversal' })).not.toContain('Undo');
+        expect(withReceipt({ reverses_journal_id: 'original' })).not.toContain('Undo');
+        expect(show({ status: 'posted' })).not.toContain('Undo');
+    });
 });

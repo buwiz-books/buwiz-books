@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Head, usePage } from '@inertiajs/react';
 import { BookOpen, Menu, X } from 'lucide-react';
 import { LanguageButtons } from '@/components/LanguageButtons';
+import { PracticeLine } from '@/components/PracticeLine';
 import { SimpleMenu } from '@/components/SimpleMenu';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
@@ -53,6 +54,7 @@ export function SimpleLayout({ title, children }: { title: string; children: Rea
                     </div>
                 )}
             </header>
+            <PracticeLine />
             {localeChosen ? (
                 <div className="mx-auto grid max-w-5xl gap-6 px-4 py-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
                     <aside className="hidden lg:block">

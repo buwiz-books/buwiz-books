@@ -125,6 +125,8 @@ pub struct Workspace {
     pub fiscal_year_start_month: i16,
     pub coa_preset: Option<String>,
     pub tax_id: Option<String>,
+    /// A practice business sends nothing out. It is said only when the business is made.
+    pub is_practice: bool,
     pub books_closed_through: Option<Date>,
     pub created_by: Option<i64>,
     pub created_at: Timestamp,

@@ -1,0 +1,225 @@
+import { Link, router, usePage } from '@inertiajs/react';
+import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip } from '@/components/act/Blank';
+import { SaveCard } from '@/components/act/SaveCard';
+import { SavedCard } from '@/components/act/SavedCard';
+import { SimpleLayout } from '@/layouts/SimpleLayout';
+import { useCard, type Card } from '@/lib/act';
+import { formatMoney } from '@/lib/money';
+import { useTexts } from '@/lib/texts';
+import { workspacePath, type SharedProps } from '@/types/books';
+
+/** The blanks of `shop.save`. */
+type ShopBlanks = Record<
+    'shop' | 'name' | 'colour' | 'closes_at' | 'open_days' | 'stays_in_drawer' | 'who_closes',
+    string
+> &
+    Record<'drawer' | 'box_at_home' | 'gcash', boolean>;
+
+export interface TodayShopProps {
+    canSave: boolean;
+    shops: ShopBlanks[];
+    people: Array<{ id: string; name: string }>;
+}
+
+const NEW_SHOP: ShopBlanks = {
+    shop: '',
+    name: '',
+    colour: 'teal',
+    closes_at: '',
+    open_days: '',
+    drawer: false,
+    box_at_home: false,
+    gcash: false,
+    stays_in_drawer: '',
+    who_closes: '',
+};
+
+export default function TodayShop(props: TodayShopProps) {
+    const { workspace } = usePage<SharedProps>().props;
+    const { t } = useTexts();
+    return (
+        <SimpleLayout title={t('Shops')}>
+            {props.canSave ? <EditShop {...props} /> : <ShopList {...props} />}
+            <Link
+                href={workspacePath(workspace?.slug ?? '', '/today')}
+                className="inline-flex min-h-11 items-center text-base font-semibold text-slate-700 underline underline-offset-4 dark:text-slate-300"
+            >
+                {t('Today')}
+            </Link>
+        </SimpleLayout>
+    );
+}
+
+function EditShop({ shops, people }: TodayShopProps) {
+    const { workspace } = usePage<SharedProps>().props;
+    const { t } = useTexts();
+    const card = useCard('shop.save', shops[0] ?? NEW_SHOP);
+    const { blanks, says } = card.view;
+
+    if (says?.kind === 'saved') {
+        const saved = says.receipt.blanks;
+        return (
+            <SavedCard
+                saved={says}
+                title={String(saved.name)}
+                detail={
+                    Number(saved.stays_in_drawer) > 0
+                        ? t(':amount stays in the drawer', {
+                              amount: formatMoney(String(saved.stays_in_drawer), workspace?.functional_currency, {
+                                  hideZeroCentavos: true,
+                              }),
+                          })
+                        : ''
+                }
+                hasUndo={false}
+                nextLabel={t('Shops')}
+                onNext={() => {
+                    router.reload({
+                        only: ['shops'],
+                        onSuccess: ({ props }) => {
+                            const now = (props as unknown as TodayShopProps).shops;
+                            card.act.next(now.find(({ name }) => name === saved.name) ?? NEW_SHOP);
+                        },
+                    });
+                }}
+            />
+        );
+    }
+
+    return (
+        <SaveCard card={card} title={t('Shops')}>
+            {shops.length > 0 && (
+                <Group name="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
+                    {[...shops, NEW_SHOP].map((shop) => (
+                        <label key={shop.shop} className={`${CHIP} border-slate-300 dark:border-slate-700`}>
+                            <input
+                                type="radio"
+                                name="shop"
+                                checked={blanks.shop === shop.shop}
+                                onChange={() => card.act.change(shop)}
+                                className={CHIP_INPUT}
+                            />
+                            {shop.shop ? shop.name : t('New shop')}
+                        </label>
+                    ))}
+                </Group>
+            )}
+            <TextBlank card={card} name="name" label={t('Name of the shop')} kind="words" />
+            <Colours card={card} />
+            <TextBlank card={card} name="closes_at" label={t('Closes at')} kind="time" />
+            <OpenDays card={card} />
+            <Group name="places" label={t('Where is the money?')}>
+                <YesNoChip card={card} name="drawer" label={t('Drawer')} alsoOff={{ stays_in_drawer: '' }} />
+                <YesNoChip card={card} name="box_at_home" label={t('Box at home')} />
+                <YesNoChip card={card} name="gcash" label="GCash" />
+            </Group>
+            {blanks.drawer === true && (
+                <TextBlank
+                    card={card}
+                    name="stays_in_drawer"
+                    label={t('Stays in the drawer for tomorrow')}
+                    kind="money"
+                />
+            )}
+            <PickBlank
+                card={card}
+                name="who_closes"
+                label={t('Who closes?')}
+                options={people}
+                none={t('Nobody named')}
+            />
+        </SaveCard>
+    );
+}
+
+function Colours({ card }: { card: Card }) {
+    const { t } = useTexts();
+    const colours = [
+        { id: 'amber', name: t('Yellow'), dot: 'bg-amber-500' },
+        { id: 'blue', name: t('Blue'), dot: 'bg-blue-600' },
+        { id: 'green', name: t('Green'), dot: 'bg-green-600' },
+        { id: 'pink', name: t('Pink'), dot: 'bg-pink-500' },
+        { id: 'purple', name: t('Purple'), dot: 'bg-purple-600' },
+        { id: 'teal', name: t('Teal'), dot: 'bg-teal-600' },
+    ];
+    return (
+        <Group name="colour" label={t('Colour')} why={whyOf(card, 'colour')}>
+            {colours.map(({ id, name, dot }) => (
+                <label
+                    key={id}
+                    title={name}
+                    className="relative -mx-0.5 flex size-11 cursor-pointer items-center justify-center rounded-full border-2 border-transparent has-checked:border-slate-900 has-focus-visible:ring-2 has-focus-visible:ring-[#2a9d8f] has-focus-visible:ring-offset-2 dark:has-checked:border-white dark:has-focus-visible:ring-offset-slate-900"
+                >
+                    <input
+                        type="radio"
+                        name="colour"
+                        aria-label={name}
+                        checked={card.view.blanks.colour === id}
+                        onChange={() => card.act.change({ colour: id })}
+                        className={CHIP_INPUT}
+                    />
+                    <span aria-hidden className={`size-8 rounded-full ${dot}`} />
+                </label>
+            ))}
+        </Group>
+    );
+}
+
+function useDays() {
+    const { t } = useTexts();
+    return [t('Mon'), t('Tue'), t('Wed'), t('Thu'), t('Fri'), t('Sat'), t('Sun')].map((name, index) => ({
+        id: String(index + 1),
+        name,
+    }));
+}
+
+function OpenDays({ card }: { card: Card }) {
+    const { t } = useTexts();
+    const days = useDays();
+    const open = String(card.view.blanks.open_days);
+    return (
+        <Group name="open_days" label={t('Open on')} why={whyOf(card, 'open_days')}>
+            {days.map(({ id, name }) => (
+                <label key={id} className={`${CHIP} min-w-14 border-slate-300 px-2 dark:border-slate-700`}>
+                    <input
+                        type="checkbox"
+                        checked={open.includes(id)}
+                        onChange={(event) =>
+                            card.act.change({
+                                open_days: days
+                                    .filter((day) => (day.id === id ? event.target.checked : open.includes(day.id)))
+                                    .map((day) => day.id)
+                                    .join(''),
+                            })
+                        }
+                        className={CHIP_INPUT}
+                    />
+                    {name}
+                </label>
+            ))}
+        </Group>
+    );
+}
+
+function ShopList({ shops }: TodayShopProps) {
+    const { t } = useTexts();
+    const days = useDays();
+    if (shops.length === 0) return <p className="text-base">{t('The owner sets up the shop first.')}</p>;
+    return (
+        <ul className="max-w-xl divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white px-5 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+            {shops.map((shop) => (
+                <li key={shop.shop} className="py-4">
+                    <p className="text-lg font-bold wrap-anywhere">{shop.name}</p>
+                    <p className="text-base text-slate-600 dark:text-slate-400">
+                        {t('Closes at')} {shop.closes_at}
+                        {' · '}
+                        {days
+                            .filter(({ id }) => shop.open_days.includes(id))
+                            .map(({ name }) => name)
+                            .join(' ')}
+                    </p>
+                </li>
+            ))}
+        </ul>
+    );
+}

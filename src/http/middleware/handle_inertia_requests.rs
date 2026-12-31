@@ -25,6 +25,7 @@ struct SharedWorkspaceRow {
     timezone: String,
     fiscal_year_start_month: i16,
     role: String,
+    is_practice: bool,
     books_closed_through: Option<Date>,
     has_accounts: bool,
 }
@@ -54,7 +55,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             let rows: Vec<SharedWorkspaceRow> = with_admin_context(async move || {
                 db::query!(
                     "SELECT w.id, w.name, w.slug, w.functional_currency, w.country_code, w.timezone,
-                            w.fiscal_year_start_month, wm.role, w.books_closed_through,
+                            w.fiscal_year_start_month, wm.role, w.is_practice, w.books_closed_through,
                             EXISTS(SELECT 1 FROM accounts a WHERE a.workspace_id = w.id) AS has_accounts
                      FROM workspaces w
                      INNER JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -77,6 +78,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                         "timezone": r.timezone,
                         "fiscal_year_start_month": r.fiscal_year_start_month,
                         "role": r.role,
+                        "is_practice": r.is_practice,
                         "closed_through": r.books_closed_through,
                         "has_accounts": r.has_accounts,
                     })
@@ -102,6 +104,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 "timezone": cw.workspace.timezone,
                 "fiscal_year_start_month": cw.workspace.fiscal_year_start_month,
                 "role": cw.role,
+                "is_practice": cw.workspace.is_practice,
                 "closed_through": cw.workspace.books_closed_through,
                 "has_accounts": has_accounts,
             })

@@ -30,7 +30,7 @@ async fn create_workspace_with_owner(slug: &str, owner: &User) -> laravel::Resul
         "INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by)
          VALUES ({ws_id}, 'RBAC Test Co', {slug}, 'PHP', 'Asia/Manila', {owner_id})
          RETURNING id, name, slug, functional_currency, country_code, timezone, fiscal_year_start_month,
-                   coa_preset, tax_id, books_closed_through, created_by, created_at, updated_at"
+                   coa_preset, tax_id, is_practice, books_closed_through, created_by, created_at, updated_at"
     )
     .insert_returning_as()
     .await?

@@ -26,6 +26,8 @@ export interface WorkspaceSummary {
     /** The month in which the business year starts, 1 to 12. */
     fiscal_year_start_month: number;
     role: WorkspaceRole;
+    /** A practice business sends nothing out. */
+    is_practice?: boolean;
     closed_through: string | null;
     has_accounts: boolean;
 }

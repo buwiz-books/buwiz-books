@@ -18,5 +18,8 @@ export function textsFor(locale: string | undefined, languages = LANGUAGES): Tra
 
 export function useTexts() {
     const { locale } = usePage<SharedProps>().props;
-    return { t: textsFor(locale), locale };
+    const t = textsFor(locale);
+    /** For a sentence of the server. One with a name or a number in it has no translation yet and shows in English. */
+    const said: (words: string) => string = t;
+    return { t, said, locale };
 }

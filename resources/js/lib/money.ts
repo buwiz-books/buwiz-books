@@ -182,7 +182,7 @@ function addThousandsSeparators(integerDigits: string): string {
 export function formatMoney(
     amount: string | null | undefined,
     currencyCode = 'PHP',
-    options?: { showCode?: boolean; accountingNegative?: boolean },
+    options?: { showCode?: boolean; accountingNegative?: boolean; hideZeroCentavos?: boolean },
 ): string {
     const meta = getCurrencyMeta(currencyCode);
     const minor = moneyToMinorUnits(amount ?? '0', meta.minorUnits);
@@ -190,7 +190,8 @@ export function formatMoney(
     const absStr = minorUnitsToMoney(negative ? -minor : minor, meta.minorUnits);
     const [whole, frac] = absStr.split('.');
     const grouped = addThousandsSeparators(whole);
-    const numberPart = frac !== undefined ? `${grouped}.${frac}` : grouped;
+    const hasCentavos = frac !== undefined && !(options?.hideZeroCentavos && /^0+$/.test(frac));
+    const numberPart = hasCentavos ? `${grouped}.${frac}` : grouped;
     const prefix = options?.showCode ? `${meta.code} ` : meta.symbol;
 
     if (negative) {

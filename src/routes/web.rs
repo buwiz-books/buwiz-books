@@ -12,8 +12,8 @@ use crate::http::handlers::{
     migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
     migration_remediation, migration_verification, password_confirmations, password_links, passwords, periods,
     proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
-    statement_extractions, statement_proof_pages, transactions, two_factor, two_factor_challenges, two_factor_setups,
-    webhooks, welcome, workspaces,
+    statement_extractions, statement_proof_pages, today, transactions, two_factor, two_factor_challenges,
+    two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_quickbooks_migration,
@@ -156,6 +156,8 @@ pub fn routes(route: &mut Router) {
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
             route.post("/act", acts::store);
+            route.get("/today", today::show);
+            route.get("/shop", today::shop);
             route.get("/ai", ai_settings::show);
             route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);

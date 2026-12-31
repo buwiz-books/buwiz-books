@@ -1,6 +1,7 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import { ArrowLeft, Ban, Lock, RotateCcw, Save, Send, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { UndoButton } from '@/components/act/SavedCard';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
 import { RealtimeBanner } from '@/components/shared/RealtimeBanner';
 import {
@@ -43,6 +44,8 @@ import { saveError } from '@/lib/saveError';
 interface TransactionsShowProps {
     entry: JournalEntryDetail;
     savedByCard?: boolean;
+    /** The save that this entry came from. Its Undo takes the whole save back. */
+    receiptId?: string | null;
     accounts?: AccountItem[];
     parties?: PartyOption[];
     taxCodes?: TaxCodeOption[];
@@ -94,6 +97,7 @@ export default function TransactionsShow(props: TransactionsShowProps) {
 function EntryForm({
     entry,
     savedByCard = false,
+    receiptId = null,
     accounts = EMPTY_ACCOUNTS,
     parties = EMPTY_PARTIES,
     taxCodes = EMPTY_TAX_CODES,
@@ -295,6 +299,9 @@ function EntryForm({
                                         >
                                             Reversed by {entry.reversed_by_entry_number ?? 'entry'}
                                         </Link>
+                                    )}
+                                    {receiptId && canPost && !isPartOfReversal && (
+                                        <UndoButton receiptId={receiptId} onUndone={() => router.reload()} />
                                     )}
                                 </div>
                             )}

@@ -80,6 +80,8 @@ describe('formatMoney', () => {
         ['1250.5', 'JPY', undefined, '¥1,251'],
         ['10', 'USD', { showCode: true }, 'USD 10.00'],
         [null, 'PHP', undefined, '₱0.00'],
+        ['2700.00000000', 'PHP', { hideZeroCentavos: true }, '₱2,700'],
+        ['0.05', 'PHP', { hideZeroCentavos: true }, '₱0.05'],
     ])('shows %s %s', (amount, currency, options, expected) => {
         expect(formatMoney(amount, currency, options)).toBe(expected);
     });

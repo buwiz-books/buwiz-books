@@ -1,0 +1,208 @@
+//! The pages with the cards of a shop: who may save, and what is offered.
+
+use act_page::names;
+use laravel::db;
+use laravel::str;
+use laravel::testing::prelude::*;
+use serde_json::json;
+use shop::{Business, NOTHING, ONE_COST, person, shop, with};
+use undo::undo_body;
+
+#[path = "support/act_page.rs"]
+mod act_page;
+#[path = "support/shop.rs"]
+mod shop;
+#[path = "support/undo.rs"]
+mod undo;
+
+#[laravel::test]
+async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::with_shop(&app, "carinderia").await?;
+    let ice = jen.ice(shop_id).await?;
+    for (role, may_add_a_cost, may_set_up_a_shop) in [
+        ("owner", true, true),
+        ("admin", true, false),
+        ("accountant", true, false),
+        ("bookkeeper", false, false),
+        ("viewer", false, false),
+    ] {
+        let user = match role {
+            "owner" => jen.owner.clone(),
+            _ => jen.member(role).await?,
+        };
+        let today = jen.card_page(&user, "today").await?;
+        assert_eq!(today["canSave"], may_add_a_cost, "{role}");
+        assert_eq!(today["canSetUpShops"], may_set_up_a_shop, "{role}");
+        assert_eq!(today["today"], "2027-01-20");
+        let shops = jen.card_page(&user, "shop").await?;
+        assert_eq!(shops["canSave"], may_set_up_a_shop, "{role}");
+
+        // The page says the same as the door.
+        for (action, blanks, may) in [
+            ("cost.save", &ice, may_add_a_cost),
+            ("shop.save", &shop("The Carwash"), may_set_up_a_shop),
+        ] {
+            let look = json!({
+                "action": action, "version": 1, "repeat_key": "a-look-1", "save": false, "blanks": blanks,
+            });
+            jen.knock(&user, look).await.assert_status(if may { 200 } else { 403 });
+        }
+    }
+    assert_eq!(jen.rows().await?, NOTHING);
+
+    let stranger = person("stranger@example.com").await?;
+    for page in ["today", "shop"] {
+        let url = format!("/w/carinderia/{page}");
+        app.get(&url).acting_as(&stranger).await.assert_status(403);
+        app.get(&url).await.assert_redirect_to("/login");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_open_places_of_this_business_are_offered(app: Application) -> laravel::Result<()> {
+    let (jen, carinderia) = Business::with_shop(&app, "carinderia").await?;
+    let night_food = jen.save_shop("shop-key-2", shop("Night Food")).await;
+    let gave_up = jen.save_shop("shop-key-3", shop("Party Trays")).await;
+    let without_drawer = with(
+        shop("Party Trays"),
+        json!({ "shop": gave_up, "drawer": false, "stays_in_drawer": "" }),
+    );
+    jen.save_shop("shop-key-4", without_drawer).await;
+    let closed = jen.save_shop("shop-key-5", shop("Old Shop")).await;
+    db::query!("UPDATE shops SET closed_on = '2027-01-10' WHERE id = {closed}")
+        .update()
+        .await?;
+    Business::with_shop(&app, "carwash").await?;
+
+    let shared = ["Box at Home", "GCash", "Cash in Bank"];
+    let page = jen.card_page(&jen.owner, "today").await?;
+    assert_eq!(names(&page["shops"]), ["Night Food", "Party Trays", "The Carinderia"]);
+    for (position, id, drawer) in [
+        (2, carinderia, Some("Cash on Hand")),
+        (0, night_food, Some("Drawer Night Food")),
+        (1, gave_up, None),
+    ] {
+        let offered = &page["shops"][position];
+        assert_eq!(offered["id"], json!(id));
+        let expected: Vec<&str> = drawer.into_iter().chain(shared).collect();
+        assert_eq!(names(&offered["places"]), expected);
+        let first = drawer.map(|_| &offered["places"][0]["id"]);
+        assert_eq!(first.unwrap_or(&json!(null)), &offered["drawer_id"]);
+    }
+
+    let (gcash, bank, drawer) = (
+        jen.place("10120").await?,
+        jen.place("10200").await?,
+        jen.place("10100").await?,
+    );
+    db::query!("UPDATE financial_accounts SET is_active = false WHERE id IN ({gcash}, {drawer})")
+        .update()
+        .await?;
+    db::query!("UPDATE financial_accounts SET currency_code = 'USD' WHERE id = {bank}")
+        .update()
+        .await?;
+    let page = jen.card_page(&jen.owner, "today").await?;
+    assert_eq!(names(&page["shops"][2]["places"]), ["Box at Home"]);
+    assert!(page["shops"][2]["drawer_id"].is_null());
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_open_people_of_this_business_are_offered(app: Application) -> laravel::Result<()> {
+    let (jen, _) = Business::with_shop(&app, "carinderia").await?;
+    let (luz, _) = Business::with_shop(&app, "carwash").await?;
+    for (business, name, is_active) in [
+        (&jen, "Tess", true),
+        (&jen, "dodong", true),
+        (&jen, "Kiko", false),
+        (&luz, "Ben", true),
+    ] {
+        let (id, ws_id) = (str::uuid(), business.id);
+        db::query!(
+            "INSERT INTO parties (id, workspace_id, name, party_type, is_active)
+             VALUES ({id}, {ws_id}, {name}, 'customer', {is_active})"
+        )
+        .insert()
+        .await?;
+    }
+    let page = jen.card_page(&jen.owner, "today").await?;
+    assert_eq!(names(&page["people"]), ["dodong", "Tess"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_three_businesses_are_set_up_and_come_back_as_they_were_typed(app: Application) -> laravel::Result<()> {
+    for (slug, name, changes) in [
+        ("carinderia", "The Carinderia", json!({})),
+        (
+            "carwash",
+            "The Carwash",
+            json!({ "colour": "blue", "open_days": "1234567", "stays_in_drawer": "1,000" }),
+        ),
+        (
+            "software",
+            "The Software",
+            json!({ "drawer": false, "box_at_home": false, "stays_in_drawer": "", "colour": "purple" }),
+        ),
+    ] {
+        let business = Business::without_vat(&app, slug).await?;
+        assert_eq!(business.card_page(&business.owner, "shop").await?["shops"], json!([]));
+        let owner_id = business.owner.id.to_string();
+        let typed = with(with(shop(name), changes), json!({ "who_closes": owner_id }));
+        let shop_id = business.save_shop("shop-key-1", typed.clone()).await;
+
+        let page = business.card_page(&business.owner, "shop").await?;
+        let stays = typed["stays_in_drawer"].as_str().expect("text").replace(',', "");
+        let expected = with(typed, json!({ "shop": shop_id, "stays_in_drawer": stays }));
+        assert_eq!(page["shops"], json!([expected]));
+        assert_eq!(page["people"], json!([{ "id": owner_id, "name": "Jen" }]));
+
+        // What the page got can be sent back as it is, and then nothing is different.
+        business.save_shop("shop-key-2", page["shops"][0].clone()).await;
+        let again = business.card_page(&business.owner, "shop").await?;
+        assert_eq!(again["shops"], page["shops"]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_person_who_left_does_not_close_the_shop_any_more(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let dado = jen.member("viewer").await?;
+    let closes = json!({ "who_closes": dado.id.to_string() });
+    jen.save_shop("shop-key-1", with(shop("The Carinderia"), closes)).await;
+    let (ws_id, dado_id) = (jen.id, dado.id as i64);
+    db::query!("DELETE FROM workspace_members WHERE workspace_id = {ws_id} AND user_id = {dado_id}")
+        .delete()
+        .await?;
+
+    let page = jen.card_page(&jen.owner, "shop").await?;
+    assert_eq!(page["shops"][0]["who_closes"], "");
+    assert_eq!(names(&page["people"]), ["Jen"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_entry_page_names_the_receipt_that_undo_takes(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::with_shop(&app, "carinderia").await?;
+    let receipt = jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+    let ws_id = jen.id;
+    let entry = db::query!("SELECT id::text FROM journal_headers WHERE workspace_id = {ws_id}")
+        .scalar::<String>()
+        .await?
+        .expect("an entry");
+    let page = jen.card_page(&jen.owner, &format!("transactions/{entry}")).await?;
+    assert_eq!(page["savedByCard"], true);
+    assert_eq!(page["receiptId"], json!(receipt));
+    assert_eq!(jen.rows().await?, ONE_COST);
+
+    let journal = jen.journal().await?;
+    let undone = jen.look_then_save(undo_body(&receipt, json!({}))).await;
+    assert_eq!(undone["answer"], "done", "{undone}");
+    jen.assert_undo_kept_the_books(&journal, undo_body(&receipt, json!({})))
+        .await?;
+    let page = jen.card_page(&jen.owner, &format!("transactions/{entry}")).await?;
+    assert!(page["entry"]["reversed_by_journal_id"].is_string());
+    Ok(())
+}

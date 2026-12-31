@@ -38,6 +38,47 @@ fn every_text_on_the_new_pages_has_tagalog() {
     assert!(missing.is_empty(), "no Tagalog for: {missing:#?}");
 }
 
+/// The sentences without a name or a number in them that the door can say on a card. Their Tagalog is found by the English
+/// words, so a sentence that changes in the door has to change here too.
+const SAID_BY_THE_DOOR: &[&str] = &[
+    "Fill this in.",
+    "Write an amount, such as 1,500 or 90.50.",
+    "Write an amount above zero.",
+    "Write this with letters and numbers.",
+    "Write a day, such as 2027-01-18.",
+    "Write a time, such as 20:30.",
+    "Choose a shop.",
+    "Choose a person.",
+    "Choose a place of money.",
+    "This day is after today.",
+    "This day is too long ago. Check the year.",
+    "This place of money is not in this business, is closed, or holds another currency.",
+    "The person who got it is not in this business.",
+    "The person who closes is not in this business.",
+    "This shop is not in this business, or it is closed.",
+    "This was saved before, with other values. Nothing was changed.",
+    "This is not what you saw before. Look at it, and save again.",
+    "Something newer changed this cost. Take that back first.",
+    "This entry is matched in an open reconciliation. Unmatch it first.",
+    "The books are closed until today. Open them first, or do this tomorrow.",
+];
+
+#[test]
+fn the_sentences_of_the_door_have_tagalog() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tagalog: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("lang/fil.json")).expect("read lang/fil.json"))
+            .expect("lang/fil.json is JSON");
+    let door: String = std::fs::read_dir(root.join("src/actions"))
+        .expect("read the actions")
+        .map(|entry| std::fs::read_to_string(entry.expect("dir entry").path()).expect("read an action"))
+        .collect();
+    for sentence in SAID_BY_THE_DOOR {
+        assert!(door.contains(sentence), "the door does not say: {sentence}");
+        assert!(tagalog[*sentence].is_string(), "no Tagalog for: {sentence}");
+    }
+}
+
 /// The texts of every `t('...')` call in the files that use `useTexts`.
 fn collect(dir: &Path, texts: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).expect("read front end") {
