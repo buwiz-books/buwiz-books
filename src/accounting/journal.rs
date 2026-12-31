@@ -486,7 +486,7 @@ impl JournalService {
 
     /// Posts one entry for a card, in the currency of the business. Once it is posted, only the entry that takes it
     /// back can still be named on it, by [`Self::take_back_door_entry`]. As in an amendment, it takes over the bank
-    /// matches of the entry that it replaces. The caller holds the lock of that entry.
+    /// matches of the entry that it replaces. The caller has locked that entry and taken it back.
     /// Must be called inside `with_workspace_context`.
     pub(crate) async fn create_door_entry(
         workspace_id: Uuid,
@@ -495,9 +495,6 @@ impl JournalService {
         input: DoorEntryInput,
     ) -> laravel::Result<JournalWithLines> {
         assert_operational_write_allowed(workspace_id).await?;
-        if let Some(original_id) = input.replaces {
-            Self::assert_not_in_finalized_reconciliation(original_id).await?;
-        }
         let locations: Vec<Option<Uuid>> = input.lines.iter().map(|line| line.location_id).collect();
         for location_id in locations.iter().flatten().collect::<HashSet<_>>() {
             let exists: Option<i64> = db::query!(

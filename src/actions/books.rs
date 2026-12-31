@@ -130,10 +130,7 @@ pub(crate) async fn show(
         }
 
         standing.dedup_by_key(|line| line.journal_id);
-        let replaces = match standing.first() {
-            Some(line) => Some(line.journal_id),
-            None => last_taken_back(workspace_id, record, &name).await?,
-        };
+        let replaces = standing.first().map(|line| line.journal_id);
         for entry in standing {
             let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
             let taken_back = JournalService::take_back_door_entry(
@@ -180,14 +177,15 @@ pub(crate) async fn show(
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
 }
 
-/// The lines of the entries that stand for the record, entry by entry. It locks every entry of the record,
-/// also one that an Undo took back, so that their bank matches stay as they are until the end of the save.
+/// The lines of the entries that stand for the record, entry by entry. It locks the entries, so that their bank matches
+/// stay as they are until the end of the save.
 async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<StandingLine>> {
     let (record_type, record_id) = (record.kind, record.id);
     db::query!(
         "SELECT jh.id
          FROM journal_headers jh
          WHERE jh.workspace_id = {workspace_id}
+           AND jh.reversed_by_journal_id IS NULL
            AND jh.id IN (
                SELECT journal_id FROM entry_sources
                WHERE workspace_id = {workspace_id} AND record_type = {record_type} AND record_id = {record_id}
@@ -220,21 +218,6 @@ async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Res
          ORDER BY source.version, source.part, jl.line_number"
     )
     .select_as()
-    .await
-}
-
-/// The last entry of a part for which nothing stands, because an Undo took it back.
-async fn last_taken_back(workspace_id: Uuid, record: &Record<'_>, part: &str) -> laravel::Result<Option<Uuid>> {
-    let (record_type, record_id) = (record.kind, record.id);
-    db::query!(
-        "SELECT journal_id
-         FROM entry_sources
-         WHERE workspace_id = {workspace_id} AND record_type = {record_type} AND record_id = {record_id}
-           AND part = {part} AND NOT takes_back
-         ORDER BY version DESC
-         LIMIT 1"
-    )
-    .scalar()
     .await
 }
 

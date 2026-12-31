@@ -916,32 +916,32 @@ async fn a_finished_bank_check_keeps_its_payments(_app: Application) -> laravel:
 }
 
 #[laravel::test(app = crate::testing::create)]
-async fn a_save_after_an_undo_takes_over_the_match(app: Application) -> laravel::Result<()> {
+async fn a_save_after_an_undo_is_a_new_entry_for_the_bank_check(app: Application) -> laravel::Result<()> {
     let payment = Payment::made(By::Card, "2027-01-18", JANUARY).await?;
     payment.is_matched().await?;
     let mut entries = payment.corrected("2027-01-18", None).await?;
-    let books = &payment.books;
-    entries.extend(books.save(3, vec![books.between(RENT, BANK, "1500").await?]).await?);
-    let side = payment.bank_side(&app, payment.check.id, &entries).await?;
-    assert_eq!(side, bank_side(&["new"], &["new"], "0"));
-    Ok(())
-}
+    let (books, check) = (&payment.books, payment.check.id);
+    let (owner, back) = (books.owner, books.bank_line(entries[1]).await?);
+    books
+        .run(async |id| {
+            let line = StatementLineInput {
+                transaction_date: books.day,
+                description: "Rice".into(),
+                reference: None,
+                amount: amount("1500"),
+                external_id: None,
+                bbox: None,
+                page: None,
+            };
+            let line = ReconciliationService::add_statement_lines(id, check, vec![line]).await?[0].id;
+            ReconciliationService::match_statement_line(id, owner, check, line, vec![back]).await?;
+            Ok(())
+        })
+        .await?;
 
-#[laravel::test(app = crate::testing::create)]
-async fn a_save_after_an_undo_waits_for_a_finished_bank_check(_app: Application) -> laravel::Result<()> {
-    let payment = Payment::made(By::Card, "2027-01-18", JANUARY).await?;
-    payment.is_matched().await?;
-    payment.corrected("2027-01-18", None).await?;
-    let books = &payment.books;
-    books.finish(&payment.check).await?;
-    let (counts, matched) = (books.counts().await?, books.matched(payment.check.id).await?);
-    let refused = books
-        .save(3, vec![books.between(RENT, BANK, "1500").await?])
-        .await
-        .expect_err("the check is finished");
-    assert_eq!(refused.to_string(), FINISHED);
-    assert_eq!(books.counts().await?, counts);
-    assert_eq!(books.matched(payment.check.id).await?, matched);
+    entries.extend(books.save(3, vec![books.between(COSTS, BANK, "1500").await?]).await?);
+    let side = payment.bank_side(&app, check, &entries).await?;
+    assert_eq!(side, bank_side(&["old", "back", "new"], &["old", "back"], "-1500"));
     Ok(())
 }
 
