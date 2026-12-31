@@ -8,6 +8,7 @@ use laravel::model::create;
 use laravel::prelude::Query;
 use laravel::rate_limit::Limit;
 use laravel::str;
+use laravel::task;
 use laravel::validation::{InvalidInput, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -344,17 +345,21 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
     AccountLimit::count(AccountAction::SendCode, &email, input.request()).await?;
-    EmailOtpCode::send(&email, |code| EmailOtpMailable {
-        code,
-        expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
-    })
-    .await?;
+    let status = if sign_up::is_open() {
+        send_sign_in_code(&email).await?;
+        format!("We sent a 6-digit code to {email}.")
+    } else {
+        if sign_up::may_get_code(&email).await? {
+            let email = email.clone();
+            // The answer is the same for everybody, so it doesn't wait for the email or tell how sending it went.
+            task::background(async move { send_sign_in_code(&email).await })?;
+        }
+        format!("If {email} can sign in here, we've sent a 6-digit code to it.")
+    };
 
     if is_inertia {
         input.request().session()?.put("auth.code_email", &email);
-        return Ok(Redirect::to("/login/otp")
-            .with("status", format!("We sent a 6-digit code to {email}."))
-            .into_response());
+        return Ok(Redirect::to("/login/otp").with("status", status).into_response());
     }
 
     Ok(Json(json!({
@@ -362,6 +367,14 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
+}
+
+async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
+    EmailOtpCode::send(email, |code| EmailOtpMailable {
+        code,
+        expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+    })
+    .await
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {
@@ -405,7 +418,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
             existing
         }
     } else {
-        // Only here, and not when the code is requested: that answer would tell anyone who has an account.
+        // An invitation can end between the request for a code and its use.
         if !sign_up::may_open_account(&email).await? {
             if is_inertia {
                 input.request().session()?.put("auth.code_email", &email);

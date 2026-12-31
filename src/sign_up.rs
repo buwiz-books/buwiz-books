@@ -67,6 +67,16 @@ pub(crate) async fn may_open_account(email: &str) -> laravel::Result<bool> {
     Ok(is_invited.unwrap_or(false))
 }
 
+/// Whether a sign-in code goes to this address: it has an account, or may open one.
+pub(crate) async fn may_get_code(email: &str) -> laravel::Result<bool> {
+    let may_open_account = may_open_account(email).await?;
+    let email = email.trim().to_lowercase();
+    let has_account: Option<bool> = db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE email = {email})")
+        .scalar()
+        .await?;
+    Ok(may_open_account || has_account.unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
